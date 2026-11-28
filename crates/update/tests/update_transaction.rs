@@ -224,7 +224,7 @@ impl Rig {
     #[cfg(windows)]
     fn new_windows(behavior: &str) -> Self {
         let mut rig = Self::new(behavior);
-        let directory = rig.data.parent().unwrap().join("Crosspond");
+        let directory = rig.data.parent().unwrap().join("Zeron");
         let incoming = directory.join(".zeron-update-test");
         std::fs::create_dir_all(&incoming).unwrap();
         let exe = std::env::current_exe().unwrap();

@@ -942,13 +942,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(dir.path());
         let here = committed_here(&uploads);
-        let theirs = r"C:\Users\ADMIN\AppData\Local\Crosspond\uploads\2fbd2b3b-image.png";
+        let theirs = r"C:\Users\ADMIN\AppData\Local\Zeron\uploads\2fbd2b3b-image.png";
         assert_eq!(uploads.local_copy(theirs), Some(here.clone()));
         assert_eq!(uploads.localize(theirs), Some(here.clone()));
         // Forward slashes too (another Mac's, or a Windows path written so).
         let other = "/Users/someone/.zeron/uploads/2fbd2b3b-image.png";
         assert_eq!(uploads.local_copy(other), Some(here.clone()));
-        let mixed = "C:/Users/ADMIN/AppData/Local/Crosspond/uploads/2fbd2b3b-image.png";
+        let mixed = "C:/Users/ADMIN/AppData/Local/Zeron/uploads/2fbd2b3b-image.png";
         assert_eq!(uploads.local_copy(mixed), Some(here));
     }
 
@@ -978,7 +978,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(dir.path());
         committed_here(&uploads);
-        let theirs = r"C:\Users\ADMIN\AppData\Local\Crosspond\uploads\2fbd2b3b-image.png";
+        let theirs = r"C:\Users\ADMIN\AppData\Local\Zeron\uploads\2fbd2b3b-image.png";
         let chunk = uploads.read_chunk(theirs, 0, &[]).unwrap();
         assert_eq!(chunk.name, "2fbd2b3b-image.png");
         assert_eq!(BASE64.decode(chunk.data).unwrap(), b"\x89PNG\r\n\x1a\n");

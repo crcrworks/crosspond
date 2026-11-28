@@ -90,12 +90,12 @@ fn adapters_root_with(
     }
     if platform == crate::executable::Platform::Windows {
         value("LOCALAPPDATA")
-            .map(|dir| dir.join("Crosspond").join("adapters"))
+            .map(|dir| dir.join("Zeron").join("adapters"))
             .or_else(|| {
                 value("USERPROFILE").map(|home| {
                     home.join("AppData")
                         .join("Local")
-                        .join("Crosspond")
+                        .join("Zeron")
                         .join("adapters")
                 })
             })
@@ -981,7 +981,7 @@ mod tests {
                 &env(&[("LOCALAPPDATA", local.clone().into_os_string())]),
                 crate::executable::Platform::Windows,
             ),
-            Some(local.join("Crosspond").join("adapters"))
+            Some(local.join("Zeron").join("adapters"))
         );
         assert_eq!(
             adapters_root_with(
@@ -992,7 +992,7 @@ mod tests {
                 profile
                     .join("AppData")
                     .join("Local")
-                    .join("Crosspond")
+                    .join("Zeron")
                     .join("adapters")
             )
         );
