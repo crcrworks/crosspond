@@ -137,9 +137,8 @@ impl EngineRpc {
         if let Some(existing) = self.workspace.bot(&p.bot_id).map_err(failed)? {
             // A retried create still finishes the job: the conversation the
             // retry names gets its marker, whether or not it existed before.
-            match p.conversation_chat_id.as_deref() {
-                Some(chat_id) => self.attach_conversation(chat_id, &existing)?,
-                None => {}
+            if let Some(chat_id) = p.conversation_chat_id.as_deref() {
+                self.attach_conversation(chat_id, &existing)?;
             }
             return RpcReply::value(&existing);
         }
