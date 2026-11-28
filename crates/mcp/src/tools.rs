@@ -185,7 +185,8 @@ fn catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
-            name: "read_chat",            description: "Read a chat's transcript as plain messages (newest window by default). Tool calls are summarized one per line.",
+            name: "read_chat",
+            description: "Read a chat's transcript as plain messages (newest window by default). Tool calls are summarized one per line.",
             input_schema: chat_key_schema(json!({
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40, "description": "How many messages, counted from the newest." },
                 "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "Skip this many newest messages (paging backwards)." },
@@ -2426,6 +2427,19 @@ mod tests {
         Tools::new(Arc::new(Crosspond::with_client(client, origin)))
     }
 
+    /// The client a real run's MCP server speaks through: the engine's RPC
+    /// behind `zeron_rpc::agent_service`, which is what the agent token
+    /// reaches (`crates/engine/src/sessions.rs` builds it the same way). A
+    /// tool test that skips this one passes on calls production refuses.
+    fn agent_tools(world: Arc<World>, origin: Origin) -> Tools {
+        let chat = origin
+            .chat_id
+            .clone()
+            .expect("an agent connection names its chat");
+        let client = memory_client(zeron_rpc::agent_service(world, chat));
+        Tools::new(Arc::new(Crosspond::with_client(client, origin)))
+    }
+
     #[tokio::test]
     async fn catalog_is_well_formed() {
         let defs = catalog();
@@ -3240,7 +3254,10 @@ mod tests {
         assert!(!plain.has("create_thread"), "no bot, no threads");
         assert!(!plain.has("bot_thread_status"));
 
-        let bot = tools(
+        // The production path: the engine behind `agent_service`, which is
+        // what the run's own MCP token reaches. (A bare client would pass even
+        // when the agent guard refuses the method.)
+        let bot = agent_tools(
             world.clone(),
             Origin {
                 chat_id: Some("chat-alpha-1".into()),
@@ -3252,7 +3269,7 @@ mod tests {
         let started = bot
             .call("create_thread", json!({ "brief": "fix the failing parser test" }))
             .await
-            .unwrap();
+            .expect("the agent guard admits a bot's own thread");
         assert_eq!(started["thread"]["childChatId"], "chat-child-9");
         assert!(started["note"].as_str().unwrap().contains("end your turn"));
         let writes = world.writes.lock().unwrap();
@@ -3260,13 +3277,16 @@ mod tests {
             .iter()
             .find(|(method, _)| method == methods::SPAWN_BOT_THREAD)
             .expect("SpawnBotThread");
-        assert_eq!(params["botId"], "ada");
+        // The agent sends no `botId`: the engine takes the bot from the
+        // calling conversation, so a caller cannot start a thread as another
+        // bot. The guard also pins the request to the calling chat.
+        assert!(params.get("botId").is_none(), "{params}");
         assert_eq!(params["brief"], "fix the failing parser test");
         drop(writes);
 
-        // Nothing may start a thread on a chat that is not the bot's: the
-        // engine refuses, and the tool shows what it said.
-        let other = tools(
+        // A brief that says nothing is refused by the tool itself, on any
+        // connection.
+        let other = agent_tools(
             world.clone(),
             Origin {
                 chat_id: Some("chat-beta-2".into()),
@@ -3282,7 +3302,7 @@ mod tests {
     #[tokio::test]
     async fn bot_thread_status_lists_what_a_bot_started() {
         let world = Arc::new(World::default());
-        let bot = tools(
+        let bot = agent_tools(
             world,
             Origin {
                 chat_id: Some("chat-alpha-1".into()),

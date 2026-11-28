@@ -1,13 +1,18 @@
 //! A bot's child threads on the IPC: `SpawnBotThread` and `ListBotThreads`.
 //!
-//! Starting a thread is the engine's own act, not an agent's. That is the same
-//! division [`crate::bots`] draws for a bot's turn: a bot is not woken by its
-//! own model deciding so, but by machinery it does not control (ADR 0005), and a
-//! thread it starts is the same kind of decision — the model asks, the engine
-//! writes the row, sends the brief and closes the loop with a `[result for …]`
-//! turn. So the method is off the agent token's allow-list, and what it accepts
-//! is the engine's shape (a bot, a brief, a title), not a chat config: the child
-//! inherits the bot's backend, and nothing here lets a caller pick a wider one.
+//! A bot starts a thread **as itself**. The agent token reaches both methods
+//! (they are in [`zeron_rpc::agent_allowed`], because `create_thread` has to be
+//! callable from the run that is the bot), and what makes that safe is the
+//! engine's agent gate: for an agent caller the `botId` is overwritten with the
+//! bot whose conversation is calling, so an agent can never start a thread as
+//! another bot, and the child's binding is that bot's — never one a caller
+//! picked. A bot whose conversation this is not is refused by name; an archived
+//! bot is refused by name.
+//!
+//! That division is ADR 0006 §4's: the *engine* writes the row, sends the brief
+//! and closes the loop with a `[result for …]` turn (the model only asks), and
+//! what it accepts is the engine's shape (a bot, a brief, a title), not a chat
+//! config: nothing here lets a caller pick a wider access than the bot's.
 //!
 //! Two limits are enforced by name rather than silently trimmed: how many
 //! threads one bot turn started, and how many of one bot's threads run at once.
@@ -36,22 +41,44 @@ impl EngineRpc {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
-            bot_id: String,
+            #[serde(default)]
+            bot_id: Option<String>,
             brief: String,
             #[serde(default)]
             title: Option<String>,
             #[serde(default, alias = "chatId")]
             parent_chat_id: Option<String>,
         }
-        let p: Params = super::parse_params(params)?;
+        let mut p: Params = super::parse_params(params)?;
+        // An agent starts a thread as the bot whose conversation it is running
+        // in, never as another bot (the token names the chat; this is the
+        // engine's own reading of it, not something the caller asserts). The
+        // app names the bot itself, as it does for every other bot call.
+        if let zeron_rpc::Caller::Agent { chat: Some(calling) } = zeron_rpc::caller() {
+            let bot = self
+                .workspace
+                .chat(&calling)
+                .map_err(failed)?
+                .and_then(|chat| chat.bot_id)
+                .ok_or_else(|| {
+                    RpcError::Failed(
+                        "Threads belong to a bot: this chat isn't a bot's conversation".into(),
+                    )
+                })?;
+            p.bot_id = Some(bot);
+            p.parent_chat_id = Some(calling);
+        }
         if p.brief.trim().is_empty() {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
         }
+        let bot_id = p
+            .bot_id
+            .ok_or_else(|| RpcError::BadParams("a thread needs a botId".into()))?;
         let bot = self
             .workspace
-            .bot(&p.bot_id)
+            .bot(&bot_id)
             .map_err(failed)?
-            .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
         if bot.is_archived() {
             return Err(RpcError::Failed(format!(
                 "bot {} is archived: it starts no threads",
@@ -160,7 +187,8 @@ impl EngineRpc {
 
     /// `ListBotThreads {botId?, chatId?}` → `{threads}`: what a bot started —
     /// the UI strip of a conversation's running children, and the archive of
-    /// what came back.
+    /// what came back. An agent reads its own conversation's threads, whether
+    /// it asked by `botId` or by `chatId`.
     pub(super) fn list_bot_threads(
         &self,
         params: serde_json::Value,
@@ -176,7 +204,15 @@ impl EngineRpc {
         let Some(threads) = self.doc_host.bot_threads() else {
             return RpcReply::value(&serde_json::json!({ "threads": [] }));
         };
-        let p: Params = super::parse_params(params)?;
+        let mut p: Params = super::parse_params(params)?;
+        // An agent reads the threads of the conversation it is running in:
+        // what it asked by `botId` or `chatId` is replaced by its own chat, so
+        // it can see no other bot's work and gets no empty answer for asking
+        // about itself in a form this engine does not take.
+        if let zeron_rpc::Caller::Agent { chat: Some(calling) } = zeron_rpc::caller() {
+            p.chat_id = Some(calling);
+            p.bot_id = None;
+        }
         let listed: Vec<BotThread> = match (p.chat_id.as_deref(), p.bot_id.as_deref()) {
             (Some(chat_id), _) => threads.of_parent(chat_id),
             (None, Some(bot_id)) => threads.of_bot(bot_id),

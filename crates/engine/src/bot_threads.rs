@@ -498,14 +498,11 @@ impl Supervisor {
     /// bot's `[result for …]` turn — one change after the read, so a restart
     /// never separates "settled" from "reported".
     fn settle(&self, thread: &BotThread, status: BotThreadStatus) {
-        let reply = match read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id) {
-            Reply::Said(text) if !text.trim().is_empty() => Some(text),
-            _ if status != BotThreadStatus::Completed => {
-                // A stopped or failed turn may well have said nothing.
-                None
-            }
-            _ => None,
-        };
+        // A turn that was stopped or failed may well have said nothing, and one
+        // still writing has nothing final yet: only words that are there are
+        // carried (the result body says where to look otherwise).
+        let reply = read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id)
+            .filter(|text| !text.trim().is_empty());
         self.threads.update_thread(&thread.thread_id, |row| {
             if row.status.is_settled() {
                 return;
@@ -528,9 +525,7 @@ impl Supervisor {
         };
         let reply = match reply {
             Some(reply) => Some(reply.to_owned()),
-            None => match read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id) {
-                Reply::Said(text) => Some(text),
-            },
+            None => read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id),
         };
         let body = zeron_proto::bot_thread::result_body(
             thread,
@@ -561,23 +556,15 @@ enum Send {
     Failed(String),
 }
 
-/// A child's final words, read from its transcript under the thread's message.
-enum Reply {
-    Said(String),
-}
-
-fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Reply {
+/// A child's final words, read from its transcript under the thread's message
+/// (empty when it wrote none, or when its transcript doesn't hold the brief).
+fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Option<String> {
     use zeron_doc::{MessagePart, MessageRole};
-    let Some(entries) = doc_host
+    let entries = doc_host
         .open(chat_id)
         .ok()
-        .and_then(|handle| handle.doc().read_entries_shared().ok())
-    else {
-        return Reply::Said(String::new());
-    };
-    let Some(at) = entries.iter().position(|entry| entry.id == message_id) else {
-        return Reply::Said(String::new());
-    };
+        .and_then(|handle| handle.doc().read_entries_shared().ok())?;
+    let at = entries.iter().position(|entry| entry.id == message_id)?;
     let mut said = String::new();
     for entry in entries[at + 1..].iter().filter(|e| e.role == MessageRole::Assistant) {
         let mut text: Vec<&str> = Vec::new();
@@ -595,7 +582,7 @@ fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Reply {
             said = text;
         }
     }
-    Reply::Said(said)
+    Some(said)
 }
 
 /// What a child's session row says of its thread. `None`: nothing to go by (no

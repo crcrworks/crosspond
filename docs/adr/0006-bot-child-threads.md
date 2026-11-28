@@ -64,13 +64,27 @@ delivery, the same busy-deferral and the same exactly-once story as
    structural here rather than a check on user input. Native parity is
    unchanged: a model the backend does not offer fails at the run, named.
 
-4. **The engine starts the thread; the tool only asks.** `create_thread` is
-   offered to an agent only in a bot's own conversation (the engine stamps
-   `ZERON_BOT_ID` on that run's server, `crates/mcp/src/tools/bot_threads.rs`),
-   and it calls `SpawnBotThread`, which is **off the agent token's allow-list**.
-   So the brief discipline can be a prompt (below) rather than a parser: a
-   model cannot widen its own thread's access, cannot start a thread in a chat
-   that is not its bot's, and cannot claim another bot's identity.
+4. **The engine starts the thread; the tool only asks — and the bot is the
+   only thing an agent can ask as.** `create_thread` is offered to an agent only
+   in a bot's own conversation (the engine stamps `ZERON_BOT_ID` on that run's
+   server, `crates/mcp/src/tools/bot_threads.rs`), and it calls
+   `SpawnBotThread` / `ListBotThreads`.
+
+   Both methods **are** on the agent token's allow-list
+   (`zeron_rpc::agent_allowed`): a bot's run has to be able to start its own
+   thread, so the tool cannot work without them. What makes that safe is the
+   engine's agent gate (`crates/engine/src/rpc/agent_gate.rs`), not the
+   allow-list: for `Caller::Agent` the `botId` (and the conversation the result
+   goes to) is **overwritten with the bot whose conversation is calling**, and a
+   chat that is not a bot's conversation is refused by name. The tool therefore
+   sends no `botId` at all, and a caller cannot start a thread as another bot,
+   read another bot's threads, or pick a wider binding — the child's config comes
+   from the bot row. Listing is scoped the same way: an agent's
+   `ListBotThreads` reads its own conversation's threads whatever it named.
+
+   So the brief discipline can be a prompt (below) rather than a parser: the
+   caller cannot widen anything by what it writes, and what it can start is
+   itself.
 
 5. **The brief is one paragraph, and the discipline is stated where it is
    read.** `BotStore::prompt` appends `bots::BRIEF_DISCIPLINE` to a bot's main
@@ -124,6 +138,9 @@ delivery, the same busy-deferral and the same exactly-once story as
   whole thing against a real `EngineCore` — spawn, brief, child run, result
   turn, the bot's own turn on it — plus a restart between the row and the send,
   the two limits, and every refusal.
+- The engine, not the tool, decides *as whom* a thread starts: an agent's
+  `botId` is replaced by its own conversation's bot, so the allow-list entry is
+  a capability of the bot, not of the model.
 - A result is exactly once because the queue is: the thread is marked reported
   in the same change that queues the turn, and the turn's own delivery is the
   queue's problem (ADR 0005).

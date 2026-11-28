@@ -240,7 +240,9 @@ pub(crate) struct AgentGuard {
 }
 
 /// Methods that act on the calling chat, named by `chatId`: for a pinned
-/// agent ([`agent_service`]), only its own.
+/// agent ([`agent_service`]), only its own. (A bot's threads are pinned by the
+/// engine instead: its agent gate takes the bot from the calling conversation
+/// rather than from the arguments, so an agent cannot name another bot at all.)
 const CALLING_CHAT_METHODS: [&str; 7] = [
     crate::methods::PUBLISH_VISUAL,
     crate::methods::PUBLISH_IMAGE,

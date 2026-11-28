@@ -37,28 +37,30 @@ pub(super) struct BotThreadStatusArgs {
 
 impl Tools {
     /// The threads this bot started, newest last, as the engine holds them.
-    async fn threads(&self, chat: Option<&str>) -> anyhow::Result<Vec<Value>> {
-        let mut params = json!({});
-        match chat {
-            Some(chat) => params["chatId"] = json!(chat),
-            None => params["botId"] = json!(self.bot_id()),
-        }
-        let reply = self.zeron.call(methods::LIST_BOT_THREADS, params).await?;
+    ///
+    /// The engine derives whose threads these are from the connection this
+    /// call arrives on (its agent gate pins an agent to the bot whose
+    /// conversation it runs in), so nothing here names a bot: a caller cannot
+    /// read another bot's work by asking for it.
+    async fn threads(&self) -> anyhow::Result<Vec<Value>> {
+        let reply = self
+            .zeron
+            .call(methods::LIST_BOT_THREADS, json!({}))
+            .await?;
         Ok(reply["threads"].as_array().cloned().unwrap_or_default())
     }
 
     pub(super) async fn create_thread(&self, args: CreateThreadArgs) -> anyhow::Result<Value> {
-        let bot = self
-            .bot_id()
-            .map(str::to_owned)
-            .ok_or_else(|| anyhow::anyhow!("create_thread is only for a bot's own conversation"))?;
         let brief = args.brief.trim();
         anyhow::ensure!(!brief.is_empty(), "a thread needs a brief");
+        // No `botId`: the engine takes the bot from the calling conversation
+        // (and refuses a chat that is not one), so the thread is always this
+        // bot's, with this bot's binding.
         let thread = self
             .zeron
             .call(
                 methods::SPAWN_BOT_THREAD,
-                json!({ "botId": bot, "brief": brief, "title": args.title }),
+                json!({ "brief": brief, "title": args.title }),
             )
             .await?;
         Ok(json!({
@@ -74,7 +76,7 @@ impl Tools {
         &self,
         args: BotThreadStatusArgs,
     ) -> anyhow::Result<Value> {
-        let mut threads = self.threads(None).await?;
+        let mut threads = self.threads().await?;
         if let Some(id) = args.thread.as_deref() {
             threads.retain(|thread| {
                 thread["threadId"].as_str() == Some(id)

@@ -215,6 +215,25 @@ impl Rig {
         }
     }
 
+    /// The connection a run's own MCP server speaks through: the engine's RPC
+    /// behind `zeron_rpc::agent_service` — the same wrapping
+    /// `crates/engine/src/sessions.rs` builds for a run's tools, so the agent
+    /// guard is exercised rather than bypassed.
+    async fn as_agent(
+        &self,
+        chat: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        zeron_rpc::memory_client(zeron_rpc::agent_service(
+            self.core.rpc_service(),
+            chat.to_owned(),
+        ))
+        .call(method, params)
+        .await
+        .map_err(|error| error.to_string())
+    }
+
     async fn threads(&self, chat_id: &str) -> Vec<serde_json::Value> {
         let listed = self
             .rpc(methods::LIST_BOT_THREADS, json!({ "chatId": chat_id }))
@@ -447,5 +466,90 @@ async fn a_thread_that_cannot_start_is_refused_by_name() {
         .expect_err("an archived bot starts nothing");
     assert!(archived.contains("archived"), "{archived}");
     assert!(rig.threads(&chat_id).await.is_empty(), "a refused spawn writes nothing");
+    rig.core.shutdown().await;
+}
+
+/// The path production takes: a bot's own run calls `create_thread`, which
+/// reaches `SpawnBotThread` through the agent-scoped guard
+/// (`zeron_rpc::agent_service`, what a run's MCP server is built on). Before
+/// this the tool was refused by that guard and the whole loop never ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_own_run_can_start_a_thread_through_the_agent_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+
+    // No `botId`, as the tool sends it: the engine takes the bot from the
+    // calling conversation.
+    let spawned = rig
+        .as_agent(
+            &chat_id,
+            methods::SPAWN_BOT_THREAD,
+            json!({ "brief": "fix the flaky parser test" }),
+        )
+        .await
+        .expect("the agent guard admits a bot starting its own thread");
+    assert_eq!(spawned["botId"], "ada");
+    assert_eq!(spawned["parentChatId"], chat_id.as_str());
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+
+    // The brief still goes out, and the result still comes back to the bot.
+    rig.wait_for("the thread ran", |rig| rig.thread_runs("fix the flaky parser test") == 1)
+        .await;
+    rig.wait_for("the result came back", |rig| {
+        rig.ran_containing("[result for fix the flaky parser test") == 1
+    })
+    .await;
+    let _ = child;
+
+    // Reading is pinned to the caller the same way: a plain chat's agent sees
+    // nothing, and cannot name another bot's threads into view.
+    let listed = rig
+        .as_agent(&chat_id, methods::LIST_BOT_THREADS, json!({}))
+        .await
+        .expect("a bot reads its own threads");
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+    let other = rig
+        .as_agent("someone-else", methods::LIST_BOT_THREADS, json!({ "botId": "ada" }))
+        .await
+        .expect("a read is refused nothing: it is simply scoped");
+    assert!(
+        other["threads"].as_array().unwrap().is_empty(),
+        "another chat's read names another conversation: {other}"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Starting a thread as somebody else is not possible from an agent: the
+/// engine takes the bot from the calling conversation, whatever the arguments
+/// ask for, and a chat that is not a bot's conversation is refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_cannot_start_a_thread_as_another_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    rig.create_chat("plain").await;
+    rig.core.doc_host.hold_work();
+
+    // A `botId` the caller names is ignored: it is the conversation's bot.
+    let spawned = rig
+        .as_agent(
+            &chat_id,
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "someone-else", "brief": "task" }),
+        )
+        .await
+        .expect("the conversation's bot answers, not the one the caller named");
+    assert_eq!(spawned["botId"], "ada");
+
+    let refused = rig
+        .as_agent("plain", methods::SPAWN_BOT_THREAD, json!({ "brief": "task" }))
+        .await
+        .expect_err("a chat that is not a bot's starts nothing");
+    assert!(refused.contains("isn't a bot's conversation"), "{refused}");
+    assert!(
+        rig.threads(&chat_id).await.len() == 1,
+        "only the bot's own one was written"
+    );
     rig.core.shutdown().await;
 }
