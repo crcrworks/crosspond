@@ -571,11 +571,40 @@ async fn a_retried_create_still_marks_the_conversation() {
         .await
         .unwrap();
     assert_eq!(retried["id"], json!("ada"));
+    // The bot's *own* record of its conversation is what makes its turns run as
+    // the bot: without it the chat reads as a thread the bot spawned
+    // (`MEMORY.md` but no `BOTS.md`) and a reopen mints a second chat.
+    assert_eq!(retried["conversationChatId"], json!("ada-chat"));
     let row = rig.core.workspace.chat("ada-chat").unwrap().unwrap();
     assert_eq!(row.bot_id.as_deref(), Some("ada"));
     assert_eq!(
         row.config.as_ref().and_then(|config| config.model.as_deref()),
         Some("mock-1")
+    );
+    // A bot has one conversation: reopening names the same chat, not a new one.
+    let opened = rig
+        .rpc(methods::OPEN_BOT_CONVERSATION, json!({ "botId": "ada" }))
+        .await
+        .unwrap();
+    assert_eq!(opened["chatId"], json!("ada-chat"));
+    assert_eq!(opened["created"], json!(false));
+
+    // A retry naming a *different* chat is refused rather than splitting the
+    // bot across two conversations.
+    let refused = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ada",
+                "name": "Ada",
+                "backend": Rig::binding(),
+                "conversationChatId": "other-chat",
+            }),
+        )
+        .await;
+    assert!(
+        refused.as_ref().is_err_and(|error| error.contains("already has the conversation")),
+        "a second conversation is refused: {refused:?}"
     );
     rig.core.shutdown().await;
 }

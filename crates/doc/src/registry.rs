@@ -1544,8 +1544,10 @@ impl RegistryDoc {
         Ok(true)
     }
 
-    /// Archive (or unarchive) a bot. Nothing takes its turns while archived.
-    /// `false` when no such row.
+    /// Archive (or unarchive) a bot: an archived bot steps aside from its turns
+    /// (identity, `BOTS.md` and `MEMORY.md` are not put in front of the model),
+    /// while its row, home directory and conversation stay. `false` when no
+    /// such row.
     pub fn set_bot_archived(&mut self, id: &str, archived: bool) -> Result<bool, DocError> {
         if !self.row_exists(KIND_BOTS, id) {
             return Ok(false);

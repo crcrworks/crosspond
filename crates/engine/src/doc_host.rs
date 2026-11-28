@@ -1758,17 +1758,18 @@ impl DocHost {
             return None;
         }
         let main_conversation = bot.conversation_chat_id.as_deref() == Some(chat_id);
-        match bots.prompt(&bot, main_conversation) {
-            Ok(prompt) => Some(prompt),
-            Err(error) => {
-                // A home the engine cannot read (permissions, a symlink loop,
-                // a disk error) is not "a bot with no instructions": say so
-                // and run the turn without a bot identity rather than
-                // pretending it has none.
-                tracing::warn!(bot = %bot.id, error = %error, "bot prompt unreadable");
-                None
-            }
+        let (prompt, problems) = bots.prompt_with_problems(&bot, main_conversation);
+        for path in problems {
+            // One unreadable home file costs its section, not the bot: the
+            // identity and the rest still go out, and this is the only trace
+            // of what the model did not see.
+            tracing::warn!(
+                bot = %bot.id,
+                path = %path.display(),
+                "bot home file unreadable; the prompt is missing that section"
+            );
         }
+        Some(prompt)
     }
 
     pub fn set_project_action_runtime(

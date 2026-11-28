@@ -155,17 +155,35 @@ impl BotStore {
     /// so this is where "archiving stops the bot" is enforced.
     ///
     /// A file that cannot be read (other than by being absent, which means
-    /// "nothing written yet") is an error, not a silently empty section: a bot
-    /// whose `BOTS.md` the person can see but the engine cannot read must not
-    /// look like a bot with no instructions.
+    /// "nothing written yet") costs only its own section, and is reported in
+    /// [`Self::prompt_with_problems`] so the caller can say so: a bot whose
+    /// `BOTS.md` the person can see but the engine cannot read still gets its
+    /// identity and memory, and the person hears that one file is unreadable.
     pub fn prompt(&self, bot: &Bot, main_conversation: bool) -> Result<String, EngineError> {
+        Ok(self.prompt_with_problems(bot, main_conversation).0)
+    }
+
+    /// [`Self::prompt`], plus the home files that could not be read (a section
+    /// is then missing from the prompt). Archived bots return no prompt and no
+    /// problems: they are not part of the turn at all.
+    pub fn prompt_with_problems(
+        &self,
+        bot: &Bot,
+        main_conversation: bool,
+    ) -> (String, Vec<PathBuf>) {
         if bot.is_archived() {
-            return Ok(String::new());
+            return (String::new(), Vec::new());
         }
+        let (prompt, problems) = self.assemble(bot, main_conversation);
+        (prompt, problems)
+    }
+
+    fn assemble(&self, bot: &Bot, main_conversation: bool) -> (String, Vec<PathBuf>) {
         let name = bot.name.trim();
         let name = if name.is_empty() { bot.id.as_str() } else { name };
         let home = self.home(&bot.id);
-        let memory = self.read_file(&bot.id, MEMORY_FILE)?;
+        let mut problems: Vec<PathBuf> = Vec::new();
+        let memory = self.section(bot, MEMORY_FILE, &mut problems);
         let mut out = String::new();
         out.push_str(&format!("You are {name}, a Crosspond bot.\n"));
         if main_conversation {
@@ -180,7 +198,7 @@ impl BotStore {
             );
         }
         if main_conversation {
-            let instructions = self.read_file(&bot.id, INSTRUCTIONS_FILE)?;
+            let instructions = self.section(bot, INSTRUCTIONS_FILE, &mut problems);
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(
                     "\n## Your instructions\n\n{}\n",
@@ -207,7 +225,19 @@ impl BotStore {
             instructions_path = home.join(INSTRUCTIONS_FILE).display(),
             memory_path = home.join(MEMORY_FILE).display(),
         ));
-        Ok(out)
+        (out, problems)
+    }
+
+    /// One home file for the prompt: empty when it is absent, and recorded in
+    /// `problems` when it exists but cannot be read.
+    fn section(&self, bot: &Bot, name: &str, problems: &mut Vec<PathBuf>) -> String {
+        match self.read_file(&bot.id, name) {
+            Ok(text) => text,
+            Err(_) => {
+                problems.push(self.home(&bot.id).join(name));
+                String::new()
+            }
+        }
     }
 }
 
@@ -345,6 +375,25 @@ mod tests {
             assert!(home.starts_with(store.root()), "{id} escaped");
             assert!(!home.to_string_lossy().contains(".."), "{id} kept a dot");
         }
+    }
+
+    #[test]
+    fn an_unreadable_home_file_costs_only_its_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        store.write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond").unwrap();
+        // A directory where MEMORY.md should be: it exists, so it is not the
+        // "nothing written yet" case, and reading it fails.
+        std::fs::remove_file(home.join(MEMORY_FILE)).unwrap();
+        std::fs::create_dir(home.join(MEMORY_FILE)).unwrap();
+        let bot = bot("ada");
+        let (prompt, problems) = store.prompt_with_problems(&bot, true);
+        assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
+        assert!(prompt.contains("## Your instructions"), "identity and instructions stay");
+        assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
+        // `prompt` is the prompt half of the same call.
+        assert_eq!(store.prompt(&bot, true).unwrap(), prompt);
     }
 
     #[test]

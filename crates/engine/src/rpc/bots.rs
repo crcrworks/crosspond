@@ -136,9 +136,24 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         if let Some(existing) = self.workspace.bot(&p.bot_id).map_err(failed)? {
             // A retried create still finishes the job: the conversation the
-            // retry names gets its marker, whether or not it existed before.
-            if let Some(chat_id) = p.conversation_chat_id.as_deref() {
+            // retry names is recorded on the bot row (not only on the chat),
+            // whether or not that chat exists yet. The bot has one
+            // conversation, so a retry naming a different chat is refused
+            // rather than silently leaving two.
+            if let Some(chat_id) = p.conversation_chat_id.as_deref()
+                && existing.conversation_chat_id.as_deref() != Some(chat_id)
+            {
+                if let Some(named) = existing.conversation_chat_id.as_deref() {
+                    return Err(RpcError::Failed(format!(
+                        "bot {} already has the conversation {named}; a bot has one                          conversation — reopen it with OpenBotConversation",
+                        existing.id
+                    )));
+                }
+                self.workspace
+                    .set_bot_conversation(&existing.id, chat_id)
+                    .map_err(failed)?;
                 self.attach_conversation(chat_id, &existing)?;
+                return RpcReply::value(&self.workspace.bot(&p.bot_id).map_err(failed)?);
             }
             return RpcReply::value(&existing);
         }

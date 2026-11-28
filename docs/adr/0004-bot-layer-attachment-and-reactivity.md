@@ -76,7 +76,10 @@ Two facts from the code constrain the answer (see
    nothing re-applies them later. A chat that is the bot's conversation must
    never run as an ordinary chat — that would silently drop the identity, the
    instructions and the memory. A retried `CreateBot` (idempotent by id) still
-   finishes that repair.
+   finishes that repair, on **both** sides: the bot row records the chat as its
+   conversation and the chat records the bot. One conversation is structural,
+   not a convention — a retry naming a *different* chat is refused rather than
+   leaving a bot whose rows disagree about which chat it talks in.
 
 6. **Archiving a bot means it steps aside.** The row, the home directory and
    the conversation all stay (a conversation is not deleted or frozen because
