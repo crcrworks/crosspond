@@ -98,7 +98,6 @@ pub(crate) fn chats() -> Vec<DemoChat> {
         parent: None,
         waiting_on: None,
         sleep: None,
-            bot_id: None,
         delegated: false,
     };
     vec![
