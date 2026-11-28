@@ -20,6 +20,7 @@ local ChatLinks = require("@app/screens/chat/chat_links")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
 local mentions = require("@ds/composer_mentions")
+local BotMention = require("@ds/bot_mention")
 local Draft = require("@ds/draft_text")
 local prefs = require("@app/screens/settings/prefs")
 local Invocations = require("@app/screens/chat/invocations")
@@ -61,25 +62,26 @@ export type Bind = {
 	chat: (() -> string?)?,
 }
 
--- `@`'s sections, in their order: the chat's files, other chats, what the
--- draft carries.
+-- `@`'s sections, in their order: the bots a message can name, the chat's
+-- files, other chats, what the draft carries.
 local SECTIONS = {
+	{ id = "bots", key = "chat.composer.mention_sections.bots" },
 	{ id = "files", key = "chat.composer.mention_sections.files" },
 	{ id = "chats", key = "chat.composer.mention_sections.chats" },
 	{ id = "attachments", key = "chat.composer.mention_sections.attachments" },
 }
 
--- A name as a token's word (`@Long-chat`): the characters a token takes,
--- the rest a dash.
-local function word(name: string): string
-	local w = string.gsub(string.gsub(name, "[^%w%._:%-]+", "-"), "^%-+", "")
-	w = string.gsub(w, "%-+$", "")
-	return if w ~= "" then w else "item"
-end
-
 function M.bind(b: Bind): { [string]: any }
-	-- What `@` offers: the files of where it works, searched as the mention is
-	-- typed. (`/` and `$` come from the catalog, below.)
+	-- The bots a message can name (`sessions.bots`, from the engine's
+	-- `WatchBots`): each by the handle the engine derives from its name, so
+	-- what the list offers is what the send resolves against. A bot on another
+	-- device is listed too and says where, because the engine only hands a
+	-- mention to a bot whose home is here.
+	local function bots(): { any }
+		return BotMention.section(sessions.bots:get(), sessions.device_name)
+	end
+	-- What `@` offers: the bots, then the files of where it works, searched as
+	-- the mention is typed. (`/` and `$` come from the catalog, below.)
 	local sources = ui.state(`{b.key}_mentions`, { ["/"] = {}, ["$"] = {} } :: any)
 	local function invocation_key(): string?
 		return Invocations.key(b.agent(), b.target())
@@ -99,7 +101,7 @@ function M.bind(b: Bind): { [string]: any }
 				local title = ChatLinks.title(c.title)
 				table.insert(out, {
 					section = "chats",
-					value = word(title),
+					value = BotMention.word(title),
 					label = title,
 					-- (When it last moved: "5m", "3d".)
 					side = if type(c.updated) == "number" then locale.ago_short(os.time() - c.updated) else nil,
@@ -135,7 +137,7 @@ function M.bind(b: Bind): { [string]: any }
 				local chip_name = Carried.mention_name(item) or name
 				table.insert(out, {
 					section = "attachments",
-					value = word(name),
+					value = BotMention.word(name),
 					label = name,
 					chip_label = chip_name,
 					-- (What it is: a picture, a file…)
@@ -162,8 +164,12 @@ function M.bind(b: Bind): { [string]: any }
 	end)
 	local lists = ui.computed(function(): any
 		local given = table.clone(sources:get())
-		-- `@`: the files found, then the other chats, then what's carried.
+		-- `@`: the bots, the files found, then the other chats, then what's
+		-- carried.
 		local at = {}
+		for _, b in bots() do
+			table.insert(at, b)
+		end
 		for _, f in given["@"] or {} do
 			local item = table.clone(f)
 			item.section = "files"
@@ -276,6 +282,12 @@ function M.bind(b: Bind): { [string]: any }
 		lists = lists,
 		-- `@` is a launcher with these sections (ds/composer_mentions).
 		sections = { ["@"] = sections },
+		-- The bots a draft names that this device can hand the message to
+		-- (for the page's send, `sessions.mention`): `ds/bot_mention`'s
+		-- `mentionable`, over the registry's bots.
+		mentionable = function(draft: string): { any }
+			return BotMention.mentionable(draft, sessions.bots:get())
+		end,
 		-- A command, skill or file picked: what its token stands for; one of
 		-- Crosspond's own runs (its token gone).
 		on_mention = function(item: any, trigger: string, token: string)

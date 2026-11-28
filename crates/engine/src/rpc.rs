@@ -4811,6 +4811,7 @@ impl RpcService for EngineRpc {
             methods::LIST_BOT_TURNS => self.list_bot_turns(params),
             methods::SPAWN_BOT_THREAD => self.spawn_bot_thread(params),
             methods::LIST_BOT_THREADS => self.list_bot_threads(params),
+            methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),

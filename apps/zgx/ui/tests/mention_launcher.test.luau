@@ -1,7 +1,8 @@
 -- The composer's `@` list as a launcher (ds/mention_launcher,
--- screens/chat/completions): the chat's files, its other chats and what the
--- draft carries, in sections under scopes (All, Files, Chats, Attachments)
--- that Tab and Shift+Tab go through; what's typed narrows every section;
+-- screens/chat/completions): the bots a message can name, the chat's files,
+-- its other chats and what the draft carries, in sections under scopes (All,
+-- Bots, Files, Chats, Attachments) that Tab and Shift+Tab go through; what's
+-- typed narrows every section;
 -- each scope says when it has nothing. A pick inserts a file's mention, a
 -- chat's, or a reference to what's attached, which goes out as
 -- "(attachment: <its name>)" (its name alone once it's no longer attached).
@@ -60,13 +61,16 @@ test("`@` opens the launcher: what's typed and how many match, the scopes, the s
 	app:type(BOX, "@")
 	settle(app)
 	local tree = app:tree("#mention-launcher")
-	for _, tab in { "All", "Files", "Chats", "Attachments" } do
+	-- (The bots first: a message that names one reaches it, ADR 0007.)
+	for _, tab in { "All", "Bots", "Files", "Chats", "Attachments" } do
 		expect(tree).to_contain(`tab "{tab}"`)
 	end
 	local shown = rows(app)
-	local files, chats, attached = table.find(shown, "# Files"), table.find(shown, "# Chats"), table.find(shown, "# Attachments")
+	local bots, files, chats, attached = table.find(shown, "# Bots"), table.find(shown, "# Files"), table.find(shown, "# Chats"), table.find(shown, "# Attachments")
 	expect(files ~= nil and chats ~= nil and attached ~= nil).to_be(true)
 	expect((files :: number) < (chats :: number) and (chats :: number) < (attached :: number)).to_be(true)
+	-- A fixture with no bots: the section says so rather than vanishing.
+	expect(bots).never.to_be(nil)
 	expect(shown).to_contain("zgx.png")
 	expect(count(app)).never.to_be("")
 	for _, key in { "Navigate", "Insert", "Switch tab" } do
@@ -80,6 +84,11 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	settle(app)
 	app:type(BOX, "@")
 	settle(app)
+	app:key("Tab")
+	settle(app)
+	-- (Bots comes first now, and this fixture has none: its scope says so.)
+	local bots = rows(app)
+	expect(#bots).to_be(0)
 	app:key("Tab")
 	settle(app)
 	local files = rows(app)
@@ -147,7 +156,7 @@ test("each scope says when it has nothing, and when nothing matches", function()
 	local app = chat()
 	app:type(BOX, "@")
 	settle(app)
-	for _ = 1, 3 do
+	for _ = 1, 4 do
 		app:key("Tab")
 	end
 	settle(app)
@@ -277,12 +286,18 @@ test("a tab clicked switches to it and the launcher stays, the draft keeping the
 	settle(app)
 	app:type(BOX, "look @")
 	settle(app)
-	local wants = { Files = "chat.rs", Chats = "Long chat", Attachments = "zgx.png", All = "# Chats" }
-	for _, tab in { "Files", "Chats", "Attachments", "All" } do
+	local wants = { Bots = nil, Files = "chat.rs", Chats = "Long chat", Attachments = "zgx.png", All = "# Chats" }
+	for _, tab in { "Bots", "Files", "Chats", "Attachments", "All" } do
 		app:click(`role:tab "{tab}"`)
 		settle(app)
 		expect(`{tab}: {open_now(app)}`).to_be(`{tab}: true`)
-		expect(rows(app)).to_contain(wants[tab])
+		-- (A scope with nothing in it shows no rows at all: the fixture has no
+		-- bots, and the section is still its own tab.)
+		if wants[tab] then
+			expect(rows(app)).to_contain(wants[tab])
+		else
+			expect(#rows(app)).to_be(0)
+		end
 		expect(field_has_keys(app)).to_be(true)
 		expect(app:text(BOX)).to_be("look @")
 	end

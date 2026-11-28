@@ -659,6 +659,12 @@ fn plainly_has_row(entry: &Json) -> bool {
     }
     match entry["role"].as_str() {
         Some("user") => true,
+        // A bot's answer posted back into a conversation that named it: a row
+        // with words in it (an empty one would be nothing to read).
+        Some("system") => entry["parts"].as_array().into_iter().flatten().any(|part| {
+            part["kind"].as_str() == Some("botReply")
+                && !part["text"].as_str().unwrap_or_default().trim().is_empty()
+        }),
         // As `blocks_of`: a tool that isn't its output alone, or a thought with words.
         Some("assistant") => entry["parts"].as_array().into_iter().flatten().any(|part| match part["kind"].as_str() {
             Some("tool") => !display_tool(part),
@@ -5725,6 +5731,34 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
         // moves to another agent): `[mark] From → [mark] To` over the prompt
         // that switched, as the shipping app's `switch_marker`.
         "system" => {
+            // A bot's answer to a mention (the engine's `botReply` seam): the
+            // bot spoke, in this conversation, so its words are a row here and
+            // the attribution (which bot, under which handle) rides with them.
+            // A row of its own, not the person's bubble: nobody here said it.
+            if let Some(part) = entry["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["kind"].as_str() == Some("botReply"))
+            {
+                let text = part["text"].as_str().unwrap_or_default();
+                let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("bot")),
+                    ("text", Value::from(text)),
+                    (
+                        "bot",
+                        Value::record([
+                            ("id", Value::from(part["botId"].as_str().unwrap_or_default())),
+                            ("name", Value::from(part["botName"].as_str().unwrap_or_default())),
+                            ("handle", Value::from(part["botHandle"].as_str().unwrap_or_default())),
+                        ]),
+                    ),
+                    ("copy", copy_value(text)),
+                    ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+                ]));
+            }
             let part = entry["parts"]
                 .as_array()
                 .into_iter()

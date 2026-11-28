@@ -791,6 +791,11 @@
       "show_less": "显示更少",
       "show_more": "显示更多"
     },
+    "bot_message": {
+      "answering": "{name}，回答 @{handle}",
+      "answering_unnamed": "一个 bot，回答 @{handle}",
+      "label": "{name} 的回答"
+    },
     "reply_picture": {
       "not_a_picture": "不是可显示的图片",
       "gone": "文件已不存在",
@@ -3221,6 +3226,7 @@
       }
     },
     "composer": {
+      "no_such_bot": "没有名为 {names} 的 bot —— 这条没有送到",
       "account_not_switched": "无法切换账号",
       "placeholder": "随便问，用 @ 提及…",
       "comments": "{n, plural, other {# 条评论}}",
@@ -3238,6 +3244,7 @@
       "commands_or_skills": "命令或技能",
       "drop_to_mention": "松开以提及",
       "mention_sections": {
+        "bots": "Bot",
         "files": "文件",
         "chats": "对话",
         "attachments": "附件"
