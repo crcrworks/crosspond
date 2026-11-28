@@ -13,18 +13,18 @@
 //!   or a template's consent, src/plugins/consent.rs) never touches it, and
 //!   a window closing puts back the bar of the one under it. (Before Nov 3
 //!   every window set its own: the consent sheet a plugin asks for as it's
-//!   added set a bar with none of Zeron's commands, and when it closed
+//!   added set a bar with none of Crosspond's commands, and when it closed
 //!   nothing set the main window's back. Every shortcut was gone until a
 //!   relaunch: src/menu_bar_tests.rs.)
 //! - **It refuses a whole bar for one bad item**, keeping the last: a
 //!   label or action empty, an action twice, a shortcut a menu can't name
 //!   (`⌘?`, `⌘é`) or one named twice. So the bar is made to be one it
-//!   takes, item by item (`Bar::of`): Zeron's commands first, then the
+//!   takes, item by item (`Bar::of`): Crosspond's commands first, then the
 //!   plugins', each command once, each shortcut once (as the menu names
-//!   it: `meta+k` is `cmd+k` on a Mac). Zeron's always keep theirs; a
+//!   it: `meta+k` is `cmd+k` on a Mac). Crosspond's always keep theirs; a
 //!   plugin's that is taken, or no key at all, is left off that one item,
 //!   which stays in the menu, and its plugin's row on the Plugins page says
-//!   so (`Dropped`). Should the platform refuse a bar anyway, Zeron's own
+//!   so (`Dropped`). Should the platform refuse a bar anyway, Crosspond's own
 //!   goes in, never nothing, and it says so loudly.
 //!
 //! Each change makes the whole bar again from the one window's commands and
@@ -72,7 +72,7 @@ pub enum Role {
 /// The host's own command ids: no script's command may have one.
 pub const HOST_COMMANDS: &str = "zeron.";
 
-/// "Use Zeron v3"'s shortcut, the host's whatever a script declares:
+/// "Use Crosspond v3"'s shortcut, the host's whatever a script declares:
 /// ⌘⌥⇧Home on a Mac, Ctrl+Alt+Shift+Home on Linux and Windows, where
 /// there's no menu bar to reach the item from and a template draws the
 /// palette. (Home for the default; no letter, which AltGr+Shift types on
@@ -81,9 +81,9 @@ pub const HOST_COMMANDS: &str = "zeron.";
 pub const DEFAULT_INTERFACE_KEY: &str = "cmd+alt+shift+home";
 
 /// The host's own item that switches to the default interface.
-const USE_ZERON_TITLE: &str = "Use Zeron v3";
+const USE_ZERON_TITLE: &str = "Use Crosspond v3";
 
-/// A plugin's command (zgx names each `<plugin>/<id>`; Zeron's have no `/`).
+/// A plugin's command (zgx names each `<plugin>/<id>`; Crosspond's have no `/`).
 pub fn is_plugins(command: &Command) -> bool {
     command.id.contains('/')
 }
@@ -104,7 +104,7 @@ pub struct Dropped {
 /// Why a plugin command has no shortcut.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It's Zeron's: the title of Zeron's command with it.
+    /// It's Crosspond's: the title of Crosspond's command with it.
     Zerons(String),
     /// Another plugin (its id) had it first.
     Plugins(String),
@@ -118,11 +118,11 @@ pub enum Why {
 /// One window's menu bar, made to be one the platform takes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bar {
-    /// Zeron's commands and the plugins'.
+    /// Crosspond's commands and the plugins'.
     pub menus: Vec<AppMenu>,
-    /// Zeron's alone: what goes in should the platform refuse `menus`.
+    /// Crosspond's alone: what goes in should the platform refuse `menus`.
     pub own: Vec<AppMenu>,
-    /// The reserved commands' shortcuts (Zeron's alone reserve).
+    /// The reserved commands' shortcuts (Crosspond's alone reserve).
     pub reserved: Vec<MenuAccelerator>,
     /// The plugin commands shown without their shortcut, and why.
     pub dropped: Vec<Dropped>,
@@ -142,7 +142,7 @@ impl Bar {
         for (at, command) in commands.iter().enumerate().filter(|(_, c)| is_plugins(c)) {
             menus.add(at, command);
         }
-        // What zgx took off before the list reached here: a key Zeron's (or
+        // What zgx took off before the list reached here: a key Crosspond's (or
         // an earlier plugin's) commands have, spelled the same.
         let find = |id: &str| commands.iter().position(|c| c.id == id);
         for d in dropped.iter().filter(|d| !d.plugin.is_empty()) {
@@ -289,7 +289,7 @@ impl Menus {
     }
 
     /// The bar, with the host's own after the scripts' View items:
-    /// "Use Zeron v3" (the default's way back), which no template can take
+    /// "Use Crosspond v3" (the default's way back), which no template can take
     /// away, and, with a template in preview, "Keep <name>…" (its ellipsis
     /// the macOS one for an item that asks before acting: it opens the keep
     /// sheet).
@@ -471,11 +471,11 @@ impl MenuBar {
             return;
         }
         if let Err(error) = self.platform.set_menus(bar.menus.clone()) {
-            // Never a bar without Zeron's shortcuts: `Bar::of` made one the
+            // Never a bar without Crosspond's shortcuts: `Bar::of` made one the
             // platform should take, so this is a bug to find.
-            eprintln!("zeron-zgx: MENU BAR REFUSED: {error}. Zeron's own commands alone instead; plugins' are out of the menu bar until the next change.");
+            eprintln!("zeron-zgx: MENU BAR REFUSED: {error}. Crosspond's own commands alone instead; plugins' are out of the menu bar until the next change.");
             if let Err(error) = self.platform.set_menus(bar.own.clone()) {
-                eprintln!("zeron-zgx: MENU BAR REFUSED AGAIN (Zeron's own): {error}. The host's items alone.");
+                eprintln!("zeron-zgx: MENU BAR REFUSED AGAIN (Crosspond's own): {error}. The host's items alone.");
                 if let Err(error) = self.platform.set_menus(Bar::host_only(None)) {
                     eprintln!("zeron-zgx: menus: {error}");
                 }

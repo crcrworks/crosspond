@@ -1,4 +1,4 @@
--- Settings → Themes (screens/themes): every theme Zeron can wear, apart
+-- Settings → Themes (screens/themes): every theme Crosspond can wear, apart
 -- from the template it runs. Built in, a template's own and yours, each
 -- under its tab with its swatch; Use wears a theme for each scheme it has
 -- (one with only dark fills dark alone), and the menu wears one for a
@@ -51,7 +51,7 @@ local function read(app: any, what: string): string
 	return tostring(app:state(what))
 end
 
-test("every theme is listed, Zeron's first, each with its swatch, what it has and where it's from", function()
+test("every theme is listed, Crosspond's first, each with its swatch, what it has and where it's from", function()
 	local app = open()
 	local rows = order(app)
 	expect(rows[1]).to_be("zeron")
@@ -67,7 +67,7 @@ test("every theme is listed, Zeron's first, each with its swatch, what it has an
 	-- Each half wears its scheme's palette: Gruvbox both, Dracula dark alone.
 	expect(app:count("#theme-gruvbox >> .theme-swatch-half")).to_be(2)
 	expect(app:count("#theme-dracula >> .theme-swatch-half")).to_be(1)
-	-- Nothing chosen, the default template: Zeron's is in use.
+	-- Nothing chosen, the default template: Crosspond's is in use.
 	expect(app:has('#theme-zeron >> .theme-in-use >> "In use"')).to_be(true)
 	expect(app:has('#theme-gruvbox >> role:button "Use"')).to_be(true)
 end)
@@ -144,7 +144,7 @@ test("the window wears what's chosen, scheme by scheme", function()
 	local app = open()
 	app:command("scheme_light")
 	app:frames(20)
-	-- (Zeron's own colours, whatever the glass makes them.)
+	-- (Crosspond's own colours, whatever the glass makes them.)
 	local own_light = read(app, "worn")
 	expect(own_light).to_contain("theme-light ")
 	app:command("scheme_dark")
@@ -158,7 +158,7 @@ test("the window wears what's chosen, scheme by scheme", function()
 	app:command("scheme_dark")
 	app:frames(20)
 	expect(read(app, "worn")).to_contain("theme-dark #282828")
-	-- Back to Zeron's: its own colours again.
+	-- Back to Crosspond's: its own colours again.
 	app:click('#theme-zeron >> role:button "Use"')
 	app:frames(20)
 	expect(read(app, "worn")).to_be(own_dark)

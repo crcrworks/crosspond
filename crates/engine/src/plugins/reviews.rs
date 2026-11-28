@@ -1,4 +1,4 @@
-//! Who may decide: one-time review capabilities for Zeron's consent window.
+//! Who may decide: one-time review capabilities for Crosspond's consent window.
 //!
 //! Allowing a plugin (`DecidePlugin {allow: true}`), taking one as yours
 //! (`SignPlugin {id}`) and allowing a template (`DecideTemplate {allow:
@@ -83,7 +83,7 @@ pub struct Reviews {
 /// mints a fresh one and tries again.
 pub fn needed(what: &str) -> RpcError {
     RpcError::Failed(format!(
-        "review: {what} needs Zeron's own consent window (open it there and decide again)"
+        "review: {what} needs Crosspond's own consent window (open it there and decide again)"
     ))
 }
 

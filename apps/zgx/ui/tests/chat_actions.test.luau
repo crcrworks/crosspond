@@ -203,7 +203,7 @@ test("@ lists the session's files as it's typed, and a pick lands in the draft",
 	expect(app:text('role:textbox "Message"')).to_contain("chat.rs")
 end)
 
-test("an @ pick goes out as Zeron's file mention", function()
+test("an @ pick goes out as Crosspond's file mention", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s2")
@@ -576,7 +576,7 @@ end)
 
 -- The model picker opens folded on the chosen model's reasoning, the list
 -- (its tabs, its search) a press away; Escape folds it back, then closes
--- it (Zeron's compact picker, the only one).
+-- it (Crosspond's compact picker, the only one).
 local function searching(app: any): boolean
 	for line in app:tree():gmatch("[^\n]+") do
 		if line:find('textbox "Search', 1, true) and not line:find(" hidden", 1, true) then
@@ -712,7 +712,7 @@ end)
 
 -- An agent's completion settings (Settings → Providers): "Use $ for skills"
 -- off makes `$` ordinary text; "Separate / commands" off lists the skills
--- under `/` with the commands (Zeron's composer.rs `completion_trigger`).
+-- under `/` with the commands (Crosspond's composer.rs `completion_trigger`).
 test("an agent's completion settings decide what $ and / open", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -787,9 +787,9 @@ test("a dropped GIF or HEIC is a file chip, with no script error", function()
 end)
 
 -- Review comments left on files (the files pane's): chips on the composer,
--- sent after the words as Zeron's review-comments block, each its file and
--- line; with no words, Zeron's own line for them.
-test("review comments go with the message as Zeron's block", function()
+-- sent after the words as Crosspond's review-comments block, each its file and
+-- line; with no words, Crosspond's own line for them.
+test("review comments go with the message as Crosspond's block", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s2")

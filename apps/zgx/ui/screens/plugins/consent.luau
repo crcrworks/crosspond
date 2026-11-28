@@ -4,7 +4,7 @@
 -- exactly as it names it (selectors, screens, programs, its agents' tools).
 -- Its window is its own (ui/consent.luau): no plugin and no template runs
 -- there, and only that window can allow anything (`plugins.decide`), so
--- nothing standing in for Zeron's screens can say yes on your behalf.
+-- nothing standing in for Crosspond's screens can say yes on your behalf.
 --
 -- The host publishes what to show as `consent`:
 --   { item = PluginItem?, busy = boolean, error = string?,
@@ -42,7 +42,7 @@ local function busy(): boolean
 end
 
 -- A version as a version reads (`1.2.0`, `0.3.0-beta.1`), else nothing:
--- never words that could pass for a badge of Zeron's.
+-- never words that could pass for a badge of Crosspond's.
 local function version(it: any): string?
 	local v = it.version
 	if type(v) ~= "string" or #v == 0 or #v > 32 or not string.match(v, "^[%w%.%+%-]+$") then
@@ -159,7 +159,7 @@ local function author(it: any): Node
 	return ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", icon = "danger-triangle" }
 end
 
--- (The host's reason as it gives it; else Zeron's words.)
+-- (The host's reason as it gives it; else Crosspond's words.)
 local function why_unknown(it: any): string | Message
 	local reason = it.author and it.author.reason
 	if it.status == "tampered" then
@@ -365,7 +365,7 @@ local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Nod
 					else nil,
 				if #grew > 0 then section(ui.t("plugins.consent.grew"), grew) else nil,
 				asks,
-				-- What of Zeron's interface it reaches, exactly: quiet, folded
+				-- What of Crosspond's interface it reaches, exactly: quiet, folded
 				-- away, never an ask of its own.
 				if #details > 0
 					then ui.column {

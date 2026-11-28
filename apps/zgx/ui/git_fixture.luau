@@ -1,4 +1,4 @@
--- Zeron's Git plugin (plugins-builtin/git) in a plugin tab's place, as the
+-- Crosspond's Git plugin (plugins-builtin/git) in a plugin tab's place, as the
 -- panel draws one, with the design system set up as the app sets it up:
 -- for its tests (src/plugins/examples_tests.rs) and its pictures. The
 -- host plays the device's Git service (`plugin.git.service_call`) and

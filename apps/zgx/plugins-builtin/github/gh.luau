@@ -1,7 +1,7 @@
 --!strict
 -- GitHub, through its CLI (gh) as you're signed in to it on this Mac: the
 -- plugin runs it (`zeron.run`, "commands": ["gh"]) and asks GitHub's own API,
--- REST and GraphQL. Nothing of Zeron's stands between: what GitHub can do,
+-- REST and GraphQL. Nothing of Crosspond's stands between: what GitHub can do,
 -- this can. What it reads is kept in the plugin's database (`zeron.db`), so a
 -- pull request opens at once and is asked again behind it.
 --
@@ -80,7 +80,7 @@ return function(zeron: any)
 		return if text ~= "" then text else zeron.s("gh.no_answer")
 	end
 
-	-- GitHub's rate limits are tight, so as Zeron's own GitHub code does
+	-- GitHub's rate limits are tight, so as Crosspond's own GitHub code does
 	-- (crates/engine/src/source_control.rs): once GitHub says its limit is
 	-- reached, nothing is asked for 15 minutes (every ask fails at once,
 	-- saying so); and the same read asked again while it's on its way is

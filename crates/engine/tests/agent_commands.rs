@@ -1,4 +1,4 @@
-//! Zeron MCP's command tools against a real engine: what an agent runs,
+//! Crosspond MCP's command tools against a real engine: what an agent runs,
 //! leaves in the background, reads and stops, with real processes.
 #![cfg(unix)]
 
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use zeron_engine::{EngineCore, HarnessId, default_registry};
-use zeron_mcp::{Origin, Tools, Zeron};
+use zeron_mcp::{Origin, Tools, Crosspond};
 use zeron_rpc::memory_client;
 
 #[tokio::test]
@@ -20,7 +20,7 @@ async fn an_agent_runs_commands_as_its_own_shell_tool_would() {
         None,
     )
     .unwrap();
-    let tools = Tools::new(Arc::new(Zeron::with_client(
+    let tools = Tools::new(Arc::new(Crosspond::with_client(
         memory_client(core.rpc_service()),
         Origin::default(),
     )));

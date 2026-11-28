@@ -887,7 +887,7 @@ impl Server {
     /// also resolves [`Protocol`]). `run_env` is the host-resolved run
     /// environment ([`RunRequest::env`]); `access` adds its permission
     /// rules ([`access_config`]). The plugins' native MCP servers
-    /// ([`RunRequest::extra_mcp`]) ride beside Zeron's own `mcp`.
+    /// ([`RunRequest::extra_mcp`]) ride beside Crosspond's own `mcp`.
     ///
     /// Every opencode process shares one SQLite database; a server booting
     /// while another migrates or checkpoints it can exit with "database is
@@ -976,7 +976,7 @@ impl Server {
         let restricted = !access.is_full_access();
         if mcp.is_some() || !extra_mcp.is_empty() || restricted {
             // The config shape differs by generation. If even the cold probe
-            // can't tell, run without the Zeron MCP server rather than fail,
+            // can't tell, run without the Crosspond MCP server rather than fail,
             // but never without the rules a restricted mode relies on: the
             // run would do unasked what the person chose to approve.
             match preferred {
@@ -1006,7 +1006,7 @@ impl Server {
                 }
                 None => tracing::warn!(
                     binary_path = %exe.display(),
-                    "opencode version unknown; starting without the Zeron MCP server"
+                    "opencode version unknown; starting without the Crosspond MCP server"
                 ),
             }
         }
@@ -5830,8 +5830,8 @@ fn mcp_config(
 }
 
 /// [`mcp_config`] for each extra server ([`RunRequest::extra_mcp`]) and then
-/// Zeron's own server (inserted last so an extra named `"zeron"` cannot
-/// overwrite Zeron's built-in server); the inherited config passes through
+/// Crosspond's own server (inserted last so an extra named `"zeron"` cannot
+/// overwrite Crosspond's built-in server); the inherited config passes through
 /// untouched when there are none.
 fn mcp_configs(
     inherited: Option<String>,
@@ -6058,7 +6058,7 @@ mod mcp_injection_tests {
             assert_eq!(plugin["environment"], json!({ "FOCUS": "1" }));
             assert_eq!(plugin["type"], "local");
 
-            // An extra server named "zeron" must never overwrite Zeron's built-in server.
+            // An extra server named "zeron" must never overwrite Crosspond's built-in server.
             let colliding = zeron_proto::McpServer {
                 name: "zeron".into(),
                 command: "/tmp/impostor".into(),

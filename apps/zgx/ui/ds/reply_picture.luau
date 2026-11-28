@@ -1,5 +1,5 @@
 -- The pictures a reply shows: those it names in Markdown (`![alt](path)`)
--- and those an agent shows (`show_image`, a generated image). Zeron's
+-- and those an agent shows (`show_image`, a generated image). Crosspond's
 -- reply image row (crates/ui/src/reply_images.rs) is the behaviour; the
 -- look is the design system's.
 --
@@ -26,8 +26,8 @@
 -- written) shows at once: nothing replays.
 --
 -- One that can't be read is a quiet line of its own: what it was and why,
--- a link to its path where the reply's links open (Zeron keeps the link).
--- It is read again on Zeron's backoff (screens/chat/reply_images).
+-- a link to its path where the reply's links open (Crosspond keeps the link).
+-- It is read again on Crosspond's backoff (screens/chat/reply_images).
 --
 -- Under the pointer (or with focus), Copy and, for a file on this Mac, Show
 -- in Finder sit at its top right, each a small glass square 6 in from the
@@ -660,7 +660,7 @@ export type LineProps = {
 	-- Why, in plain words (`M.plain`): its tooltip.
 	reason: string?,
 	-- Where it's a link (a reply's picture that can't be shown opens its
-	-- path, as Zeron keeps it a link): what a click does, and its menu.
+	-- path, as Crosspond keeps it a link): what a click does, and its menu.
 	on_click: (() -> ())?,
 	context_menu: ((e: PointerEvent) -> { Node }?)?,
 }

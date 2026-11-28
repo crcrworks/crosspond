@@ -239,7 +239,7 @@ local function name(): string
 	local m = chosen()
 	return if m then m.name else ""
 end
--- Seconds (prefs.dictation_keep): 0 released at once, -1 while Zeron is open.
+-- Seconds (prefs.dictation_keep): 0 released at once, -1 while Crosspond is open.
 local keep_choices = {
 	{ value = 0, key = "settings.voice.keep.instant" },
 	{ value = 15, key = "settings.voice.keep.s15" },

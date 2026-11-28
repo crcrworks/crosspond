@@ -12,7 +12,7 @@ use crate::{EngineConfig, EngineCore, InstanceLock};
 
 /// How long a predecessor gets to let go of the data directory.
 const HANDOFF: Duration = Duration::from_secs(60);
-/// How long a new version gets to reach Zeron's servers. A box nobody can reach
+/// How long a new version gets to reach Crosspond's servers. A box nobody can reach
 /// is as stranded as one that doesn't start, and there's no point sitting
 /// through the whole deadline to find out.
 const EDGE_PROOF: Duration = Duration::from_secs(3 * 60);
@@ -51,7 +51,7 @@ pub(crate) fn refuse_mid_update(data_dir: &Path) -> Result<(), crate::EngineErro
         .is_some_and(|update| matches!(update.phase, Phase::Trial | Phase::Restoring));
     if mid_update && !transaction::in_trial() {
         return Err(crate::EngineError::Other(
-            "Zeron is finishing an update. Try again in a moment.".into(),
+            "Crosspond is finishing an update. Try again in a moment.".into(),
         ));
     }
     Ok(())
@@ -103,7 +103,7 @@ struct Proof {
 
 impl Proof {
     /// Its databases open and read (migrations included: assembly ran them), it
-    /// serves clients, and a signed-in device is back on Zeron's servers, so
+    /// serves clients, and a signed-in device is back on Crosspond's servers, so
     /// other devices can reach it. Sessions wait until after this.
     async fn run(&self) -> Result<(), String> {
         self.workspace
@@ -126,7 +126,7 @@ impl Proof {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         if edge_answers(&self.edge_url).await {
-            return Err("it couldn't connect to Zeron's servers".into());
+            return Err("it couldn't connect to Crosspond's servers".into());
         }
         tracing::warn!("no network during the update trial; not holding that against it");
         Ok(())

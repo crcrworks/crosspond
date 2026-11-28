@@ -1,5 +1,5 @@
 //! Live end-to-end verification against the real `agy_acp_server` 1.5.0 binary
-//! through Zeron's [`AcpHarness::antigravity`] and [`EngineCore`].
+//! through Crosspond's [`AcpHarness::antigravity`] and [`EngineCore`].
 //!
 //! Strictly isolates state in a temporary `GEMINI_HOME` (copying only
 //! `acp_token.json` and `settings.json` from `~/.gemini/antigravity-acp/`).

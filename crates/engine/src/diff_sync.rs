@@ -38,7 +38,7 @@
 //! (vs `merge-base(baseRef, HEAD)`, same capture path with the base overridden)
 //! and *latest turn* (vs a temp-index `write-tree` snapshot taken when a turn
 //! dispatches — see [`CheckoutDiffSync::note_turn_start`]). Those snapshots
-//! live in Zeron's own object store, never the checkout's — see
+//! live in Crosspond's own object store, never the checkout's — see
 //! [`turn_snapshot`].
 
 use std::collections::{HashMap, HashSet};
@@ -1620,7 +1620,7 @@ pub async fn capture_diff_against(
     if tracked.truncated {
         let boundary = patch.rfind('\n').unwrap_or(0);
         patch.truncate(boundary);
-        patch.push_str("\n# Zeron diff truncated\n");
+        patch.push_str("\n# Crosspond diff truncated\n");
     }
 
     // `?? path` records; rename records (`R  new\0old`) consume their extra field.
@@ -2156,7 +2156,7 @@ pub async fn capture_turn_diff(
     if tracked.truncated {
         let boundary = patch.rfind('\n').unwrap_or(0);
         patch.truncate(boundary);
-        patch.push_str("\n# Zeron diff truncated\n");
+        patch.push_str("\n# Crosspond diff truncated\n");
     }
 
     let additions: u32 = files.iter().map(|f| f.additions).sum();

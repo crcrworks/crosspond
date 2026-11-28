@@ -1,9 +1,9 @@
--- What a person sent, as Zeron's transcript shows it (transcript.rs,
+-- What a person sent, as Crosspond's transcript shows it (transcript.rs,
 -- `render_user_body`): a bubble of the soft wash at the right, no wider than
 -- four fifths of the column, its text the reply's size.
 --
 -- A long message folds to five lines. Its foot fades out over the last line
--- and a half rather than cutting a line in two (Zeron's #1089), and "Show
+-- and a half rather than cutting a line in two (Crosspond's #1089), and "Show
 -- more" under it opens it: the bubble's height eases to the whole text,
 -- which is laid out all along behind the clip, so nothing rewraps as it
 -- opens. Whether it folds is measured, not guessed from its length: a
@@ -82,7 +82,7 @@ end
 -- The messages opened, by id: every bubble's, outside any of them.
 local OPENED = ui.state("user_message_opened", {} :: { [string]: boolean })
 
--- An image, as a thumbnail cropped to Zeron's size, in a hairline frame
+-- An image, as a thumbnail cropped to Crosspond's size, in a hairline frame
 -- (a light image on a light window would otherwise lose its edge). The box
 -- clips it to its corners, not the image: zgx's image drops its own rounded
 -- clip when `cover` crops it top and bottom (a portrait image). A click (or
@@ -329,7 +329,7 @@ return ui.component(function(props: Props): Node
 		gap = "$space.2",
 		role = "article",
 		label = locale.t("ds.user_message.you"),
-		-- What came with it rides above the words, at the right, as Zeron's do
+		-- What came with it rides above the words, at the right, as Crosspond's do
 		-- (not part of a selection of the words: it isn't what was said).
 		if #attachments > 0
 			then ui.row { selectable = false, max_w = "80%", flex_wrap = true, justify = "end", gap = "$space.2", attachments }

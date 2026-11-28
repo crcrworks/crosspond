@@ -1,7 +1,7 @@
 -- Setup's ending. Signed in: the organization is ready, and what was set up
 -- in a few lines (the organization and your place in it, who was invited
 -- in this run, where its chats live), and the way into it. Without an
--- account: the chats stay on this Mac, and the way into Zeron. Not a
+-- account: the chats stay on this Mac, and the way into Crosspond. Not a
 -- numbered step, so no dots. The gallery's All set is the design.
 --
 -- Not wired yet: the shell doesn't exist in this app, so the way in

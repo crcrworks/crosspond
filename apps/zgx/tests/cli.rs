@@ -1,4 +1,4 @@
-//! This app's `zeron` is the Zeron app's command line (crates/cli), as
+//! This app's `zeron` is the Crosspond app's command line (crates/cli), as
 //! production's `zeron` is (apps/zeron/tests/cli.rs runs the same checks
 //! against that binary): every subcommand's help as the library renders it,
 //! the version, and the engine's subcommands handed to the engine helper
@@ -67,7 +67,7 @@ fn the_engine_s_subcommands_run_in_the_helper_beside_the_app() {
     let dir = scratch("helper");
     let zeron = zeron_in(&dir);
     let heard = dir.join("heard");
-    // (The helper's name here: "Zeron Engine" on macOS, zeron-engine on Linux.)
+    // (The helper's name here: "Crosspond Engine" on macOS, zeron-engine on Linux.)
     let helper = dir.join(zeron_launch::ENGINE_EXECUTABLES[0]);
     std::fs::write(&helper, format!("#!/bin/sh\necho \"$@\" > '{}'\nexit 7\n", heard.display())).unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();

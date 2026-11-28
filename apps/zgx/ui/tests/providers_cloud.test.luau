@@ -52,13 +52,13 @@ test("with Cloud on, Providers offers Cloud: its agents' accounts, no switch or 
 	expect(app:has(`{PAGE} >> role:switch "Codex on"`)).to_be(false)
 	expect(shows(app, PAGE, "Add another agent")).to_be(false)
 	-- Its settings are Cloud's, for every Cloud machine: no updates to take
-	-- (Zeron keeps Cloud's agents current).
+	-- (Crosspond keeps Cloud's agents current).
 	app:click(`{PAGE} >> role:button "Codex settings"`)
 	app:frames(30)
 	local dialog = 'role:dialog "Agent settings"'
 	expect(shows(app, dialog, "For every Cloud chat")).to_be(true)
 	expect(shows(app, dialog, "Updates")).to_be(false)
-	app:click(`{dialog} >> role:switch "Only Zeron's MCP servers"`)
+	app:click(`{dialog} >> role:switch "Only Crosspond's MCP servers"`)
 	app:frames(10)
 	expect(asked(app, "settings.engine:SetZeronMcpOnly:codex:cloud")).to_be(true)
 	app:click(`{dialog} >> role:button "Done"`)
@@ -100,7 +100,7 @@ test("an agent's settings are ruled between the rows that show, never under the 
 		app:wait('"never shown, only waited past"', { timeout_ms = 400 })
 		app:frames(4)
 	end
-	-- Claude Code: subagents, Zeron's servers alone, $, / and updates; no
+	-- Claude Code: subagents, Crosspond's servers alone, $, / and updates; no
 	-- Code Mode, no environment, nothing to remove. On Cloud, no updates.
 	ruled("Claude Code", 5)
 	app:click(`{PAGE} >> role:button "Device"`)

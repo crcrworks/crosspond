@@ -22,7 +22,7 @@ pub struct DeviceAccountInfo {
     pub display_name: Option<String>,
     pub plan_label: Option<String>,
     pub active: bool,
-    /// Can be switched to / removed (false for logins Zeron can't read).
+    /// Can be switched to / removed (false for logins Crosspond can't read).
     pub switchable: bool,
     /// An API key rather than an account.
     pub api_key: bool,
@@ -88,12 +88,12 @@ pub struct DeviceLoginPollInfo {
 /// How an agent signs in, from the rules every platform's Providers follows.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AgentLoginRules {
-    /// The agent's display name ("Claude Code"); empty for one Zeron doesn't
+    /// The agent's display name ("Claude Code"); empty for one Crosspond doesn't
     /// sign in to.
     pub name: String,
-    /// The agent has accounts Zeron can sign in to at all.
+    /// The agent has accounts Crosspond can sign in to at all.
     pub signs_in: bool,
-    /// Zeron switches between its accounts (not Hermes' own pool).
+    /// Crosspond switches between its accounts (not Hermes' own pool).
     pub switches: bool,
     /// It holds one login: once connected there is nothing to add.
     pub keeps_one_login: bool,

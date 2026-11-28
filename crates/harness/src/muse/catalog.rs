@@ -4,8 +4,8 @@ use zeron_proto::{Model, ReasoningLevel};
 
 use super::normalize::string;
 
-/// Muse's tier for a Zeron reasoning level (its closed vocabulary also has
-/// `none`, which no Zeron level selects). Levels Muse has no tier for
+/// Muse's tier for a Crosspond reasoning level (its closed vocabulary also has
+/// `none`, which no Crosspond level selects). Levels Muse has no tier for
 /// (`ultracode`, `ultrathink`) leave the model's default.
 pub(super) fn effort(level: Option<ReasoningLevel>) -> Option<&'static str> {
     Some(match level? {

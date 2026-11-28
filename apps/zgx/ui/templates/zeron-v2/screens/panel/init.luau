@@ -1,4 +1,4 @@
--- The session page's right panel: tabs, as Zeron's right panel has them
+-- The session page's right panel: tabs, as Crosspond's right panel has them
 -- (crates/ui/src/shell.rs `render_right_tab_strip`, surface_chrome.rs),
 -- each tab a file viewer (the tree and the file, screens/files) or a
 -- terminal (screens/panel/terminal). Opening it shows its empty page,
@@ -279,7 +279,7 @@ local function toggle_kind(kind: state.Kind): boolean
 	return true
 end
 
--- The panel open on a tab of `kind` in front (never closing it): Zeron's
+-- The panel open on a tab of `kind` in front (never closing it): Crosspond's
 -- `/files` and `/terminal` (the shipping app's add_files_surface,
 -- add_terminal_surface). Whether it acted.
 local function show_kind(kind: state.Kind): boolean
@@ -387,7 +387,7 @@ function M.close_focused_tab(): boolean
 	return M.close_active_tab()
 end
 
--- The strip where Zeron's is: in the window's top row over the panel (its
+-- The strip where Crosspond's is: in the window's top row over the panel (its
 -- title strip, 38 with 4 of top pad: crates/ui/src/theme.rs
 -- TITLEBAR_HEIGHT, TITLEBAR_TOP_PAD), its tabs centred in what's under the
 -- pad, level with the title bar's controls; 8 in from the panel's start,
@@ -462,7 +462,7 @@ function M.open_file(session: any, path: string, project: any?, at: any?)
 	end
 end
 
--- A web link (a chat's, with "Open links in Zeron" on) in `session`'s
+-- A web link (a chat's, with "Open links in Crosspond" on) in `session`'s
 -- panel: the browser tab already showing it, else a new one; nil opens an
 -- empty browser tab. The panel opens for the session showing (or, with
 -- `page`, a plugin page's own panel). Whether a tab took it (a session or a
@@ -601,13 +601,13 @@ end
 -- `hold`: how far left of the panel's moving edge its strip stands (0 or
 -- less): the shell holds the strip where it stands open as the panel slides,
 -- its edge clipping it, so the tabs never pass under the title bar's fixed
--- controls at the window's right (as Zeron's pane header is revealed in
+-- controls at the window's right (as Crosspond's pane header is revealed in
 -- place).
 -- `visible`: whether the shell currently shows the panel (including window fit).
 -- Not given, a standalone panel is visible. Used by the app's ⌘W.
 --
 -- `docked`: whether the window has room for a file tab's tree beside its
--- file (the shell's fit, as Zeron's Files column); not given, each file tab
+-- file (the shell's fit, as Crosspond's Files column); not given, each file tab
 -- decides by its own width.
 export type Props = { project: any?, session: any?, page: any?, visible: (() -> boolean)?, left: (() -> number)?, hold: (() -> number)?, on_last_closed: (() -> ())?, docked: (() -> boolean)?, [any]: any }
 
@@ -1165,7 +1165,7 @@ M.Panel = ui.component(function(props: Props): Node
 					gap = "$zeron.space.hair",
 					animate = motion.layout(SLIDE),
 				}),
-				-- (Only with a tab open, as Zeron's: the empty page is what it
+				-- (Only with a tab open, as Crosspond's: the empty page is what it
 				-- opens. Here, after the last tab, while they all fit; pinned at
 				-- the strip's end, outside the scroll, once they don't.)
 				ui.show(function(): boolean

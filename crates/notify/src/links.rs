@@ -1,8 +1,8 @@
-//! The `zeron://` conversation links Zeron's apps hand around (a chat's
+//! The `crosspond://` conversation links Crosspond's apps hand around (a chat's
 //! "Copy link", a link opened from elsewhere), for every interface: the
-//! GPUI app (crates/ui/src/links.rs) and the zgx app.
+//! desktop app (apps/zgx, src/links.rs) and the mobile clients.
 //!
-//!   zeron://open/chat/<chat id>?workspace=<locator>
+//!   crosspond://open/chat/<chat id>?workspace=<locator>
 //!
 //! The locator is opaque: enough to reject a link for another local or
 //! synced workspace without putting device, user or organization ids in the
@@ -25,18 +25,26 @@ pub fn workspace_locator_of(scope: &str, identity: &str) -> String {
     format!("{:x}", hash.finalize())[..16].to_string()
 }
 
+/// The scheme conversation links use (`crosspond://open/chat/…`).
+pub const SCHEME: &str = "crosspond";
+
+/// The scheme an earlier build's links carried: still read, so a link copied
+/// before the rename opens.
+const LEGACY_SCHEME: &str = "zeron";
+
 pub fn conversation_link(chat_id: &str, workspace: &str) -> String {
     format!(
-        "zeron://open/chat/{}?workspace={}",
+        "{SCHEME}://open/chat/{}?workspace={}",
         encode_component(chat_id),
         encode_component(workspace)
     )
 }
 
 pub fn parse_conversation_link(url: &str) -> Result<ConversationDeepLink, &'static str> {
-    let rest = url
-        .strip_prefix("zeron://open/chat/")
-        .ok_or("not a Zeron conversation link")?;
+    let rest = [SCHEME, LEGACY_SCHEME]
+        .into_iter()
+        .find_map(|scheme| url.strip_prefix(scheme).and_then(|rest| rest.strip_prefix("://open/chat/")))
+        .ok_or("not a Crosspond conversation link")?;
     let (chat_id, query) = rest.split_once('?').ok_or("missing workspace locator")?;
     if chat_id.is_empty() || chat_id.contains('/') {
         return Err("invalid conversation id");
@@ -90,8 +98,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zeron_link_round_trips_reserved_characters() {
+    fn crosspond_link_round_trips_reserved_characters() {
         let link = conversation_link("chat/with space", "workspace:one");
+        assert!(link.starts_with("crosspond://open/chat/"), "{link}");
         assert_eq!(
             parse_conversation_link(&link).unwrap(),
             ConversationDeepLink {
@@ -101,11 +110,20 @@ mod tests {
         );
     }
 
+    /// A link copied before the rename still opens.
+    #[test]
+    fn an_earlier_builds_link_still_parses() {
+        assert_eq!(
+            parse_conversation_link("zeron://open/chat/c1?workspace=abc").unwrap(),
+            ConversationDeepLink { chat_id: "c1".into(), workspace: "abc".into() }
+        );
+    }
+
     #[test]
     fn malformed_or_foreign_links_are_rejected() {
         assert!(parse_conversation_link("https://example.com").is_err());
-        assert!(parse_conversation_link("zeron://open/chat/id").is_err());
-        assert!(parse_conversation_link("zeron://open/chat/%GG?workspace=x").is_err());
+        assert!(parse_conversation_link("crosspond://open/chat/id").is_err());
+        assert!(parse_conversation_link("crosspond://open/chat/%GG?workspace=x").is_err());
     }
 
     #[test]

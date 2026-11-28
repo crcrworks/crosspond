@@ -41,18 +41,25 @@ const DISABLE_ENV: &str = "ZERON_DISABLE_NOTIFICATIONS";
 pub const AGENT_UPDATES_TARGET: &str = "__zeron_agent_updates__";
 
 /// The app-side link a clicked banner opens when the engine posted it from
-/// its own process: `zeron://notification/<target>`.
-pub const LINK_PREFIX: &str = "zeron://notification/";
+/// its own process: `crosspond://notification/<target>`.
+pub const LINK_PREFIX: &str = "crosspond://notification/";
 
-/// `zeron://notification/<target>` for a banner's target.
+/// The scheme those links use, and the one the app registers.
+pub const LINK_SCHEME: &str = "crosspond";
+
+/// `crosspond://notification/<target>` for a banner's target.
 pub fn link(target: &str) -> String {
     format!("{LINK_PREFIX}{target}")
 }
 
-/// The target a [`link`] carries, or `None` for any other URL.
+/// The target a [`link`] carries, or `None` for any other URL. A
+/// `zeron://notification/` link (an engine of an earlier build posted it)
+/// still answers: banners posted before the rename keep opening.
 pub fn link_target(url: &str) -> Option<&str> {
-    url.strip_prefix(LINK_PREFIX)
-        .filter(|target| !target.is_empty())
+    let target = url
+        .strip_prefix(LINK_PREFIX)
+        .or_else(|| url.strip_prefix("zeron://notification/"))?;
+    Some(target).filter(|target| !target.is_empty())
 }
 
 type ClickHandler = Box<dyn Fn(String) + Send>;
@@ -93,8 +100,8 @@ fn clicked(target: String) {
 }
 
 /// The bundle identifier banners are attributed to when this process has
-/// none of its own: the app's (`sh.zeron.app`, `sh.zeron.app.dev` for the
-/// development bundle). Call before the first [`post`].
+/// none of its own: the app's (`sh.crosspond.app`, `sh.crosspond.app.dev` for
+/// the development bundle). Call before the first [`post`].
 pub fn set_app_bundle_id(id: &str) {
     #[cfg(target_os = "macos")]
     {
@@ -204,7 +211,7 @@ mod macos {
     }
 
     /// The production app's id: the default identity to adopt.
-    const DEFAULT_BUNDLE_ID: &str = "sh.zeron.app";
+    const DEFAULT_BUNDLE_ID: &str = "sh.crosspond.app";
 
     pub(super) static APP_BUNDLE_ID: OnceLock<String> = OnceLock::new();
 
@@ -447,7 +454,7 @@ fn post_impl(title: &str, body: &str, _target: Option<&str>) {
         // `--` ends option parsing: session titles are model-generated, so a
         // `-`-leading one must land as the summary, not as a flag.
         let result = std::process::Command::new("notify-send")
-            .args(["--app-name=Zeron", "--", &title, &body])
+            .args(["--app-name=Crosspond", "--", &title, &body])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -479,26 +486,29 @@ mod tests {
 
     #[test]
     fn links_round_trip_their_target() {
-        assert_eq!(link("chat-1"), "zeron://notification/chat-1");
+        assert_eq!(link("chat-1"), "crosspond://notification/chat-1");
         assert_eq!(link_target(&link("chat-1")), Some("chat-1"));
         assert_eq!(link_target(LINK_PREFIX), None);
-        assert_eq!(link_target("zeron://chat/x"), None);
+        assert_eq!(link_target("crosspond://chat/x"), None);
+        // An engine of an earlier build posted `zeron://` banners: they still open.
+        assert_eq!(link_target("zeron://notification/chat-1"), Some("chat-1"));
+        assert_eq!(link_target("zeron://notification/"), None);
     }
 
     #[test]
     fn reads_the_bundle_id_from_an_app_plist() {
-        let dir = std::env::temp_dir().join(format!("zeron-notify-{}", std::process::id()));
-        let contents = dir.join("Zeron Dev.app").join("Contents");
+        let dir = std::env::temp_dir().join(format!("crosspond-notify-{}", std::process::id()));
+        let contents = dir.join("Crosspond Dev.app").join("Contents");
         std::fs::create_dir_all(&contents).unwrap();
         std::fs::write(
             contents.join("Info.plist"),
-            "<dict>\n<key>CFBundleName</key>\n<string>Zeron Dev</string>\n\
-             <key>CFBundleIdentifier</key>\n    <string>sh.zeron.app.dev</string>\n</dict>",
+            "<dict>\n<key>CFBundleName</key>\n<string>Crosspond Dev</string>\n\
+             <key>CFBundleIdentifier</key>\n    <string>sh.crosspond.app.dev</string>\n</dict>",
         )
         .unwrap();
         assert_eq!(
-            bundle_id_of(&dir.join("Zeron Dev.app")).as_deref(),
-            Some("sh.zeron.app.dev")
+            bundle_id_of(&dir.join("Crosspond Dev.app")).as_deref(),
+            Some("sh.crosspond.app.dev")
         );
         assert_eq!(bundle_id_of(&dir.join("Missing.app")), None);
         let _ = std::fs::remove_dir_all(dir);

@@ -27,7 +27,7 @@ pub use http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
 pub use jsonrpc::serve_stdio;
 pub use tools::{ListedTool, ToolDef, Tools};
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
-pub use zeron::{Delegation, Origin, Zeron};
+pub use zeron::{Delegation, Origin, Crosspond};
 
 /// How `zeron mcp` finds the engine and who it speaks for.
 #[derive(Debug, Clone)]
@@ -66,7 +66,7 @@ impl McpConfig {
 
 /// Run the MCP server on this process's stdin/stdout until stdin closes.
 pub async fn run(config: McpConfig) -> anyhow::Result<()> {
-    let zeron = Zeron::new(config.ipc_port, config.data_dir, config.origin);
+    let zeron = Crosspond::new(config.ipc_port, config.data_dir, config.origin);
     let tools = Tools::new(std::sync::Arc::new(zeron));
     serve_stdio(std::sync::Arc::new(tools)).await
 }

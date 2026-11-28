@@ -1097,7 +1097,7 @@ async fn remove_device_retires_an_away_device_everywhere_and_refuses_the_rest() 
         cursor_sdk_version: None,
         capabilities,
     };
-    // An old computer that hasn't opened Zeron in a long while, with a chat
+    // An old computer that hasn't opened Crosspond in a long while, with a chat
     // of its own; and a Cloud session's machine.
     b.workspace.upsert_device_row(&device("dev-old", "linux", Vec::new()));
     b.workspace.upsert_device_row(&device(

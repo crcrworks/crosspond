@@ -1585,7 +1585,7 @@ fn hermes_profile(provider: &str, entry: &serde_json::Value, ix: usize) -> SlotP
         other => title_words(other),
     };
     let api_key = str_field(entry, "auth_type").as_deref() == Some("api_key");
-    // A key reads as Zeron's own do ([`api_keys::key_rows`]): its label
+    // A key reads as Crosspond's own do ([`api_keys::key_rows`]): its label
     // only when someone named it — never Hermes' "api-key-N", never the
     // variable an env-seeded one came from.
     let (label, plan) = if api_key {

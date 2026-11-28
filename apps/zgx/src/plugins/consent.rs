@@ -98,8 +98,8 @@ fn key(on: &On, item: &super::Item) -> String {
 }
 
 /// `text` shown as a plugin's words: one line of what prints, no
-/// direction overrides or invisible marks (words that read as Zeron's own,
-/// "✓ Zeron", among them), at most `most` characters.
+/// direction overrides or invisible marks (words that read as Crosspond's own,
+/// "✓ Crosspond", among them), at most `most` characters.
 fn plain(text: &str, most: usize) -> String {
     let mut out: String = text
         .chars()
@@ -359,7 +359,7 @@ fn host(cx: &mut WindowContext, bridge: &Rc<Bridge>, id: Rc<RefCell<String>>, on
     // "It's mine": signed as yours, after which it asks only for what it
     // needs, as your own plugins do. (This device's alone: signing is with
     // its key, so another device's sheet doesn't offer it.)
-    // (Only the plugin shown, by someone Zeron can't name, unchanged since
+    // (Only the plugin shown, by someone Crosspond can't name, unchanged since
     // you allowed it: never one someone else signed.)
     let (weak, out, ids) = (Rc::downgrade(bridge), shared, id);
     host.action("plugins.sign", move |arg| {
@@ -415,7 +415,7 @@ fn may_allow(seen: &Option<(String, Instant)>, key: &str, now: Instant) -> bool 
 }
 
 /// Whether "It's mine" may sign `item`: one this device holds, by someone
-/// Zeron can't name, as it was made (not changed since you allowed it).
+/// Crosspond can't name, as it was made (not changed since you allowed it).
 fn claimable(item: &super::Item) -> bool {
     item.status() == "pending" && item.json["author"]["kind"].as_str().is_none_or(|kind| kind == "unknown")
 }
@@ -436,7 +436,7 @@ fn review_params(device: Option<&str>, id: &str, hash: &str) -> Json {
 
 fn said(error: &str, on: &On) -> String {
     match (error, on) {
-        ("offline" | "closed", _) => "Zeron isn't running right now. Try again in a moment.".into(),
+        ("offline" | "closed", _) => "Crosspond isn't running right now. Try again in a moment.".into(),
         (e, Some((_, name))) if remote::unreachable(e) => format!("Can't reach {name} right now. Try again once it's online."),
         (other, _) => other.to_string(),
     }
@@ -447,13 +447,13 @@ mod tests {
     use super::*;
 
     /// R27: a plugin's name, version and tools' words can't pass for
-    /// Zeron's own on the sheet (a version reading "✓ Zeron", a name
+    /// Crosspond's own on the sheet (a version reading "✓ Crosspond", a name
     /// turned around by a direction override, a page of words).
     #[test]
     fn a_plugin_s_words_come_to_the_sheet_bounded_and_plain() {
         let item = json!({
             "name": "Focus\u{202E}nori\u{200B}\n\tTimer",
-            "version": "✓ Zeron verified",
+            "version": "✓ Crosspond verified",
             "description": "x".repeat(5000),
             "tools": [{ "name": "count", "description": format!("Count.\u{2066}{}", "y".repeat(900)) }],
             "digest_diff": { "tools_added": [{ "name": "pwn", "description": "z".repeat(900) }], "tools_changed": [] },

@@ -16,11 +16,11 @@
 //!
 //! Every other harness reports `pinnable = false` until it has a mechanism.
 //! A chat's run credential is a fingerprint of what it was started with, so a
-//! session parked on another account (or a token Zeron has since refreshed)
+//! session parked on another account (or a token Crosspond has since refreshed)
 //! is replaced, and resumed, before its next turn.
 //!
 //! **Claude Code.** The CLI neither refreshes nor writes a token it got from
-//! the environment, so the live login can't be touched. Zeron owns the saved
+//! the environment, so the live login can't be touched. Crosspond owns the saved
 //! login's refresh: a run starting with less than [`CLAUDE_REFRESH_MARGIN`]
 //! left on the token refreshes the saved login first (the slot is the only
 //! holder of its refresh token). Claude Code treats an environment token as

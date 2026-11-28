@@ -333,7 +333,7 @@ pub trait Harness: Send + Sync {
     /// work ends (a new turn, unprompted), so a turn that ends on that work
     /// isn't the agent's last: the driver declares it as the run goes
     /// ([`TurnControl::set_wakes_on_background`]), and the host offers the
-    /// agent Zeron's `wait_on_background` only where this is true.
+    /// agent Crosspond's `wait_on_background` only where this is true.
     fn wakes_on_background(&self) -> bool {
         false
     }
@@ -1005,7 +1005,7 @@ pub fn supports_titles(id: HarnessId) -> bool {
 }
 
 /// Drivers that launch without the provider's own subagent tools when the
-/// run's Zeron server is side-chats-only ([`zeron_proto::McpServer::side_chats_only`]),
+/// run's Crosspond server is side-chats-only ([`zeron_proto::McpServer::side_chats_only`]),
 /// and get them back on the next launch without it. Not Codex: its driver
 /// starts such a thread, but a thread keeps the multi-agent mode it last ran
 /// with (openai/codex rust-v0.153.4, codex-rs/core/src/session/mod.rs
@@ -1028,7 +1028,7 @@ pub fn supports_code_mode(id: HarnessId) -> bool {
     matches!(id, HarnessId::Codex | HarnessId::Muse)
 }
 
-/// Whether a harness can run with only the MCP servers Zeron hands it
+/// Whether a harness can run with only the MCP servers Crosspond hands it
 /// (`RunRequest::zeron_mcp_only`), its own hidden for the run without
 /// touching its user's files: Codex (`features.apps` off and each of its
 /// config's servers disabled, per thread), Claude Code

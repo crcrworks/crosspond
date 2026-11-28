@@ -18,7 +18,7 @@
 //! An agent that keeps a login per model provider (Pi, OpenCode, Hermes)
 //! also carries `groups`, its accounts by provider (`provider_groups`):
 //! `{ { id, name, accounts, login?, key?, hint?, read_only } }`, each with
-//! its own one in use and its own ways to add one (`login`, who Zeron signs
+//! its own one in use and its own ways to add one (`login`, who Crosspond signs
 //! you in to; `key`, who issues the API key it adds; neither: `hint` says
 //! how the agent does), and
 //! `login_for`, the provider its sign-in under way is for. `agents.logins`
@@ -583,15 +583,15 @@ struct Group {
     name: String,
     /// Its accounts: indices into the agent's list, in its order.
     rows: Vec<usize>,
-    /// Who Zeron signs you in to for it ("ChatGPT", "Claude"): none where it
+    /// Who Crosspond signs you in to for it ("ChatGPT", "Claude"): none where it
     /// can't.
     login: Option<String>,
-    /// Who issues the API key Zeron adds for it ("OpenRouter"): none where
+    /// Who issues the API key Crosspond adds for it ("OpenRouter"): none where
     /// it adds none.
     key: Option<String>,
 }
 
-/// An agent's accounts by provider: first every provider Zeron signs in to,
+/// An agent's accounts by provider: first every provider Crosspond signs in to,
 /// in its order, then those it adds API keys for, then any other its
 /// accounts are on, in the order they come. A provider with none yet is
 /// one to add (its sign-in or key). An account naming no provider (an
@@ -662,7 +662,7 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
         .collect()
 }
 
-/// Each per-provider agent's providers Zeron adds to, for a composer's
+/// Each per-provider agent's providers Crosspond adds to, for a composer's
 /// Account row to offer (`agents.logins`): `{ [harness] = { [provider] = {
 /// name, login?, key? } } }` — who it signs you in to, who issues the key.
 fn logins_value() -> Value {
@@ -830,7 +830,7 @@ impl Agents {
                     ),
                     ("mark", mark(id).map_or(Value::Nil, Value::from)),
                     // An agent added from the ACP registry: its one-ink icon
-                    // (it has no mark), and no accounts of Zeron's to show.
+                    // (it has no mark), and no accounts of Crosspond's to show.
                     ("registry", Value::Bool(id.starts_with("acp."))),
                     ("icon", h["icon"].as_str().map_or(Value::Nil, Value::from)),
                     ("installed", Value::Bool(h["installed"].as_bool().unwrap_or(true))),
@@ -1979,7 +1979,7 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
 }
 
 /// Whether an account can be put in use: one the engine can swap to, of an
-/// agent whose logins Zeron switches (never Hermes' own pool on a computer;
+/// agent whose logins Crosspond switches (never Hermes' own pool on a computer;
 /// Cloud's (`cloud`) are all the vault's, every agent's switched here).
 fn can_switch(account: &Json, cloud: bool) -> bool {
     account["switchable"].as_bool().unwrap_or(false)
@@ -2185,7 +2185,7 @@ mod tests {
             .map(|g| (g.provider.as_str(), g.name.as_str(), g.rows.clone(), g.login.as_deref(), g.key.as_deref()))
             .collect();
         assert_eq!(&shape[..3], &[
-            // Zeron's own sign-ins first, in their order (Anthropic takes
+            // Crosspond's own sign-ins first, in their order (Anthropic takes
             // a Claude sign-in and an API key alike)…
             ("openai-codex", "ChatGPT", vec![1, 2], Some("ChatGPT"), None),
             ("anthropic", "Anthropic", vec![0], Some("Claude"), Some("Anthropic")),

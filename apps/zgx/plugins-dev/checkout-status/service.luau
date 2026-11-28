@@ -1,4 +1,4 @@
--- Checkout status's service: run by Zeron's engine on each device that
+-- Checkout status's service: run by Crosspond's engine on each device that
 -- allowed the plugin, with no window open. It answers `status` for the
 -- plugin's windows (on this device or another of yours) and the
 -- `checkout_status` tool for agents, by running this device's own `git`.

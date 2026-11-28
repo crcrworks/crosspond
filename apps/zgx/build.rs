@@ -1,12 +1,12 @@
-//! Zeron's version, as `ZERON_VERSION`: the root workspace's
+//! Crosspond's version, as `ZERON_VERSION`: the root workspace's
 //! (`[workspace.package] version` in ../../Cargo.toml). zgx is a workspace of
-//! its own at 0.0.0, so its crate version says nothing of which Zeron this
+//! its own at 0.0.0, so its crate version says nothing of which Crosspond this
 //! is. Templates are stamped with it (src/plugins/live.rs), and one made for
-//! another Zeron reads as out of date.
+//! another Crosspond reads as out of date.
 //!
 //! And the app's own version, as `ZERON_APP_VERSION`: a beta build's
 //! (`ZERON_BETA_VERSION=0.2.136-beta.1` at build time, the release
-//! workflow's), else Zeron's. `zeron --version` prints it and the updater
+//! workflow's), else Crosspond's. `zeron --version` prints it and the updater
 //! compares releases with it.
 
 fn main() {
@@ -55,7 +55,7 @@ fn main() {
     println!("cargo:rustc-env=ZERON_VERSION={version}");
     println!("cargo:rustc-env=ZERON_APP_VERSION={app}");
 
-    // On Windows, Zeron's icon in the exe: without one the taskbar shows
+    // On Windows, Crosspond's icon in the exe: without one the taskbar shows
     // the system's blank one, and zgx has none to give the window.
     println!("cargo:rerun-if-changed=../../dist/windows/zeron.rc");
     println!("cargo:rerun-if-changed=../../dist/windows/zeron.ico");

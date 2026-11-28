@@ -166,7 +166,7 @@ pub struct PluginItem {
     pub mcp: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// One of Zeron's own (shipped inside the app): allowed what it asks as
+    /// One of Crosspond's own (shipped inside the app): allowed what it asks as
     /// it ships, on unless turned off, never removed or edited.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub builtin: bool,
@@ -306,11 +306,11 @@ pub fn entry(inspected: Inspected, author: Author, state: &State) -> Entry {
     }
 }
 
-/// One of Zeron's own plugins, from the app's folder of them: allowed
+/// One of Crosspond's own plugins, from the app's folder of them: allowed
 /// exactly what its manifest asks (a new version's asks come with it), on
-/// unless you turned it off (`off`), its author Zeron.
+/// unless you turned it off (`off`), its author Crosspond.
 pub fn builtin_entry(inspected: Inspected, off: bool) -> Entry {
-    let mut entry = entry(inspected, Author::Zeron, &State::default());
+    let mut entry = entry(inspected, Author::Crosspond, &State::default());
     entry.item.builtin = true;
     entry.item.own = false;
     if entry.item.status != Status::Broken {
@@ -376,7 +376,7 @@ mod tests {
         assert!(mismatch.error.unwrap().contains("doesn't match"));
 
         let reserved = inspect(&write_plugin(root.path(), "zeron", manifest("zeron")), true);
-        assert_eq!(reserved.error.as_deref(), Some("Zeron already uses that name"));
+        assert_eq!(reserved.error.as_deref(), Some("Crosspond already uses that name"));
 
         let mut no_entry = manifest("noentry");
         no_entry["entry"] = serde_json::json!("main.luau");

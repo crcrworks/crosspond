@@ -1,7 +1,7 @@
 -- Settings → Themes and Settings → Appearance, mounted on their own with
 -- themes made up here (no host in a test): the pages
 -- tests/themes_in_place.test.luau drives. What src/themes.rs would publish
--- is set here (`themes.library`: a few of Zeron's built-in themes, a
+-- is set here (`themes.library`: a few of Crosspond's built-in themes, a
 -- template's own, and what you import), and what the pages ask of it is
 -- stubbed to change this data as the host does (its Rust tests run the real
 -- thing). Settings' route picks the page: Themes, or Appearance for any
@@ -37,7 +37,7 @@ templates.now:set({
 	state = "ready",
 	active = "zeron",
 	list = {
-		{ id = "zeron", name = "Zeron", builtin = true, active = true, status = "ok" },
+		{ id = "zeron", name = "Crosspond", builtin = true, active = true, status = "ok" },
 		{ id = "ledger", name = "Ledger", author = "you", builtin = false, active = false, status = "ok" },
 	},
 } :: any)

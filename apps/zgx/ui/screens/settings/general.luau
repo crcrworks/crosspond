@@ -203,7 +203,7 @@ local function naming(): Node
 	end)()
 end
 
--- The worktree folder: off, worktrees go where Zeron puts them; on, under
+-- The worktree folder: off, worktrees go where Crosspond puts them; on, under
 -- the folder typed (kept even while it's off).
 local folder = ui.state("settings_worktree_folder", "")
 local function custom(): boolean

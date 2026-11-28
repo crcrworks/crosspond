@@ -1,4 +1,4 @@
-//! Reload Zeron (the palette's, `app.relaunch`): the app quits and starts
+//! Reload Crosspond (the palette's, `app.relaunch`): the app quits and starts
 //! again, a fresh process on the same command line, in the same folder and
 //! environment as this launch had (a production run's variables,
 //! `main --inspect`). The engine isn't restarted: it runs detached, and the
@@ -6,7 +6,7 @@
 //! again as it does on any launch.
 //!
 //! The windows close first (each saves its `ui.persist` state, devtools let
-//! go of their socket, the Zeron app gives up its application ID), then the
+//! go of their socket, the Crosspond app gives up its application ID), then the
 //! new process starts, detached in a session of its own so it outlives this
 //! one, and this one exits. The new one is told this one's pid
 //! (`ZERON_ZGX_RELAUNCHED_FROM`) and waits for it to be gone before it

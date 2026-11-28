@@ -1,4 +1,4 @@
--- Zeron's composer, from the design system's parts: a pill holding the
+-- Crosspond's composer, from the design system's parts: a pill holding the
 -- draft, + on the left to attach, the microphone and Send on the right;
 -- under it a footer of chips the same size: the access mode (with plan
 -- mode's switch in its panel) and where it works (a folder or worktree,
@@ -9,7 +9,7 @@
 -- the chips sit on the composer rather than on the art. The
 -- footer keeps to one line: short of room, it folds a step at a time:
 -- "Plan" goes, then the access mode's name (leaving its icon, in the accent
--- while plan mode is on), then the branch's, leaving its icon at the left. Its geometry is Zeron's
+-- while plan mode is on), then the branch's, leaving its icon at the left. Its geometry is Crosspond's
 -- (crates/ui/src/composer.rs): 26-point corners, 28-point round controls,
 -- one 49-point line while the draft fits beside the controls.
 --
@@ -174,7 +174,7 @@ export type Props = {
 	-- Or what it holds (tokens and window, as the agent reports them): the
 	-- ring shows only once a window is reported (an agent that never says
 	-- one has none), and hovering or focusing it opens a card saying the
-	-- numbers, as Zeron's does (crates/ui/src/context_usage.rs).
+	-- numbers, as Crosspond's does (crates/ui/src/context_usage.rs).
 	usage: (() -> Usage?)?,
 	-- The footer stands over a wallpaper (a new chat's art): the pill's glass
 	-- continues under it as a tray, the chips on it rather than on the art,
@@ -391,7 +391,7 @@ local function worded(t: { [string]: any }, words: { [string]: string }): any
 	return out
 end
 
--- The access modes, as Zeron offers them; their icons (Central Icons,
+-- The access modes, as Crosspond offers them; their icons (Central Icons,
 -- centralicons.com, round outlined, radius 2, stroke 1.5) say what each
 -- does: it waits for you (a raised hand), edits go through (a pencil with
 -- sparkles), the agent's reviewer vets each action (a shield), nothing is
@@ -461,7 +461,7 @@ end
 -- out of reach).
 type Choice = Dropdown.Item
 
--- The checkouts, as Zeron offers them (made as they're read).
+-- The checkouts, as Crosspond offers them (made as they're read).
 local function CHECKOUTS(): { Choice }
 	return {
 	worded({ value = "local", icon = "folder" }, {
@@ -475,7 +475,7 @@ local function CHECKOUTS(): { Choice }
 	}
 end
 
--- What a Cloud chat's machine reaches, as Zeron offers it: the person's
+-- What a Cloud chat's machine reaches, as Crosspond offers it: the person's
 -- other devices, or nothing past itself and the chats it starts.
 local function REACHES(): { Choice }
 	return {
@@ -2206,7 +2206,7 @@ return ui.component(function(props: Props): Node
 				text_size = "$zeron.composer.text",
 				line_height = "$zeron.composer.line",
 				color = "$text.primary",
-				-- The caret: the accent, two points wide, as Zeron's.
+				-- The caret: the accent, two points wide, as Crosspond's.
 				caret_color = "$zeron.composer.caret",
 				caret_width = ui.theme.get("zeron.composer.caret_width"),
 				-- Markdown as it is typed: its markers greyed, bold, italic
@@ -2369,7 +2369,7 @@ return ui.component(function(props: Props): Node
 			}),
 		},
 		-- Files over it: the pill says what a drop does, over everything, as
-		-- Zeron's drop overlay does (shell.rs `attachment_drop_overlay`): the
+		-- Crosspond's drop overlay does (shell.rs `attachment_drop_overlay`): the
 		-- scrim, the words in the text's ink, there while files are over it.
 		-- (Not when the caller covers more than the pill with its own.)
 		if props.drop_overlay ~= false

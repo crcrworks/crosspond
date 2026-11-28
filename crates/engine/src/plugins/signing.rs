@@ -311,7 +311,7 @@ fn delete_locked(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The manifest as Zeron writes it: 2-space indent, trailing newline.
+/// The manifest as Crosspond writes it: 2-space indent, trailing newline.
 pub fn pretty(value: &serde_json::Value) -> Vec<u8> {
     let mut bytes = serde_json::to_vec_pretty(value).unwrap_or_default();
     bytes.push(b'\n');

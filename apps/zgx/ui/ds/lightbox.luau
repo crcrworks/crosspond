@@ -1,4 +1,4 @@
--- The lightbox: a picture looked at whole, over the window. Zeron's viewer
+-- The lightbox: a picture looked at whole, over the window. Crosspond's viewer
 -- (crates/ui image_viewer.rs, attachments.rs `lightbox`): the picture fitted,
 -- never past its own size, over a scrim; a pinch or ⌘-scroll zooms about
 -- the pointer, a drag pans, its edges never come inside the window's; a
@@ -1532,7 +1532,7 @@ local HostBody = ui.component(function(): Node
 		end
 		return { x = r.x, y = r.y, w = r.width, h = r.height }, corners[key :: string] or 0
 	end
-	-- (Reduce motion, the system's or Zeron's own: ds/motion's one switch.)
+	-- (Reduce motion, the system's or Crosspond's own: ds/motion's one switch.)
 	local function reduced(): boolean
 		return Motion.reduced_now()
 	end

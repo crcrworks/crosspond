@@ -1,5 +1,5 @@
 -- What the chat page's parts share: the one composer's draft, what it
--- carries and the passages quoted into it, each chat's own (as Zeron's
+-- carries and the passages quoted into it, each chat's own (as Crosspond's
 -- composer keeps them, crates/ui composer.rs `drafts` and `attachments`:
 -- per chat, a new chat's under its own key, kept for the run, not saved
 -- across launches); how tall the docked composer is (the transcript
@@ -241,7 +241,7 @@ ui.effect(function()
 		ui.after(wait, save_new)
 	end
 end)
--- The window closing (the app quitting, or the window closed): Zeron's
+-- The window closing (the app quitting, or the window closed): Crosspond's
 -- window sets `app.closing` (src/main.rs) before it writes what the scripts
 -- saved, and a save still waiting its turn goes now. (A timer never fires
 -- once the window has closed, and the last keystrokes were lost with it.)
@@ -254,7 +254,7 @@ end)
 
 -- Whether a file's name is a picture the window can draw. (zgx decodes
 -- no GIF or HEIC yet: those are file chips, so a thumbnail never fails.)
--- A project's file or folder as Zeron mentions it in a prompt, and back
+-- A project's file or folder as Crosspond mentions it in a prompt, and back
 -- (screens/chat/file_links).
 local FileLinks = require("@app/screens/chat/file_links")
 M.file_link = FileLinks.link
@@ -804,7 +804,7 @@ function M.pointer_back()
 end
 
 -- Another chat mentioned (a sidebar session dropped on the chat): a chip,
--- sent as Zeron's chat mention (screens/chat/chat_links). Once each.
+-- sent as Crosspond's chat mention (screens/chat/chat_links). Once each.
 function M.mention_chat(id: string, key: string?)
 	if not ChatLinks.valid(id) then
 		return
@@ -1401,7 +1401,7 @@ local function account_detail(account: any, harness: string, model: string): str
 end
 
 -- Whether `harness` keeps a login per model provider (Pi, OpenCode,
--- Hermes): Zeron signs in to its providers one by one, or its accounts say
+-- Hermes): Crosspond signs in to its providers one by one, or its accounts say
 -- their provider.
 local function per_provider(harness: string, list: { any }?): boolean
 	if agents.logins:get()[harness] ~= nil then

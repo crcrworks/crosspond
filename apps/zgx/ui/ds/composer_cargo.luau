@@ -1,5 +1,5 @@
 -- What a message carries, as the composer shows it over the draft: a strip
--- of chips, one a thing attached, Zeron's tile strip (composer.rs, the
+-- of chips, one a thing attached, Crosspond's tile strip (composer.rs, the
 -- attachment tiles) with each chip saying what it holds. A file is its
 -- icon beside its name and what it is ("Rust · 48 KB"); text pasted in
 -- whole is a chip too, saying how much ("412 lines · 18 KB"); an element
@@ -13,7 +13,7 @@
 -- a ring where its glyph was (over the thumbnail, on a scrim) and says how
 -- far; one that failed says so where its detail was, in the danger's ink,
 -- with Retry at its end. Under the pointer (or with the keys) an × hangs
--- at the chip's top-right corner, over its edge (Zeron's tiles'): laid
+-- at the chip's top-right corner, over its edge (Crosspond's tiles'): laid
 -- over the chip, taking no room of its own, so no chip moves. The strip
 -- keeps room above its first row and the pill's inset keeps room at its
 -- end, so a corner's × is never clipped.

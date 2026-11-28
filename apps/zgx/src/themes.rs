@@ -1,4 +1,4 @@
-//! Themes in the window: the colours Zeron wears, chosen apart from the
+//! Themes in the window: the colours Crosspond wears, chosen apart from the
 //! template it runs (docs/themes.md). What a theme is, where each kind comes
 //! from and how the choice is kept are the shared catalogue's
 //! (`zeron_theme::catalog`), which the engine's theme tools use too: this is
@@ -430,11 +430,11 @@ mod tests {
         assert!(same(light["resolved"]["zeron.window"].as_str().unwrap(), "#fbf1c7"), "{}", light["resolved"]["zeron.window"]);
         let dark = rig.wear(&slots, "dark");
         assert!(same(dark["resolved"]["zeron.window"].as_str().unwrap(), "#1a1b26"));
-        // One with only a dark theme: light is Zeron's, every role as it was.
+        // One with only a dark theme: light is Crosspond's, every role as it was.
         let dracula = rig.wear(&slots_of(&find_builtin("dracula").unwrap()), "light");
         assert_eq!(dracula["current"], "theme-light");
         let own_light = rig.wear(&json!({}), "light");
-        assert_eq!(dracula["asked"], own_light["asked"], "an empty slot is Zeron's");
+        assert_eq!(dracula["asked"], own_light["asked"], "an empty slot is Crosspond's");
         assert_ne!(rig.wear(&slots_of(&find_builtin("dracula").unwrap()), "dark")["asked"], zeron["asked"]);
     }
 
@@ -448,12 +448,12 @@ mod tests {
 
     #[test]
     fn zeron_s_own_themes_give_the_terminal_their_colours_dark_light_dark() {
-        // Nothing chosen: each scheme wears Zeron's own, and the terminal
-        // takes Zeron's palette's colours (the host's list), never the
+        // Nothing chosen: each scheme wears Crosspond's own, and the terminal
+        // takes Crosspond's palette's colours (the host's list), never the
         // user's Ghostty ones: a light window's terminal text dark, its
         // whites legible on white.
         let rig = Rig::new();
-        let zeron = builtin().into_iter().find(|b| b.id == "zeron").expect("Zeron's own themes");
+        let zeron = builtin().into_iter().find(|b| b.id == "zeron").expect("Crosspond's own themes");
         let list: Vec<Json> = zeron.variants.iter().map(|v| palette(v, "zeron")).collect();
         rig.app
             .host
@@ -486,23 +486,23 @@ mod tests {
         for kind in ["dark", "light"] {
             let before = rig.wear(&json!({}), kind);
             let theme = rig.wear(&slots_of(&find_builtin("github").unwrap()), kind);
-            assert_ne!(theme["asked"]["text.primary"], before["asked"]["text.primary"], "GitHub's text isn't Zeron's");
+            assert_ne!(theme["asked"]["text.primary"], before["asked"]["text.primary"], "GitHub's text isn't Crosspond's");
             assert_ne!(theme["asked"]["zeron.syntax.keyword"], before["asked"]["zeron.syntax.keyword"]);
             let after = rig.wear(&json!({}), kind);
-            assert_eq!(after["asked"], before["asked"], "every role back as Zeron's ({kind})");
+            assert_eq!(after["asked"], before["asked"], "every role back as Crosspond's ({kind})");
         }
     }
 
     /// A field or a select on dark glass (Settings' search, its selects):
-    /// a light wash the glass shows through, as Zeron's settings select
+    /// a light wash the glass shows through, as Crosspond's settings select
     /// (settings/widgets.rs `select_fill`, wash 0.06, 0.10 under the
     /// pointer), lifting under the pointer: never the composer's
     /// near-solid `input_glass_bg` (#343438b8 drew a grey box on blue
-    /// glass). Zeron's own and every palette. Light keeps its white.
+    /// glass). Crosspond's own and every palette. Light keeps its white.
     #[test]
     fn a_field_on_dark_glass_is_a_wash_the_glass_shows_through() {
         let rig = Rig::new();
-        let mut worn = vec![("Zeron".to_string(), rig.wear(&json!({}), "dark"))];
+        let mut worn = vec![("Crosspond".to_string(), rig.wear(&json!({}), "dark"))];
         for theme in builtin().into_iter().filter(|b| b.id != "zeron") {
             if let Some(v) = theme.variant(true) {
                 worn.push((v.name.clone(), rig.wear(&slots_of(&theme), "dark")));

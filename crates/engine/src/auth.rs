@@ -384,7 +384,7 @@ impl std::fmt::Display for DeleteAccountError {
         match self {
             DeleteAccountError::StepUpRequired => write!(f, "Sign in again to confirm it's you, then delete the account"),
             DeleteAccountError::SignedOut => write!(f, "Sign in first"),
-            DeleteAccountError::Offline(why) => write!(f, "Zeron couldn't reach its server: {why}"),
+            DeleteAccountError::Offline(why) => write!(f, "Crosspond couldn't reach its server: {why}"),
             DeleteAccountError::Refused { code, organization } => match (code.as_str(), organization) {
                 ("invalid", _) => write!(f, "That isn't this account's email address"),
                 ("last_admin", Some(org)) => write!(f, "You're the only admin of {org}: make someone else an admin first"),
@@ -861,7 +861,7 @@ impl Auth {
     async fn finish_exchange(&self, state: &str, result: SignInResult, generation: u64) -> Result<(), EngineError> {
         if lock(&self.inner.step_up_states).remove(state) {
             if self.user_id().as_deref() != Some(result.user.id.as_str()) {
-                return Err(EngineError::Other("That was another account: sign in as the one using Zeron here".into()));
+                return Err(EngineError::Other("That was another account: sign in as the one using Crosspond here".into()));
             }
             let fresh = result.step_up.is_some();
             self.keep_step_up(result.step_up);
@@ -1107,7 +1107,7 @@ impl Auth {
         let sign_in = lock(&self.inner.sign_in);
         if sign_in.generation != generation {
             return Err(EngineError::Other(
-                "sign-in was canceled — start again from Zeron".into(),
+                "sign-in was canceled — start again from Crosspond".into(),
             ));
         }
         let org_id = jwt_claims(&result.access_token).and_then(|c| c.org_id);
@@ -1129,7 +1129,7 @@ impl Auth {
         let sign_in = lock(&self.inner.sign_in);
         if sign_in.generation != generation {
             return Err(EngineError::Other(
-                "sign-in was canceled — start again from Zeron".into(),
+                "sign-in was canceled — start again from Crosspond".into(),
             ));
         }
         tracing::info!(email = %user.email, org = org_id.as_deref().unwrap_or("<none>"),
@@ -1717,7 +1717,7 @@ async fn handle_loopback_conn(
         let invalid_callback = || {
             (
                 "400 Bad Request",
-                page("Invalid or expired sign-in link. Start again from Zeron."),
+                page("Invalid or expired sign-in link. Start again from Crosspond."),
             )
         };
         match (code, state) {
@@ -1726,14 +1726,14 @@ async fn handle_loopback_conn(
                     Ok(result) => match auth.finish_exchange(state, result, generation).await {
                         Ok(()) => (
                             "200 OK",
-                            page("Signed in. You can close this tab and return to Zeron."),
+                            page("Signed in. You can close this tab and return to Crosspond."),
                         ),
                         Err(err) => {
                             tracing::info!(error = %err, "auth: discarded canceled callback exchange");
                             (
                                 "409 Conflict",
                                 page(
-                                    "This sign-in was canceled. Start again from Zeron if you still want to enable sync.",
+                                    "This sign-in was canceled. Start again from Crosspond if you still want to enable sync.",
                                 ),
                             )
                         }
@@ -1742,7 +1742,7 @@ async fn handle_loopback_conn(
                         tracing::warn!(error = %err, "auth: loopback code exchange failed");
                         (
                             "502 Bad Gateway",
-                            page("Sign-in failed during token exchange — check the Zeron logs."),
+                            page("Sign-in failed during token exchange — check the Crosspond logs."),
                         )
                     }
                 },

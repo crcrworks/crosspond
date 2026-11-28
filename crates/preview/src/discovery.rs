@@ -1,4 +1,4 @@
-//! Observe only this user's listeners, and attribute each to the Zeron agent
+//! Observe only this user's listeners, and attribute each to the Crosspond agent
 //! run or terminal that started it (see [`zeron_proto::ORIGIN_ENV`]). HTTP probes
 //! run only after that origin is established and commands performing
 //! authentication, and test runs with their fixture servers, have been
@@ -20,7 +20,7 @@ pub struct Listener {
     pub args: Vec<String>,
     pub started_at: u64,
     pub address: SocketAddr,
-    /// Started, directly or through any ancestor, by a Zeron agent run or
+    /// Started, directly or through any ancestor, by a Crosspond agent run or
     /// terminal.
     pub zeron_owned: bool,
     /// What started it: the origin marker's value (`chat:…`, `terminal:…`).
@@ -345,7 +345,7 @@ pub struct Origins {
 
 const UNREADABLE_TRIES: u8 = 3;
 
-/// What Zeron started here and still runs: each process whose own origin
+/// What Crosspond started here and still runs: each process whose own origin
 /// marker the scope accepts (an agent, a terminal's shell, anything they
 /// left running), and everything below it. Only these can own a listener
 /// discovery lists, so the socket scan looks at nothing else, and none
@@ -899,7 +899,7 @@ pub fn listeners(origins: &mut Origins) -> Option<Vec<Listener>> {
     Some(macos_listeners(origins, sockets, &processes))
 }
 
-/// The processes Zeron started here and still runs ([`Owned`]): one
+/// The processes Crosspond started here and still runs ([`Owned`]): one
 /// process-table read, plus the environment of each process new since the
 /// last call. `accept` says which origin markers count (the chats and
 /// terminals this device hosts).

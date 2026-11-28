@@ -6,7 +6,7 @@
 --
 -- `github_fixture.width` narrows the tab to a side pane's width (0: the
 -- window's); `github_fixture.light` draws it light; `github_fixture.template`
--- ("pink") lays a template's few tokens over Zeron's (a hot pink, as
+-- ("pink") lays a template's few tokens over Crosspond's (a hot pink, as
 -- people's own do: only some tokens set).
 
 local ds = require("@ds")
@@ -18,8 +18,8 @@ local light = ui.state("github_fixture.light", false)
 -- The pull request it shows (a real one, with real gh: any address).
 local address = ui.state("github_fixture.url", "https://github.com/zeronsh/zgx/pull/1264")
 
--- A template that sets only some tokens, over each of Zeron's themes: its
--- accent, its window and its cards (a hot pink), the rest Zeron's own.
+-- A template that sets only some tokens, over each of Crosspond's themes: its
+-- accent, its window and its cards (a hot pink), the rest Crosspond's own.
 ui.theme.register {
 	name = "pink-light",
 	type = "light",

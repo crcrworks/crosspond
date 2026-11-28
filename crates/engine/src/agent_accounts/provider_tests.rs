@@ -1026,7 +1026,7 @@ done
 /// Google account it saves is a row named by its address: the first one
 /// goes live in Antigravity's token file (its settings set to that
 /// sign-in), a second waits to be switched to, and removing the live one
-/// signs Zeron's Antigravity out of it.
+/// signs Crosspond's Antigravity out of it.
 #[cfg(unix)]
 #[tokio::test]
 async fn antigravity_signs_in_to_a_google_account_each_switchable_by_its_address() {
@@ -1118,7 +1118,7 @@ async fn antigravity_signs_in_to_a_google_account_each_switchable_by_its_address
     assert!(now.iter().find(|r| r.id == b.id).unwrap().active);
     assert!(!now.iter().find(|r| r.id == a.id).unwrap().active);
 
-    // Removing the live one signs Zeron's Antigravity out of it.
+    // Removing the live one signs Crosspond's Antigravity out of it.
     let left = accounts.forget(HarnessId::Antigravity, &b.id).await.unwrap();
     assert!(!live.exists());
     assert!(!zeron_harness::acp::antigravity_reads_token_file(&gemini));
@@ -3231,7 +3231,7 @@ async fn a_refused_or_malformed_key_is_never_stored_echoed_or_sent_on() {
         assert!(err.contains("doesn't look like"), "{bad}: {err}");
     }
     assert_eq!(server.hits("GET"), 0);
-    // A provider Zeron doesn't add keys for.
+    // A provider Crosspond doesn't add keys for.
     assert!(accounts.add_api_key(HarnessId::Pi, "acme", OR_KEY, None).await.is_err());
     assert!(accounts.add_api_key(HarnessId::ClaudeCode, "anthropic", OR_KEY, None).await.is_err());
     assert!(!config.pi_agent_dir.join("auth.json").exists());

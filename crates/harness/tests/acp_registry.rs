@@ -91,7 +91,7 @@ async fn a_registry_agent_installs_launches_and_is_removed() {
         "agents": [
             {
                 "id": "fake-agent", "name": "Fake Agent", "version": "1.2.3",
-                "description": "Answers in scripts.", "authors": ["Zeron tests"], "license": "MIT",
+                "description": "Answers in scripts.", "authors": ["Crosspond tests"], "license": "MIT",
                 "icon": format!("{base}/icon.svg"),
                 "distribution": { "binary": { platform: {
                     "archive": format!("{base}/fake.tar.gz"), "cmd": "./fake/agent",

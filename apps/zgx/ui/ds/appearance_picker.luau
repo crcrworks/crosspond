@@ -1,7 +1,7 @@
--- Make it yours: how Zeron looks, chosen in three rows, each seen as it's
+-- Make it yours: how Crosspond looks, chosen in three rows, each seen as it's
 -- made. The colour scheme (System, Light, Dark), each a small window drawn
 -- in that scheme; the window's material (Frosted, the desktop showing
--- through it softly, or Opaque); and the accent, Zeron's presets after the
+-- through it softly, or Opaque); and the accent, Crosspond's presets after the
 -- theme's own (ds/look). Setup's first step after sign-in is this, and the
 -- gallery's Make it yours draws it too.
 --
@@ -60,7 +60,7 @@ local function miniature(on_dark: boolean, chosen_ink: () -> string): Node
 		}
 	end
 	return ui.row {
-		-- (The scheme as worn now: a template's colours, or Zeron's.)
+		-- (The scheme as worn now: a template's colours, or Crosspond's.)
 		theme = if on_dark then palettes.scheme.dark else palettes.scheme.light,
 		w = PREVIEW_W,
 		h = PREVIEW_H,

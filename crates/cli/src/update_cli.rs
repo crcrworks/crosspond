@@ -71,7 +71,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
                 zeron_update::transaction::fail_request(
                     &data_dir,
                     &requested.id,
-                    "Zeron couldn't restart to install the update, so nothing changed.".into(),
+                    "Crosspond couldn't restart to install the update, so nothing changed.".into(),
                 );
                 bail!("couldn't restart the engine service: {err:#}");
             }
@@ -106,7 +106,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             let data_dir = super::paths::data_dir();
             let staged = zeron_update::stage_mac_app(edge_url, &manifest, &data_dir).await?;
             zeron_update::apply_mac_app(&staged, &bundle)?;
-            println!("updated {} — relaunch Zeron to finish.", bundle.display());
+            println!("updated {} — relaunch Crosspond to finish.", bundle.display());
             Ok(())
         }
         #[cfg(windows)]
@@ -114,7 +114,7 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             let staged = zeron_update::windows::stage(edge_url, &manifest, &directory).await?;
             zeron_update::windows::apply(&staged, &directory, false)?;
             println!(
-                "updated to {} — relaunch Zeron to finish.",
+                "updated to {} — relaunch Crosspond to finish.",
                 manifest.version
             );
             Ok(())
@@ -123,8 +123,8 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             bail!(
                 "this binary is not update-managed (source build or hand-copied).\n\
                  Linux: curl -fsSL https://zeron.sh/install.sh | sh, or run install.sh from the release tarball\n\
-                 macOS: download the new Zeron.app dmg, or rebuild from source.\n\
-                 Windows: install with the Zeron setup .exe from {}, or rebuild from source.",
+                 macOS: download the new Crosspond.app dmg, or rebuild from source.\n\
+                 Windows: install with the Crosspond setup .exe from {}, or rebuild from source.",
                 zeron_update::LATEST_RELEASE_PAGE
             )
         }

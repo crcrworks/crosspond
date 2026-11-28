@@ -69,7 +69,7 @@ export type DialogProps = {
 	[number]: Child,
 }
 
--- How the panel arrives and leaves (Zeron's dialog-in, its 180; leaving, a
+-- How the panel arrives and leaves (Crosspond's dialog-in, its 180; leaving, a
 -- little quicker than it came).
 local IN = { duration = 200, ease = "out(3)" }
 -- How far a field's focus ring reaches past it: room kept round a dialog's

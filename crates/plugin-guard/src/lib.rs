@@ -1,5 +1,5 @@
 //! The rules a plugin is held to wherever it reaches past its sandbox,
-//! shared by Zeron's engine (plugin services, package installs) and its zgx
+//! shared by Crosspond's engine (plugin services, package installs) and its zgx
 //! app (plugin windows), so the two can't drift apart:
 //!
 //! - [`path`]: package and manifest paths, before any join to a folder;

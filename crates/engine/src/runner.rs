@@ -196,7 +196,7 @@ async fn prepare_checkout_with(
         // The disk survived a stop: this boot is a wake.
         record_setup("wake", "Woke the machine".into());
         if let Some(version) = crate::wake_trace::updated_to() {
-            record_setup("update", format!("Updated Zeron to {version}"));
+            record_setup("update", format!("Updated Crosspond to {version}"));
         }
         return Ok(());
     }

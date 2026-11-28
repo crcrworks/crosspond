@@ -1,4 +1,4 @@
--- What a tool row opens to under its call, as Zeron's transcript does
+-- What a tool row opens to under its call, as Crosspond's transcript does
 -- (crates/ui transcript.rs `tool_detail`, `blob_detail` and the chip's
 -- affordance): an edit's diff, or each file's lines added and removed; a
 -- command's output, a read's or a search's result.

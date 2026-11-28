@@ -5,7 +5,7 @@
 -- Allow). The surface, its corners and the caret stay where they were, so
 -- answering reads as writing, not as a dialog.
 --
--- A question (Zeron's question panel, crates/ui/src/composer.rs
+-- A question (Crosspond's question panel, crates/ui/src/composer.rs
 -- render_question_panel): its header small and tracked, its page among its
 -- pages, the question itself, then its options, each with its number: 1 to
 -- 9 pick one from the keys. Chosen, an option wears a ring, never a fill.
@@ -58,7 +58,7 @@ export type Approval = {
 export type ApprovalProps = { approval: Approval }
 
 -- A panel's head: its kind, small and tracked (the words alone: no glyph
--- stands for a question or an approval, as Zeron's panel has none), with
+-- stands for a question or an approval, as Crosspond's panel has none), with
 -- its page among its pages and the × at the end.
 -- (`kind` the agent's header, or a function of the locale's word.)
 local function head(kind: string | () -> string, page: string?, on_close: (() -> ())?, close_hint: (() -> string)?): Node

@@ -1,7 +1,7 @@
-//! Changes to the MCP servers that agents ask for (Zeron MCP's
+//! Changes to the MCP servers that agents ask for (Crosspond MCP's
 //! `request_mcp_change`), waiting for the person.
 //!
-//! An agent's Zeron tools run without asking in every chat, and a server
+//! An agent's Crosspond tools run without asking in every chat, and a server
 //! added here reaches every agent on every device (the vault syncs it): so
 //! an agent never changes the servers itself. It asks; the request waits in
 //! this engine (never synced, never over the peer relay) and shows in this
@@ -40,12 +40,12 @@ impl McpServers {
         &self,
         params: RequestMcpChangeParams,
     ) -> Result<McpRequestView, String> {
-        // Someone to ask: a Zeron window following this engine's servers.
+        // Someone to ask: a Crosspond window following this engine's servers.
         // With none (a Cloud machine, a headless server), a request would
         // wait for no one, so the agent is told whom to ask instead.
         if self.windows.load(std::sync::atomic::Ordering::Acquire) == 0 {
             return Err(
-                "No Zeron window is open on this device to ask the person in. Ask them to add or \
+                "No Crosspond window is open on this device to ask the person in. Ask them to add or \
                  change it in Settings → MCP on their computer (it syncs here), or with \
                  `zeron mcp` in a terminal."
                     .into(),
@@ -374,7 +374,7 @@ mod tests {
         (dir, mgr)
     }
 
-    /// A Zeron window following the servers: someone to ask.
+    /// A Crosspond window following the servers: someone to ask.
     fn window(mgr: &McpServers) -> futures::stream::BoxStream<'static, serde_json::Value> {
         mgr.watch_stream(zeron_rpc::Caller::Local)
     }
@@ -579,7 +579,7 @@ mod tests {
         assert!(err.contains("wait for the person"), "{err}");
     }
 
-    /// With no Zeron window here (a Cloud machine, a headless server), a
+    /// With no Crosspond window here (a Cloud machine, a headless server), a
     /// request would wait for no one: the agent is told whom to ask.
     #[tokio::test]
     async fn with_no_window_to_ask_in_the_agent_is_told_whom_to_ask() {

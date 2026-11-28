@@ -366,12 +366,12 @@ zeron template list|use <id>|create <id> [--from F]|status <id>|delete <id>
 ## Packaging and updates
 
 Release builds compile with `--features beta` (which enables production-only
-endpoints, `zeron` app identity, and managed engine lifecycle) and ship `ui/`
-and `plugins-builtin/` beside the binary so templates inherit from Zeron's
-packaged scripts:
+endpoints, the Crosspond app identity, and managed engine lifecycle) and ship
+`ui/` and `plugins-builtin/` beside the binary so templates inherit from
+Crosspond's packaged scripts:
 
-- **macOS:** `scripts/package-zgx-macos.sh` builds `Zeron.app` with
-  `Contents/MacOS/zeron`, `Contents/MacOS/Zeron Engine`, and
+- **macOS:** `scripts/package-zgx-macos.sh` builds `Crosspond.app` with
+  `Contents/MacOS/zeron`, `Contents/MacOS/Crosspond Engine`, and
   `Contents/Resources/{ui,plugins-builtin}` (requires macOS 13+).
 - **Linux:** `ZGX_VERSION=… ZGX_ENGINE=… scripts/package-linux.sh` packages
   `zeron`, `zeron-engine`, `ui/`, and `plugins-builtin/`.

@@ -66,8 +66,8 @@ local function sub_page(where: Node, page: Node): Node
 	}
 end
 
--- The marks of the agents Zeron drives itself, by their harness (the
--- registry lists them too: their rows wear Zeron's mark, as their cards do).
+-- The marks of the agents Crosspond drives itself, by their harness (the
+-- registry lists them too: their rows wear Crosspond's mark, as their cards do).
 local BUILT_IN_MARKS: { [string]: string } = {
 	["claude-code"] = "claude",
 	codex = "openai",
@@ -93,7 +93,7 @@ local function matches(a: registry.Agent, q: string): boolean
 end
 
 -- The registry: every agent, searched, each a row that opens it; those
--- Zeron drives itself say so and stay put, and those added say so.
+-- Crosspond drives itself say so and stay put, and those added say so.
 function M.registry_page(nav: Nav): Node
 	local query = ui.state("settings_add_agent_query", "")
 	local function q(): string

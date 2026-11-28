@@ -341,7 +341,7 @@ end
 
 -- A bare Escape no one else took (a menu, a dialog, a mention list, a
 -- question): with Settings' "Escape stops the agent" on, it stops the
--- chat shown's running turn, as Zeron's does (settings.rs
+-- chat shown's running turn, as Crosspond's does (settings.rs
 -- `escape_stops_active_agent`). True if it did.
 -- The same for a chat beside the one shown (a side chat with the keyboard).
 function M.escape_chat(id: string, running: boolean): boolean

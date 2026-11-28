@@ -1,5 +1,5 @@
 --!strict
--- What plugins add to Zeron's menus. A menu built when it opens asks for
+-- What plugins add to Crosspond's menus. A menu built when it opens asks for
 -- its kind's items and puts them at its end, after a separator:
 --
 --   local menus = require("@app/screens/plugins/menus")

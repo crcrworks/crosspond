@@ -20,7 +20,7 @@
 -- GitHub's quota for the hour runs low (`rateLimit`, in every answer),
 -- everything is asked less often; near its end, nothing until it resets.
 -- A pull request the engine already watches for a session on screen
--- (`zeron.github.watch_pr`, Zeron's own sign-in) comes from there, pushed;
+-- (`zeron.github.watch_pr`, Crosspond's own sign-in) comes from there, pushed;
 -- gh asks of it only at the slow pace.
 --
 --   watch.pr(session_id)   in a build function: a function reading that
@@ -44,7 +44,7 @@ local BATCH_REPOS, BATCH_BRANCHES = 50, 150
 -- next round, a moment later.
 local LOOKUPS = 8
 -- After a failed ask, the next waits longer each time (a beat, doubling,
--- at most 15 minutes), as Zeron's own watcher does.
+-- at most 15 minutes), as Crosspond's own watcher does.
 local BACKOFF_FIRST, BACKOFF_MAX = 1, 30
 -- Where what was last heard is kept. (`watch` was written while a session
 -- whose repository wasn't known took any pull request of yours from a
@@ -459,7 +459,7 @@ return function(zeron: any, pulls: any)
 		beat += 1
 		round()
 	end)
-	-- Asked again now (Zeron's menu bar: GitHub › Refresh pull requests).
+	-- Asked again now (Crosspond's menu bar: GitHub › Refresh pull requests).
 	ui.command {
 		id = "refresh",
 		title = zeron.s("command.refresh"),
@@ -500,7 +500,7 @@ return function(zeron: any, pulls: any)
 			soon()
 		end
 		-- Its own state, and what the engine says of it alone (where
-		-- Zeron's sign-in lets it watch, "github": pushed as it moves). The
+		-- Crosspond's sign-in lets it watch, "github": pushed as it moves). The
 		-- engine's stands; gh adds a draft, which the engine doesn't say.
 		local mine = cell(session)
 		local ok, theirs = pcall(zeron.github.watch_pr, session)

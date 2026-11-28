@@ -1,6 +1,6 @@
 -- Settings → MCP: the MCP servers every agent gets in every chat, on any
 -- provider (the engine's gateway hands them to each harness). Signed in,
--- their sign-ins are kept by Zeron Vault and follow you to your devices and
+-- their sign-ins are kept by Crosspond Vault and follow you to your devices and
 -- Cloud; signed out, they stay on this device. The page says which in its
 -- line under the title; a server kept on this device alone says so on its
 -- row.
@@ -1891,7 +1891,7 @@ local ServiceCard = ui.component(function(props: { now: State<Service> }): Node
 end)
 
 -- ── What agents asked for ──────────────────────────────────────────────
--- An agent can't change the servers: it asks (Zeron MCP's
+-- An agent can't change the servers: it asks (Crosspond MCP's
 -- request_mcp_change), and the request waits here for you. Allowed, it's
 -- done as this page would do it, a sign-in opening as Connect's does.
 

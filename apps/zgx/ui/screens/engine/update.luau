@@ -17,7 +17,7 @@
 -- (`engine.interface`: `{ supported }`): an engine from before it (the
 -- stable app's, still running) is restarted as a stale one of this app's
 -- is, into the bundle's. One that still can't once restarted needs a newer
--- Zeron: the chip says so and opens About & updates, where turning beta off
+-- Crosspond: the chip says so and opens About & updates, where turning beta off
 -- goes back to Stable.
 
 local sessions = require("@account/sessions")

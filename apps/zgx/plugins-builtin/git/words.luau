@@ -1,5 +1,5 @@
 --!strict
--- Why something failed, in plain words: a refusal of Zeron's (the device
+-- Why something failed, in plain words: a refusal of Crosspond's (the device
 -- offline, the plugin not allowed there, another version) or the service's
 -- own code (the push rejected, a change in the way), as a title and a
 -- line. Where nothing better fits, git's own words are the line.
@@ -18,7 +18,7 @@ return function(zeron: any)
 		local args = { device = device, branch = (status and status.branch) or "", remote = (status and status.remote) or "origin", words = p.words or "" }
 		local reason = p.reason
 		if reason ~= "failed" then
-			-- Zeron's refusals: the device, the plugin there.
+			-- Crosspond's refusals: the device, the plugin there.
 			local known = {
 				offline = true,
 				timeout = true,

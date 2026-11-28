@@ -187,7 +187,7 @@ pub(crate) fn shell(bar: &Rc<MenuBar>, plugins: Vec<zgx_script::Plugin>) -> Wind
     w
 }
 
-/// Zeron's own shortcuts in `w` now: each command's id and key.
+/// Crosspond's own shortcuts in `w` now: each command's id and key.
 pub(crate) fn zerons(w: &Window) -> Vec<(String, String)> {
     w.app.host.commands().get().into_iter().filter(|c| !c.id.contains('/')).filter_map(|c| c.key.map(|k| (c.id, k))).collect()
 }
@@ -222,7 +222,7 @@ pub(crate) fn scratch(what: &str) -> PathBuf {
 
 /// The reported bug (Nov 3): a plugin added or updated asks for consent in
 /// a sheet of its own (src/plugins/consent.rs), and from then on no
-/// shortcut works until Zeron is relaunched. The sheet's window is served
+/// shortcut works until Crosspond is relaunched. The sheet's window is served
 /// as any window was: its scripts' commands (consent.luau has none) made
 /// the app's menu bar, for every window, so the main window's ⌘K, ⌘N, ⌘W…
 /// left with it; closed, nothing gave the main window's back.
@@ -274,8 +274,8 @@ fn alias(key: &str) -> String {
     key.replace("cmd", if cfg!(target_os = "macos") { "meta" } else { "ctrl" })
 }
 
-/// A plugin's shortcut Zeron has (spelled as Zeron spells it, or another
-/// way), one no menu can show, and one in a menu with no name: Zeron keeps
+/// A plugin's shortcut Crosspond has (spelled as Crosspond spells it, or another
+/// way), one no menu can show, and one in a menu with no name: Crosspond keeps
 /// all of its own, the plugin's free key works, its other commands stay in
 /// the menu bar without theirs, and its row says why.
 #[test]
@@ -296,7 +296,7 @@ ui.command { id = "nameless", title = "Nameless", menu = "", key = "cmd+shift+u"
     let expected = zerons(&w);
     assert!(desktop.refusals.borrow().is_empty(), "refused: {:?}", desktop.refusals.borrow());
     let wrong = unreached(&mut w, &desktop, &expected);
-    assert!(wrong.is_empty(), "Zeron's:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "Crosspond's:\n{}", wrong.join("\n"));
     for (keys, id) in [("cmd+shift+y", "keys/free"), ("cmd+shift+u", "keys/nameless")] {
         assert_eq!(w.reach(&desktop, keys).as_deref(), Some(id), "the plugin's {keys}");
         assert!(w.app.host.run_command(id), "{id} runs");
@@ -317,7 +317,7 @@ ui.command { id = "nameless", title = "Nameless", menu = "", key = "cmd+shift+u"
     assert_eq!(lost.len(), 4, "{lost:?}");
     // Its row on the Plugins page.
     let notice = crate::plugins::shortcut_notice(&lost, |id| id.to_string());
-    assert_eq!(notice, "Its ⌘K for “Mine” is already Zeron's (Search), so it's in the menu bar without one. So are 3 more of its commands.");
+    assert_eq!(notice, "Its ⌘K for “Mine” is already Crosspond's (Search), so it's in the menu bar without one. So are 3 more of its commands.");
 }
 
 /// Two plugins with one key: the one loaded first keeps it, the other's
@@ -396,7 +396,7 @@ ui.command { id = "free", title = "Free", menu = "Keys", key = "cmd+shift+y", ru
 }
 
 /// The platform refusing a bar anyway (it shouldn't: `Bar::of` makes one
-/// it takes): Zeron's own goes in, never nothing.
+/// it takes): Crosspond's own goes in, never nothing.
 #[test]
 fn a_bar_refused_anyway_leaves_zeron_s_own() {
     let dir = scratch("refused");
@@ -407,7 +407,7 @@ fn a_bar_refused_anyway_leaves_zeron_s_own() {
     let expected = zerons(&w);
     assert!(!desktop.refusals.borrow().is_empty(), "the test's platform refused it");
     let wrong = unreached(&mut w, &desktop, &expected);
-    assert!(wrong.is_empty(), "Zeron's own after a refusal:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "Crosspond's own after a refusal:\n{}", wrong.join("\n"));
     assert!(items(&desktop.menus.borrow()).iter().any(|(_, a, _)| a == crate::plugins::USE_ZERON_TEMPLATE));
 }
 
@@ -431,7 +431,7 @@ return ui.column {}
     assert!(wrong.is_empty(), "after it closed:\n{}", wrong.join("\n"));
 }
 
-/// The host's own View items: "Use Zeron v3" always, "Keep <template>…"
+/// The host's own View items: "Use Crosspond v3" always, "Keep <template>…"
 /// while one is in preview, after the scripts' View items; a script's
 /// command with a host id (`zeron.`) is left out, never a second item.
 #[test]
@@ -447,7 +447,7 @@ fn the_host_s_own_items_follow_a_preview_and_no_script_takes_their_ids() {
         vec![
             ("Toggle sidebar".into(), "shell.toggle_sidebar".into()),
             ("Keep Dusk…".into(), crate::plugins::KEEP_TEMPLATE.into()),
-            ("Use Zeron v3".into(), crate::plugins::USE_ZERON_TEMPLATE.into()),
+            ("Use Crosspond v3".into(), crate::plugins::USE_ZERON_TEMPLATE.into()),
         ]
     );
     let none = crate::menu_bar::Bar::of(&commands, &[], &[], None);
@@ -456,7 +456,7 @@ fn the_host_s_own_items_follow_a_preview_and_no_script_takes_their_ids() {
 
 /// B1: the way back to the default interface is a key no script can take:
 /// `cmd+alt+shift+home` (Ctrl+Alt+Shift+Home on Linux and Windows, where
-/// there's no menu bar to reach "Use Zeron v3" from) is the host's item's,
+/// there's no menu bar to reach "Use Crosspond v3" from) is the host's item's,
 /// whatever a template or a plugin declares on it, and reserved, so a
 /// focused web page or terminal never has it first.
 #[test]
@@ -471,7 +471,7 @@ fn the_default_interface_key_is_the_host_s_whatever_a_script_declares() {
     assert!(bar.reserved.contains(&key), "reserved: {:?}", bar.reserved);
     // The plugin's row says whose it is.
     let why = bar.dropped.iter().find(|d| d.plugin == "thief").map(|d| d.why.clone());
-    assert_eq!(why, Some(crate::menu_bar::Why::Zerons("Use Zeron v3".into())));
+    assert_eq!(why, Some(crate::menu_bar::Why::Zerons("Use Crosspond v3".into())));
     // And the bar of the host's own alone has it too.
     let own: Vec<String> = items(&bar.own).into_iter().filter(|(_, _, k)| k.as_ref() == Some(&key)).map(|(_, a, _)| a).collect();
     assert_eq!(own, vec![crate::plugins::USE_ZERON_TEMPLATE.to_string()]);

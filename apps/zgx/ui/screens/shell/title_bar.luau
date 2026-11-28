@@ -1,5 +1,5 @@
 -- The main window's title bar: the design system's (ds.TitleBar: the
--- window's buttons, the sidebar's toggle, back and forward, at Zeron's
+-- window's buttons, the sidebar's toggle, back and forward, at Crosspond's
 -- places), over the window's top, its island showing while the sidebar is
 -- collapsed over a new chat's wallpaper. At its other end, the page's own
 -- controls: on a session, its panel's toggle. Plugins place theirs by
@@ -76,7 +76,7 @@ return function(props: Props): Node
 		items = "center",
 		gap = "$zeron.island.gap",
 		-- The session's details (its lanes: side chats and subagents), as
-		-- Zeron's titlebar toggle: its count while any run, open or not.
+		-- Crosspond's titlebar toggle: its count while any run, open or not.
 		ui.show(
 			function(): boolean
 				local l = lanes()
@@ -174,7 +174,7 @@ return function(props: Props): Node
 			collapsed = props.collapsed,
 			on_toggle = fit.toggle_sidebar,
 			-- Glass behind the window's buttons and the controls while the
-			-- sidebar is collapsed over a wallpaper (v2's new chat). Zeron's own
+			-- sidebar is collapsed over a wallpaper (v2's new chat). Crosspond's own
 			-- look has no art here (`art` false): they stand on its top bar.
 			island = function(): boolean
 				return props.collapsed:get() and props.art()

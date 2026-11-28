@@ -1,4 +1,4 @@
-//! `zeron`'s command line, for every binary that answers to it: the Zeron
+//! `zeron`'s command line, for every binary that answers to it: the Crosspond
 //! app (`apps/zeron`), its engine helper (`zeron-engine`) and the zgx
 //! interface (`apps/zgx`). One parser, one help text, one set of exit codes,
 //! with no engine and no interface linked in.
@@ -12,7 +12,7 @@
 //!     `mcp`, `plugin`, `template`). A binary that links the engine runs it
 //!     itself ([`Engines::InProcess`], `zeron_app::run_engine_command`); an
 //!     interface that doesn't hands the whole command line to the engine
-//!     helper beside it ([`Engines::Helper`]: `Contents/MacOS/Zeron Engine`
+//!     helper beside it ([`Engines::Helper`]: `Contents/MacOS/Crosspond Engine`
 //!     in a macOS bundle), which replaces this process and runs it there.
 
 pub mod daemon;
@@ -38,11 +38,11 @@ pub use logging::{RotatingLog, init_logging, long_running_setup, open_log_file};
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
-    /// Open a Zeron conversation URL.
+    /// Open a Crosspond conversation URL.
     #[arg(value_name = "URL")]
     open_url: Option<String>,
-    /// Open with Zeron's own interface, whatever template is in use (as
-    /// holding Alt, or ⌥ on a Mac, as Zeron opens does).
+    /// Open with Crosspond's own interface, whatever template is in use (as
+    /// holding Alt, or ⌥ on a Mac, as Crosspond opens does).
     #[arg(long)]
     safe_mode: bool,
     #[cfg(windows)]
@@ -76,26 +76,26 @@ enum Command {
     #[cfg(target_os = "linux")]
     /// Trigger an Appshot in the running headed instance (desktop shortcut fallback).
     Appshot,
-    /// Serve the Zeron MCP (Model Context Protocol) server on stdin/stdout,
+    /// Serve the Crosspond MCP (Model Context Protocol) server on stdin/stdout,
     /// proxying to the running engine's IPC. Agents use it to create, read,
     /// and message chats. Logs go to stderr; stdout is the protocol.
     ///
-    /// With a subcommand, manage the other MCP servers Zeron gives agents
-    /// (Linear, Notion, your own…) through the running Zeron, as Settings →
+    /// With a subcommand, manage the other MCP servers Crosspond gives agents
+    /// (Linear, Notion, your own…) through the running Crosspond, as Settings →
     /// MCP does.
     Mcp {
-        // (None: serve the Zeron MCP server on stdio, as agents run it.)
+        // (None: serve the Crosspond MCP server on stdio, as agents run it.)
         #[command(subcommand)]
         command: Option<McpCommand>,
     },
-    /// Make, sign, check and list plugins (through the running Zeron).
+    /// Make, sign, check and list plugins (through the running Crosspond).
     Plugin {
         #[command(subcommand)]
         command: PluginCommand,
     },
-    /// List, make, use and delete templates: whole replacements of Zeron's
-    /// interface (through the running Zeron). `zeron template use zeron`
-    /// puts Zeron's own back.
+    /// List, make, use and delete templates: whole replacements of Crosspond's
+    /// interface (through the running Crosspond). `zeron template use zeron`
+    /// puts Crosspond's own back.
     Template {
         #[command(subcommand)]
         command: TemplateCommand,
@@ -143,7 +143,7 @@ enum DaemonCommand {
 
 #[derive(Subcommand)]
 pub enum PluginCommand {
-    /// Make a new plugin in Zeron's plugins folder, signed as you.
+    /// Make a new plugin in Crosspond's plugins folder, signed as you.
     New {
         /// Its id: lowercase letters, digits and dashes.
         id: String,
@@ -158,7 +158,7 @@ pub enum PluginCommand {
     Sign { target: String },
     /// Check a plugin folder's signature and who made it.
     Verify { path: String },
-    /// List the plugins Zeron knows.
+    /// List the plugins Crosspond knows.
     List,
     /// Save a plugin as one signed .zeron-plugin file to share (attach it
     /// to a GitHub release, or send it): anyone installs it from that file
@@ -167,7 +167,7 @@ pub enum PluginCommand {
         /// The plugin's id (`zeron plugin list` names them).
         id: String,
         /// Where to save it: a folder, or a file ending .zeron-plugin
-        /// (defaults to Zeron's plugin-exports folder).
+        /// (defaults to Crosspond's plugin-exports folder).
         #[arg(long, value_name = "PATH", value_parser = absolute_path)]
         to: Option<std::path::PathBuf>,
     },
@@ -184,19 +184,19 @@ fn absolute_path(text: &str) -> Result<std::path::PathBuf, String> {
 
 #[derive(Subcommand)]
 pub enum TemplateCommand {
-    /// List the templates on this device, Zeron's own first.
+    /// List the templates on this device, Crosspond's own first.
     List,
-    /// Run Zeron's window with a template. `zeron template use zeron` puts
-    /// Zeron's own back, even with Zeron closed.
+    /// Run Crosspond's window with a template. `zeron template use zeron` puts
+    /// Crosspond's own back, even with Crosspond closed.
     Use { id: String },
-    /// Make a new template: a full copy of Zeron's interface to rewrite.
+    /// Make a new template: a full copy of Crosspond's interface to rewrite.
     Create {
         /// Its id: lowercase letters, digits and dashes.
         id: String,
         /// Its name (defaults to the id).
         #[arg(long)]
         name: Option<String>,
-        /// A template to start from (defaults to Zeron's own).
+        /// A template to start from (defaults to Crosspond's own).
         #[arg(long)]
         from: Option<String>,
     },
@@ -206,7 +206,7 @@ pub enum TemplateCommand {
     Delete { id: String },
 }
 
-/// `zeron mcp …`: the MCP servers Zeron gives agents. A server is named by
+/// `zeron mcp …`: the MCP servers Crosspond gives agents. A server is named by
 /// its id, the name agents see it by (`linear_work`), or its service and
 /// account (`linear/Work`).
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -215,12 +215,12 @@ pub enum McpCommand {
     /// by, whether it's signed in and where it's kept. Then the ones there
     /// are to add.
     List {
-        /// Print the running Zeron's whole list (servers and the ones to
+        /// Print the running Crosspond's whole list (servers and the ones to
         /// add) as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Add a server: one of Zeron's by its id (`zeron mcp list` names them),
+    /// Add a server: one of Crosspond's by its id (`zeron mcp list` names them),
     /// a remote one by its address (`--url`), or one this device runs
     /// (`--command`). One that signs in in the browser starts its sign-in.
     Add(McpAdd),
@@ -253,7 +253,7 @@ pub enum McpCommand {
 #[derive(clap::Args, Debug, PartialEq, Eq)]
 #[command(group(clap::ArgGroup::new("server").required(true).args(["preset", "url", "command"])))]
 pub struct McpAdd {
-    /// One of Zeron's servers, by id (`linear`, `notion`, …).
+    /// One of Crosspond's servers, by id (`linear`, `notion`, …).
     #[arg(value_name = "ID")]
     pub preset: Option<String>,
     /// A remote server's address: https://…, or http:// on this computer.
@@ -290,7 +290,7 @@ pub struct McpAdd {
     pub args: Vec<String>,
 }
 
-/// Your own OAuth app, for a server that can't register Zeron's itself
+/// Your own OAuth app, for a server that can't register Crosspond's itself
 /// (it answers `mcp_client_required`).
 #[derive(clap::Args, Debug, PartialEq, Eq, Default)]
 pub struct McpClientArgs {
@@ -359,9 +359,9 @@ pub enum EngineCommand {
     Status,
     Sync,
     Quiesce,
-    /// `zeron mcp`: the Zeron MCP server on stdio.
+    /// `zeron mcp`: the Crosspond MCP server on stdio.
     Mcp,
-    /// `zeron mcp <subcommand>`: the MCP servers Zeron gives agents.
+    /// `zeron mcp <subcommand>`: the MCP servers Crosspond gives agents.
     McpServers(McpCommand),
     Plugin(PluginCommand),
     Template(TemplateCommand),
@@ -385,7 +385,7 @@ pub enum Launch {
     /// Run this in-process ([`Engines::InProcess`] only); logging is set up.
     Engine(EngineCommand),
     /// No subcommand: open the window, on a conversation URL if one was
-    /// given; `safe_mode` with Zeron's own interface (`--safe-mode`).
+    /// given; `safe_mode` with Crosspond's own interface (`--safe-mode`).
     Window { open_url: Option<String>, safe_mode: bool },
     /// Ask the running headed instance for an Appshot (the interface's own).
     #[cfg(target_os = "linux")]

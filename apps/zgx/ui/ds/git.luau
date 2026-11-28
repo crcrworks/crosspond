@@ -1,4 +1,4 @@
--- A change, as Zeron's git pages draw one: a pull request's header and its
+-- A change, as Crosspond's git pages draw one: a pull request's header and its
 -- tabs, a list of changed files, a diff of one file (with a + on any line
 -- to comment there, and what stands under a line: a thread, a comment
 -- being written), its checks folded to a line, and what happened to it in
@@ -12,9 +12,9 @@
 --   git.checks_block { list = checks, open = state }
 --   git.activity(events, { branch = "x", base = "main" })
 --
--- The vocabulary is Zeron's (pull_requests.rs row_status: Draft, Open,
+-- The vocabulary is Crosspond's (pull_requests.rs row_status: Draft, Open,
 -- Approved, Changes requested, Merge conflicts; Checks · n). Every piece has
--- two widths, the window's and a side pane's (`narrow`): Zeron's right pane
+-- two widths, the window's and a side pane's (`narrow`): Crosspond's right pane
 -- is 360 at its narrowest (settings.rs RIGHT_PANE_MIN), and the narrow
 -- layout holds there: the header stacks, the tabs' badges drop under them,
 -- the diff keeps one column of line numbers.
@@ -185,7 +185,7 @@ function M.tabs(o: TabsProps): Node
 	return Tabs { value = o.value, label = locale.t("ds.git.pull_request") :: any, options = o.options, trail = trail, inset = o.inset }
 end
 
--- A changed file: its path, its status (Zeron's: added, modified, deleted,
+-- A changed file: its path, its status (Crosspond's: added, modified, deleted,
 -- renamed, conflict) and the lines it adds and takes.
 export type File = { path: string, status: string, add: number, del: number }
 
@@ -467,7 +467,7 @@ M.prefs = {
 -- own highlighters), worked out once per list of lines, the first time
 -- one of them is drawn: each line's runs by its index (none for a hunk's
 -- header). A hunk starts the lexer afresh (a comment open across one
--- isn't known); a language Zeron doesn't colour, none at all.
+-- isn't known); a language Crosspond doesn't colour, none at all.
 export type Run = { text: string, color: string }
 local painted: { [any]: any } = setmetatable({}, { __mode = "k" }) :: any
 local TEXT = lex.C.text

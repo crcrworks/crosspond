@@ -2034,7 +2034,7 @@ async fn files_with_no_words_queued_on_another_device_reach_the_host() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_run_from_another_device_names_the_hosts_copy_of_its_upload() {
     const CHAT: &str = "chat-foreign-path";
-    const THEIRS: &str = r"C:\Users\ADMIN\AppData\Local\Zeron\uploads\2fbd2b3b-image.png";
+    const THEIRS: &str = r"C:\Users\ADMIN\AppData\Local\Crosspond\uploads\2fbd2b3b-image.png";
     let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
     let core_b = assemble(&dirs.path().join("b"), "device-b");
@@ -2436,7 +2436,7 @@ async fn a_warm_start_for_another_device_starts_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_standalone_session_executes_on_the_selected_device() {
     use serde_json::json;
-    use zeron_mcp::{Origin, Tools, Zeron};
+    use zeron_mcp::{Origin, Tools, Crosspond};
 
     let (relay_url, relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().unwrap();
@@ -2463,7 +2463,7 @@ async fn mcp_standalone_session_executes_on_the_selected_device() {
     config.probe_timeout = Duration::from_secs(5);
     a.set_links(LinkCache::new(config));
     let client = zeron_rpc::memory_client(a.rpc_service());
-    let tools = Tools::new(Arc::new(Zeron::with_client(
+    let tools = Tools::new(Arc::new(Crosspond::with_client(
         client,
         Origin {
             chat_id: Some("coordinator".into()),
@@ -2737,7 +2737,7 @@ fn device_row(id: &str, version: &str, seen_hours_ago: i64) -> zeron_proto::Devi
 }
 
 /// A peer that answers the link's readiness probe, then either knows
-/// nothing of `DeviceStats` (an older Zeron) or never answers it.
+/// nothing of `DeviceStats` (an older Crosspond) or never answers it.
 struct StatsPeer {
     silent: bool,
 }
@@ -2876,7 +2876,7 @@ async fn device_stats_of_an_older_zeron_say_it_is_too_old() {
         .await
         .unwrap_err()
         .to_string();
-    assert_eq!(error, "old-device-name's Zeron (0.2.100) is too old to report stats. Update Zeron there.");
+    assert_eq!(error, "old-device-name's Crosspond (0.2.100) is too old to report stats. Update Crosspond there.");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

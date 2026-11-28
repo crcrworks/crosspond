@@ -1,5 +1,5 @@
 {
-	// Zeron dark. Saving this file restyles every open window in place.
+	// Crosspond dark. Saving this file restyles every open window in place.
 	//
 	// Dark reads depth by light, not shadow: what is nearer is lighter, its
 	// edge a faint white hairline, even all round (no highlight along its
@@ -12,7 +12,7 @@
 	"tokens": {
 		// The window's scrim over the under-window blur.
 		"background": "#0b0b0dcc",
-		// The window's frost (Zeron's theme.rs `glass`: its shell #0d0d0d at
+		// The window's frost (Crosspond's theme.rs `glass`: its shell #0d0d0d at
 		// GLASS_ALPHA 0.80); `background`, the same scrim as it was, stays
 		// what opaque reads (a button's ink, the dims).
 		"glass.tint": "#0d0d0dcc",
@@ -61,7 +61,7 @@
 			"thumb": "alpha({text.primary}, 0.26)",
 			"thumb.active": "alpha({text.primary}, 0.44)"
 		},
-		// Windows' caption buttons, as Zeron's (shell.rs
+		// Windows' caption buttons, as Crosspond's (shell.rs
 		// `windows_caption_button`): the text's ink at rest, under the
 		// pointer and in a window not focused; the title bar's wash under
 		// the pointer, 0.7 of it pressed; close red (#e81123), white ink,
@@ -101,7 +101,7 @@
 			"window": "#0e0e10",
 			// The title bar's controls' wash, shipping's (theme.rs
 			// `element_hover` hsla(0, 0, 0.92, 0.11), `element_active` 0.16),
-			// and its glyph solid: the secondary over the window, as Zeron's
+			// and its glyph solid: the secondary over the window, as Crosspond's
 			// strip reads (148, 148, 150).
 			"bar": { "hover": "#ebebeb1c", "pressed": "#ebebeb29", "ink": "#949496" },
 			// The sidebar's card, frosted: shipping's sidebar tone (shell.rs
@@ -176,7 +176,7 @@
 				"ring": "#ffffff14",
 				"highlight": "0 0 0 0 #00000000",
 				"lift": "0 2 6 0 #00000073",
-				// Flat, as Zeron's sidebar rows: the shared wash alone.
+				// Flat, as Crosspond's sidebar rows: the shared wash alone.
 				"flat": { "bg": "#ebebeb24" }
 			},
 			// The way on: near-white, brighter under the pointer, sinking
@@ -195,7 +195,7 @@
 			"match": { "wash": "alpha({accent}, 0.34)" },
 			// A field: cut into the glass (a darker wash than the window, as
 			// the composer sits), its edge a faint light hairline that firms
-			// under the pointer. Frosted, a settings select's wash, as Zeron's
+			// under the pointer. Frosted, a settings select's wash, as Crosspond's
 			// (settings/widgets.rs `select_fill`: wash 0.06, 0.10 under the
 			// pointer), so the glass shows through it: the composer's
 			// `input_glass_bg` (#343438b8) drew a solid grey box there.
@@ -223,23 +223,23 @@
 			// A dialog: the menu's glass, over a deep dim.
 			"dialog": { "tint": "{zeron.menu.tint}", "shadow": "0 24 64 0 #00000080" },
 			// The composer: a darker wash than the window under it (the pill
-			// sits into the glass, as Zeron's does), a faint cool hairline;
+			// sits into the glass, as Crosspond's does), a faint cool hairline;
 			// opaque, a lifted charcoal.
 			// Files carried over a chat: the whole chat dimmed under "Drop to
-			// attach" (Zeron's scrim at two thirds: 0.4 black dark, its light
+			// attach" (Crosspond's scrim at two thirds: 0.4 black dark, its light
 			// counterpart light).
 			"drop": { "scrim": "#00000066" },
 			// The lightbox: a deep scrim over a blur of the window, the picture
 			// on it with no edge of its own (dark reads it by light).
 			"lightbox": { "scrim": "#060607e0", "shadow": "0 0 0 0 #00000000" },
 			"composer": { "tint": "#08080826", "tray": { "tint": "{zeron.composer.tint}" }, "solid": "#18181b", "edge": "#c7d2de17", "shadow": "0 12 32 0 #00000066" },
-			// Frosted, as Zeron's (crates/ui/src): menus, popovers, the palette and
+			// Frosted, as Crosspond's (crates/ui/src): menus, popovers, the palette and
 			// dialogs the composer's dark tint / the overlay glass (popover.rs
 			// `surface_bg`), the island its overlay glass (shell.rs, theme.rs
 			// `glass_overlay`), the composer and its trays `composer_surface_bg`,
 			// settings' cards `block_fill` (wash 0.045), fields `select_fill`.
 			// The panel keeps ds/tokens' own (the page's card's wash), level
-			// with the page and sidebar: Zeron's `panel_bg` (its background at
+			// with the page and sidebar: Crosspond's `panel_bg` (its background at
 			// 0.4) sank it below them, darkest where the glass is darkest.
 			"island": { "tint": "#1b1b1cbf" },
 			"palette": { "tint": "{zeron.menu.tint}" },

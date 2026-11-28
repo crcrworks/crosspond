@@ -33,7 +33,7 @@
 -- a search reorders them, and a search narrowing the last one looks only
 -- at what that one found, so thousands of sessions cost what dozens do.
 --
--- `CommandPalette { open = state, root = { id = "root", title = "Zeron", items = { … } } }`
+-- `CommandPalette { open = state, root = { id = "root", title = "Crosspond", items = { … } } }`
 
 local motion = require("@self/motion")
 local control = require("@self/control")
@@ -130,7 +130,7 @@ export type Page = {
 	-- recent files). The root with one has a Files scope.
 	search: ((query: string) -> any)?,
 	-- Where it is, as a path to type from (a folder's): ⌘L puts it in the
-	-- search, to edit into another (Zeron's address bar).
+	-- search, to edit into another (Crosspond's address bar).
 	path: (() -> string?)?,
 	-- What's typed that goes somewhere at once (a folder's `name/`, a path
 	-- ending in its separator): the page it opens, the search cleared
@@ -163,7 +163,7 @@ local ROW, SESSION, HEAD, HEAD_FIRST, INSET, SLOT = 36, 52, 32, 26, 6, 18
 -- The list's height at most, and an empty one's.
 local VIEW_MAX, NOTE_H = 440, 196
 -- How far the card's top sits from the window's (clear of its title bar,
--- a little above centre in a window of Zeron's size).
+-- a little above centre in a window of Crosspond's size).
 local TOP = 88
 -- Kept clear under the card in a short window, and the least the list
 -- shrinks to there (about four rows) before the window clips the card.
@@ -207,7 +207,7 @@ local SCOPES = {
 	{ id = "commands", label = "ds.command_palette.scope.commands" },
 	{ id = "settings", label = "ds.command_palette.scope.settings" },
 }
--- With a search (Zeron's palette: All, Threads, Commands, Files, ⌘1–4),
+-- With a search (Crosspond's palette: All, Threads, Commands, Files, ⌘1–4),
 -- Files in its place, settings after.
 local SCOPES_SEARCHED = {
 	{ id = "all", label = "ds.command_palette.scope.all" },
@@ -867,7 +867,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				n_kind[kind] = (n_kind[kind] or 0) + 1
 				if sc == "all" or kind == sc then
 					local fs = 150 - i * 0.01
-					-- (Nothing typed, its list heads the page, as Zeron's recent
+					-- (Nothing typed, its list heads the page, as Crosspond's recent
 					-- files do; searched, it follows the rest.)
 					local order = if #terms == 0 then -1e6 + i else 1e6 + i
 					table.insert(found, { item = item, score = fs, order = order, rank = math.floor(fs * 100) * 1e10 })

@@ -1,12 +1,12 @@
 --!strict
--- Parallax scenes: Zeron's member-card scenes behind a new chat, each
+-- Parallax scenes: Crosspond's member-card scenes behind a new chat, each
 -- layer shifting against the pointer by its depth (the sky still, what is
 -- nearest moving most), settling back as it leaves.
 --
 -- Built only from what any plugin can use. A new chat's background is a
--- place Zeron gives plugins (`#new-chat-background`): this replaces it
+-- place Crosspond gives plugins (`#new-chat-background`): this replaces it
 -- (`ui.change`), which makes it a choice in Settings → Appearance →
--- Wallpaper. Zeron fades what's drawn there and lays the chosen effect
+-- Wallpaper. Crosspond fades what's drawn there and lays the chosen effect
 -- (dither, ASCII, halftone, scanlines) over it; the place provides where
 -- the pointer is (`pointer`, { x, y }, 0 to 1). Which scene, and how far
 -- it moves, are this plugin's settings (its manifest's).
@@ -22,7 +22,7 @@ local parallax = zeron.setting("parallax")
 -- across and down, at Normal; and each setting's share of that.
 local STEP_X, STEP_Y = 14, 9
 local REACH = { off = 0, subtle = 0.5, normal = 1, deep = 1.8 } :: { [string]: number }
--- The springs a layer follows the pointer by (Zeron's).
+-- The springs a layer follows the pointer by (Crosspond's).
 local SPRING = { stiffness = 140, damping = 20 }
 
 -- The last scene shuffled to: the next shuffle picks another.

@@ -1189,7 +1189,7 @@ impl AgentAccounts {
                 message,
             });
         }
-        // A login Zeron can't read or switch (the Keychain's, a key, Gemini
+        // A login Crosspond can't read or switch (the Keychain's, a key, Gemini
         // Enterprise): one row of its own, when no token file is live.
         let antigravity = match antigravity_in_file {
             true => None,
@@ -1699,7 +1699,7 @@ impl AgentAccounts {
             }
             HarnessId::Devin => remove_if_exists(&self.inner.config.devin_credentials_file)?,
             // Its token file: a login it keeps elsewhere (the Keychain) runs
-            // again, as before a sign-in through Zeron.
+            // again, as before a sign-in through Crosspond.
             HarnessId::Antigravity => {
                 let home = self.antigravity_home()?;
                 remove_if_exists(&zeron_harness::acp::antigravity_oauth_token_file(home))?;
@@ -2033,7 +2033,7 @@ impl AgentAccounts {
                 &[("Content-Type", "text/html; charset=utf-8")],
                 &format!(
                     "<!doctype html><title>Sign-in failed</title><p>{}</p>\
-                     <p>Return to Zeron to try again.</p>",
+                     <p>Return to Crosspond to try again.</p>",
                     html_escape(&zeron_harness::redact::redact_output(&error.to_string()))
                 ),
             ),
@@ -2944,7 +2944,7 @@ impl AgentAccounts {
     /// zeron can't name or switch, so "Sign in" always asks Google and the
     /// account picked is the one saved. The token is saved as a slot named
     /// by its Google account, and goes live when no other file login is
-    /// (Zeron's runs read it: `zeron_harness::acp::antigravity_reads_token_file`).
+    /// (Crosspond's runs read it: `zeron_harness::acp::antigravity_reads_token_file`).
     /// Polls carry the browser url once the server prints it.
     async fn start_antigravity_login(
         &self,
@@ -3831,7 +3831,7 @@ impl AgentAccounts {
     }
 
     /// Antigravity's live Google login in its token file — what a sign-in
-    /// through Zeron writes, and what Zeron's runs then read
+    /// through Crosspond writes, and what Crosspond's runs then read
     /// ([`zeron_harness::acp::antigravity_reads_token_file`]) — unless its home
     /// is set to another method, which runs instead.
     async fn detect_antigravity_file(&self) -> Option<Detected> {

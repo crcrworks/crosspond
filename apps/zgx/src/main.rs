@@ -1,4 +1,4 @@
-//! Zeron's interface in zgx, starting with onboarding: the intro plays over
+//! Crosspond's interface in zgx, starting with onboarding: the intro plays over
 //! the desktop (zgx's `agents_intro`), then setup opens in a window of its
 //! own.
 //!
@@ -159,9 +159,9 @@ use zgx_desktop::{
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
-/// Where `ui.persist` keeps its files: the Zeron app's (the beta), apart from
-/// development builds', which are staging's.
-const APP_ID: &str = if cfg!(feature = "beta") { "zeron" } else { "zeron-zgx" };
+/// Where `ui.persist` keeps its files: the Crosspond app's (the beta), apart
+/// from development builds', which are staging's.
+const APP_ID: &str = if cfg!(feature = "beta") { "crosspond" } else { "crosspond-zgx" };
 
 /// Setup's window, in points: room for a step and its footer, no more.
 const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
@@ -206,7 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if argv.get(1).map(String::as_str) == Some("terminal-bridge") {
         std::process::exit(terminal::bridge(&argv[2..]));
     }
-    // This launch as it started, for Reload Zeron (src/relaunch.rs), before
+    // This launch as it started, for Reload Crosspond (src/relaunch.rs), before
     // anything below sets a variable; started by one, the launch it
     // replaces waited out first.
     relaunch::remember();
@@ -231,23 +231,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // SAFETY: first thing in main, before any thread is started.
         unsafe { std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1") };
     }
-    // `zeron`'s command line (crates/cli), as the Zeron app's: help,
+    // `zeron`'s command line (crates/cli), as the Crosspond app's: help,
     // `--version`, `update`, `daemon` here; `headless`, `login`, `status`,
     // `plugin` and the engine's other subcommands in the engine helper beside
     // this app (which doesn't link the engine), with the same arguments. A
     // development build keeps its own launch words (intro, gallery, a
     // fixture, --inspect) and its bare launch, which would otherwise log as
-    // the Zeron app does (in ~/.zeron).
+    // the Crosspond app does (in ~/.zeron).
     let mut open_url = None;
     // (This app's own version for crates/update, before `zeron update` or
     // the app's updater compares releases with it: a beta's isn't the
     // workspace's.)
     zeron_update::set_app_version(about::APP_VERSION);
-    // The Zeron app's updater follows the channel on record on every
+    // The Crosspond app's updater follows the channel on record on every
     // platform, a stable build's too (crates/update `follows_channels`).
     #[cfg(feature = "beta")]
     zeron_update::set_app_follows_channels();
-    // On Windows this app's engine is a whole Zeron `zeron.exe`, in this
+    // On Windows this app's engine is a whole Crosspond `zeron.exe`, in this
     // version's folder (scripts/package-windows.ps1), which an older updater
     // may not have brought: bring it in first (src/windows_install.rs).
     #[cfg(all(windows, feature = "beta"))]
@@ -267,7 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             zeron_cli::Launch::Window { open_url: url, safe_mode } => {
                 open_url = url;
-                // Zeron's own interface (src/plugins/preview.rs safe mode):
+                // Crosspond's own interface (src/plugins/preview.rs safe mode):
                 // as Alt (⌥) held as it opens.
                 if safe_mode {
                     plugins::ask_zeron_template();
@@ -291,7 +291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "main" => screen = Screen::Main,
             "gallery" => screen = Screen::Gallery,
             "--inspect" => inspect = true,
-            // Zeron's own template, whatever was in use (src/plugins/live.rs):
+            // Crosspond's own template, whatever was in use (src/plugins/live.rs):
             // for one that breaks before its window can switch back.
             "--zeron-template" | "--safe-mode" => plugins::ask_zeron_template(),
             // (Development: a fixture under ui/ in a window of its own, as
@@ -349,11 +349,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for font in fonts() {
         application = application.font(font?);
     }
-    // The Zeron app's links (`zeron://`: a clicked banner, a chat's link),
-    // delivered to the app as Zeron.app's are (src/links.rs).
+    // The Crosspond app's links (`crosspond://`: a clicked banner, a chat's
+    // link), delivered to the app as its bundle's are (src/links.rs).
     if cfg!(feature = "beta") {
         application = application
-            .application_id("sh.zeron.app")?
+            .application_id("sh.crosspond.app")?
             .on_application_event(|event, _| {
                 if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                     for url in urls {
@@ -362,7 +362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
     }
-    // A clicked banner: Zeron forward on its chat (src/links.rs).
+    // A clicked banner: Crosspond forward on its chat (src/links.rs).
     links::take_banner_clicks();
     let options = match screen {
         Screen::Intro => intro_window(),
@@ -383,7 +383,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             links::open(url);
         }
     })?;
-    // Quitting with "Keep Zeron running after you quit" off: the engine
+    // Quitting with "Keep Crosspond running after you quit" off: the engine
     // stops once its work is done, asking first about any still running
     // (src/quit_prompt.rs). (Not for a relaunch: the app is coming back.)
     if !relaunch::asked() {
@@ -396,7 +396,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Quitting: an update downloaded and never restarted for installs now,
     // so the next launch is on it (src/about.rs).
     about::install_on_quit();
-    // Reload Zeron: the windows closed, a fresh launch in this one's place.
+    // Reload Crosspond: the windows closed, a fresh launch in this one's place.
     relaunch::after_quit();
     Ok(())
 }
@@ -561,13 +561,18 @@ fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
 /// The main window: app.luau as the shell (`window` = "main"), where setup
 /// is app.luau as onboarding.
 fn open_main(cx: &mut WindowContext, inspect: bool) {
-    // The active template laid over Zeron's own, in `<data>/templates/.live/`
+    // The active template laid over Crosspond's own, in `<data>/templates/.live/`
     // (src/plugins/live.rs): the host's file is fixed as it's made, so it's
     // that folder's, whichever template is in use.
-    // (A beta: the sidebar as it was in the app it replaces.)
+    // (A beta: the sidebar as it was in the app it replaces, and the values
+    // this app kept under its id before the rebrand.)
     if cfg!(feature = "beta") {
         let from = engine::data_dir().map(|dir| dir.join("ui-settings.json"));
         let state = zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("script-state").join("app.luau"));
+        carried_settings::carry_persisted(
+            |app_id| zgx_script::app_data_dir(app_id).map(|dir| dir.join("script-state").join("app.luau")),
+            state.as_deref(),
+        );
         carried_settings::carry(from.as_deref(), state.as_deref());
     }
     let live = plugins::prepare_live();
@@ -599,7 +604,7 @@ fn onboarded() -> bool {
     onboarded_marker().is_some_and(|path| path.is_file()) || (cfg!(feature = "beta") && finished_in_zeron_app())
 }
 
-/// This launch welcomes someone who already had Zeron to this interface.
+/// This launch welcomes someone who already had Crosspond to this interface.
 static WELCOME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Where that welcome having been seen on this computer is remembered.
@@ -611,7 +616,7 @@ fn welcomed() -> bool {
     welcomed_marker().is_some_and(|path| path.is_file())
 }
 
-/// Whether someone signed in had finished setup, here or in the Zeron app.
+/// Whether someone signed in had finished setup, here or in the Crosspond app.
 fn finished_setup_before() -> bool {
     onboarded_marker().is_some_and(|path| path.is_file()) || finished_in_zeron_app()
 }
@@ -654,9 +659,9 @@ fn welcome_due(finished_before: bool, welcomed: bool) -> bool {
     finished_before && !welcomed
 }
 
-/// Whether setup was finished in the Zeron app's own interface before this
+/// Whether setup was finished in the Crosspond app's own interface before this
 /// one replaced it (its `onboardingCompleted` in the data dir's
-/// ui-settings.json, crates/ui settings.rs): someone who has used Zeron isn't
+/// ui-settings.json, crates/ui settings.rs): someone who has used Crosspond isn't
 /// walked through it again.
 fn finished_in_zeron_app() -> bool {
     engine::data_dir()
@@ -674,7 +679,7 @@ fn script_host(cx: &mut WindowContext, entry: &str) -> ScriptHost {
 /// `script_host`, its script at `path` (the main window's, in its template's
 /// folder).
 fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptHost {
-    // Zeron's design system, lent to the window's plugins (`@ds`).
+    // Crosspond's design system, lent to the window's plugins (`@ds`).
     let lent = path.clone();
     // A long chat's heap, past 32 MB, collected aiming for 150% of what's in
     // use rather than Luau's double: its rows' nodes, which the collector
@@ -733,7 +738,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // bar's slide with it).
     let window = cx.window.clone();
     host.action("window.full_screen", move |on| window.set_fullscreen(matches!(on, Value::Bool(true))));
-    // Reload Zeron: the app quits and starts again, the same launch
+    // Reload Crosspond: the app quits and starts again, the same launch
     // (src/relaunch.rs).
     let windows = cx.windows.clone();
     host.action("app.relaunch", move |_| relaunch::ask(|| windows.quit()));
@@ -1245,7 +1250,7 @@ fn palette_commands(bar: &[zgx_desktop::AppMenu], all: &[zgx_script::Command]) -
 
 /// A menu item run from the command palette (`app.run_menu_command`, the
 /// id `palette_commands` gave it), on the next turn, as its menu item would:
-/// the host's way back to Zeron v3, or a script's command. A plugin's waits
+/// the host's way back to Crosspond v3, or a script's command. A plugin's waits
 /// until a template in preview is kept, as the host's dangerous actions do.
 fn run_menu_command(host: &ScriptHost, id: &str) {
     if id.starts_with(menu_bar::HOST_COMMANDS) {
@@ -1263,7 +1268,7 @@ fn run_menu_command(host: &ScriptHost, id: &str) {
 
 fn intro_window() -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Crosspond".into(),
         transparent: true,
         decorations: false,
         resizable: false,
@@ -1274,8 +1279,8 @@ fn intro_window() -> WindowOptions {
     }
 }
 
-/// The glass under Zeron's window: the under-window blur alone, untinted
-/// (`plain`), which the theme's frost (`glass.tint`, Zeron's `glass` at
+/// The glass under Crosspond's window: the under-window blur alone, untinted
+/// (`plain`), which the theme's frost (`glass.tint`, Crosspond's `glass` at
 /// 0.80) tints, on every platform. On Windows that's the acrylic accent's
 /// blur of what's behind the window (zgx #1495), gpui's `Blurred`, as the
 /// shipping app's: the frost values are that app's, made for it. The
@@ -1287,18 +1292,18 @@ fn zeron_glass() -> Glass {
     Glass::new(GlassMaterial::UnderWindowBackground).plain()
 }
 
-/// Zeron's window: an inset title bar over the colourless under-window
+/// Crosspond's window: an inset title bar over the colourless under-window
 /// blur, which the theme's `background` tints (the shipping app's glass).
 fn zeron_window(width: f64, height: f64) -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Crosspond".into(),
         width,
         height,
         decorations: cfg!(target_os = "macos"),
         titlebar: Titlebar::Inset,
         glass: Some(zeron_glass()),
         // (Windows: the caption buttons keep to the title row at any zoom,
-        // the bar's whole 38, as Zeron's: shell.rs
+        // the bar's whole 38, as Crosspond's: shell.rs
         // `render_windows_caption_controls`, `Theme::TITLEBAR_HEIGHT`.)
         caption_height: Some(38.),
         ..Default::default()
@@ -1355,7 +1360,7 @@ fn gallery_window() -> WindowOptions {
 
 /// The scripts: this folder's `ui/`, or `ZERON_ZGX_UI` (scripts/smoke.sh's
 /// frozen copy, which other saves under ui/ can't reload mid-run), or, in
-/// an installed Zeron app (the beta), the copy packaged with it (with
+/// an installed Crosspond app (the beta), the copy packaged with it (with
 /// `plugins-builtin` beside it).
 fn ui_dir() -> PathBuf {
     match dev::smoke_switch("ZERON_ZGX_UI") {

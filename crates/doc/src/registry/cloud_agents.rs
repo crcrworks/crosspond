@@ -1,6 +1,6 @@
 //! What the person chose for an agent on Cloud (Settings → Providers, Cloud):
 //! whether it keeps its own subagents, runs in Code Mode, and gets only
-//! Zeron's MCP servers.
+//! Crosspond's MCP servers.
 //!
 //! A Cloud chat runs on a machine of its own, made for it and gone after, so
 //! a choice kept on one would be lost with it. A `cloudAgents` row per agent
@@ -20,7 +20,7 @@ pub enum CloudAgentChoice {
     /// Keeps its provider's own subagents (off: delegates through side chats).
     NativeSubagents,
     CodeMode,
-    /// Only Zeron's MCP servers, its own and its account's connectors hidden.
+    /// Only Crosspond's MCP servers, its own and its account's connectors hidden.
     ZeronMcpOnly,
 }
 

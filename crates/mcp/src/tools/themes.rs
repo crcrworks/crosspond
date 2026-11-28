@@ -1,4 +1,4 @@
-//! Theme tools: read, make, change, delete and wear the colours Zeron's
+//! Theme tools: read, make, change, delete and wear the colours Crosspond's
 //! window wears (the engine's `ListThemes` … `UseTheme`, over this device's
 //! theme files). A theme is data: no tool here asks the person, and only
 //! the person's own themes can be changed. The guide is
@@ -46,7 +46,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: LIST_THEMES,
-            description: "Every theme Zeron's window can wear on this device: built in, a template's own, and yours (imported or made with create_theme). Each has its id, name, source (\"built in\", \"a template's\" or \"yours\"), whether you can change it (editable: yours only), its variant for each scheme (variants: {light?, dark?}) and the schemes it's worn for now (in_use). `wearing` says what light and dark wear now; `guide` is the full reference (docs/themes.md).",
+            description: "Every theme Crosspond's window can wear on this device: built in, a template's own, and yours (imported or made with create_theme). Each has its id, name, source (\"built in\", \"a template's\" or \"yours\"), whether you can change it (editable: yours only), its variant for each scheme (variants: {light?, dark?}) and the schemes it's worn for now (in_use). `wearing` says what light and dark wear now; `guide` is the full reference (docs/themes.md).",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
@@ -89,7 +89,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: DELETE_THEME,
-            description: "Delete one of your themes from this device (built-in and template themes can't be deleted). A scheme it was worn for goes back to the template's theme, or to Zeron's.",
+            description: "Delete one of your themes from this device (built-in and template themes can't be deleted). A scheme it was worn for goes back to the template's theme, or to Crosspond's.",
             input_schema: json!({ "type": "object", "properties": { "id": id("One of your themes' ids, from list_themes.") }, "required": ["id"] }),
         },
         ToolDef {
@@ -110,7 +110,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
 fn plain(error: RpcError) -> String {
     match error {
         RpcError::Failed(message) => message,
-        RpcError::UnknownMethod(_) => "This Zeron doesn't have theme tools yet; update Zeron to use them.".into(),
+        RpcError::UnknownMethod(_) => "This Crosspond doesn't have theme tools yet; update Crosspond to use them.".into(),
         other => other.to_string(),
     }
 }
@@ -142,7 +142,7 @@ impl Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zeron::{Origin, Zeron};
+    use crate::zeron::{Origin, Crosspond};
     use async_trait::async_trait;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -185,7 +185,7 @@ mod tests {
 
     fn tools(dir: &std::path::Path) -> Tools {
         let engine = Arc::new(Engine { dir: dir.to_path_buf() });
-        Tools::new(Arc::new(Zeron::with_client(memory_client(engine), Origin::default())))
+        Tools::new(Arc::new(Crosspond::with_client(memory_client(engine), Origin::default())))
     }
 
     fn palette(seed: &str) -> Value {

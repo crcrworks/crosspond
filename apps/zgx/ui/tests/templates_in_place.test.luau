@@ -2,7 +2,7 @@
 -- made, one in use, one breaking or out of date leave every row (and its
 -- own) the same node; the tabs split what's installed from what's yours;
 -- Use, New template and the ⋯ menu's Show folder, Duplicate and Delete ask
--- the host; Zeron's own can't be deleted. On the page in
+-- the host; Crosspond's own can't be deleted. On the page in
 -- ui/templates_fixture.luau.
 
 local function row(app: any, id: string): string?
@@ -35,22 +35,22 @@ local function pick(app: any, name: string, item: string)
 	app:frames(20)
 end
 
-test("Zeron's own comes first, built in and in use, with the rows' parts", function()
+test("Crosspond's own comes first, built in and in use, with the rows' parts", function()
 	local app = open()
 	local tree = app:tree()
 	expect(tree).to_contain("In use")
-	expect(tree).to_contain("by Zeron")
+	expect(tree).to_contain("by Crosspond")
 	expect(tree).to_contain("by you")
 	expect(tree).to_contain("0.2.131")
-	expect(app:has('role:button "More for Zeron"')).to_be(true)
+	expect(app:has('role:button "More for Crosspond"')).to_be(true)
 	expect(app:has('#template-airy >> role:button "Use"')).to_be(true)
 	expect(app:has('#template-zeron >> role:button "Use"')).to_be(false)
 	expect(app:has("#templates-hint")).to_be(false)
 end)
 
-test("Zeron's own menu has no Delete; yours does", function()
+test("Crosspond's own menu has no Delete; yours does", function()
 	local app = open()
-	app:click('role:button "More for Zeron"')
+	app:click('role:button "More for Crosspond"')
 	expect(app:wait('role:menuitem "Duplicate"', { timeout_ms = 15000 })).to_be(true)
 	expect(app:has('role:menuitem "Delete"')).to_be(false)
 	app:key("escape")
@@ -76,7 +76,7 @@ test("using one, one arriving, one out of date and one breaking keep every row",
 	expect(`airy @{row(app, "airy")}`).to_be(`airy @{airy}`)
 	app:command("updated")
 	app:frames(20)
-	expect(app:tree()).to_contain("Made for Zeron 0.2.120")
+	expect(app:tree()).to_contain("Made for Crosspond 0.2.120")
 	expect(`airy @{row(app, "airy")}`).to_be(`airy @{airy}`)
 	app:command("broke")
 	app:frames(20)
@@ -104,9 +104,9 @@ test("Show folder, Duplicate and Delete ask the host", function()
 	app:frames(20)
 	pick(app, "Airy", "Show folder")
 	expect(calls(app)).to_contain("folder:airy")
-	pick(app, "Zeron", "Duplicate")
+	pick(app, "Crosspond", "Duplicate")
 	expect(calls(app)).to_contain("duplicate:zeron")
-	expect(app:tree()).to_contain("Zeron copy")
+	expect(app:tree()).to_contain("Crosspond copy")
 	app:click('role:tab "Installed"')
 	app:frames(20)
 	pick(app, "Airy", "Delete")
@@ -122,7 +122,7 @@ test("the palette lists every template, the one in use checked, and picking one 
 	app:frames(20)
 	app:type('role:textbox "Search"', "template")
 	app:frames(30)
-	expect(app:has('role:option "Use template: Zeron"')).to_be(true)
+	expect(app:has('role:option "Use template: Crosspond"')).to_be(true)
 	expect(app:has('role:option "Use template: Airy"')).to_be(true)
 	-- A template's name finds it too.
 	app:key("cmd+a")
@@ -149,13 +149,13 @@ test("In use follows the name; Use's room holds, so a row's end holds still", fu
 		error(`no {what} in {id}'s row`)
 	end
 	-- "In use" sits just past the name, well left of the row's controls.
-	local name_x, name_w = box("zeron", 'text "Zeron"')
+	local name_x, name_w = box("zeron", 'text "Crosspond"')
 	local in_x = box("zeron", 'text "In use"')
 	expect(in_x > name_x + name_w - 1).to_be(true)
 	expect(in_x < name_x + name_w + 40).to_be(true)
 	expect(app:tree("#template-airy"):find('text "In use"', 1, true) ~= nil).to_be(false)
 	-- The ⋯ in one place on every row.
-	local more_x = box("zeron", 'button "More for Zeron"')
+	local more_x = box("zeron", 'button "More for Crosspond"')
 	expect(more_x).to_be((box("airy", 'button "More for Airy"')))
 	-- Using Airy moves the badge; the ends stay put.
 	app:click('#template-airy >> role:button "Use"')
@@ -171,8 +171,8 @@ test("someone else's template says who signed it, and isn't yours", function()
 	app:frames(20)
 	local tree = app:tree()
 	expect(tree).to_contain("by @ada")
-	-- One Zeron can't vouch for: where it came from, and Unverified by its
-	-- version; never on a verified author's, yours or Zeron's own.
+	-- One Crosspond can't vouch for: where it came from, and Unverified by its
+	-- version; never on a verified author's, yours or Crosspond's own.
 	expect(tree).to_contain("From github.com/eve/mystery")
 	expect(app:has('#template-mystery >> "Unverified"')).to_be(true)
 	for _, id in { "ledger", "mine-again", "zeron", "airy" } do
@@ -202,10 +202,10 @@ test("a waiting package is named above the rows, with Review", function()
 	expect(app:has(".template-pending")).to_be(false)
 end)
 
-test("no New template for now; yours can be exported, Zeron's can't", function()
+test("no New template for now; yours can be exported, Crosspond's can't", function()
 	local app = open()
 	expect(app:has('role:button "New template"')).to_be(false)
-	app:click('role:button "More for Zeron"')
+	app:click('role:button "More for Crosspond"')
 	expect(app:wait('role:menuitem "Duplicate"', { timeout_ms = 15000 })).to_be(true)
 	expect(app:has('role:menuitem "Export…"')).to_be(false)
 	app:key("escape")

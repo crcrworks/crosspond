@@ -1,6 +1,6 @@
 name: zgx build
 
-# The Zeron app (apps/zgx, its `beta` feature) built and packaged for every
+# The Crosspond app (apps/zgx, its `beta` feature) built and packaged for every
 # platform, with the engine from this same commit inside: on macOS
 # (scripts/package-zgx-macos.sh), Linux (scripts/package-linux.sh) and Windows
 # (scripts/package-windows.ps1). Called by release.yml for a stable release
@@ -107,10 +107,10 @@ jobs:
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
       - name: inspect the bundle
         run: |
-          app="target/package-zgx/Zeron.app"
+          app="target/package-zgx/Crosspond.app"
           plist="$app/Contents/Info.plist"
           plutil -p "$plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = sh.zeron.app
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = sh.crosspond.app
           test "$(plutil -extract ZeronVersion raw "$plist")" = "$ZGX_VERSION"
           test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 13.0
           # Always up (scripts/package-zgx-macos.sh): <x.y.z>.<n> for beta n,
@@ -121,7 +121,7 @@ jobs:
           esac
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$want"
           test "$("$app/Contents/MacOS/zeron" --version)" = "zeron $ZGX_VERSION"
-          test -x "$app/Contents/MacOS/Zeron Engine"
+          test -x "$app/Contents/MacOS/Crosspond Engine"
           test -f "$app/Contents/Resources/ui/app.luau"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -d --entitlements - "$app"

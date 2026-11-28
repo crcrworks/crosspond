@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_mcp::{Origin, Tools, Zeron};
+use zeron_mcp::{Origin, Tools, Crosspond};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, Session, SessionStatus,
     SteeringMode,
@@ -267,7 +267,7 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     links.probe_timeout = Duration::from_secs(20);
     reader.set_links(LinkCache::new(links));
 
-    let zeron = Arc::new(Zeron::with_client(
+    let zeron = Arc::new(Crosspond::with_client(
         zeron_rpc::memory_client(reader.rpc_service()),
         Origin::default(),
     ));

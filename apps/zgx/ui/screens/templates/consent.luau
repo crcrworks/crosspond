@@ -1,10 +1,10 @@
 --!strict
 -- Installing someone else's template: what it is, who signed it, that its
--- signature checks out, and plainly what it can do: a template is Zeron's
--- own code, so it runs with everything Zeron can. Its window is its own
+-- signature checks out, and plainly what it can do: a template is Crosspond's
+-- own code, so it runs with everything Crosspond can. Its window is its own
 -- (ui/template_consent.luau): no plugin and no template runs there, and
 -- only that window can install anything (`templates.decide`), so nothing
--- standing in for Zeron's screens can say yes on your behalf.
+-- standing in for Crosspond's screens can say yes on your behalf.
 --
 -- The host publishes what to show as `template_consent`:
 --   { item = Pending?, busy = boolean, error = string? }
@@ -23,7 +23,7 @@
 -- agent made, changed or switched to, or signed by "you" and never kept)
 -- shows the same sheet, as a keep: `templates.decide { keep, allow, hash }`,
 -- `hash` the digest of its files as shown (src/plugins/preview.rs). Kept,
--- it runs with Zeron's powers until its files change.
+-- it runs with Crosspond's powers until its files change.
 
 local ds = require("@ds")
 local words = require("@screens/plugins/words")
@@ -36,7 +36,7 @@ local function item(): any
 	return consent:get().item
 end
 
--- Who signed it, as Zeron's directory knows the key.
+-- Who signed it, as Crosspond's directory knows the key.
 local function signer(it: any): Node
 	local kind = it.author and it.author.kind
 	if kind == "you" then
@@ -162,7 +162,7 @@ local function body(key: string): Node
 			then ds.Callout {
 				tone = "warning",
 				title = ui.t("plugins.words.unverified"),
-				-- (The host's reason as it gives it; else Zeron's words, with
+				-- (The host's reason as it gives it; else Crosspond's words, with
 				-- where it came from.)
 				body = (it.author and it.author.reason) or (function(): any
 					local where = words.where(it.from)

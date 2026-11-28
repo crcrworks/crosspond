@@ -116,7 +116,7 @@ end
 -- A control's `dim`: whether it looks disabled, by its own `disabled` (a
 -- value, a state or a function) alone. Inside a disabled container a
 -- control is disabled too, to input and assistive technology, and would
--- dim as if disabled itself; Zeron's containers that disable what they
+-- dim as if disabled itself; Crosspond's containers that disable what they
 -- hold (a field's frame, a settings row out of reach) dim themselves
 -- (`$zeron.disabled`), so what they hold isn't dimmed again.
 function M.dim(disabled: unknown): boolean | () -> boolean

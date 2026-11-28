@@ -78,7 +78,7 @@ local next_id = ui.state("ds_toasts_next", 0)
 -- there, over the modal that holds it, and not under it.
 local fronts = ui.state("ds_toasts_fronts", 0)
 -- Where the stack stands, in points up from the window's foot: over the
--- host's own toasts (a template in preview, signing keys: drawn by Zeron
+-- host's own toasts (a template in preview, signing keys: drawn by Crosspond
 -- itself, in the same corner), as the main window's host measures them
 -- (src/plugins/host_bar.rs `follow`). 16 where no host says (another
 -- window; a plugin, which can't read it).

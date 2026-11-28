@@ -31,7 +31,7 @@ pub struct Artifact {
     #[serde(default)]
     pub revision: Option<String>,
 }
-/// One model Zeron can download: pinned bytes, where they come from, what they speak.
+/// One model Crosspond can download: pinned bytes, where they come from, what they speak.
 #[derive(serde::Deserialize, Clone)]
 pub struct Manifest {
     /// Its folder under `<data>/models`.
@@ -99,7 +99,7 @@ pub fn cpu_supported() -> bool {
 pub const CPU_UNSUPPORTED: &str =
     "This computer's processor can't run speech models (they need AVX2).";
 
-/// Models Zeron no longer offers, by folder.
+/// Models Crosspond no longer offers, by folder.
 const RETIRED: &[&str] = &["parakeet-tdt-0.6b-v3-int8"];
 /// Frees what retired models take in `models` (Parakeet v3: 670 MB). Whoever
 /// had one is offered the current model on their next dictation, as anyone is.
@@ -775,12 +775,12 @@ impl Which {
 static WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<Command>> =
     std::sync::OnceLock::new();
 /// How long the worker keeps a model after a dictation, in ms (0: released
-/// at once; ALWAYS: while Zeron is open).
+/// at once; ALWAYS: while Crosspond is open).
 static KEEP_MS: AtomicU64 = AtomicU64::new(300_000);
 const ALWAYS: u64 = u64::MAX;
 
 /// Keep the model loaded this long after a dictation (zero: released at
-/// once; `None`: while Zeron is open). Reloading costs well under a second
+/// once; `None`: while Crosspond is open). Reloading costs well under a second
 /// from the disk's cache, seconds from a cold one; a model held costs its
 /// memory.
 pub fn keep_ready(time: Option<Duration>) {
@@ -838,7 +838,7 @@ fn serve<C: Recording, M: Model>(
             Err(_) => break,
         };
         if EXITING.load(Ordering::Acquire) {
-            // (Queued as Zeron quits: it ends before it starts.)
+            // (Queued as Crosspond quits: it ends before it starts.)
             job.cancel.cancel();
         }
         *running.lock().unwrap_or_else(|e| e.into_inner()) = Some(job.cancel.clone());
@@ -959,7 +959,7 @@ pub fn busy() -> bool {
     BUSY.load(Ordering::Acquire)
 }
 
-/// Zeron is exiting: no model stays loaded after a job.
+/// Crosspond is exiting: no model stays loaded after a job.
 static EXITING: AtomicBool = AtomicBool::new(false);
 /// The job the worker runs now: its cancel, for `release_models`.
 type Running = Mutex<Option<Cancel>>;
@@ -985,7 +985,7 @@ fn release(worker: &std::sync::mpsc::SyncSender<Command>, running: &Running, wit
     let until = Instant::now() + within;
     let (done, released) = std::sync::mpsc::sync_channel(1);
     let mut command = Command::Unload(done, Which::Any);
-    // (A job may be queued ahead: Zeron exiting, it ends before it starts.)
+    // (A job may be queued ahead: Crosspond exiting, it ends before it starts.)
     loop {
         match worker.try_send(command) {
             Ok(()) => break,

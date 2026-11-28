@@ -169,14 +169,14 @@ impl AgentAccounts {
             Ok(()) => (
                 "200 OK",
                 "<!doctype html><title>Signed in</title><p>Signed in to ChatGPT.</p>\
-                 <p>You can close this tab and return to Zeron.</p>"
+                 <p>You can close this tab and return to Crosspond.</p>"
                     .to_string(),
             ),
             Err(error) => (
                 "400 Bad Request",
                 format!(
                     "<!doctype html><title>Sign-in failed</title><p>{}</p>\
-                     <p>Return to Zeron to try again.</p>",
+                     <p>Return to Crosspond to try again.</p>",
                     html_escape(&error.to_string())
                 ),
             ),
@@ -343,14 +343,14 @@ impl AgentAccounts {
             Ok(()) => (
                 "200 OK",
                 "<!doctype html><title>Signed in</title><p>Signed in to Claude for Pi.</p>\
-                 <p>You can close this tab and return to Zeron.</p>"
+                 <p>You can close this tab and return to Crosspond.</p>"
                     .to_string(),
             ),
             Err(error) => (
                 "400 Bad Request",
                 format!(
                     "<!doctype html><title>Sign-in failed</title><p>{}</p>\
-                     <p>Return to Zeron to try again.</p>",
+                     <p>Return to Crosspond to try again.</p>",
                     html_escape(&error.to_string())
                 ),
             ),

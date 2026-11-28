@@ -15,7 +15,7 @@ test("a diff's lines are coloured as their language is, once per file", function
 	-- A hunk's header has none; asked again, the same answer, kept.
 	expect(string.find(said, "hunk=none", 1, true) ~= nil).to_be(true)
 	expect(string.find(said, "same=true", 1, true) ~= nil).to_be(true)
-	-- A language Zeron doesn't colour: none at all.
+	-- A language Crosspond doesn't colour: none at all.
 	expect(string.find(said, "unknown=true", 1, true) ~= nil).to_be(true)
 end)
 

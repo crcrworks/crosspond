@@ -109,7 +109,7 @@ fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, String> {
 fn said(error: RpcError) -> anyhow::Error {
     match error {
         RpcError::UnknownMethod(_) => anyhow::anyhow!(
-            "That device's Zeron is too old to run commands: update Zeron there and restart it"
+            "That device's Crosspond is too old to run commands: update Crosspond there and restart it"
         ),
         RpcError::Failed(message) => anyhow::anyhow!(message),
         other => anyhow::anyhow!("{other}"),
@@ -249,7 +249,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::zeron::{Origin, Zeron};
+    use crate::zeron::{Origin, Crosspond};
 
     /// Two devices. `RunCommand` ends wherever `cd` took it; the rest answer
     /// with what they were asked.
@@ -314,7 +314,7 @@ mod tests {
             chat_id: Some("chat-1".into()),
             ..Default::default()
         };
-        Tools::new(Arc::new(Zeron::with_client(
+        Tools::new(Arc::new(Crosspond::with_client(
             zeron_rpc::memory_client(engine),
             origin,
         )))

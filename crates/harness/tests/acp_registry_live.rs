@@ -1,7 +1,7 @@
 //! The real ACP registry, live (ignored: it downloads agents): its index
 //! fetched and read, and each agent named in `ZERON_LIVE_ACP_AGENTS`
 //! (comma separated; a checksummed binary and an npm package by default)
-//! installed into a scratch agents folder, launched as Zeron launches it,
+//! installed into a scratch agents folder, launched as Crosspond launches it,
 //! answering ACP's `initialize`, and removed.
 //!
 //!   cargo test -p zeron-harness --test acp_registry_live -- --ignored --nocapture
@@ -54,7 +54,7 @@ async fn live_registry_agents_install_and_answer_initialize() {
         let agent = RegistryAgent::new(id).unwrap();
         assert!(reg::installed(agent));
 
-        // Launched as Zeron launches it: it speaks ACP.
+        // Launched as Crosspond launches it: it speaks ACP.
         let (program, args, env) = reg::launch(agent).unwrap();
         let mut child = tokio::process::Command::new(&program)
             .args(&args)
@@ -103,7 +103,7 @@ async fn live_registry_agents_install_and_answer_initialize() {
     }
 }
 
-/// Each agent named in `ZERON_LIVE_ACP_SIGNIN` signing in as Zeron runs it,
+/// Each agent named in `ZERON_LIVE_ACP_SIGNIN` signing in as Crosspond runs it,
 /// in a scratch HOME (nothing of yours touched), for long enough to show
 /// what it asks for: its page, a code, its output. Never finishes a
 /// sign-in (no account), and says how far it got.

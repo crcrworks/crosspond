@@ -25,7 +25,7 @@ local M = {}
 M.GAP = 8
 M.FOOTER = 32
 M.REST = 81
--- The title bar's height (Zeron's): a new chat's composer centres under it,
+-- The title bar's height (Crosspond's): a new chat's composer centres under it,
 -- lifted a little over the middle of the room there (by LIFT).
 M.TITLE_H = 38
 M.LIFT = 48

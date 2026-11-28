@@ -3093,7 +3093,7 @@ impl View {
                     _ if running || fresh || awaited => Some(("sending", sent)),
                     _ => None,
                 };
-                // (Zeron's own wake is nobody's send: nothing to say of it until
+                // (Crosspond's own wake is nobody's send: nothing to say of it until
                 // its turn runs.)
                 let wake = list.last().and_then(|row| row.field("role")) == Some(&Value::from("wake"));
                 if let Some((waiting, since)) = waiting.filter(|(waiting, _)| !wake || *waiting == "working")
@@ -5598,7 +5598,7 @@ impl Subagents {
     }
 }
 
-/// Zeron's wake of a chat that delegated (`role = "wake"`): nobody's words,
+/// Crosspond's wake of a chat that delegated (`role = "wake"`): nobody's words,
 /// and nothing to show of what came back (the agent goes on with it, as with
 /// a native subagent's return). A row only so the working line has somewhere
 /// to be while its turn starts.
@@ -5626,7 +5626,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             if image_note_only(entry) {
                 return None;
             }
-            // What a chat's children came to, as Zeron woke it with: a row of
+            // What a chat's children came to, as Crosspond woke it with: a row of
             // its own, never the person's bubble (its words are the agent's).
             if zeron_proto::delegation::wake_notice(&text).is_some() {
                 return Some(wake_row(id));
@@ -5797,7 +5797,7 @@ fn blocks(entry: &Json) -> Value {
     blocks_of(&parts, entry["status"].as_str() == Some("streaming"))
 }
 
-/// What a Zeron call hands to other chats (`create_chats`, `send_message`, …),
+/// What a Crosspond call hands to other chats (`create_chats`, `send_message`, …),
 /// with which chats they came to be: a block of its own, never a tool's row.
 /// `None` for any other part, and for a call kept before its arguments were.
 fn delegating_part(part: &Json) -> Option<(zeron_proto::delegation::DelegatingKind, Vec<zeron_proto::delegation::Delegating>)> {
@@ -8678,7 +8678,7 @@ mod tests {
         assert!(is(m.field("text"), "All done."));
         assert!(is(m.field("copy"), "All done."));
         // A person's that merely starts alike is theirs, as written.
-        let typed = "[Message from Zeron chat x]\n\nhi";
+        let typed = "[Message from Crosspond chat x]\n\nhi";
         let m = message(&said(typed.to_owned()), None).unwrap();
         assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)));
         assert!(is(m.field("text"), typed));

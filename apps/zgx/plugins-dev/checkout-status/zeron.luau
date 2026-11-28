@@ -1,12 +1,12 @@
 --!strict
--- Zeron's helpers for a plugin. A copy sits in every plugin Zeron makes
+-- Crosspond's helpers for a plugin. A copy sits in every plugin Crosspond makes
 -- (`zeron plugin new`, New plugin, or an agent's create_plugin), and it is
 -- part of what the plugin's signature covers. Use it from init.luau:
 --
 --   local zeron = require("./zeron")("my-plugin")   -- the plugin's own id
 --
--- Where your plugin shows, by selector: any element of Zeron's by its id, its
--- class or its role and name (`describe_elements`, one of Zeron's MCP tools,
+-- Where your plugin shows, by selector: any element of Crosspond's by its id, its
+-- class or its role and name (`describe_elements`, one of Crosspond's MCP tools,
 -- lists them, and what each part of the window gives to what sits in it):
 --
 --   zeron.place { at = ".session-row", after = Badge }
@@ -35,7 +35,7 @@
 -- source }; `.md-code.lang-mermaid` is one in that language), `tex` (its
 -- math), `tab` and `page` (your own tabs and pages), and everywhere
 -- `profile`, `appearance`, `route`. A node that replaces another stands
--- where it stood and reads what's given above it: Zeron gives each of
+-- where it stood and reads what's given above it: Crosspond gives each of
 -- these on what holds the element you replace. A record carries only what you were allowed (fields you weren't
 -- are absent, not an error):
 --
@@ -55,7 +55,7 @@
 --       runs as a task and returns it later; error() fails the call
 --       (the tool is listed in the manifest's "tools") ("tools")
 --   zeron.menu { kind, id, label, run }
---       an item in Zeron's menus: kind "session" (a session's row; run
+--       an item in Crosspond's menus: kind "session" (a session's row; run
 --       gets { id }), "file" (a file's row; { path, session }), or a menu
 --       another plugin offers ("git.commit": a History row's) ("ui.add")
 --   zeron.menu_entries(name, context)
@@ -76,7 +76,7 @@
 --                        `session`'s                                ("compose")
 --   zeron.compose_comment { file, line, note, to?, side?, snippet?, key?, session? }
 --                        a review comment chip on a session's draft, sent as
---                        Zeron's review comments block (file:line, the note,
+--                        Crosspond's review comments block (file:line, the note,
 --                        the code under it)                              ("compose")
 --   zeron.composed()     in a build: your comments still on a draft, by key
 --                        ({ [key] = { session, hovered } }), reactive    ("compose")
@@ -86,16 +86,16 @@
 --   zeron.take_draft(key), zeron.put_draft(key), zeron.swap_draft(key),
 --   zeron.drop_draft(key)
 --                        the draft taken whole (words, chips, quotes) and
---                        kept by Zeron under your key, the composer
+--                        kept by Crosspond under your key, the composer
 --                        cleared; put back on the draft shown; the two
 --                        traded; let go                           ("draft")
---   zeron.drafts()       what Zeron keeps for you, by key: { session?, text,
+--   zeron.drafts()       what Crosspond keeps for you, by key: { session?, text,
 --                        attachments, at }, reactive              ("draft")
 --   zeron.draft_of(session)
 --                        a promise of another chat's draft, as `draft()`
 --                        says it, read once ("" a new chat's)     ("draft")
 --   zeron.toast(text)    a short note at the window's foot   (always)
---   zeron.notify { title, body?, session? }  a notification, as Zeron's
+--   zeron.notify { title, body?, session? }  a notification, as Crosspond's
 --                        own (Settings → Notifications)     ("notifications")
 --   zeron.open_url(url)  a web link, where you open links (Settings →
 --                        Links: the browser beside the chat, or yours)
@@ -117,18 +117,18 @@
 --   zeron.run(program, args, { cwd, stdin, timeout, env })  a program its
 --       manifest's "commands" names, as you: { status, stdout, stderr } ("commands")
 --   zeron.settings()           its settings' values by id (declared in
---       zeron-plugin.json's "settings"; Zeron draws their page in Settings,
+--       zeron-plugin.json's "settings"; Crosspond draws their page in Settings,
 --       under Plugins, while the plugin is on), followed where read
 --   zeron.setting(id)          one of them: :get() (followed), :peek()
 --   zeron.on_setting(function(id, value, was) end)  told as one changes
---   zeron.set_status(id, { badge, tone?, text? })  what Zeron says of one
+--   zeron.set_status(id, { badge, tone?, text? })  what Crosspond says of one
 --       beside its control: a short badge in a tone ("neutral", "success",
 --       "warning", "danger") and words in its description's place, plain
 --       text; nil clears it
 --   zeron.every(seconds, fn)   now and then, 30 seconds at least
 --   zeron.github.watch_pr(session_id)  in a build function: a function
 --       reading that session's pull request as it changes ("github"; your
---       GitHub sign-in stays Zeron's: no token reaches the plugin)
+--       GitHub sign-in stays Crosspond's: no token reaches the plugin)
 --
 -- zgx's own plugin API works too (ui.contribute, ui.filter, ui.override);
 -- zeron.place is ui.contribute with what's above around it. Some elements
@@ -212,7 +212,7 @@ return function(id: string): any
 		return nil
 	end
 
-	-- What you were allowed of each, kept by Zeron for this plugin alone.
+	-- What you were allowed of each, kept by Crosspond for this plugin alone.
 	local records = ui.shared(`{prefix}.records`, {} :: any)
 
 	-- An id of this plugin's own for a file: the same file, the same id,
@@ -365,7 +365,7 @@ return function(id: string): any
 	type Place = { at: string, before: Build?, after: Build?, replace: Build?, fill: boolean? }
 	-- What building this plugin's nodes costs, by place: how many builds,
 	-- their time in all and at most, and the most time in one frame (a
-	-- frame: builds within 16 ms of each other). Told to Zeron at most twice
+	-- frame: builds within 16 ms of each other). Told to Crosspond at most twice
 	-- a second, so Settings can say when a plugin is slow.
 	local costs: { [string]: { builds: number, total: number, most: number } } = {}
 	local frame = { at = -1, ms = 0, most = 0 }
@@ -509,7 +509,7 @@ return function(id: string): any
 
 	-- Tabs of this plugin's own in a chat's panel ("panel.tabs"): one opens
 	-- with `zeron.need("panel").open_tab { kind, title, icon?, data? }`, and
-	-- Zeron keeps it with the panel's own tabs (closing, reordering, as the
+	-- Crosspond keeps it with the panel's own tabs (closing, reordering, as the
 	-- app restarts). `build` draws it: `tab` is { kind, title, data }.
 	local tab_kinds: { [string]: (tab: any) -> Node } = {}
 	local tabs_placed = false
@@ -573,7 +573,7 @@ return function(id: string): any
 		}
 	end
 
-	-- GitHub, through Zeron's sign-in ("github"): the plugin never holds a
+	-- GitHub, through Crosspond's sign-in ("github"): the plugin never holds a
 	-- token. `zeron.github.watch_pr(session_id)`, in a build function, keeps
 	-- that session's pull request watched while the node shows (the engine
 	-- pushes changes; nothing polls) and returns a function reading it:
@@ -603,8 +603,8 @@ return function(id: string): any
 	M.github = {}
 	-- A pull request itself, by its address on GitHub: a promise of what
 	-- GitHub says of it (its title, body, state, author, branches, checks,
-	-- files, comments and reviews, as Zeron's own viewer reads them), or of
-	-- its diff. `refresh` asks GitHub again rather than what Zeron holds.
+	-- files, comments and reviews, as Crosspond's own viewer reads them), or of
+	-- its diff. `refresh` asks GitHub again rather than what Crosspond holds.
 	function M.github.pr(url: string, refresh: boolean?): any
 		return ui.call(`{prefix}.github_call`, { op = "pr", url = url, refresh = refresh == true })
 	end
@@ -680,10 +680,10 @@ return function(id: string): any
 	end
 
 	-- A project's repository on GitHub (`owner/name`, or nil), found from
-	-- its folder where it lives (the folder stays Zeron's), and that
+	-- its folder where it lives (the folder stays Crosspond's), and that
 	-- repository's open pull requests a page at a time: `filter` is
 	-- "authored", "reviewing" or "all"; `after`, the last page's
-	-- `nextCursor`; `cached`, the first page as Zeron last kept it.
+	-- `nextCursor`; `cached`, the first page as Crosspond last kept it.
 	function M.github.repository(project: string): any
 		return ui.call(`{prefix}.github_call`, { op = "repository", project = project })
 	end
@@ -763,7 +763,7 @@ return function(id: string): any
 		end,
 	}
 
-	-- What this plugin keeps between runs, for it alone (Zeron keeps it, a
+	-- What this plugin keeps between runs, for it alone (Crosspond keeps it, a
 	-- megabyte at most; removing the plugin removes it):
 	--   local seen = zeron.store("seen", {})
 	--   seen:get()      (followed where it's read)   seen:set(value)
@@ -784,7 +784,7 @@ return function(id: string): any
 		return box
 	end
 
-	-- Its own words, in the language Zeron shows (Settings → General →
+	-- Its own words, in the language Crosspond shows (Settings → General →
 	-- Language): `locales/<locale>.json` beside zeron-plugin.json, `en.json`
 	-- the source, nested keys, ICU messages (`{name}`, `{n, plural, one {#
 	-- item} other {# items}}`, `{x, select, … other {…}}`):
@@ -793,10 +793,10 @@ return function(id: string): any
 	--   tooltip = zeron.s("timer.hint")             the text now, a string
 	-- A language the plugin lacks, or a key, falls back to its English (then
 	-- the key itself). Without a locales folder it all says the key: use
-	-- plain strings instead. (Zeron's own words, the design system's, follow
+	-- plain strings instead. (Crosspond's own words, the design system's, follow
 	-- the language by themselves.)
 	local words = ui.shared(`{prefix}.locales`, {} :: any)
-	-- (The locale Zeron shows, as it shares it.)
+	-- (The locale Crosspond shows, as it shares it.)
 	local locale_shown = ui.shared("zeron.locale", "en")
 	local function shown(): string
 		local locale = locale_shown:get()
@@ -837,7 +837,7 @@ return function(id: string): any
 
 	-- Its settings: declared in zeron-plugin.json's "settings", each
 	-- `{ id, kind, label, description?, default? }` (kinds: switch, choice,
-	-- text, number, shortcut, folder). Zeron draws their page and keeps
+	-- text, number, shortcut, folder). Crosspond draws their page and keeps
 	-- what the person sets, for this plugin alone; a setting never touched
 	-- reads its default. Read only here: only the person sets them.
 	--   zeron.settings().tone      every value, followed where it's read
@@ -868,7 +868,7 @@ return function(id: string): any
 			end
 		end
 	end
-	-- A status for one of its settings, drawn by Zeron beside its control
+	-- A status for one of its settings, drawn by Crosspond beside its control
 	-- (gone when the plugin is off): `{ badge = "Ready", tone = "success" }`,
 	-- `text` in the setting's description's place; nil clears it.
 	function M.set_status(key: string, status: { badge: string?, tone: string?, text: string? }?)
@@ -1052,12 +1052,12 @@ return function(id: string): any
 	-- Its `zeron.on` listeners (usage, accounts, models, turns), by key.
 	local agent_listeners: { [string]: { event: string, opts: any, fn: (any, string) -> () } } = {}
 	local function heard_event(message: any)
-		-- Zeron's own (`zeron:<event>`), for one of its listeners.
+		-- Crosspond's own (`zeron:<event>`), for one of its listeners.
 		local event = message.event
 		if type(event) == "string" and string.sub(event, 1, 6) == "zeron:" then
 			local wrapped = message.data or {}
 			if wrapped.listener == "@notice" then
-				-- What Zeron says of it (a listener failing, a loop stopped): its row says so.
+				-- What Crosspond says of it (a listener failing, a loop stopped): its row says so.
 				local notice = (wrapped.data and wrapped.data.notice) or "A listener failed"
 				ui.invoke(`{prefix}.problem`, { error = notice, at = "zeron.on" })
 				return
@@ -1210,7 +1210,7 @@ return function(id: string): any
 		})
 	end
 
-	-- Each provider's accounts' usage, as Zeron last read it (never a new
+	-- Each provider's accounts' usage, as Crosspond last read it (never a new
 	-- read): { { provider, account, active, plan?, fetched_at?, error?,
 	-- windows = { { label, used, remaining, resets_at? } } } }.
 	function M.usage(opts: { provider: string?, device: string? }?): any
@@ -1320,7 +1320,7 @@ return function(id: string): any
 		end
 		ui.call(`{prefix}.agents`, { op = "listen", args = {}, device = ui.null, listeners = list })
 			:after(nil, function(why)
-				print(`{id}: listening for Zeron's events: {why}`)
+				print(`{id}: listening for Crosspond's events: {why}`)
 			end)
 	end
 	function M.on(event: string, fn: (any, string) -> (), opts: { [string]: any }?): () -> ()
@@ -1349,8 +1349,8 @@ return function(id: string): any
 		ui.invoke("zeron.open", route)
 	end
 
-	-- A notification, as Zeron's own banners show ("notifications"): under
-	-- Settings → Notifications (off, or held while Zeron is in front), a few
+	-- A notification, as Crosspond's own banners show ("notifications"): under
+	-- Settings → Notifications (off, or held while Crosspond is in front), a few
 	-- a minute at most; `session`, the session a click opens. A promise of
 	-- what came of it: "posted", "off", "held", "paced" or "unavailable".
 	function M.notify(n: { title: string, body: string?, session: string? }): any
@@ -1377,7 +1377,7 @@ return function(id: string): any
 	-- (the one shown without `session`): `file` the project's path, `line`
 	-- (and a range's last, `to`), `side` "L" (the original file's line) or
 	-- "R" (the changed one's) on a diff, `snippet` the code it's on, `note`
-	-- what you say. Sent as Zeron's review comments block. `key`: yours, to
+	-- what you say. Sent as Crosspond's review comments block. `key`: yours, to
 	-- know it by in `composed()` while it's carried.
 	function M.compose_comment(c: { file: string, line: number, note: string, to: number?, side: string?, snippet: string?, key: string?, session: string? })
 		ui.invoke(`{prefix}.compose_comment`, {
@@ -1403,7 +1403,7 @@ return function(id: string): any
 	-- The composer's draft as you type it: the chat it's for (nil, a new
 	-- chat), its words, and what it carries, each chip's kind ("file",
 	-- "image", "chat", …) and name, never a file's path. Read in a build or
-	-- an effect: it changes as the draft does. Nil until Zeron says.
+	-- an effect: it changes as the draft does. Nil until Crosspond says.
 	-- (Reached on first read: only a plugin allowed "draft" may.)
 	local draft: any = nil
 	function M.draft(): { session: string?, text: string, attachments: { { kind: string, name: string } } }?
@@ -1412,7 +1412,7 @@ return function(id: string): any
 	end
 
 	-- The draft shown, taken whole (its words, its chips, the passages
-	-- quoted in it) and kept by Zeron under `key`, yours, the composer
+	-- quoted in it) and kept by Crosspond under `key`, yours, the composer
 	-- cleared; what that key kept before is replaced. An empty draft isn't
 	-- taken. Up to 16 kept at once.
 	function M.take_draft(key: string)
@@ -1436,7 +1436,7 @@ return function(id: string): any
 		ui.invoke(`{prefix}.draft`, { op = "drop", key = key })
 	end
 
-	-- What Zeron keeps for you, by key: the chat each was taken from, its
+	-- What Crosspond keeps for you, by key: the chat each was taken from, its
 	-- words, what it carries (as `draft()` says it) and when (os.time).
 	-- Read in a build: it changes as you take and put back.
 	local drafts = ui.shared(`{prefix}.drafts`, {} :: { [string]: any })

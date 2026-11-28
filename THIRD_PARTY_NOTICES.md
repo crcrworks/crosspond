@@ -1,5 +1,10 @@
 # Third-party notices
 
+Crosspond is a fork of [Zeron](https://github.com/zeronsh/zeron), MIT licensed,
+© 2026 Wing. Zeron's own `LICENSE` and this file stay in place unchanged, and the
+fork's rebrand (issue #2) touches names a person sees, not licenses. Everything
+below is Zeron's attribution, kept as it is.
+
 Zeron bundles the following syntax-highlighting components. Unless noted otherwise, their parsers and queries are consumed from the pinned Rust crates listed in `Cargo.lock`. The Kotlin highlight query is maintained as Zeron source code and is not attributed to the grammar crate.
 
 | Component | Version | License | Source |

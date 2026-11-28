@@ -8,7 +8,7 @@
 //!
 //! It shows a package waiting in the templates folder's `.pending/` as the
 //! engine lists it (`ListTemplates`' `pending`, with who signed it, looked
-//! up again while Zeron is still checking).
+//! up again while Crosspond is still checking).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -101,7 +101,7 @@ const KEEP: &str = "keep:";
 /// Template `id` as the keep sheet shows it: its name and description, its
 /// own files' count, the digest you keep (`preview::digest`), and who signed
 /// it if it came from a package. None when it isn't installed (or is
-/// Zeron's own, which needs no keeping).
+/// Crosspond's own, which needs no keeping).
 fn keep_item(id: &str) -> Option<Json> {
     let root = super::templates_root()?;
     if id == super::live::BUILTIN || !super::live::plain(id) {
@@ -128,7 +128,7 @@ fn keep_item(id: &str) -> Option<Json> {
 
 /// The keep sheet for template `id` (one in preview): in the window if it's
 /// open, else in a new one. Only its Keep (`templates.decide { keep }`)
-/// gives the template Zeron's powers.
+/// gives the template Crosspond's powers.
 pub fn keep(bridge: &Rc<Bridge>, id: &str) {
     if id.is_empty() {
         return;
@@ -282,7 +282,7 @@ fn host(
             })
             .await;
             // Allowed in this window: installed as you were shown it, so it
-            // runs with Zeron's powers (its files as installed).
+            // runs with Crosspond's powers (its files as installed).
             if let Ok(reply) = &result
                 && let Some(id) = reply["installed"].as_str()
                 && let Some(root) = super::templates_root()
@@ -307,7 +307,7 @@ fn host(
 
 fn said(error: &str) -> String {
     match error {
-        "offline" | "closed" => "Zeron isn't running right now. Try again in a moment.".into(),
+        "offline" | "closed" => "Crosspond isn't running right now. Try again in a moment.".into(),
         other => other.to_string(),
     }
 }

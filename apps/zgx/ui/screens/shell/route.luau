@@ -382,7 +382,7 @@ M.device = steady(function(): string?
 	return sessions.here:get()
 end)
 
--- A new chat with nowhere to work yet (Zeron's first launch): no project,
+-- A new chat with nowhere to work yet (Crosspond's first launch): no project,
 -- and none not chosen ("No project"). Its page asks for one in the
 -- composer's place.
 M.needs_project = ui.computed(function(): boolean
@@ -433,7 +433,7 @@ end
 -- `kept`), and once the chats have come, settles: a session left open
 -- that's still there stays open; one archived or gone since, and a first
 -- launch with nothing saved, give way to the session most recently active,
--- as Zeron opens on it (shell/tabs.rs); none, a new chat. A session not
+-- as Crosspond opens on it (shell/tabs.rs); none, a new chat. A session not
 -- among the chats yet is given a moment (`GRACE_MS`) to arrive, as an
 -- engine just started may list them late. Gone somewhere meanwhile (a
 -- `zeron://` link, a click), it stays there. (Kept in a named state, so a

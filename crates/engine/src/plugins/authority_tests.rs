@@ -10,7 +10,7 @@ use zeron_rpc::{Caller, RpcError, RpcReply, methods, with_caller};
 
 use super::*;
 
-/// `params` as Zeron's consent window sends them: an allowing
+/// `params` as Crosspond's consent window sends them: an allowing
 /// `DecidePlugin` or a `SignPlugin` without a review gets one minted for
 /// the plugin as listed now (what consent.rs does before every decision).
 /// Everything else passes as is.
@@ -270,7 +270,7 @@ async fn an_agents_use_template_is_a_preview_with_who_asked() {
     let zeron = dir.join(templates::ZERON_DIR);
     std::fs::create_dir_all(&zeron).unwrap();
     std::fs::write(zeron.join("app.luau"), "return nil").unwrap();
-    std::fs::write(zeron.join(templates::MANIFEST), r#"{"name":"Zeron"}"#).unwrap();
+    std::fs::write(zeron.join(templates::MANIFEST), r#"{"name":"Crosspond"}"#).unwrap();
     std::fs::write(zeron.join(templates::HASHES), "{}").unwrap();
     let mine = dir.join("agent-made");
     std::fs::create_dir_all(&mine).unwrap();
@@ -347,7 +347,7 @@ async fn the_agent_token_cannot_allow_over_ipc() {
 }
 
 /// R29: an agent can't name where an export goes (anywhere it could write a
-/// file the person runs); it exports to Zeron's exports folder only.
+/// file the person runs); it exports to Crosspond's exports folder only.
 #[tokio::test]
 async fn an_agent_cannot_choose_where_a_template_is_exported() {
     let f = fixture();
@@ -368,7 +368,7 @@ async fn an_agent_cannot_choose_where_a_template_is_exported() {
     assert!(!path.exists());
 }
 
-/// R29 for plugins: an agent's export goes to Zeron's plugin-exports folder,
+/// R29 for plugins: an agent's export goes to Crosspond's plugin-exports folder,
 /// never a path of its choosing.
 #[tokio::test]
 async fn an_agent_exports_a_plugin_only_to_the_exports_folder() {

@@ -64,7 +64,7 @@ case "$first" in
 *scenario:native-subagents*)
   # A bare `--disallowedTools` rule takes the tools out of the init frame's
   # list, as 2.1.310 does (it lists the `Agent` tool as `Task`). The reply
-  # says whether the inline Zeron server is side-chats-only.
+  # says whether the inline Crosspond server is side-chats-only.
   tools='"Bash","Task","Workflow"'
   server='native subagents'
   for arg in "$@"; do

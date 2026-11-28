@@ -1,10 +1,10 @@
-//! The themes Zeron's window can wear, and the one chosen for each scheme,
+//! The themes Crosspond's window can wear, and the one chosen for each scheme,
 //! as both the window (apps/zgx/src/themes.rs) and the engine's theme tools
 //! (crates/engine/src/plugins/themes.rs) read and write them. A theme is
 //! data: a palette for light, for dark or both. It never carries code.
 //!
 //! Three kinds are listed:
-//! - Zeron's built-in themes (`builtin_registry`): each family's first light
+//! - Crosspond's built-in themes (`builtin_registry`): each family's first light
 //!   and first dark together, any other variant on its own;
 //! - a template's own `theme.luau`, read as data ([`crate::luau_data`]);
 //! - yours, in `<data>/theme-library.json`: VS Code themes imported, and
@@ -12,7 +12,7 @@
 //!
 //! What's chosen is one theme for light and one for dark, in
 //! `<data>/theme-choice.json`. A slot with nothing chosen wears the running
-//! template's own theme, else Zeron's.
+//! template's own theme, else Crosspond's.
 //!
 //! A [`Palette`] is the shape the window's mapping (`ds/palettes`) wears, and
 //! the shape the tools take: surfaces, inks, accent and tones, code colours
@@ -466,7 +466,7 @@ impl Builtin {
     }
 }
 
-/// Every built-in theme, in the shipping app's order (Zeron's first): each
+/// Every built-in theme, in the shipping app's order (Crosspond's first): each
 /// family's first light and first dark as one theme under the family's name,
 /// and each variant after those as a theme of its own, under its own name.
 pub fn builtin() -> Vec<Builtin> {
@@ -513,7 +513,7 @@ fn template_variant(template: &str, scheme: &str) -> String {
 }
 
 /// Each template's own theme in `templates` (`<data>/templates`): every
-/// folder of one (not Zeron's own, `.zeron`, nor any hidden one) with a
+/// folder of one (not Crosspond's own, `.zeron`, nor any hidden one) with a
 /// manifest, its `theme.luau` read as data. One without a theme is listed
 /// with a null `file`.
 pub fn template_themes(templates: &Path) -> Vec<TemplateTheme> {
@@ -582,7 +582,7 @@ fn template_theme(t: &TemplateTheme) -> Option<(Vec<Json>, Json)> {
 // ── The choice ──────────────────────────────────────────────────────────────
 
 /// The theme chosen for each scheme: a variant's id, or none (the running
-/// template's own theme for it, else Zeron's).
+/// template's own theme for it, else Crosspond's).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
     pub light: Option<String>,
@@ -739,7 +739,7 @@ fn source_said(source: &str) -> &'static str {
 }
 
 /// What each scheme wears now, by id: the theme chosen for it, else the
-/// running template's own, else Zeron's.
+/// running template's own, else Crosspond's.
 fn worn(described: &Json, data_dir: &Path) -> BTreeMap<&'static str, (String, String)> {
     let entries = described["entries"].as_array().cloned().unwrap_or_default();
     let list = described["list"].as_array().cloned().unwrap_or_default();

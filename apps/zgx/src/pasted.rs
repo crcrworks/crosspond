@@ -1,7 +1,7 @@
 //! A picture pasted into the composer (a screenshot, an image editor's or a
 //! browser's copy): the clipboard holds pixels, not a file, and a message's
 //! attachments are files, so the host writes it out as a PNG and the
-//! composer carries that, as Zeron's composer does (`paste_image`).
+//! composer carries that, as Crosspond's composer does (`paste_image`).
 //!
 //!   chat.paste_image   the clipboard's image as a PNG in this app's own
 //!                      temporary folder: its path, or nil when the

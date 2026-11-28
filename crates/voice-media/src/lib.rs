@@ -292,7 +292,7 @@ const HELPER: &str = if cfg!(windows) {
 };
 
 /// The helper shipped inside the device's standalone Codex installation (layout
-/// 1, version 0.159 or later), resolved from its `codex` executable. Zeron never
+/// 1, version 0.159 or later), resolved from its `codex` executable. Crosspond never
 /// redistributes this runtime; npm installations do not contain it. The helper
 /// only initializes from a `codex-resources/voice` directory.
 pub fn installed_helper(codex_executable: &Path) -> Result<PathBuf, VoiceRejection> {

@@ -1,6 +1,6 @@
-//! What plugins add to Zeron beyond a node in place: tabs in a chat's panel
+//! What plugins add to Crosspond beyond a node in place: tabs in a chat's panel
 //! (`panel.tabs`) and pages of their own in the sidebar (`pages.add`), each
-//! drawn by Zeron as an empty placeholder (`.plugin-tab.plugin-<id>`,
+//! drawn by Crosspond as an empty placeholder (`.plugin-tab.plugin-<id>`,
 //! `.plugin-page.plugin-<id>`) that the plugin fills by selector; and what an
 //! agent is told of where a plugin's nodes landed (`plugin_status`): the
 //! places they matched, and a picture of the window cut to them.

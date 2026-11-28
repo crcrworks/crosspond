@@ -4,7 +4,7 @@
 //! keeps the models.dev catalog it reads context windows from beside its
 //! config (`$HERMES_HOME/models_dev_cache.json`), and that names each model
 //! as its maker does ("Claude Opus 5.5"). A model it doesn't list keeps its
-//! id. Zeron only reads the file; Hermes refreshes it.
+//! id. Crosspond only reads the file; Hermes refreshes it.
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::{
     collections::{HashMap, HashSet},
@@ -101,7 +101,7 @@ pub(super) fn mark_default(models: &mut [Model], chosen: Option<&str>) {
 
 /// The provider Hermes runs on when its config leaves the choice to
 /// auto-detection: `active_provider` in `$HERMES_HOME/auth.json`, which its
-/// own sign-in sets (and Zeron's, on a Cloud machine). A small file, read
+/// own sign-in sets (and Crosspond's, on a Cloud machine). A small file, read
 /// as Hermes's catalog is (`name_models`).
 pub(super) async fn active_provider() -> Option<String> {
     active_provider_in(&hermes_home()).await

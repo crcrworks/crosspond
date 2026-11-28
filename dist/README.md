@@ -3,7 +3,7 @@
 Releases ship the **zgx** desktop app (`apps/zgx`, built with `--features beta`)
 alongside `zeron-engine` built from the same commit (`.github/workflows/release.yml`
 → `.github/workflows/zgx-build.yml`). Each platform packages `ui/` and
-`plugins-builtin/` beside the binary so templates inherit from Zeron's scripts.
+`plugins-builtin/` beside the binary so templates inherit from Crosspond's scripts.
 The engine must be built with `LUAU_CXXFLAGS=-DNDEBUG` (release scripts refuse
 an engine compiled with Luau asserts).
 
@@ -21,12 +21,12 @@ Produces `target/package/zeron-<version>-linux-<arch>.tar.gz` containing:
 - `zeron` — the ZGX desktop app and CLI dispatcher (`zeron headless` and other
   engine subcommands hand off to `zeron-engine` beside it)
 - `zeron-engine` — the background engine binary
-- `ui/` and `plugins-builtin/` — Zeron's Luau interface and built-in plugins
+- `ui/` and `plugins-builtin/` — Crosspond's Luau interface and built-in plugins
 - `zeron.desktop` — XDG desktop entry template (`Exec=zeron` for packagers;
   the installers rewrite `Exec`, `TryExec`, and `Icon` to absolute paths under
   `~/.zeron/app/current`, since `~/.local/bin` is often not on a desktop
   session's `PATH`)
-- `zeron.png` — 1024×1024 Zeron app icon (`scripts/make-app-icons.py`)
+- `zeron.png` — 1024×1024 Crosspond app icon (`scripts/make-app-icons.py`)
 - `install.sh` — installs into `~/.zeron/app/<version>` behind a `current`
   symlink (the curl installer's layout, which the in-app updater manages),
   links `~/.local/bin/zeron` to it, and writes the desktop entry and icon under
@@ -51,14 +51,14 @@ ZGX_ENGINE="$PWD/target/release/zeron-engine" \
 
 Produces, under `target/package-zgx/`:
 
-- `Zeron.app` — with `Contents/MacOS/zeron` (the ZGX app),
-  `Contents/MacOS/Zeron Engine` (the engine helper), and
+- `Crosspond.app` — with `Contents/MacOS/zeron` (the ZGX app),
+  `Contents/MacOS/Crosspond Engine` (the engine helper), and
   `Contents/Resources/{ui,plugins-builtin,zeron.icns,Assets.car,licenses}`
 - `zeron-<version>-macos-<arch>.dmg` — distributable disk image
 - `zeron-<version>-macos-<arch>-app.tar.gz` — auto-updater archive
 
 The script runs `scripts/macos-app-icon.sh` (`Assets.car` from
-`dist/macos/Zeron.icon` on Xcode 26+, plus `zeron.icns` from
+`dist/macos/Crosspond.icon` on Xcode 26+, plus `zeron.icns` from
 `dist/macos/icon-1024.png`), ad-hoc signs by default, and signs/notarizes when
 `CODESIGN_IDENTITY` and `NOTARY_KEY_PATH` / `NOTARY_KEY_ID` / `NOTARY_ISSUER_ID`
 are set.

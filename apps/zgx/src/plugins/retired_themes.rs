@@ -1,7 +1,7 @@
-//! The built-in themes Zeron once installed as templates, retired.
+//! The built-in themes Crosspond once installed as templates, retired.
 //!
 //! Until themes were chosen apart from templates (src/themes.rs), each of
-//! Zeron's built-in themes was written as a colour-only template under
+//! Crosspond's built-in themes was written as a colour-only template under
 //! `<data>/templates/theme-<key>/`: its manifest, marked with the theme's key
 //! (`builtin_theme`), and a `theme.luau` palette, nothing else. Only one
 //! template runs at a time, so a template of yours and a theme couldn't both
@@ -9,7 +9,7 @@
 //!
 //! - moves anyone running one to the default template, with that theme
 //!   chosen for light and dark (unless they've chosen themes already);
-//! - deletes each such folder, but only one shaped exactly as Zeron wrote it
+//! - deletes each such folder, but only one shaped exactly as Crosspond wrote it
 //!   (`written_by_zeron`): a folder that isn't marked, holds anything more
 //!   (screens, an imported package's record), is under another id or says
 //!   another author is never touched, whatever it says.
@@ -29,10 +29,10 @@ fn read_json(path: &Path) -> Json {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// The built-in theme key folder `id` in `templates` held, if Zeron wrote
+/// The built-in theme key folder `id` in `templates` held, if Crosspond wrote
 /// it: a real folder at `theme-<key>` (or `theme-<key>-N`, where yours had
 /// that id) holding exactly its manifest and `theme.luau`, both regular
-/// files; the manifest marked with the key and by Zeron; the palette data,
+/// files; the manifest marked with the key and by Crosspond; the palette data,
 /// not code.
 pub fn written_by_zeron(templates: &Path, id: &str) -> Option<String> {
     let dir = templates.join(id);
@@ -60,7 +60,7 @@ pub fn written_by_zeron(templates: &Path, id: &str) -> Option<String> {
     let base = format!("theme-{key}");
     let at_its_id = id == base || id.strip_prefix(&format!("{base}-")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
     let palette = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| zeron_theme::luau_data::parse(&t));
-    (at_its_id && manifest["author"] == "Zeron" && palette.is_some()).then(|| key.to_string())
+    (at_its_id && manifest["author"] == "Crosspond" && palette.is_some()).then(|| key.to_string())
 }
 
 /// What `retire` did: the theme the window was moved off (its key), and the
@@ -126,12 +126,12 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    /// A theme template as an earlier Zeron wrote it.
+    /// A theme template as an earlier Crosspond wrote it.
     fn zeron_s(templates: &Path, id: &str, key: &str) {
         write(
             templates,
             &format!("{id}/zeron-template.json"),
-            &format!(r#"{{ "id": "{id}", "name": "{key}", "description": "Its colours on Zeron's interface.", "author": "Zeron", "version": "0.2.131", "zeron_version": "0.2.131", "builtin_theme": "{key}" }}"#),
+            &format!(r#"{{ "id": "{id}", "name": "{key}", "description": "Its colours on Crosspond's interface.", "author": "Crosspond", "version": "0.2.131", "zeron_version": "0.2.131", "builtin_theme": "{key}" }}"#),
         );
         write(templates, &format!("{id}/theme.luau"), "-- Its colours.\nreturn {\n\tname = \"Theme\",\n\tdark = { background = \"#282828\" },\n}\n");
     }

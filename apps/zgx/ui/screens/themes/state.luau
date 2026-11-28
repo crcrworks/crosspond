@@ -1,9 +1,9 @@
 --!strict
--- Themes, as the host lists them (src/themes.rs): Zeron's built in, each
+-- Themes, as the host lists them (src/themes.rs): Crosspond's built in, each
 -- template's own, and your imported VS Code colour themes, with the one
 -- chosen for each scheme. A theme is only colours, so it's worn over any
 -- template (ds/palettes, ds/tokens): a scheme with none chosen wears the
--- running template's own theme, else Zeron's.
+-- running template's own theme, else Crosspond's.
 --
 --   state.entries:get()       every theme ({ Entry }), built in first
 --   state.ready()             whether the host has listed them
@@ -92,7 +92,7 @@ local function template_theme(): Entry?
 end
 
 -- What scheme `kind` wears now: the theme chosen for it, else the running
--- template's own, else Zeron's.
+-- template's own, else Crosspond's.
 function M.worn(kind: string): string
 	local chosen = (palettes.library():get().chosen or {})[kind]
 	local p = palettes.find(chosen)
@@ -205,8 +205,8 @@ function M.remove(id: string)
 	M.host.remove(id)
 end
 
--- Each variant's swatch theme: its palette over Zeron's theme of its
--- scheme, registered once a change (Zeron's own are worn as they are).
+-- Each variant's swatch theme: its palette over Crosspond's theme of its
+-- scheme, registered once a change (Crosspond's own are worn as they are).
 local registered: { [string]: string } = {}
 local function swatch_theme(p: palettes.Palette): string
 	if p.id == "zeron-light" or p.id == "zeron-dark" then

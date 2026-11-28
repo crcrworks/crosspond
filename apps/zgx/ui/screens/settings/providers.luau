@@ -75,7 +75,7 @@ local function now(): agents.Now
 	return agents.now:get() :: agents.Now
 end
 
--- The agents shown: those with a mark (every one Zeron runs but a test rig),
+-- The agents shown: those with a mark (every one Crosspond runs but a test rig),
 -- and those added from the ACP registry.
 local function shown(): { agents.Agent }
 	local out = {}
@@ -155,7 +155,7 @@ end
 local function choose_device(id: string)
 	agents.target(if id == here() then nil else id)
 	-- (The registry as that device sees it: what it has added, its builds.
-	-- Cloud runs only Zeron's own.)
+	-- Cloud runs only Crosspond's own.)
 	if id ~= CLOUD then
 		registry.load()
 	end
@@ -236,7 +236,7 @@ local function load_code_modes()
 	end)
 end
 
--- Which agents run with only Zeron's MCP servers (their own, and their
+-- Which agents run with only Crosspond's MCP servers (their own, and their
 -- account's connectors, hidden for the run): those that can, and those the
 -- person turned it on for.
 local zeron_only = ui.state("settings_zeron_mcp_only", nil :: { supported: { string }, on: { string } }?)
@@ -549,7 +549,7 @@ local function cards(): Node
 	)
 end
 
--- The agents still to install: Zeron's own, a click each; one it can't
+-- The agents still to install: Crosspond's own, a click each; one it can't
 -- install says to install it yourself. Each brings the rule above it but
 -- the first.
 local function more(): Node
@@ -707,7 +707,7 @@ local function settings_dialog(): Node
 		local a, s = agent(), subagents:get()
 		return a ~= nil and s ~= nil and table.find(s.switchable, a.id) ~= nil
 	end
-	-- Only Zeron's MCP servers: as the engine says it runs now.
+	-- Only Crosspond's MCP servers: as the engine says it runs now.
 	local mcp_only = ui.state("settings_agent_mcp_only", false)
 	ui.effect(function()
 		local a = agent()
@@ -726,7 +726,7 @@ local function settings_dialog(): Node
 	end
 	-- One added from the ACP registry (or of your own): it can be removed
 	-- from the device, and has an environment there. One of your own isn't
-	-- updated by Zeron: no policy.
+	-- updated by Crosspond: no policy.
 	local function from_registry(): boolean
 		local a = agent()
 		return a ~= nil and (a :: any).registry == true
@@ -912,7 +912,7 @@ local function settings_dialog(): Node
 					description = ui.t("settings.providers.skills_separate.description"),
 					control = ds.Switch { value = separate, label = ui.t("settings.providers.skills_separate.label"), on_change = completion("separate") },
 				},
-				-- (Not on Cloud, whose agents Zeron keeps current.)
+				-- (Not on Cloud, whose agents Crosspond keeps current.)
 				ds.Settings.Later(function()
 					return not own() and not on_cloud()
 				end, ds.Settings.Row {

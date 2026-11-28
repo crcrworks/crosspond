@@ -1,6 +1,6 @@
 -- Greeter: a greeting in the title bar ("ui.add", at #titlebar-actions),
 -- set up on its own page in Settings (zeron-plugin.json's "settings":
--- Zeron draws the page and keeps what you set, for this plugin alone).
+-- Crosspond draws the page and keeps what you set, for this plugin alone).
 -- It reads its settings as they change (`zeron.setting(id):get()`), and
 -- hears each change (`zeron.on_setting`), here said in a toast.
 
@@ -14,7 +14,7 @@ zeron.on_setting(function(id: string, value: any, _was: any)
 	zeron.toast(`Greeter: {id} is now {tostring(value)}`)
 end)
 
--- What Zeron says beside the Greeting: a warning while it says nothing.
+-- What Crosspond says beside the Greeting: a warning while it says nothing.
 local function check_words()
 	local said = words:peek() or ""
 	if string.match(said, "^%s*$") then

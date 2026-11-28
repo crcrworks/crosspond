@@ -1380,7 +1380,7 @@ impl RegistryDoc {
     /// session's machine. Nothing lists or dials it after (`device_deleted`);
     /// its chats and spaces keep their rows. The device's own engine revives
     /// the row at its next boot (`upsert_device` is a newer write), so a
-    /// computer still signed in comes back the next time Zeron opens on it.
+    /// computer still signed in comes back the next time Crosspond opens on it.
     /// `false` when no such row (already gone, or never heard of).
     pub fn delete_device(&mut self, device_id: &str) -> Result<bool, DocError> {
         if !self.row_exists(KIND_DEVICES, device_id) {

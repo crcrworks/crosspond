@@ -16,7 +16,7 @@
 --
 --   Dock { queue = queued, todos = plan, tasks = running, open = tab, … }
 --
--- The queue's rows are Zeron's (crates/ui/src/queue.rs): a grip, its
+-- The queue's rows are Crosspond's (crates/ui/src/queue.rs): a grip, its
 -- thumbnails, its first line, and at its end Edit, Remove and one primary
 -- action: "Send now" for a message with cargo (it interrupts), "Steer" where
 -- the agent takes a word mid-turn, "Send now" mid-turn where it doesn't (it

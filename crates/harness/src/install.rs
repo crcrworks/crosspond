@@ -237,7 +237,7 @@ fn post_install(id: HarnessId) -> Result<(), HarnessError> {
 /// an agent's installer that finds it takes the agent for installed (OpenCode's
 /// "already installed", the stand-in answering `--version`) or reinstalls it
 /// where the image put it (Pi's npm under a root-owned `/usr/local`), and the
-/// real CLI never lands where Zeron looks for it.
+/// real CLI never lands where Crosspond looks for it.
 fn hide_stand_ins(command: &mut Command, cli: &str) {
     let std = command.as_std_mut();
     let path = std

@@ -1,4 +1,4 @@
--- A project's files and the one they show, as one pane: Zeron's files
+-- A project's files and the one they show, as one pane: Crosspond's files
 -- panel beside its editor (crates/ui/src/shell/files_panel.rs), here one
 -- surface. The tree at the left, the file beside it, and one band across
 -- the top of both: the tree's filter and tools in its first part, the

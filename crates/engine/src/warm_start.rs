@@ -7,7 +7,7 @@
 //! the chat exists yet: no row, no doc, no title, no transcript. Only a new
 //! chat gets one: an id the workspace knows already, or one with a run, is
 //! refused. The harness launches the runtime the chat's first run would
-//! launch — its model, effort, folder, access and MCP servers, the Zeron
+//! launch — its model, effort, folder, access and MCP servers, the Crosspond
 //! server with a token for this chat id alone — and parks it before any
 //! prompt, so it asks no model anything ([`Harness::prewarm`]). The first run
 //! of that chat id takes it ([`Harness::run_warm`]) when it launches
@@ -114,7 +114,7 @@ pub(super) struct Parked {
     /// Whether it launched with Code Mode enabled (the setting may change
     /// before its run: `code_mode_changed`).
     pub(super) code_mode: bool,
-    /// Whether it launched with only Zeron's MCP servers (the setting, or
+    /// Whether it launched with only Crosspond's MCP servers (the setting, or
     /// whether any is set up, may change before its run).
     pub(super) zeron_mcp_only: bool,
     /// How it was told to delegate (a chat not made yet has no parent).
@@ -332,7 +332,7 @@ impl SessionsEngine {
         let launched = async {
             request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)?;
             // What the chat's first run hands its harness (`drive_run`): the
-            // Zeron server with a token for this chat alone, the plugins'
+            // Crosspond server with a token for this chat alone, the plugins'
             // servers, the chat's origin and the host's credentials.
             let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
             let delegation = self.inner.delegation(chat_id);
