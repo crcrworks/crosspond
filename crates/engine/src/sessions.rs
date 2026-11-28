@@ -3531,6 +3531,18 @@ impl Inner {
             })
     }
 
+    /// The bot whose own conversation `chat_id` is, if it is one: the bot must
+    /// exist, must not be archived, and must name this chat as its
+    /// conversation — the same reading [`crate::doc_host::DocHost::bot_prompt`]
+    /// uses, so the tools offered and the identity applied cannot disagree.
+    fn bot_of(&self, chat_id: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        (!bot.is_archived() && bot.conversation_chat_id.as_deref() == Some(chat_id))
+            .then_some(bot.id)
+    }
+
     /// How a run of `chat_id` is told to delegate (Settings → General).
     pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
         if !self.async_delegation.get().is_some_and(|setting| setting.enabled())
@@ -3623,6 +3635,15 @@ impl Inner {
                 value.to_owned(),
             );
         }
+        // A bot's conversation is where its own threads report back: only there
+        // is `create_thread` offered (ADR 0006).
+        let bot_id = self.bot_of(chat_id);
+        if let Some(bot_id) = bot_id.as_deref() {
+            env.insert(
+                zeron_proto::McpServer::BOT_ID_ENV.to_owned(),
+                bot_id.to_owned(),
+            );
+        }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
             let origin = zeron_mcp::Origin {
@@ -3631,6 +3652,7 @@ impl Inner {
                 side_chats_only,
                 waits_on_background: waits,
                 delegation,
+                bot_id,
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {

@@ -356,6 +356,7 @@ struct DocHostInner {
     /// Bot turns waiting for their chats (engine assembly): the wake RPC puts
     /// one here, and the queue's supervisor delivers it.
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
+    bot_threads: OnceLock<crate::bot_threads::BotThreads>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1403,6 +1404,7 @@ impl DocHost {
                 uploads: OnceLock::new(),
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
+                bot_threads: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1754,6 +1756,18 @@ impl DocHost {
     /// shortens its waits).
     pub fn bot_turns(&self) -> Option<crate::bot_turns::BotTurns> {
         self.inner.bot_turns.get().cloned()
+    }
+
+    /// Wire the store of threads bots started (engine assembly): `SpawnBotThread`
+    /// writes to it, and its supervisor sends each brief and reports what came
+    /// back.
+    pub fn set_bot_threads(&self, threads: crate::bot_threads::BotThreads) {
+        let _ = self.inner.bot_threads.set(threads);
+    }
+
+    /// The threads bots started, when this assembly has one.
+    pub fn bot_threads(&self) -> Option<crate::bot_threads::BotThreads> {
+        self.inner.bot_threads.get().cloned()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:

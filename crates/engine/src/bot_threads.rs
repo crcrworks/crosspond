@@ -1,0 +1,766 @@
+//! A bot's child threads: the work a bot hands to a thread of its own, watched
+//! until its result has come back to the bot.
+//!
+//! The row is [`zeron_proto::BotThread`]; the child itself is an ordinary chat
+//! on the bot's device, carrying `botId` (identity and `MEMORY.md`) and the
+//! bot's conversation as its parent. This module owns the two things a chat
+//! row cannot say by itself:
+//!
+//! - **the send.** A thread row is written *before* its first message goes
+//!   out, and one task — this supervisor — does the sending. A crash in the
+//!   window leaves a row with no message, and the next boot sends it once (the
+//!   child's transcript is the record: the message id is the row's, and
+//!   `dispatch_queued` writes under it).
+//! - **the return.** When the child's turn ends, the result is queued as a
+//!   [`zeron_proto::TurnLabel::Result`] turn in the bot's conversation — the
+//!   same durable queue the rest of the machinery wakes a bot through
+//!   ([`crate::bot_turns`]), so a result that arrives while the bot is busy is
+//!   deferred rather than dropped. The queue row's id is written in the same
+//!   change that marks the thread reported, so a restart between the two says
+//!   "reported" rather than reporting twice.
+//!
+//! A child that a restart cut off is not over: its turn's outcome says
+//! `resumes`, and nothing here settles it (the same rule delegation follows).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use zeron_proto::bot_thread::{BotThread, BotThreadStatus};
+use zeron_proto::{DoneStatus, SessionStatus, TurnLabel};
+
+use crate::doc_host::DocHost;
+use crate::workspace_host::WorkspaceHost;
+
+/// How long the supervisor waits between looks when nothing rouses it (tests
+/// shorten it).
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    pub tick: Duration,
+    /// The first wait before retrying a send that found the child busy.
+    pub retry: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_secs(5),
+            retry: Duration::from_millis(500),
+        }
+    }
+}
+
+/// The longest a send waits between tries (the chat's own turn end also rouses
+/// this supervisor, so this only bounds a pathological case).
+const MAX_RETRY: Duration = Duration::from_secs(10);
+/// How long a claimed send is given before it is taken as lost: boot recovery
+/// drains a queued message in milliseconds, so this only bounds a crash's row.
+const CLAIM_GRACE: Duration = Duration::from_secs(5);
+/// Rows kept: a settled thread's result is its chat's, and the chat is the
+/// record. Keeps the file bounded on a bot that delegates all day.
+const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(30);
+const KEEP_PER_BOT: usize = 50;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct State {
+    threads: Vec<BotThread>,
+}
+
+/// The durable store ([`Supervisor`] drains it, the RPC writes it).
+#[derive(Clone)]
+pub struct BotThreads {
+    inner: Arc<Store>,
+}
+
+struct Store {
+    path: PathBuf,
+    state: Mutex<State>,
+    /// Rung on every change: the supervisor waits on it instead of polling.
+    changed: tokio::sync::watch::Sender<u64>,
+    timing: Mutex<Timing>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl BotThreads {
+    /// Open the store under a profile's store root (`bot-threads.json`, beside
+    /// `delegated-tasks.json`). A file that cannot be read costs the rows, not
+    /// the engine.
+    pub fn open(store_root: &Path) -> Self {
+        let path = store_root.join("bot-threads.json");
+        let state: State = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| match serde_json::from_slice(&bytes) {
+                Ok(state) => Some(state),
+                Err(error) => {
+                    tracing::error!(%error, "bot threads couldn't be read; starting over");
+                    None
+                }
+            })
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Store {
+                path,
+                state: Mutex::new(state),
+                changed: tokio::sync::watch::channel(0).0,
+                timing: Mutex::new(Timing::default()),
+            }),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_timing(&self, timing: Timing) {
+        *lock(&self.inner.timing) = timing;
+        self.inner.changed.send_modify(|n| *n += 1);
+    }
+
+    pub fn timing(&self) -> Timing {
+        *lock(&self.inner.timing)
+    }
+
+    /// Every thread of one bot, newest last.
+    pub fn of_bot(&self, bot_id: &str) -> Vec<BotThread> {
+        lock(&self.inner.state)
+            .threads
+            .iter()
+            .filter(|thread| thread.bot_id == bot_id)
+            .cloned()
+            .collect()
+    }
+
+    /// The threads one bot's conversation started (any of its turns), newest
+    /// last — what its transcript's rows show.
+    pub fn of_parent(&self, chat_id: &str) -> Vec<BotThread> {
+        lock(&self.inner.state)
+            .threads
+            .iter()
+            .filter(|thread| thread.parent_chat_id == chat_id)
+            .cloned()
+            .collect()
+    }
+
+    /// One thread, by the chat it is.
+    pub fn of_child(&self, child_chat_id: &str) -> Option<BotThread> {
+        lock(&self.inner.state)
+            .threads
+            .iter()
+            .find(|thread| thread.child_chat_id == child_chat_id)
+            .cloned()
+    }
+
+    pub fn get(&self, thread_id: &str) -> Option<BotThread> {
+        lock(&self.inner.state)
+            .threads
+            .iter()
+            .find(|thread| thread.thread_id == thread_id)
+            .cloned()
+    }
+
+    /// How many of `bot_id`'s threads are still running.
+    pub fn open_of_bot(&self, bot_id: &str) -> usize {
+        lock(&self.inner.state)
+            .threads
+            .iter()
+            .filter(|thread| thread.bot_id == bot_id && thread.is_open())
+            .count()
+    }
+
+    /// How many threads one turn of a bot started: its cohort.
+    pub fn of_turn(&self, parent_turn_id: &str) -> usize {
+        lock(&self.inner.state)
+            .threads
+            .iter()
+            .filter(|thread| thread.parent_turn_id == parent_turn_id)
+            .count()
+    }
+
+    /// Write a thread down. Durable before the caller returns, and rouses the
+    /// supervisor: the send is the supervisor's, so a row that is written is a
+    /// row that goes out.
+    pub fn insert(&self, thread: BotThread) -> BotThread {
+        self.update(|state| {
+            state.threads.push(thread.clone());
+            thread
+        })
+    }
+
+    /// Apply `change` to one thread and keep what it left on disk before anyone
+    /// acts on it.
+    pub fn update_thread<T>(
+        &self,
+        thread_id: &str,
+        change: impl FnOnce(&mut BotThread) -> T,
+    ) -> Option<T> {
+        self.update(|state| {
+            let thread = state.threads.iter_mut().find(|t| t.thread_id == thread_id)?;
+            thread.updated_at = Utc::now();
+            Some(change(thread))
+        })
+    }
+
+    /// Every row, for a test's failure message.
+    #[doc(hidden)]
+    pub fn pending_dump(&self) -> Vec<BotThread> {
+        self.all()
+    }
+
+    /// Every row, oldest first — the supervisor's look.
+    fn all(&self) -> Vec<BotThread> {
+        lock(&self.inner.state).threads.clone()
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let out = {
+            let mut state = lock(&self.inner.state);
+            let out = change(&mut state);
+            prune(&mut state);
+            let written = serde_json::to_vec(&*state)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| {
+                    let tmp = self.inner.path.with_extension("json.tmp");
+                    std::fs::write(&tmp, bytes)?;
+                    std::fs::rename(&tmp, &self.inner.path)
+                });
+            if let Err(error) = written {
+                tracing::error!(%error, "bot threads weren't saved");
+            }
+            out
+        };
+        self.inner.changed.send_modify(|n| *n += 1);
+        out
+    }
+}
+
+/// Keep the file bounded: a settled thread older than a month goes, and a bot
+/// keeps its most recent settled ones.
+fn prune(state: &mut State) {
+    let cutoff = Utc::now() - KEEP_SETTLED;
+    state.threads.retain(|thread| {
+        thread.is_open() || thread.settled_at.is_none_or(|at| at > cutoff)
+    });
+    let mut kept: HashMap<String, usize> = HashMap::new();
+    let mut keep: Vec<bool> = state
+        .threads
+        .iter()
+        .rev()
+        .map(|thread| {
+            if thread.is_open() {
+                return true;
+            }
+            let n = kept.entry(thread.bot_id.clone()).or_default();
+            *n += 1;
+            *n <= KEEP_PER_BOT
+        })
+        .collect();
+    keep.reverse();
+    let mut keep = keep.into_iter();
+    state.threads.retain(|_| keep.next().unwrap_or(true));
+}
+
+/// Drains the sends, and reports what came back. One task, for the life of the
+/// engine.
+#[derive(Clone)]
+pub(crate) struct Supervisor {
+    pub(crate) threads: BotThreads,
+    pub(crate) doc_host: DocHost,
+    pub(crate) workspace: WorkspaceHost,
+    pub(crate) sessions: crate::sessions::SessionsEngine,
+}
+
+impl Supervisor {
+    pub(crate) fn spawn(self) {
+        let host = self.doc_host.clone();
+        host.spawn_worker(self.run());
+    }
+
+    async fn run(self) {
+        let mut changed = self.threads.inner.changed.subscribe();
+        // Sends that found the child busy: tries so far, and when to look again.
+        let mut backoff: HashMap<String, (u32, tokio::time::Instant)> = HashMap::new();
+        loop {
+            changed.borrow_and_update();
+            let next = self.look(&mut backoff).await;
+            let timing = self.threads.timing();
+            let wait = next.unwrap_or(timing.tick).min(timing.tick);
+            let tick = tokio::time::sleep(wait);
+            tokio::select! {
+                changed = changed.changed() => if changed.is_err() { return },
+                () = tick => {}
+            }
+        }
+    }
+
+    /// One look at every thread. Returns when to look again, when that is
+    /// sooner than a tick.
+    async fn look(
+        &self,
+        backoff: &mut HashMap<String, (u32, tokio::time::Instant)>,
+    ) -> Option<Duration> {
+        let now = Utc::now();
+        let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
+        let mut next: Option<Duration> = None;
+        for thread in self.threads.all() {
+            let chat = match self.workspace.chat(&thread.child_chat_id) {
+                Ok(Some(chat)) => chat,
+                Ok(None) | Err(_) => {
+                    if self.workspace.chat_deleted(&thread.child_chat_id) {
+                        self.settle(&thread, BotThreadStatus::Cancelled);
+                    }
+                    // (A row whose chat has not synced here yet says nothing.)
+                    continue;
+                }
+            };
+            if chat.archived && thread.is_open() {
+                self.settle(&thread, BotThreadStatus::Cancelled);
+                continue;
+            }
+            // The first message: sent once, by this task, and never again once
+            // the child's transcript holds it (its id is the row's).
+            if thread.is_open() && !self.was_sent(&thread) {
+                let at = tokio::time::Instant::now();
+                if let Some((_, due)) = backoff.get(&thread.thread_id)
+                    && *due > at
+                {
+                    let left = *due - at;
+                    next = Some(next.map_or(left, |n: Duration| n.min(left)));
+                    continue;
+                }
+                match self.send(&thread).await {
+                    Send::Sent => {
+                        backoff.remove(&thread.thread_id);
+                    }
+                    Send::Busy => {
+                        let tries = backoff.get(&thread.thread_id).map_or(0, |(t, _)| *t + 1);
+                        let wait = (self.threads.timing().retry
+                            * 2u32.saturating_pow(tries.min(6)))
+                        .min(MAX_RETRY);
+                        backoff.insert(thread.thread_id.clone(), (tries, at + wait));
+                        next = Some(next.map_or(wait, |n: Duration| n.min(wait)));
+                    }
+                    Send::Failed(error) => {
+                        tracing::warn!(thread = %thread.thread_id, %error,
+                            "a bot's thread couldn't be started; it stays queued");
+                        let tries = backoff.get(&thread.thread_id).map_or(0, |(t, _)| *t + 1);
+                        let wait = (self.threads.timing().retry
+                            * 2u32.saturating_pow(tries.min(6)))
+                        .min(MAX_RETRY);
+                        backoff.insert(thread.thread_id.clone(), (tries, at + wait));
+                        next = Some(next.map_or(wait, |n: Duration| n.min(wait)));
+                    }
+                }
+                continue;
+            }
+            if !thread.is_open() {
+                // Settled already; only its result may still be owed (a crash
+                // between settling and queueing it).
+                if thread.owes_result() {
+                    self.report(&thread, None);
+                }
+                continue;
+            }
+            let row = sessions
+                .iter()
+                .find(|s| s.chat_id == thread.child_chat_id && s.device_id == chat.device_id);
+            let Some(status) = status_of(&thread, row, now) else {
+                continue;
+            };
+            if status.is_settled() {
+                self.settle(&thread, status);
+            } else if status != thread.status {
+                self.threads.update_thread(&thread.thread_id, |thread| {
+                    thread.status = status;
+                });
+            }
+        }
+        next
+    }
+
+    /// Whether the child's transcript holds the thread's first message.
+    fn in_transcript(&self, thread: &BotThread) -> bool {
+        self.doc_host
+            .open(&thread.child_chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries_shared().ok())
+            .is_some_and(|entries| entries.iter().any(|entry| entry.id == thread.message_id))
+    }
+
+    /// Whether the brief has gone out: `sent_at` was written before the
+    /// hand-over, so a row carrying it may still be one a crash interrupted.
+    /// The child's transcript decides — the message under the row's id is
+    /// there, or it is sent once more.
+    fn was_sent(&self, thread: &BotThread) -> bool {
+        if thread.sent_at.is_none() {
+            return false;
+        }
+        if self.in_transcript(thread) {
+            return true;
+        }
+        // Claimed and unconfirmed: boot recovery may still be draining it. A
+        // fresh claim (this process's own send, moments ago) waits for that;
+        // an old one is a crash's, and is sent again.
+        let age = Utc::now()
+            .signed_duration_since(thread.sent_at.unwrap_or(thread.created_at))
+            .to_std()
+            .unwrap_or_default();
+        age < CLAIM_GRACE
+    }
+
+    /// Start the child's turn with the brief. A chat with a turn in flight is
+    /// not interrupted: nothing starts here until it ends (which is also what
+    /// rouses this supervisor).
+    async fn send(&self, thread: &BotThread) -> Send {
+        if self.sessions.turn_in_flight(&thread.child_chat_id) {
+            return Send::Busy;
+        }
+        let chat = match self.workspace.chat(&thread.child_chat_id) {
+            Ok(Some(chat)) => chat,
+            Ok(None) => return Send::Failed("its chat is gone".into()),
+            Err(error) => return Send::Failed(error.to_string()),
+        };
+        if chat.device_id != self.doc_host.device_id() {
+            return Send::Failed(format!(
+                "its chat runs on {} — this engine can't start it",
+                chat.device_id
+            ));
+        }
+        let prompt = child_message(thread);
+        let Some(mut request) = self.doc_host.request_from_chat_row(&chat.id, &prompt) else {
+            return Send::Failed("its chat has no run configuration".into());
+        };
+        // A thread that works on code gets a worktree of its own, materialized
+        // by the host at drain time (the same durable path the composer uses);
+        // a thread with no repository runs where the bot's conversation runs.
+        if let Some(spec) = self.worktree_spec(&chat) {
+            request.worktree = Some(spec);
+        }
+        // Marked sent *before* the hand-over: a crash in this window is decided
+        // at boot from the child's transcript (see `look`), which is the only
+        // way to send once without ever sending twice.
+        self.threads.update_thread(&thread.thread_id, |row| {
+            row.sent_at = Some(Utc::now());
+        });
+        match self.doc_host.queue_command(
+            &chat.id,
+            zeron_doc::SessionCommandPayload::Run {
+                request,
+                message_id: thread.message_id.clone(),
+            },
+        ) {
+            Ok(_) => Send::Sent,
+            Err(error) => {
+                // It never reached the queue: the next look sends it again.
+                self.threads.update_thread(&thread.thread_id, |row| {
+                    row.sent_at = None;
+                });
+                Send::Failed(error.to_string())
+            }
+        }
+    }
+
+    /// The isolated worktree a thread should run in, when its parent's project
+    /// is a git checkout: a fresh `zeron/<name>` branch off the parent's branch.
+    fn worktree_spec(&self, chat: &zeron_proto::Chat) -> Option<zeron_proto::WorktreeSpec> {
+        let space = chat
+            .space_id
+            .as_deref()
+            .and_then(|id| self.workspace.space(id).ok().flatten())?;
+        let is_git = space.git_detected
+            || std::path::Path::new(&space.path).join(".git").exists();
+        if !is_git {
+            return None;
+        }
+        Some(zeron_proto::WorktreeSpec {
+            repo_path: space.path.clone(),
+            base: chat
+                .branch
+                .clone()
+                .filter(|branch| !branch.trim().is_empty())
+                .unwrap_or_else(|| "HEAD".to_string()),
+            space_id: Some(space.id),
+        })
+    }
+
+    /// A child's turn ended: read what it said, mark the thread, and queue the
+    /// bot's `[result for …]` turn — one change after the read, so a restart
+    /// never separates "settled" from "reported".
+    fn settle(&self, thread: &BotThread, status: BotThreadStatus) {
+        let reply = match read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id) {
+            Reply::Said(text) if !text.trim().is_empty() => Some(text),
+            _ if status != BotThreadStatus::Completed => {
+                // A stopped or failed turn may well have said nothing.
+                None
+            }
+            _ => None,
+        };
+        self.threads.update_thread(&thread.thread_id, |row| {
+            if row.status.is_settled() {
+                return;
+            }
+            row.status = status;
+            row.settled_at = Some(Utc::now());
+        });
+        if let Some(settled) = self.threads.get(&thread.thread_id) {
+            self.report(&settled, reply.as_deref());
+        }
+    }
+
+    /// Queue the bot's result turn for a settled thread, once.
+    fn report(&self, thread: &BotThread, reply: Option<&str>) {
+        if !thread.owes_result() {
+            return;
+        }
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return;
+        };
+        let reply = match reply {
+            Some(reply) => Some(reply.to_owned()),
+            None => match read_reply(&self.doc_host, &thread.child_chat_id, &thread.message_id) {
+                Reply::Said(text) => Some(text),
+            },
+        };
+        let body = zeron_proto::bot_thread::result_body(
+            thread,
+            reply.as_deref().filter(|r| !r.trim().is_empty()),
+        );
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: thread.bot_id.clone(),
+            chat_id: thread.parent_chat_id.clone(),
+            label: TurnLabel::Result {
+                about: thread.title.clone(),
+            },
+            body,
+        });
+        // Marked reported with the turn's id: a crash before this line leaves
+        // the thread owed (and the next look queues it again), a crash after
+        // finds it reported and sends nothing more.
+        self.threads.update_thread(&thread.thread_id, |row| {
+            row.result_turn_id = Some(turn.id.clone());
+        });
+    }
+}
+
+enum Send {
+    Sent,
+    /// A turn is in flight in the child: try again shortly.
+    Busy,
+    /// It could not start; retried, never dropped.
+    Failed(String),
+}
+
+/// A child's final words, read from its transcript under the thread's message.
+enum Reply {
+    Said(String),
+}
+
+fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Reply {
+    use zeron_doc::{MessagePart, MessageRole};
+    let Some(entries) = doc_host
+        .open(chat_id)
+        .ok()
+        .and_then(|handle| handle.doc().read_entries_shared().ok())
+    else {
+        return Reply::Said(String::new());
+    };
+    let Some(at) = entries.iter().position(|entry| entry.id == message_id) else {
+        return Reply::Said(String::new());
+    };
+    let mut said = String::new();
+    for entry in entries[at + 1..].iter().filter(|e| e.role == MessageRole::Assistant) {
+        let mut text: Vec<&str> = Vec::new();
+        for part in &entry.parts {
+            match part {
+                MessagePart::Text { text: t, .. } => text.push(t),
+                MessagePart::Error { message, .. } => text.push(message),
+                // (The words after its last tool call are the reply.)
+                MessagePart::Tool { .. } => text.clear(),
+                _ => {}
+            }
+        }
+        let text = text.join("\n\n").trim().to_owned();
+        if !text.is_empty() {
+            said = text;
+        }
+    }
+    Reply::Said(said)
+}
+
+/// What a child's session row says of its thread. `None`: nothing to go by (no
+/// row yet, or one whose device went quiet), so it stands as it was.
+fn status_of(
+    thread: &BotThread,
+    row: Option<&zeron_proto::Session>,
+    now: chrono::DateTime<Utc>,
+) -> Option<BotThreadStatus> {
+    let row = row?;
+    if zeron_proto::view::session_stale(row, now) {
+        return None;
+    }
+    match row.status {
+        SessionStatus::Working => Some(BotThreadStatus::Running),
+        SessionStatus::AwaitingInput => Some(BotThreadStatus::AwaitingInput),
+        SessionStatus::Errored => Some(BotThreadStatus::Failed),
+        // Its turn ended into a wait of its own: not done, and its completion
+        // is held back (a wait whose device went quiet says nothing).
+        SessionStatus::Idle if row.waiting.is_some() => zeron_proto::view::waiting(Some(row), now)
+            .map(|_| BotThreadStatus::Running),
+        SessionStatus::Idle => {
+            // The turn this thread started is the outcome that came after the
+            // row was written (an older one is another turn's).
+            let outcome = row
+                .last_turn_outcome
+                .filter(|outcome| outcome.finished_at > thread.created_at);
+            if let Some(outcome) = outcome {
+                return match outcome.status {
+                    // Its engine stopped, and its next start goes on with it.
+                    DoneStatus::Interrupted if outcome.resumes => None,
+                    DoneStatus::Interrupted => Some(BotThreadStatus::Cancelled),
+                    DoneStatus::Errored => Some(BotThreadStatus::Failed),
+                    DoneStatus::Completed => Some(BotThreadStatus::Completed),
+                };
+            }
+            // No outcome of its own here (an adopted session, or a row this
+            // device only reads): a turn it was seen to run and finished
+            // writing is done, and the reply is read.
+            if thread.status != BotThreadStatus::Queued
+                && row.last_completed_turn.as_deref().is_some_and(|turn| !turn.is_empty())
+            {
+                return Some(BotThreadStatus::Completed);
+            }
+            None
+        }
+    }
+}
+
+/// The child's own message, as the engine writes it: the bot's brief, then the
+/// one thing the thread has to know about how its work returns.
+pub fn child_message(thread: &BotThread) -> String {
+    format!(
+        "{}\n\n{}\n",
+        thread.brief.trim(),
+        crate::bots::thread_brief_note()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeron_proto::{HarnessId, NativeTurnOutcome, Session};
+
+    fn thread() -> BotThread {
+        let now = Utc::now();
+        BotThread {
+            thread_id: "t-1".into(),
+            bot_id: "ada".into(),
+            parent_chat_id: "ada-chat".into(),
+            parent_turn_id: "turn-1".into(),
+            child_chat_id: "child".into(),
+            device_id: "dev".into(),
+            title: "the failing test".into(),
+            brief: "fix the failing test".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            status: BotThreadStatus::Queued,
+            message_id: "m-1".into(),
+            sent_at: None,
+            created_at: now,
+            updated_at: now,
+            settled_at: None,
+            result_turn_id: None,
+        }
+    }
+
+    fn row(status: SessionStatus) -> Session {
+        Session {
+            chat_id: "child".into(),
+            device_id: "dev".into(),
+            status,
+            started_at: None,
+            updated_at: Utc::now(),
+            last_completed_turn: None,
+            last_turn_outcome: None,
+            running_subagents: 0,
+            background_tasks: vec![],
+            waiting: None,
+            blocked_on_wait: false,
+            terminal_activity: None,
+        }
+    }
+
+    fn outcome(status: DoneStatus, resumes: bool) -> NativeTurnOutcome {
+        NativeTurnOutcome {
+            status,
+            finished_at: Utc::now(),
+            resumes,
+        }
+    }
+
+    #[test]
+    fn a_running_child_reads_running_and_a_missing_row_says_nothing() {
+        let thread = thread();
+        let now = Utc::now();
+        assert_eq!(status_of(&thread, None, now), None);
+        assert_eq!(
+            status_of(&thread, Some(&row(SessionStatus::Working)), now),
+            Some(BotThreadStatus::Running)
+        );
+        assert_eq!(
+            status_of(&thread, Some(&row(SessionStatus::AwaitingInput)), now),
+            Some(BotThreadStatus::AwaitingInput)
+        );
+        assert_eq!(
+            status_of(&thread, Some(&row(SessionStatus::Errored)), now),
+            Some(BotThreadStatus::Failed)
+        );
+    }
+
+    #[test]
+    fn an_idle_child_is_done_only_once_its_turn_outcame_the_thread() {
+        let mut thread = thread();
+        thread.status = BotThreadStatus::Running;
+        let now = Utc::now();
+        let mut idle = row(SessionStatus::Idle);
+        assert_eq!(status_of(&thread, Some(&idle), now), None, "nothing to go by yet");
+
+        idle.last_turn_outcome = Some(outcome(DoneStatus::Completed, false));
+        assert_eq!(
+            status_of(&thread, Some(&idle), now),
+            Some(BotThreadStatus::Completed)
+        );
+
+        // A stop the engine wrote before it went: next start resumes it.
+        idle.last_turn_outcome = Some(outcome(DoneStatus::Interrupted, true));
+        assert_eq!(status_of(&thread, Some(&idle), now), None);
+        idle.last_turn_outcome = Some(outcome(DoneStatus::Interrupted, false));
+        assert_eq!(
+            status_of(&thread, Some(&idle), now),
+            Some(BotThreadStatus::Cancelled)
+        );
+    }
+
+    #[test]
+    fn a_store_keeps_its_rows_across_a_reopen_and_bounds_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotThreads::open(dir.path());
+        store.insert(thread());
+        assert_eq!(store.of_bot("ada").len(), 1);
+        assert_eq!(store.of_parent("ada-chat").len(), 1);
+        assert_eq!(store.of_turn("turn-1"), 1);
+        assert_eq!(store.open_of_bot("ada"), 1);
+        assert_eq!(BotThreads::open(dir.path()).of_child("child").unwrap().thread_id, "t-1");
+    }
+
+    #[test]
+    fn an_unreadable_store_costs_the_rows_not_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bot-threads.json"), b"{ not json").unwrap();
+        let store = BotThreads::open(dir.path());
+        assert!(store.of_bot("ada").is_empty());
+        assert_eq!(store.insert(thread()).thread_id, "t-1");
+    }
+}

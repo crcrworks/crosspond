@@ -837,6 +837,11 @@ impl McpServer {
     /// it for a chat's run (its in-chat tools are offered only then).
     pub const CHAT_ID_ENV: &'static str = "ZERON_CHAT_ID";
 
+    /// The bot whose conversation this chat is, when it is one (ADR 0004): the
+    /// agent is then the bot, and is offered `create_thread` — a thread of its
+    /// own whose result comes back to this conversation.
+    pub const BOT_ID_ENV: &'static str = "ZERON_BOT_ID";
+
     /// Set to `1` on Crosspond's own server for a chat's run when the runtime
     /// brings its agent back on its own as background work ends: only then
     /// is the agent offered `wait_on_background` (anywhere else a turn that

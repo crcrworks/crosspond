@@ -217,6 +217,18 @@ pub mod methods {
     /// first — what the queue owes a bot (a restart, a busy chat, an engine
     /// that was down when the turn was written).
     pub const LIST_BOT_TURNS: &str = "ListBotTurns";
+    /// `SpawnBotThread {botId, brief, title?}` → the thread row: start a child
+    /// thread of a bot's conversation. The child is an ordinary chat on the
+    /// bot's device, carrying `botId` (identity and `MEMORY.md`, never
+    /// `BOTS.md`), configured with the bot's binding, parented by the bot's
+    /// conversation. Written down before it is sent, so an engine that stops in
+    /// between sends the brief once on its next start, and its result comes
+    /// back as a `[result for …]` turn. Bounded: a few per turn, a few open.
+    pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
+    /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
+    /// started, with their state — what its conversation's strip shows running
+    /// and what its archive keeps.
+    pub const LIST_BOT_THREADS: &str = "ListBotThreads";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -1210,6 +1222,18 @@ mod tests {
         for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS] {
             assert!(!agent_allowed(method), "{method}");
             assert!(!local_only(method), "{method}: a wake may come from a peer's app");
+        }
+    }
+
+    #[test]
+    fn a_bot_thread_is_started_by_the_app_not_by_an_agent() {
+        // A thread a bot starts is the bot's next turn's work: the app asks for
+        // it (an agent token cannot), and the request is forwarded to the
+        // device that runs the bot's conversation — the row, the brief and the
+        // result turn are all that device's.
+        for method in [methods::SPAWN_BOT_THREAD, methods::LIST_BOT_THREADS] {
+            assert!(!agent_allowed(method), "{method}");
+            assert!(!local_only(method), "{method}: a peer's app starts a thread where the bot runs");
         }
     }
 
