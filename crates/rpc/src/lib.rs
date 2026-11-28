@@ -177,6 +177,31 @@ pub mod methods {
     /// → `{removed}`. `false`: it already went out, or was already removed.
     pub const REMOVE_HELD_SEND: &str = "RemoveHeldSend";
     pub const WATCH_CHATS: &str = "WatchChats";
+    /// Persistent bots ([`zeron_proto::Bot`] rows: identity, home directory,
+    /// backend binding, its one conversation). Current list first, then every
+    /// change. The content they point at (`BOTS.md` / `MEMORY.md`) is plain
+    /// markdown on the owning device, read and written by the `Bot*` calls.
+    pub const WATCH_BOTS: &str = "WatchBots";
+    /// `CreateBot {botId, name, backend, conversationChatId?}` → the bot row:
+    /// makes its home directory (`BOTS.md`, `MEMORY.md`) and, when named, marks
+    /// the conversation chat as its own. Idempotent by id.
+    pub const CREATE_BOT: &str = "CreateBot";
+    /// `RenameBot {botId, name}`, `SetBotArchived {botId, archived}`,
+    /// `DeleteBot {botId}` (the row only — its home and conversation stay).
+    pub const RENAME_BOT: &str = "RenameBot";
+    pub const SET_BOT_ARCHIVED: &str = "SetBotArchived";
+    pub const DELETE_BOT: &str = "DeleteBot";
+    /// `SetBotBinding {botId, backend}`: pin the model/effort the bot runs
+    /// with. Refuses a model or effort the backend does not declare (native
+    /// parity: never guessed, never swapped).
+    pub const SET_BOT_BINDING: &str = "SetBotBinding";
+    /// `SetBotInstructions {botId, text}` / `SetBotMemory {botId, text}`:
+    /// write the bot's home file, so its next turn starts from it.
+    pub const SET_BOT_INSTRUCTIONS: &str = "SetBotInstructions";
+    pub const SET_BOT_MEMORY: &str = "SetBotMemory";
+    /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
+    /// persistent conversation, made on first open.
+    pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";

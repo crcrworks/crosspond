@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use zeron_proto::{Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
+use zeron_proto::{Bot, BotBinding, Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
 
 use crate::schema::DocError;
 use crate::workspace::{DeletedSpace, WorkspaceState};
@@ -39,6 +39,9 @@ pub const KIND_SPACES: &str = "spaces";
 pub const KIND_CHATS: &str = "chats";
 pub const KIND_SESSIONS: &str = "sessions";
 pub const KIND_PREFERENCES: &str = "preferences";
+/// Persistent bots ([`zeron_proto::Bot`]): identity rows whose content (the
+/// home directory's markdown) stays plain files on the owning device.
+pub const KIND_BOTS: &str = "bots";
 
 /// Readiness only; membership and order live on individual pins.
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
@@ -1431,6 +1434,136 @@ impl RegistryDoc {
         Ok(devices)
     }
 
+    // ── bots ────────────────────────────────────────────────────────────────
+
+    /// Create or replace a bot's row. A bot's *content* is not here: the row
+    /// points at the home directory, whose `BOTS.md` / `MEMORY.md` are plain
+    /// files on the owning device.
+    pub fn upsert_bot(&mut self, bot: &Bot) -> Result<(), DocError> {
+        let set = fields([
+            ("id", json!(bot.id)),
+            ("name", json!(bot.name)),
+            ("deviceId", json!(bot.device_id)),
+            ("home", opt_str(bot.home.as_deref())),
+            ("backend", serde_json::to_value(&bot.backend)?),
+            (
+                "conversationChatId",
+                opt_str(bot.conversation_chat_id.as_deref()),
+            ),
+            ("createdAt", json!(bot.created_at.timestamp_millis())),
+            ("updatedAt", opt_ms(bot.updated_at)),
+            ("archivedAt", opt_ms(bot.archived_at)),
+        ]);
+        self.write(KIND_BOTS, &bot.id.clone(), OpKind::Upsert, set);
+        Ok(())
+    }
+
+    pub fn bot(&self, id: &str) -> Result<Option<Bot>, DocError> {
+        Ok(self
+            .overlay_row(KIND_BOTS, id)
+            .and_then(|row| row_to::<crate::workspace::RawBot>(&row))
+            .map(Bot::from))
+    }
+
+    pub fn read_bots(&self) -> Result<Vec<Bot>, DocError> {
+        let mut bots: Vec<Bot> = self.read_cached::<crate::workspace::RawBot, Bot>(KIND_BOTS, Bot::from);
+        bots.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(bots)
+    }
+
+    /// LWW display name. `false` when no such row.
+    pub fn rename_bot(&mut self, id: &str, name: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([("name", json!(name)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// LWW backend binding (harness + the model/effort the person pinned).
+    /// `false` when no such row.
+    pub fn set_bot_backend(&mut self, id: &str, binding: &BotBinding) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("backend", serde_json::to_value(binding)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The bot's one conversation. `false` when no such row.
+    pub fn set_bot_conversation(&mut self, id: &str, chat_id: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("conversationChatId", json!(chat_id)),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// Where the bot's home directory is. `false` when no such row.
+    pub fn set_bot_home(&mut self, id: &str, home: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([("home", json!(home)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// Archive (or unarchive) a bot. Nothing takes its turns while archived.
+    /// `false` when no such row.
+    pub fn set_bot_archived(&mut self, id: &str, archived: bool) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        let at = match archived {
+            true => json!(Self::now_ms()),
+            false => Value::Null,
+        };
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([("archivedAt", at), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// Tombstone the bot row. Its home directory and conversation are left
+    /// alone (the engine owns their cleanup; a chat is never deleted by
+    /// deleting a bot). `false` when it was already gone.
+    pub fn delete_bot(&mut self, id: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.delete_row_ops(&[(KIND_BOTS, id)]);
+        Ok(true)
+    }
+
     // ── spaces ──────────────────────────────────────────────────────────────
 
     pub fn upsert_space(&mut self, space: &Space) -> Result<(), DocError> {
@@ -1584,6 +1717,7 @@ impl RegistryDoc {
             ),
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+            ("botId", opt_str(chat.bot_id.as_deref())),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -1675,6 +1809,20 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("sleepWokeAt", json!(at.timestamp_millis()))]),
+        );
+        Ok(true)
+    }
+
+    /// Mark a chat as a bot's conversation (`botId`). `false` when no such row.
+    pub fn set_chat_bot(&mut self, chat_id: &str, bot_id: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("botId", json!(bot_id))]),
         );
         Ok(true)
     }
@@ -2024,6 +2172,7 @@ impl RegistryDoc {
             spaces: self.read_spaces()?,
             chats: self.read_chats()?,
             sessions: self.read_sessions()?,
+            bots: self.read_bots()?,
         })
     }
 
@@ -2135,6 +2284,7 @@ impl RegistryDoc {
                     ("lastSeenAt", opt_ms(chat.last_seen_at)),
                     ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                     ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+                    ("botId", opt_str(chat.bot_id.as_deref())),
                 ]),
             );
         }

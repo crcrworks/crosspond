@@ -350,6 +350,9 @@ struct DocHostInner {
     /// Uploads store (engine assembly) — resolves `pending://` attachment
     /// refs and jails transfer reads to the uploads dir.
     uploads: OnceLock<crate::uploads::Uploads>,
+    /// Bots' home directories (engine assembly), read when a bot's turn is
+    /// assembled into its prompt.
+    bots: OnceLock<crate::bots::BotStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1395,6 +1398,7 @@ impl DocHost {
                 seed_waiting: Mutex::new(HashSet::new()),
                 drain_waiting: Mutex::new(HashSet::new()),
                 uploads: OnceLock::new(),
+                bots: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1728,6 +1732,24 @@ impl DocHost {
     /// Run commands carrying a [`zeron_proto::WorktreeSpec`].
     pub fn set_repos(&self, repos: crate::repos::Repos) {
         let _ = self.inner.repos.set(repos);
+    }
+
+    /// Wire the bots' home directories (engine assembly): a bot's turn reads
+    /// its `BOTS.md` / `MEMORY.md` from here as the run starts.
+    pub fn set_bots(&self, bots: crate::bots::BotStore) {
+        let _ = self.inner.bots.set(bots);
+    }
+
+    /// The bot this chat belongs to, when it belongs to one, with the prompt
+    /// its turn starts with. `None` for every chat a person started.
+    fn bot_prompt(&self, chat_id: &str) -> Option<(zeron_proto::Bot, String)> {
+        let bots = self.inner.bots.get()?;
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot_id = chat.bot_id?;
+        let bot = workspace.bot(&bot_id).ok().flatten()?;
+        let main_conversation = bot.conversation_chat_id.as_deref() == Some(chat_id);
+        Some((bot.clone(), bots.prompt(&bot, main_conversation)))
     }
 
     pub fn set_project_action_runtime(
@@ -7182,9 +7204,16 @@ impl DocHost {
         sessions: &SessionsEngine,
         chat_id: &str,
         harness: HarnessId,
-        request: zeron_proto::RunRequest,
+        mut request: zeron_proto::RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        // A bot's turn starts as the bot: identity, its own instructions (in
+        // its main conversation only), its memory, and how to answer. The
+        // engine assembles this, not the driver — a backend translates
+        // protocol, it does not decide who the agent is.
+        if let Some((_bot, prompt)) = self.bot_prompt(chat_id) {
+            request.prompt = format!("{prompt}\n---\n\n{}", request.prompt);
+        }
         // Stamped on a task of its own: the drain resolves the command as
         // soon as the run is dispatched, never behind the `git` processes.
         if self.workspace().is_some() {

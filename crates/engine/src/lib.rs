@@ -36,6 +36,7 @@ pub fn build_id() -> &'static str {
     })
 }
 pub mod auth;
+pub mod bots;
 mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;
@@ -350,6 +351,9 @@ impl EngineCore {
             registry.follow_cloud_choices(move |harness| workspace.cloud_agent_choices(harness));
         }
         doc_host.set_sessions(sessions.clone());
+        // Bots' home directories (`{data_dir}/bots/<id>`): plain markdown the
+        // person and the bot edit, read into each of its turns' prompts.
+        doc_host.set_bots(bots::BotStore::new(data_dir));
         sessions.follow_chat_deletions(workspace.watch_chats());
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());

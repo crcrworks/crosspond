@@ -1512,6 +1512,7 @@ impl Tools {
                 last_seen_at: None,
                 room_gen: None,
                 sleep: None,
+            bot_id: None,
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
             let message_id = uuid::Uuid::new_v4().to_string();

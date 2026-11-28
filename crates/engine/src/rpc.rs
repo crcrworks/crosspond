@@ -60,6 +60,7 @@
 //! whose checkout always lives on the routed target device.
 
 mod agent_gate;
+mod bots;
 mod device_stats;
 mod remote_plugins;
 mod voice_chat;
@@ -3007,6 +3008,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
+            | methods::WATCH_BOTS
     )
 }
 
@@ -4795,6 +4797,15 @@ impl RpcService for EngineRpc {
             methods::WATCH_CHATS => {
                 Ok(RpcReply::Stream(watch_stream(self.workspace.watch_chats())))
             }
+            methods::WATCH_BOTS => Ok(self.watch_bots()),
+            methods::CREATE_BOT => Box::pin(self.create_bot(params)).await,
+            methods::RENAME_BOT => self.rename_bot(params),
+            methods::SET_BOT_ARCHIVED => self.set_bot_archived(params),
+            methods::DELETE_BOT => self.delete_bot(params),
+            methods::SET_BOT_BINDING => Box::pin(self.set_bot_binding(params)).await,
+            methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
+            methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),
+            methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),

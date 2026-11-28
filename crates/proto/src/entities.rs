@@ -341,6 +341,12 @@ pub struct Chat {
     /// peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<ChatSleep>,
+    /// The bot whose conversation this chat is, when it is one: a bot's
+    /// persistent main conversation, or a thread the bot spawned. Absent on
+    /// every chat a person starts themselves, and on rows written before
+    /// bots existed (all read as the person's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).
@@ -367,6 +373,69 @@ pub enum SleepState {
     /// Woke then (its time came, or it asked for the person), and nobody
     /// has looked at it since.
     Woke { at: DateTime<Utc> },
+}
+
+/// Which backend a bot runs on: the harness, and the model and reasoning
+/// effort when the person pinned them. `None` means *not chosen here*: the
+/// run then takes the backend's own default, exactly as a chat with no pinned
+/// model does. Nothing fills these in by guessing — a value the provider does
+/// not declare stays unknown (the native-parity invariant).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotBinding {
+    pub harness: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningLevel>,
+}
+
+/// A persistent bot: an identity in the engine that outlives the window, owns
+/// one home directory of plain markdown and one main conversation.
+///
+/// The row lives in the workspace registry beside chats and spaces (it syncs
+/// for free, and survives a restart with them); its *content* — `BOTS.md`
+/// (behaviour) and `MEMORY.md` (knowledge) — stays plain files under
+/// `home`, so a person can edit them with any editor and the next turn reads
+/// what they wrote.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    /// The device that holds the home directory (and runs the bot's turns).
+    pub device_id: String,
+    /// Absolute path of the bot's home directory on `device_id`, when the
+    /// engine has made one. `None` until the first turn (a bot can exist
+    /// before its home is created); the engine then uses
+    /// `{data_dir}/bots/{id}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    pub backend: BotBinding,
+    /// The bot's one persistent main conversation (a chat with this bot's id
+    /// as `Chat::bot_id`). Made with the bot; absent only on a row whose
+    /// conversation has not been created yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_chat_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+impl Bot {
+    /// The principal a bot's writes are issued as (`QueueCommand`'s
+    /// `issuedBy`): a bot appends only its own entries, like any other
+    /// writer.
+    pub fn principal(&self) -> String {
+        format!("bot:{}", self.id)
+    }
+
+    /// Whether it is archived (nothing takes its turns until it is unarchived).
+    pub fn is_archived(&self) -> bool {
+        self.archived_at.is_some()
+    }
 }
 
 /// A child chat's relation to its parent ([`Chat::child_kind`]).
