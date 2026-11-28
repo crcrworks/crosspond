@@ -90,10 +90,9 @@ impl TurnLabel {
             Self::Message { from: from.to_string() }
         } else if let Some(about) = inner.strip_prefix("result for ") {
             Self::Result { about: about.to_string() }
-        } else if let Some(chat) = inner.strip_prefix("mention in ") {
-            Self::Mention { chat: Some(chat.to_string()) }
         } else {
-            return None;
+            let chat = inner.strip_prefix("mention in ")?;
+            Self::Mention { chat: Some(chat.to_string()) }
         };
         Some((label, rest))
     }

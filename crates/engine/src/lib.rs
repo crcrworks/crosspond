@@ -440,7 +440,6 @@ impl EngineCore {
         doc_host.set_bot_turns(bot_turns.clone());
         bot_turns::Supervisor {
             turns: bot_turns.clone(),
-            sessions: sessions.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
         }

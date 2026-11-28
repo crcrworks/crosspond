@@ -40,7 +40,6 @@ use serde::{Deserialize, Serialize};
 use zeron_proto::TurnLabel;
 
 use crate::doc_host::DocHost;
-use crate::sessions::SessionsEngine;
 use crate::workspace_host::WorkspaceHost;
 
 /// How long the queue waits (tests shorten it).
@@ -214,11 +213,6 @@ impl BotTurns {
         self.update(|state| state.turns.retain(|turn| turn.id != id));
     }
 
-    /// Drop a turn that can never be delivered (its chat or its bot is gone).
-    pub fn forget(&self, id: &str) {
-        self.settle(id);
-    }
-
     /// Apply `change` and keep what it left on disk before anyone acts on it.
     fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let out = {
@@ -250,7 +244,6 @@ impl BotTurns {
 #[derive(Clone)]
 pub(crate) struct Supervisor {
     pub(crate) turns: BotTurns,
-    pub(crate) sessions: SessionsEngine,
     pub(crate) doc_host: DocHost,
     pub(crate) workspace: WorkspaceHost,
 }
@@ -356,7 +349,7 @@ impl Supervisor {
             Ok(None) => {
                 tracing::warn!(turn = %turn.id, chat = %turn.chat_id,
                     "bot turn dropped: its chat is gone");
-                self.turns.forget(&turn.id);
+                self.turns.settle(&turn.id);
                 return Handed::Gone;
             }
             Err(error) => {
@@ -370,7 +363,7 @@ impl Supervisor {
             // conversation they closed. The turn waits for nothing.
             tracing::info!(turn = %turn.id, chat = %turn.chat_id,
                 "bot turn dropped: its chat is archived");
-            self.turns.forget(&turn.id);
+            self.turns.settle(&turn.id);
             return Handed::Gone;
         }
         if chat.device_id != self.doc_host.device_id() {
@@ -380,7 +373,7 @@ impl Supervisor {
             // waiting on a chat that is not here would wait forever.
             tracing::warn!(turn = %turn.id, chat = %turn.chat_id, device = %chat.device_id,
                 "bot turn dropped: its chat runs on another device now");
-            self.turns.forget(&turn.id);
+            self.turns.settle(&turn.id);
             return Handed::Gone;
         }
         let claimed = self.turns.claim(&turn.id);
