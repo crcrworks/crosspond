@@ -1444,7 +1444,7 @@ pub fn running_as_installed_service() -> bool {
     }
     if cfg!(target_os = "macos") {
         std::env::var("XPC_SERVICE_NAME")
-            .is_ok_and(|label| label == "sh.crosspond.app" || label == "sh.zeron.app")
+            .is_ok_and(|label| LAUNCHD_LABELS.contains(&label.as_str()))
     } else if cfg!(target_os = "linux") {
         std::fs::read_to_string("/proc/self/cgroup")
             .is_ok_and(|cgroups| in_zeron_service_cgroup(&cgroups))
@@ -1537,6 +1537,14 @@ pub fn systemctl_query(unit: &str) -> std::process::Command {
     command
 }
 
+/// The engine's launchd job labels, in the order they're looked for: the
+/// current one, then the one this app's headless service had before the
+/// rebrand. An install that predates the rebrand keeps its job and plist under
+/// the old label, and the updater must restart that one or the update reports
+/// a failure and leaves the service on the old binary.
+#[cfg(target_os = "macos")]
+const LAUNCHD_LABELS: &[&str] = &["sh.crosspond.app", "sh.zeron.app"];
+
 /// Restart the installed engine service (the same units `zeron daemon` and the
 /// curl|sh installer manage). Called after a symlink swap so the running daemon
 /// picks up the new binary. Only queues the restart: the caller may be the
@@ -1550,13 +1558,32 @@ pub fn restart_service() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
         let output = std::process::Command::new("id").arg("-u").output()?;
         let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        run(
-            "launchctl",
-            &["kickstart", "-k", &format!("gui/{uid}/sh.crosspond.app")],
-        )
+        // Try the current label, then a job left under the retired one. Both
+        // failing reports the last error, as one label did before.
+        let mut failure = None;
+        for label in launchd_labels() {
+            match run("launchctl", &["kickstart", "-k", &format!("gui/{uid}/{label}")]) {
+                Ok(()) => return Ok(()),
+                Err(err) => failure = Some(err),
+            }
+        }
+        Err(failure.unwrap_or_else(|| anyhow::anyhow!("no launchd job to restart")))
     } else {
         ask_systemd_to_restart(&service_unit())
     }
+}
+
+/// The labels to restart, the running service's first when `XPC_SERVICE_NAME`
+/// says which one it is.
+fn launchd_labels() -> Vec<&'static str> {
+    let mut labels = LAUNCHD_LABELS.to_vec();
+    if let Ok(own) = std::env::var("XPC_SERVICE_NAME")
+        && let Some(at) = labels.iter().position(|label| *label == own)
+    {
+        let own = labels.remove(at);
+        labels.insert(0, own);
+    }
+    labels
 }
 
 /// Called from inside the unit, `systemctl` is in the cgroup being stopped and can
@@ -2981,6 +3008,14 @@ mod tests {
     }
 
     /// Cloud runs a system unit of its own; every other install a user one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_launchd_labels_are_the_current_one_then_the_retired_one() {
+        // A restart must reach a job left under the pre-rebrand label, so both
+        // are tried and the current one is first.
+        assert_eq!(LAUNCHD_LABELS, &["sh.crosspond.app", "sh.zeron.app"]);
+    }
+
     fn transaction_of(target: &str, phase: &str) -> transaction::Transaction {
         serde_json::from_value(serde_json::json!({
             "id": "abc", "from": "1.0.0", "target": target,

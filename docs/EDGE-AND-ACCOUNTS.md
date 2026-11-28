@@ -79,6 +79,38 @@ what a user sees:
 The user-facing names — window titles, About, onboarding copy, template and theme
 display names, bundle identifier `sh.crosspond.app`, the `crosspond://` link
 scheme, the packaged `Crosspond.app` and its `Crosspond Engine` helper — are
-Crosspond's. `crates/launch` and `crates/engine`'s managed helper still accept the
-Zeron executable and bundle names, so an install upgraded across the rebrand keeps
-starting its engine.
+Crosspond's.
+
+## Upgrading an install that predates the rebrand
+
+An install made before the rebrand keeps working; each of these is a fallback,
+not a migration, except where noted:
+
+- **The engine helper.** `crates/launch` looks for `Crosspond Engine`, then
+  `crosspond-engine`, then the names it had as Zeron (`Zeron Engine`,
+  `zeron-engine`), so a bundle whose helper kept the old name still starts.
+  `crates/engine`'s managed helper reads the same list to tell the engine apart
+  from the app, so a legacy engine process is recognised too.
+- **The headless daemon (launchd, macOS).** `crates/cli` installs its job under
+  `sh.crosspond.app` now. `start`, `stop`, `restart`, `status` and `uninstall`
+  address whichever plist is on this Mac — the new label's, else `sh.zeron.app`,
+  the label this app's service had before — and `daemon install` boots the old
+  job out and removes its plist. `crates/update`'s restart tries
+  `sh.crosspond.app` first and then `sh.zeron.app`, so a running service still
+  restarts into the new binary instead of reporting a failed update.
+- **Desktop links.** macOS registers `crosspond://` and `zeron://`
+  (`dist/macos/Info.plist`), Windows registers both scheme keys
+  (`dist/windows/zeron.iss`), and Linux lists both MIME handlers, so a link
+  copied before the rebrand still opens the app; the parsers in `crates/notify`
+  read either scheme.
+- **The window's persisted settings.** `apps/zgx` now uses the app id
+  `crosspond` (a development build `crosspond-zgx`), which moves the
+  `ui.persist` folder out of `~/Library/Application Support/zeron`. The first
+  time the beta window opens after the upgrade, `carried_settings` copies the
+  old folder's files over where the new one has nothing, once (a
+  `carried-from` marker beside it), so accent, text size, motion, code font and
+  the rest come across; later launches keep this app's own values.
+- **Not migrated:** the data directory (`~/.zeron`), the wire ids, the package
+  extensions and the upstream URLs above. They did not move, so nothing needs
+to.
+

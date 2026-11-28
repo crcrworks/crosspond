@@ -16,11 +16,11 @@ use std::process::{Child, Command, Stdio};
 pub const ENGINE_SUBCOMMAND: &str = "engine";
 
 /// The separate engine executable's names next to the app's, in the order
-/// they're looked for. The Crosspond names stay last: an installation upgraded
+/// they're looked for. The Zeron names stay last: an installation upgraded
 /// across the rebrand has its engine under the old name, and this app still
 /// starts it.
 #[cfg(target_os = "macos")]
-pub const ENGINE_EXECUTABLES: &[&str] = &["Crosspond Engine", "Crosspond Engine", "crosspond-engine", "zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["Crosspond Engine", "crosspond-engine", "Zeron Engine", "zeron-engine"];
 #[cfg(windows)]
 pub const ENGINE_EXECUTABLES: &[&str] = &["crosspond-engine.exe", "zeron-engine.exe"];
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -320,15 +320,30 @@ mod tests {
     }
 
     /// An installation upgraded across the rebrand has its engine under the
-    /// name it had as Crosspond: it still starts.
+    /// name it had as Zeron: it still starts, and the name this app ships wins
+    /// when both are there.
     #[test]
     fn an_engine_under_an_earlier_name_still_starts() {
+        for legacy in ["Zeron Engine", "zeron-engine"] {
+            if !ENGINE_EXECUTABLES.contains(&legacy) {
+                continue; // (not a name this platform looks for)
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let app = dir.path().join("zeron");
+            std::fs::write(&app, "").unwrap();
+            let engine = dir.path().join(legacy);
+            std::fs::write(&engine, "").unwrap();
+            assert_eq!(engine_executable(&app), Some(engine), "{legacy} beside the app");
+        }
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("zeron");
         std::fs::write(&app, "").unwrap();
-        let legacy = dir.path().join("Crosspond Engine");
+        let current = ENGINE_EXECUTABLES[0];
+        let engine = dir.path().join(current);
+        std::fs::write(&engine, "").unwrap();
+        let legacy = dir.path().join("Zeron Engine");
         std::fs::write(&legacy, "").unwrap();
-        assert_eq!(engine_executable(&app), Some(legacy));
+        assert_eq!(engine_executable(&app), Some(engine), "{current} beside the app");
     }
 
     #[test]

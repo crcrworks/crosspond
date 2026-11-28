@@ -40,6 +40,11 @@
             <key>CFBundleURLSchemes</key>
             <array>
                 <string>crosspond</string>
+                <!-- The scheme this app had before the rebrand: macOS routes
+                     only what is listed here, so a `zeron://` link copied or
+                     posted before it still opens (Windows and Linux register
+                     both too). -->
+                <string>zeron</string>
             </array>
         </dict>
     </array>

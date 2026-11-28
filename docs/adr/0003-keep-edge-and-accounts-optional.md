@@ -48,5 +48,8 @@ are and are not a promised compatibility surface, as `ARCHITECTURE.md` already s
   (`zeron-*` crates, `ZERON_*` env vars, `~/.zeron`, wire ids, package extensions),
   and Crosspond-deep where a person looks (window titles, About, onboarding,
   template/theme display names, `sh.crosspond.app`, `crosspond://`, the packaged
-  `Crosspond.app`). `docs/EDGE-AND-ACCOUNTS.md` records the full list and the
-  legacy names the launcher still accepts.
+  `Crosspond.app`). `docs/EDGE-AND-ACCOUNTS.md` records the full list and what an
+  install that predates the rebrand keeps: the legacy engine-helper name in
+  `crates/launch`, the `sh.zeron.app` launchd job as a fallback in `crates/cli`
+  and `crates/update`, both URL schemes, and a one-time carry of the window's
+  persisted settings into the new app id's folder.

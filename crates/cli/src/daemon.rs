@@ -13,6 +13,12 @@ use std::process::Command;
 use anyhow::{Context, bail};
 
 const LAUNCHD_LABEL: &str = "sh.crosspond.app";
+/// The label this app's headless service had before the rebrand. An install
+/// that predates it keeps its job and plist under this name, so `daemon
+/// start|stop|restart|uninstall` and the updater's restart look for it too
+/// instead of stranding the service. `daemon install` migrates it (see
+/// [`retired_launchd_plist_path`]).
+const RETIRED_LAUNCHD_LABEL: &str = "sh.zeron.app";
 /// Same unit name the curl|sh installer (`edge/src/install.sh`) writes, so
 /// `zeron daemon …` manages that installation rather than a competing copy.
 const SYSTEMD_UNIT: &str = "zeron.service";
@@ -43,7 +49,21 @@ pub fn install(data_dir: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(plist.parent().expect("LaunchAgents parent"))?;
         std::fs::create_dir_all(data_dir)?;
         // Reinstall-friendly: unload any previous incarnation before rewriting.
+        // That includes one under the label this app had before the rebrand,
+        // whose plist is removed here so a later `uninstall` can't take the
+        // running job for a missing install.
         let _ = run_quiet("launchctl", &["bootout", &launchd_service_target()?]);
+        if let Ok(retired) = retired_launchd_plist_path()
+            && retired.exists()
+        {
+            let _ = run_quiet("launchctl", &["bootout", &retired_launchd_service_target()?]);
+            let _ = std::fs::remove_file(&retired);
+            println!(
+                "Moved {} to {}.",
+                retired.display(),
+                LAUNCHD_LABEL
+            );
+        }
         std::fs::write(
             &plist,
             render_launchd_plist(&exe, &env, &data_dir.join("daemon.log")),
@@ -90,6 +110,20 @@ pub fn uninstall() -> anyhow::Result<()> {
         match std::fs::remove_file(&plist) {
             Ok(()) => println!("Removed {}.", plist.display()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // An install from before the rebrand: its job and plist are
+                // under the retired label, and it is still ours to remove.
+                if let Ok(retired) = retired_launchd_plist_path()
+                    && retired.exists()
+                {
+                    let _ = run_quiet("launchctl", &["bootout", &retired_launchd_service_target()?]);
+                    return match std::fs::remove_file(&retired) {
+                        Ok(()) => {
+                            println!("Removed {}.", retired.display());
+                            Ok(())
+                        }
+                        Err(err) => Err(err.into()),
+                    };
+                }
                 println!("Not installed.")
             }
             Err(err) => return Err(err.into()),
@@ -115,17 +149,17 @@ pub fn uninstall() -> anyhow::Result<()> {
 
 pub fn start() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
-        let plist = launchd_plist_path()?;
-        if !plist.exists() {
-            bail!("not installed — run `zeron daemon install` first");
-        }
+        // An install from before the rebrand has its plist under the retired
+        // label: start that one, so `daemon start` works across the upgrade
+        // without moving anything.
+        let plist = installed_launchd_plist()?;
         // `stop` boots the job out of the domain, so start = bootstrap; already
         // loaded is fine, then kickstart guarantees a running process either way.
         let _ = run_quiet(
             "launchctl",
             &["bootstrap", &launchd_domain()?, &plist.to_string_lossy()],
         );
-        run("launchctl", &["kickstart", &launchd_service_target()?])?;
+        run("launchctl", &["kickstart", &launchd_service_target_for(&plist)?])?;
     } else if cfg!(target_os = "linux") {
         run("systemctl", &["--user", "start", SYSTEMD_UNIT])?;
     } else {
@@ -138,7 +172,7 @@ pub fn start() -> anyhow::Result<()> {
 pub fn stop() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
         // bootout (not `kill`): with KeepAlive the job would otherwise respawn.
-        run("launchctl", &["bootout", &launchd_service_target()?])?;
+        run("launchctl", &["bootout", &installed_launchd_service_target()?])?;
     } else if cfg!(target_os = "linux") {
         run("systemctl", &["--user", "stop", SYSTEMD_UNIT])?;
     } else {
@@ -152,7 +186,7 @@ pub fn restart() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
         if run_quiet(
             "launchctl",
-            &["kickstart", "-k", &launchd_service_target()?],
+            &["kickstart", "-k", &installed_launchd_service_target()?],
         )
         .is_err()
         {
@@ -172,14 +206,16 @@ pub fn restart() -> anyhow::Result<()> {
 
 pub fn status() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
+        let target = installed_launchd_service_target()?;
+        let label = target.rsplit('/').next().unwrap_or(LAUNCHD_LABEL);
         let output = Command::new("launchctl")
-            .args(["print", &launchd_service_target()?])
+            .args(["print", &target])
             .output()
             .context("running launchctl")?;
         if !output.status.success() {
             println!(
-                "{LAUNCHD_LABEL}: not loaded{}",
-                if launchd_plist_path()?.exists() {
+                "{label}: not loaded{}",
+                if installed_launchd_plist()?.exists() {
                     " (installed — `zeron daemon start`)"
                 } else {
                     " (not installed — `zeron daemon install`)"
@@ -189,7 +225,7 @@ pub fn status() -> anyhow::Result<()> {
         }
         // `launchctl print` is pages long; surface just the liveness lines.
         let text = String::from_utf8_lossy(&output.stdout);
-        println!("{LAUNCHD_LABEL}: loaded");
+        println!("{label}: loaded");
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("state = ")
@@ -318,9 +354,24 @@ fn home_dir() -> anyhow::Result<PathBuf> {
 }
 
 fn launchd_plist_path() -> anyhow::Result<PathBuf> {
+    launchd_plist_path_for(LAUNCHD_LABEL)
+}
+
+fn launchd_plist_path_for(label: &str) -> anyhow::Result<PathBuf> {
     Ok(home_dir()?
         .join("Library/LaunchAgents")
-        .join(format!("{LAUNCHD_LABEL}.plist")))
+        .join(format!("{label}.plist")))
+}
+
+/// The plist a headless install has on this Mac: the current label's, else the
+/// retired one an install from before the rebrand kept.
+fn installed_launchd_plist() -> anyhow::Result<PathBuf> {
+    let current = launchd_plist_path()?;
+    if current.exists() {
+        return Ok(current);
+    }
+    let retired = retired_launchd_plist_path()?;
+    Ok(if retired.exists() { retired } else { current })
 }
 
 fn systemd_unit_path() -> anyhow::Result<PathBuf> {
@@ -341,6 +392,35 @@ fn launchd_domain() -> anyhow::Result<String> {
 
 fn launchd_service_target() -> anyhow::Result<String> {
     Ok(format!("{}/{LAUNCHD_LABEL}", launchd_domain()?))
+}
+
+/// The retired label's plist, for an install that predates the rebrand.
+fn retired_launchd_plist_path() -> anyhow::Result<PathBuf> {
+    launchd_plist_path_for(RETIRED_LAUNCHD_LABEL)
+}
+
+fn retired_launchd_service_target() -> anyhow::Result<String> {
+    Ok(format!("{}/{RETIRED_LAUNCHD_LABEL}", launchd_domain()?))
+}
+
+/// The service target for an installed plist: its own file name is the label,
+/// so a job left under the retired one is addressed by the name it has.
+fn launchd_service_target_for(plist: &Path) -> anyhow::Result<String> {
+    Ok(format!("{}/{}", launchd_domain()?, launchd_label_of(plist)))
+}
+
+/// The launchd label a plist installs: its own file name.
+fn launchd_label_of(plist: &Path) -> &str {
+    plist
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(LAUNCHD_LABEL)
+}
+
+/// The service target of whichever install is on this Mac: the current
+/// label's job, or the retired one's when that is all there is.
+fn installed_launchd_service_target() -> anyhow::Result<String> {
+    launchd_service_target_for(&installed_launchd_plist()?)
 }
 
 /// Run a command echoing it first; error (with stderr) on nonzero exit.
@@ -450,5 +530,20 @@ mod tests {
         assert!(
             plist.contains("<key>StandardOutPath</key><string>/Users/x/.zeron/daemon.log</string>")
         );
+    }
+
+    /// An install from before the rebrand keeps its job under `sh.zeron.app`:
+    /// the service target is taken from the plist that is there, so `start`,
+    /// `stop` and `restart` address the job the Mac actually has.
+    #[test]
+    fn a_service_target_follows_the_plist_that_is_installed() {
+        assert_eq!(RETIRED_LAUNCHD_LABEL, "sh.zeron.app");
+        let current = launchd_plist_path_for(LAUNCHD_LABEL).unwrap();
+        let retired = launchd_plist_path_for(RETIRED_LAUNCHD_LABEL).unwrap();
+        assert_eq!(current.file_name().unwrap(), "sh.crosspond.app.plist");
+        assert_eq!(retired.file_name().unwrap(), "sh.zeron.app.plist");
+        // The label is the plist's own file name, whichever one it is.
+        assert_eq!(launchd_label_of(&current), "sh.crosspond.app");
+        assert_eq!(launchd_label_of(&retired), "sh.zeron.app");
     }
 }
