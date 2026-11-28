@@ -336,7 +336,6 @@ function M.bind(b: Bind): { [string]: any }
 	end
 	return {
 		lists = lists,
-		-- The bots a draft reaches, for the page's send.
 		-- `@` is a launcher with these sections (ds/composer_mentions).
 		sections = { ["@"] = sections },
 		-- The bots a draft names that this device can hand the message to
