@@ -172,7 +172,11 @@ impl EngineRpc {
             return Ok(());
         }
         self.workspace.set_chat_bot(chat_id, &bot.id).map_err(failed)?;
-        if self.workspace.chat_config(chat_id).is_none() {
+        // The bot row is the source of truth for its conversation's backend: a
+        // chat that exists already (made by a client before the bot's row
+        // landed, or on another device) is pointed at the same binding, so the
+        // next turn there runs what the bot says it runs.
+        if !self.sessions.turn_in_flight(chat_id) {
             self.workspace
                 .set_chat_config(chat_id, &Self::conversation_config(&bot.backend))
                 .map_err(failed)?;
@@ -209,6 +213,12 @@ impl EngineRpc {
                     .is_some_and(|chat| !chat.archived)
             });
         let created = existing.is_none();
+        // Idempotent: a chat that exists (created before the bot's row, or by
+        // another device) still gets the marker and the bot's binding, so a
+        // retried open repairs a half-created pair instead of reporting it fine.
+        if let Some(chat_id) = existing {
+            self.attach_conversation(chat_id, &bot)?;
+        }
         let chat_id = match existing {
             Some(chat_id) => chat_id.to_string(),
             None => {

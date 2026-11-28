@@ -2263,6 +2263,7 @@ fn multi_op_batches_keep_their_ops_in_place() {
         spaces: vec![space("space-1", "dev-a", "/p")],
         chats: vec![chat("chat-1", "dev-a")],
         sessions: vec![],
+        bots: vec![],
     };
     doc.seed_from_workspace(&state).unwrap();
     let seed = doc.pending[0].clone();

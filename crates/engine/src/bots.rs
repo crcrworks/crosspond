@@ -199,14 +199,15 @@ fn sanitize(id: &str) -> String {
     let cleaned: String = id
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+            // No dots: an id is a directory name, and `.`/`..` must not be one.
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
                 c
             } else {
                 '-'
             }
         })
         .collect();
-    match cleaned.trim_matches('.') {
+    match cleaned.trim_matches(['.', '-', '_']) {
         "" => "bot".to_string(),
         other => other.to_string(),
     }
@@ -286,7 +287,8 @@ mod tests {
         let store = BotStore::new(dir.path());
         let escaped = store.home("../../etc");
         assert!(escaped.starts_with(store.root()));
-        assert_eq!(escaped.file_name().unwrap(), "--etc");
+        assert_eq!(escaped.parent(), Some(store.root()));
+        assert!(!escaped.to_string_lossy().contains(".."));
         assert_eq!(store.home(".."), store.root().join("bot"));
     }
 }

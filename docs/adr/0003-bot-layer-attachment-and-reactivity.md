@@ -1,6 +1,6 @@
 # ADR 0003: The bot layer attaches to the engine (registry row + command plane), and reactivity is a wake into that plane
 
-- Status: Proposed (bootstrap issue #1; decision record for the follow-up bot-layer work)
+- Status: Accepted (implemented for the bot entity; the wake scheduler is tracked separately)
 - Date: 2026-11-28
 
 ## Context
@@ -28,53 +28,78 @@ Two facts from the code constrain the answer (see
 
 ## Decision
 
-1. **`Bot` is a new engine state type**, a row in the workspace registry doc
-   (`bots` map beside `spaces`/`chats`/`devices` in `crates/doc/src/workspace.rs`),
+1. **`Bot` is a new engine state type**, a row of the workspace registry
+   (`zeron_proto::Bot`, registry kind `bots` beside `spaces`/`chats`/`devices`),
    served over the existing localhost WebSocket IPC as an additive `WatchBots`
-   stream plus the existing `Mutate` pattern (`createBot`, `renameBot`,
-   `setBotArchived`, `deleteBot`) and two file setters for instructions/memory.
-   Bot content stays plain files under `{data_dir}/bots/<id>/`; the row points at
-   them. No new transport, no new port, no new auth surface, nothing added to the
-   agent-scoped token's allow-list.
-2. **Bots act through the command plane.** A bot's threads are ordinary chats
-   carrying `botId` (additive on `Chat`/`ChatConfig`); a bot touching a thread is
-   `QueueCommand {chatId, Run|Steer}` issued as the bot's own principal
-   (`bot:<id>`), which the doc's rule 1 (each principal appends only its own
-   entries) already permits.
-3. **Reactivity is one timer row plus one engine task.** A `wakeAt`/`reason`/
-   `label`/`chatId` group (on the bot row, or a `BotWake` row) is armed in an
-   in-memory timer registry; when it fires, the engine task delivers a turn with a
-   turn-label prefix (`[routine] …`, `[owed] …`) by reusing the wake delivery
-   path, then re-arms. A manual `WakeBot {botId, chatId?}` unary call is the same
-   code with `dueAt = now`. The task, not the delivery path, owns the two things a
-   scheduler needs and the existing function does not do: it names the chat to
-   wake (a bot may own several threads), and it retries with a short backoff when
-   the chat is busy (`deliver_wake` returns `false` mid-turn, which would
-   otherwise drop the wake), recording a wake as missed once its grace window
-   passes.
-4. **Notification policy is not re-implemented.** A wake ends as a normal turn, so
-   the engine's existing `desktop_notify` decides whether it rings — routines are
-   silent unless they produce a question or a failure.
+   stream plus `Bot*` calls (`CreateBot`, `RenameBot`, `SetBotArchived`,
+   `DeleteBot`, `SetBotBinding`, `SetBotInstructions`, `SetBotMemory`,
+   `OpenBotConversation`). Bot content stays plain files under
+   `{data_dir}/bots/<id>/`; the row points at them. No new transport, no new
+   port, no new auth surface, nothing added to the agent-scoped token's
+   allow-list.
+
+   *Implemented in this tree*: `crates/proto/src/entities.rs` (`Bot`,
+   `BotBinding`), `crates/doc/src/registry.rs` (`KIND_BOTS` and the typed API),
+   `crates/engine/src/bots.rs` (homes + prompt assembly),
+   `crates/engine/src/rpc/bots.rs` (the IPC surface).
+
+2. **A bot's conversation is an ordinary chat carrying `botId`** (additive on
+   `Chat`, as `Chat::bot_id`). The bot acts through the command plane as its own
+   principal (`bot:<id>`, `Bot::principal`), which the doc's rule 1 (each
+   principal appends only its own entries) already permits. Bots reuse the chat
+   row's existing `deviceId`/`config`/`cwd` — a bot's conversation runs on the
+   device that holds its home, with the bot's binding as that chat's config.
+
+3. **The engine assembles a bot's prompt, at the run, not in the transcript.**
+   `SessionsEngine` prepends `BotStore::prompt` to the request it hands its
+   driver (`crates/engine/src/sessions.rs`, beside `harness_prompt`). The
+   sections are: identity ("You are <name>, a Crosspond bot"), the bot's own
+   `BOTS.md` (its main conversation only), `MEMORY.md`, the memory discipline,
+   and the output rule (anything outside the answer is a private scratchpad).
+   Drivers translate protocol; they do not decide who the agent is — the same
+   division `harness_prompt` already draws.
+
+   The prompt is applied to the request, never written into the session doc:
+   the transcript keeps what the person and the bot actually said, and a bot
+   turn reads `MEMORY.md` as it is on disk at that moment, which is what makes
+   an external edit reach the next turn.
+
+4. **`BOTS.md` and `MEMORY.md` are separate files with separate inheritance.**
+   A thread the bot spawns (a child chat carrying `botId`) inherits the
+   knowledge — `MEMORY.md` — and the workspace, never the bot's coordination
+   rules. The prompt states this per conversation, and the data model keeps them
+   separate so the rule is structural rather than a convention.
+
+5. **Native parity is enforced where a bot binds a backend.** `SetBotBinding` /
+   `CreateBot` consult the backend's declared catalog and its reasoning ladder.
+   A model the backend does not offer, or an effort level the chosen model does
+   not list, is **refused by name**; a value the backend does not declare stays
+   unknown (`BotBinding::model`/`reasoning` are `Option` and are omitted from
+   the wire when unset). Nothing is filled in, and nothing is swapped.
+
+6. **Notification policy is not re-implemented.** A bot's turn ends as a normal
+   turn, so the engine's existing `desktop_notify` decides whether it rings.
 
 ## Consequences
 
-- Bots survive the app closing, and are visible to every device, without a new
-  sync mechanism: the registry doc already syncs (per profile, when signed in)
-  and is local-only otherwise.
-- No second execution model: a bot-driven turn is a `Run` command like any other,
-  so journals, recovery, steering, worktrees and diffs all apply unchanged.
-- The bot layer does **not** depend on Zeron's hosted edge. Only multi-device
-  visibility of bot rows would use a room, and that comes free with the registry.
-- A `BackendManifest` (the design draft's per-backend declarative description) is
-  **not** introduced here. The pinning of a bot to a backend stays on the
-  existing per-command `RunRequest.harness`/`model`, which already rides every
-  command; making it declarative is a later, separate change against the
-  hand-mirrored per-harness match arms documented in the map (§4).
-- A wake is **not** guaranteed to land at its `dueAt`: on a busy chat it is
-  retried for a bounded window and then recorded missed on the bot row. Nothing
-  queues a wake behind a running turn, because a bot's next turn is a fresh
-  prompt rather than a continuation — the follow-up implementation must not
-  assume `deliver_wake`'s `false` means "it will go later".
-- Open items, deliberately left to the follow-up issues: whether the bot row or a
-  third doc kind is the right home once workflow runs are modelled, and whether
-  per-stage backends need a first-class field on the row.
+- Bots survive the app closing and are visible to every device without a new
+  sync mechanism: the registry already syncs (per profile, when signed in) and
+  is local-only otherwise. Their homes are device-local, like `repos.json`.
+- No second execution model: a bot-driven turn is a `Run` command like any
+  other, so journals, recovery, steering, worktrees and diffs apply unchanged.
+- The bot layer does **not** depend on Zeron's hosted edge.
+- A `BackendManifest` (the design draft's per-backend declarative description)
+  is **not** introduced here. A bot's backend stays `HarnessId` + optional
+  model/effort; making the per-backend knowledge declarative is a later,
+  separate change against the hand-mirrored per-harness match arms documented in
+  the map (§4).
+- Deleting a bot tombstones its row only: the home directory and the
+  conversation stay, because a chat is not deleted by deleting the bot that
+  owned it.
+- Not in this change, deliberately: the wake scheduler (`wakeAt`/`[routine]`
+  timers, retry while busy, missed-wake recording) and routine/memory-dream
+  processing. This ADR records where they attach; issue #3 implements the
+  entity, its files, its prompt and its conversation.
+- Open items: whether the bot row or a third document kind is the right home
+  once workflow runs are modelled, and whether per-stage backends need a
+  first-class field on the row.
