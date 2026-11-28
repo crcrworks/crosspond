@@ -225,6 +225,9 @@ impl BotStore {
             instructions_path = home.join(INSTRUCTIONS_FILE).display(),
             memory_path = home.join(MEMORY_FILE).display(),
         ));
+        // Not every turn is the person typing: most are the machinery waking
+        // this bot for a reason, and the reason is the label on the message.
+        out.push_str(&format!("\n{}\n", zeron_proto::label_discipline()));
         (out, problems)
     }
 
@@ -347,6 +350,10 @@ mod tests {
         let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("always answer in haiku"));
         assert!(worker.contains("the repo lives in ~/dev/pond"));
+        // Both kinds of conversation are told what a turn label is (the turn
+        // queue labels every turn the machinery starts, in either).
+        assert!(worker.contains("## Waking up"));
+        assert!(main.contains("## Waking up"));
     }
 
     #[test]

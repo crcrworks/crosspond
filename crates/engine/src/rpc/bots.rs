@@ -15,7 +15,7 @@
 //!   and its id is kept on the row. Opening it is idempotent, so a client that
 //!   retries after a dropped reply gets the same chat rather than a second one.
 
-use zeron_proto::{Bot, BotBinding, ChatConfig, ReasoningLevel};
+use zeron_proto::{Bot, BotBinding, ChatConfig, ReasoningLevel, TurnLabel};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -366,6 +366,146 @@ impl EngineRpc {
             return Err(RpcError::Failed(format!("no such bot: {}", p.bot_id)));
         }
         RpcReply::value(&self.workspace.bot(&p.bot_id).map_err(failed)?)
+    }
+
+    /// `WakeBot {botId, text, chatId?, label?}` → `{turnId, chatId}`: queue a
+    /// turn for the bot's chat and let the queue deliver it.
+    ///
+    /// Written down before this answers (`bot-turns.json`), so a turn queued
+    /// while the engine is going down is delivered by the next one; delivered
+    /// exactly once (its id is the doc message id); deferred while the chat is
+    /// busy rather than dropped. The label is why the bot is woken — a message
+    /// from another bot, a thread's result, a mention, or the watchdog's owed
+    /// promise — and it rides the message, so the bot reads it in context and
+    /// the transcript shows what the person would want to know anyway.
+    pub(super) fn wake_bot(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            text: String,
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            label: Option<WakeLabel>,
+        }
+        // The wire names the reason in one word plus who it is about; the
+        // engine's `TurnLabel` is the same set, spelled for the transcript.
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WakeLabel {
+            kind: String,
+            #[serde(default)]
+            from: Option<String>,
+            #[serde(default)]
+            about: Option<String>,
+            #[serde(default)]
+            chat: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.text.trim().is_empty() {
+            return Err(RpcError::BadParams("a wake needs text".into()));
+        }
+        let bot = self
+            .workspace
+            .bot(&p.bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+        if bot.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: it takes no turns",
+                bot.id
+            )));
+        }
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(RpcError::Failed("the turn queue is not wired here".into()));
+        };
+        let chat_id = match p.chat_id.or_else(|| bot.conversation_chat_id.clone()) {
+            Some(chat_id) => chat_id,
+            None => {
+                // No conversation yet: the bot's own is made, as opening it
+                // would. (A bot row that never named one is a row a client is
+                // still building; creating the chat is what it expects next.)
+                let opened = self.open_bot_conversation(serde_json::json!({ "botId": bot.id }))?;
+                let RpcReply::Value(value) = opened else {
+                    return Err(RpcError::Failed("opening the bot's conversation failed".into()));
+                };
+                value
+                    .get("chatId")
+                    .and_then(|id| id.as_str())
+                    .ok_or_else(|| RpcError::Failed("the bot's conversation has no id".into()))?
+                    .to_string()
+            }
+        };
+        let chat = self
+            .workspace
+            .chat(&chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such chat: {chat_id}")))?;
+        if chat.bot_id.as_deref() != Some(bot.id.as_str()) {
+            // A turn handed to a chat that is not the bot's would run as an
+            // ordinary chat: no identity, no memory — the turn would answer as
+            // nobody. Refused rather than silently mis-delivered.
+            return Err(RpcError::Failed(format!(
+                "chat {chat_id} is not {}'s conversation",
+                bot.id
+            )));
+        }
+        if chat.device_id != self.doc_host.device_id() {
+            // The queue is this device's file, and only the chat's host can
+            // start its turns: a turn queued here would wait forever.
+            return Err(RpcError::Failed(format!(
+                "chat {chat_id} runs on {} — wake it there",
+                chat.device_id
+            )));
+        }
+        let label = match p.label {
+            None => TurnLabel::Mention { chat: None },
+            Some(label) => match label.kind.as_str() {
+                "message" => TurnLabel::Message {
+                    from: label.from.unwrap_or_else(|| "another bot".into()),
+                },
+                "result" => TurnLabel::Result {
+                    about: label.about.unwrap_or_else(|| "a thread you started".into()),
+                },
+                "mention" => TurnLabel::Mention { chat: label.chat },
+                "owed" => TurnLabel::Owed,
+                other => {
+                    return Err(RpcError::BadParams(format!(
+                        "no such turn label: {other} (expected message, result, mention or owed)"
+                    )));
+                }
+            },
+        };
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: bot.id.clone(),
+            chat_id: chat_id.clone(),
+            label,
+            body: p.text,
+        });
+        RpcReply::value(&serde_json::json!({ "turnId": turn.id, "chatId": chat_id }))
+    }
+
+    /// `ListBotTurns {botId?}` → `{turns}`: what the queue still owes, oldest
+    /// first — queued while the engine was down, waiting for a busy chat, or
+    /// left claimed by a crash.
+    pub(super) fn list_bot_turns(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(RpcError::Failed("the turn queue is not wired here".into()));
+        };
+        let waiting: Vec<crate::bot_turns::Turn> = turns
+            .pending()
+            .into_iter()
+            .filter(|turn| p.bot_id.as_deref().is_none_or(|id| id == turn.bot_id))
+            .collect();
+        RpcReply::value(&serde_json::json!({ "turns": waiting }))
     }
 
     /// `DeleteBot {botId}`: tombstone the row. The home directory and the

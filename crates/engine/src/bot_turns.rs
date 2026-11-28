@@ -1,0 +1,491 @@
+//! The bot turn queue: a durable line of turns waiting for a bot's chat, and
+//! the machinery that wakes the chat to take the next one.
+//!
+//! A bot is not driven by the person. Something else gives it work — another
+//! bot's message, a thread it spawned finishing, a mention, the watchdog — and
+//! that has to survive everything: the engine being down while the turn is
+//! written, the chat being busy with an earlier turn, a crash in the middle of
+//! delivering one. So a turn is *written down before it is acted on*
+//! ([`BotTurns::enqueue`]), and the one engine task that owns the queue
+//! ([`Supervisor`]) is the only thing that hands turns to chats.
+//!
+//! Three rules, and what enforces each:
+//!
+//! - **Nothing is dropped.** The queue is a file (`bot-turns.json`, beside
+//!   `delegated-tasks.json`). An engine that stops mid-queue finds the row on
+//!   its next boot and delivers it then.
+//! - **A busy chat defers, never loses.** [`DocHost::deliver_wake`] answers
+//!   `false` when a turn is already in flight; the row stays queued and is
+//!   retried with a backoff, then delivered after the running turn — never
+//!   dropped and never interleaved into it.
+//! - **Exactly once, across a restart.** The row's own id is the doc message
+//!   id, and [`DocHost::deliver_wake`] writes the message under it
+//!   (`write_user_message` is idempotent by id). A row is marked claimed
+//!   *before* it is handed over, so a crash leaves evidence: at boot a claimed
+//!   row whose message is in the chat is already delivered (the run, if it
+//!   died, is boot recovery's), one whose message is not is simply queued
+//!   again.
+//!
+//! Turns carry a label ([`zeron_proto::TurnLabel`]) saying why the bot is
+//! being woken; the label is part of the message, so it is in the transcript,
+//! and the bot is told (in its identity prompt) that it is machinery.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use zeron_proto::TurnLabel;
+
+use crate::doc_host::DocHost;
+use crate::workspace_host::WorkspaceHost;
+
+/// How long the queue waits (tests shorten it).
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Between looks while turns are waiting and none may be handed over.
+    pub tick: Duration,
+    /// The first wait before retrying a turn that found its chat busy; it
+    /// doubles per try, up to [`MAX_RETRY`].
+    pub retry: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_secs(5),
+            retry: Duration::from_millis(250),
+        }
+    }
+}
+
+/// The longest a busy chat's turn waits between tries. The chat's own turn end
+/// also wakes the queue, so this only bounds a pathological case.
+const MAX_RETRY: Duration = Duration::from_secs(5);
+/// Kept rows: a queue nobody drains is a bug, not a reason to grow forever.
+const KEEP: usize = 500;
+
+/// One turn waiting for a bot's chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    /// Also the doc message id: one row, one message, however often it is
+    /// handed over.
+    pub id: String,
+    pub bot_id: String,
+    pub chat_id: String,
+    pub label: TurnLabel,
+    /// What the label is attached to (the message, the result, the mention).
+    pub body: String,
+    pub created_at: DateTime<Utc>,
+    /// Written before the turn is handed to the chat. A row still carrying it
+    /// at boot is one a crash interrupted; [`Supervisor::reconcile`] checks the
+    /// chat's transcript before deciding what became of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_at: Option<DateTime<Utc>>,
+}
+
+/// A turn asked for: the queue supplies its id and timestamps.
+#[derive(Debug, Clone)]
+pub struct NewTurn {
+    pub bot_id: String,
+    pub chat_id: String,
+    pub label: TurnLabel,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct State {
+    turns: Vec<Turn>,
+}
+
+/// The durable queue ([`Supervisor`] drains it).
+#[derive(Clone)]
+pub struct BotTurns {
+    inner: Arc<Store>,
+}
+
+struct Store {
+    path: PathBuf,
+    state: Mutex<State>,
+    /// Rung on every change: the supervisor waits on it instead of polling.
+    changed: tokio::sync::watch::Sender<u64>,
+    timing: Mutex<Timing>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl BotTurns {
+    /// Open the queue under a store root (`{store root}/bot-turns.json`).
+    /// A file that cannot be read costs the queued turns, not the engine: it is
+    /// reported and the queue starts empty.
+    pub fn open(store_root: &Path) -> Self {
+        let path = store_root.join("bot-turns.json");
+        let state: State = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| match serde_json::from_slice(&bytes) {
+                Ok(state) => Some(state),
+                Err(error) => {
+                    tracing::error!(%error, "queued bot turns couldn't be read; starting over");
+                    None
+                }
+            })
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Store {
+                path,
+                state: Mutex::new(state),
+                changed: tokio::sync::watch::channel(0).0,
+                timing: Mutex::new(Timing::default()),
+            }),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_timing(&self, timing: Timing) {
+        *lock(&self.inner.timing) = timing;
+        self.inner.changed.send_modify(|n| *n += 1);
+    }
+
+    pub fn timing(&self) -> Timing {
+        *lock(&self.inner.timing)
+    }
+
+    /// Every waiting turn, in the order it was asked for.
+    pub fn pending(&self) -> Vec<Turn> {
+        lock(&self.inner.state).turns.clone()
+    }
+
+    /// The waiting turns of one chat, oldest first.
+    pub fn of_chat(&self, chat_id: &str) -> Vec<Turn> {
+        lock(&self.inner.state)
+            .turns
+            .iter()
+            .filter(|turn| turn.chat_id == chat_id)
+            .cloned()
+            .collect()
+    }
+
+    /// Write a turn down. Durable before it is handed back: whoever enqueues
+    /// can report it as queued even if the engine stops a moment later.
+    pub fn enqueue(&self, new: NewTurn) -> Turn {
+        let turn = Turn {
+            id: format!("bot-turn-{}", crate::new_id()),
+            bot_id: new.bot_id,
+            chat_id: new.chat_id,
+            label: new.label,
+            body: new.body,
+            created_at: Utc::now(),
+            claimed_at: None,
+        };
+        self.update(|state| {
+            state.turns.push(turn.clone());
+            turn.clone()
+        })
+    }
+
+    /// Note that `id` is being handed to its chat, before it is. `None` when it
+    /// is not waiting (delivered meanwhile, or never here).
+    pub fn claim(&self, id: &str) -> Option<Turn> {
+        self.update(|state| {
+            let turn = state.turns.iter_mut().find(|turn| turn.id == id)?;
+            turn.claimed_at = Some(Utc::now());
+            Some(turn.clone())
+        })
+    }
+
+    /// The hand-over did not happen: the turn waits again.
+    pub fn unclaim(&self, id: &str) {
+        self.update(|state| {
+            if let Some(turn) = state.turns.iter_mut().find(|turn| turn.id == id) {
+                turn.claimed_at = None;
+            }
+        });
+    }
+
+    /// The turn reached its chat: forget it.
+    pub fn settle(&self, id: &str) {
+        self.update(|state| state.turns.retain(|turn| turn.id != id));
+    }
+
+    /// Apply `change` and keep what it left on disk before anyone acts on it.
+    fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let out = {
+            let mut state = lock(&self.inner.state);
+            let out = change(&mut state);
+            if state.turns.len() > KEEP {
+                let excess = state.turns.len() - KEEP;
+                state.turns.drain(..excess);
+            }
+            let written = serde_json::to_vec(&*state)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| {
+                    let tmp = self.inner.path.with_extension("json.tmp");
+                    std::fs::write(&tmp, bytes)?;
+                    std::fs::rename(&tmp, &self.inner.path)
+                });
+            if let Err(error) = written {
+                tracing::error!(%error, "queued bot turns weren't saved");
+            }
+            out
+        };
+        self.inner.changed.send_modify(|n| *n += 1);
+        out
+    }
+}
+
+/// Drains the queue: one task, one turn per chat at a time, for the life of the
+/// engine.
+#[derive(Clone)]
+pub(crate) struct Supervisor {
+    pub(crate) turns: BotTurns,
+    pub(crate) doc_host: DocHost,
+    pub(crate) workspace: WorkspaceHost,
+}
+
+impl Supervisor {
+    pub(crate) fn spawn(self) {
+        let host = self.doc_host.clone();
+        host.spawn_worker(self.run());
+    }
+
+    async fn run(self) {
+        self.reconcile().await;
+        let mut changed = self.turns.inner.changed.subscribe();
+        // Waits that found the chat busy: tries so far, and when to look again.
+        let mut backoff: HashMap<String, (u32, tokio::time::Instant)> = HashMap::new();
+        loop {
+            changed.borrow_and_update();
+            let next = self.deliver(&mut backoff).await;
+            let wait = next.unwrap_or(self.turns.timing().tick).min(self.turns.timing().tick);
+            let tick = tokio::time::sleep(wait);
+            tokio::select! {
+                changed = changed.changed() => if changed.is_err() { return },
+                () = tick => {}
+            }
+        }
+    }
+
+    /// What a crash left claimed, decided from the chat itself: a claimed turn
+    /// whose message is in the transcript was handed over (its run, if it died
+    /// there, is boot recovery's — see `ARCHITECTURE-MAP.md` §3); one that is
+    /// not was claimed and then lost, and simply waits again.
+    async fn reconcile(&self) {
+        for turn in self.turns.pending().into_iter().filter(|turn| turn.claimed_at.is_some()) {
+            let handed = self
+                .doc_host
+                .open(&turn.chat_id)
+                .ok()
+                .and_then(|handle| handle.doc().read_entries_shared().ok())
+                .is_some_and(|entries| entries.iter().any(|entry| entry.id == turn.id));
+            if handed {
+                tracing::info!(turn = %turn.id, chat = %turn.chat_id,
+                    "a claimed bot turn was already in its chat: not sent again");
+                self.turns.settle(&turn.id);
+            } else {
+                tracing::info!(turn = %turn.id, chat = %turn.chat_id,
+                    "a claimed bot turn never reached its chat: queued again");
+                self.turns.unclaim(&turn.id);
+            }
+        }
+    }
+
+    /// Hand over what can go now: the oldest turn of each chat, unless that
+    /// chat has a turn in flight. Returns when to look again, when a wait is
+    /// shorter than a tick.
+    async fn deliver(
+        &self,
+        backoff: &mut HashMap<String, (u32, tokio::time::Instant)>,
+    ) -> Option<Duration> {
+        let timing = self.turns.timing();
+        let mut next: Option<Duration> = None;
+        let mut seen: HashSet<String> = HashSet::new();
+        for turn in self.turns.pending() {
+            let now = tokio::time::Instant::now();
+            // One turn per chat per pass: the rest would find it busy anyway.
+            if !seen.insert(turn.chat_id.clone()) {
+                continue;
+            }
+            if let Some((_, at)) = backoff.get(&turn.chat_id) {
+                if *at > now {
+                    let left = *at - now;
+                    next = Some(next.map_or(left, |n: Duration| n.min(left)));
+                    continue;
+                }
+                backoff.remove(&turn.chat_id);
+            }
+            let chat_id = turn.chat_id.clone();
+            match self.hand_over(turn).await {
+                Handed::Sent => {}
+                Handed::Waiting(retry) => {
+                    let tries = backoff.get(&chat_id).map_or(0, |(tries, _)| *tries + 1);
+                    // A busy chat is looked at again soon after it moves, and the
+                    // chat's own turn end wakes this queue; the wait only bounds a
+                    // case where neither happens.
+                    let wait = (retry * 2u32.saturating_pow(tries.min(6))).min(MAX_RETRY);
+                    backoff.insert(chat_id, (tries, now + wait));
+                }
+                Handed::Gone => {}
+            }
+        }
+        // A retry is due before the next tick: say so, so the loop wakes for it.
+        if let Some((_, at)) = backoff.values().min_by_key(|(_, at)| *at) {
+            let left = at.saturating_duration_since(tokio::time::Instant::now());
+            next = Some(next.map_or(left, |n: Duration| n.min(left)));
+        }
+        let _ = timing;
+        next
+    }
+
+    async fn hand_over(&self, turn: Turn) -> Handed {
+        let timing = self.turns.timing();
+        let chat = match self.workspace.chat(&turn.chat_id) {
+            Ok(Some(chat)) => chat,
+            Ok(None) => {
+                tracing::warn!(turn = %turn.id, chat = %turn.chat_id,
+                    "bot turn dropped: its chat is gone");
+                self.turns.settle(&turn.id);
+                return Handed::Gone;
+            }
+            Err(error) => {
+                tracing::warn!(turn = %turn.id, chat = %turn.chat_id, %error,
+                    "bot turn held: its chat couldn't be read");
+                return Handed::Waiting(timing.retry);
+            }
+        };
+        if chat.archived {
+            // The person put the chat away: waking it would answer a
+            // conversation they closed. The turn waits for nothing.
+            tracing::info!(turn = %turn.id, chat = %turn.chat_id,
+                "bot turn dropped: its chat is archived");
+            self.turns.settle(&turn.id);
+            return Handed::Gone;
+        }
+        if chat.device_id != self.doc_host.device_id() {
+            // It moved to another device since it was queued (a wake from here
+            // is refused up front, so this is the race, not the rule): this
+            // engine can't hand a turn to a chat it does not host, and a turn
+            // waiting on a chat that is not here would wait forever.
+            tracing::warn!(turn = %turn.id, chat = %turn.chat_id, device = %chat.device_id,
+                "bot turn dropped: its chat runs on another device now");
+            self.turns.settle(&turn.id);
+            return Handed::Gone;
+        }
+        let claimed = self.turns.claim(&turn.id);
+        if claimed.is_none() {
+            return Handed::Gone; // settled meanwhile
+        }
+        // Broken across lines here so the label reads as its own block; the
+        // body's own label-shaped text is quoted (`TurnLabel::message`).
+        let text = turn.label.message(&turn.body);
+        match self.doc_host.deliver_wake(&turn.chat_id, &turn.id, &text).await {
+            Ok(true) => {
+                self.turns.settle(&turn.id);
+                Handed::Sent
+            }
+            Ok(false) => {
+                // A turn is in flight, or work is held (a boot recovering, a
+                // sleep in progress): the turn keeps its place in line.
+                self.turns.unclaim(&turn.id);
+                Handed::Waiting(timing.retry)
+            }
+            Err(error) => {
+                tracing::warn!(turn = %turn.id, chat = %turn.chat_id, %error,
+                    "bot turn delivery failed; it stays queued");
+                self.turns.unclaim(&turn.id);
+                Handed::Waiting(timing.retry)
+            }
+        }
+    }
+}
+
+enum Handed {
+    Sent,
+    /// Not now: retry after this wait.
+    Waiting(Duration),
+    /// It can never be delivered; it is no longer queued.
+    Gone,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, BotTurns) {
+        let dir = tempfile::tempdir().unwrap();
+        let turns = BotTurns::open(dir.path());
+        (dir, turns)
+    }
+
+    fn turn(chat: &str) -> NewTurn {
+        NewTurn {
+            bot_id: "ada".into(),
+            chat_id: chat.into(),
+            label: TurnLabel::Owed,
+            body: "the pond is still unfixed".into(),
+        }
+    }
+
+    #[test]
+    fn a_turn_written_while_the_engine_is_down_survives_it() {
+        let (dir, turns) = store();
+        let queued = turns.enqueue(turn("ada-chat"));
+        drop(turns);
+        let reopened = BotTurns::open(dir.path());
+        let kept = reopened.pending();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, queued.id);
+        assert_eq!(kept[0].label, TurnLabel::Owed);
+        assert_eq!(kept[0].body, "the pond is still unfixed");
+        assert_eq!(kept[0].claimed_at, None);
+    }
+
+    #[test]
+    fn turns_keep_the_order_they_were_asked_for() {
+        let (_dir, turns) = store();
+        let first = turns.enqueue(turn("a"));
+        let second = turns.enqueue(turn("a"));
+        let ids: Vec<String> = turns.pending().into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![first.id, second.id]);
+        assert_eq!(turns.of_chat("a").len(), 2);
+        assert!(turns.of_chat("b").is_empty());
+    }
+
+    #[test]
+    fn a_claim_is_written_before_the_turn_goes_and_can_be_taken_back() {
+        let (dir, turns) = store();
+        let queued = turns.enqueue(turn("a"));
+        assert!(turns.claim(&queued.id).unwrap().claimed_at.is_some());
+        // A process that died here leaves the mark on disk.
+        let reopened = BotTurns::open(dir.path());
+        assert!(reopened.pending()[0].claimed_at.is_some());
+        reopened.unclaim(&queued.id);
+        assert_eq!(BotTurns::open(dir.path()).pending()[0].claimed_at, None);
+        assert!(turns.claim("no-such-turn").is_none());
+    }
+
+    #[test]
+    fn a_settled_turn_is_gone_and_stays_gone() {
+        let (dir, turns) = store();
+        let queued = turns.enqueue(turn("a"));
+        turns.settle(&queued.id);
+        assert!(turns.pending().is_empty());
+        assert!(BotTurns::open(dir.path()).pending().is_empty());
+        assert_eq!(turns.of_chat("a").len(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_queue_costs_the_queue_not_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bot-turns.json"), b"{ not json").unwrap();
+        let turns = BotTurns::open(dir.path());
+        assert!(turns.pending().is_empty());
+        // And it is usable straight away.
+        assert_eq!(turns.enqueue(turn("a")).chat_id, "a");
+    }
+}

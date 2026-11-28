@@ -6,6 +6,7 @@
 pub mod agent;
 pub mod agent_messages;
 pub mod attachment_mentions;
+pub mod bot_turn;
 pub mod chat_mentions;
 pub mod delegation;
 pub mod change_request_assessment;
@@ -31,6 +32,7 @@ pub mod voice;
 pub mod workspace;
 
 pub use agent::*;
+pub use bot_turn::{TurnLabel, label_discipline, quote_labels};
 pub use cloud::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,

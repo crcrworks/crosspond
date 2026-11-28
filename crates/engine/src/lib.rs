@@ -36,6 +36,7 @@ pub fn build_id() -> &'static str {
     })
 }
 pub mod auth;
+pub mod bot_turns;
 pub mod bots;
 mod change_request_store;
 pub mod change_requests;
@@ -428,6 +429,17 @@ impl EngineCore {
         delegation::Supervisor {
             tasks: sessions.delegations(),
             sessions: sessions.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+        }
+        .spawn();
+        // Bot turns: queued by the wake machinery (and, later, by messaging and
+        // delegation), delivered to a bot's chat exactly once, whether or not
+        // the engine was up when they were written.
+        let bot_turns = bot_turns::BotTurns::open(profile.store_root());
+        doc_host.set_bot_turns(bot_turns.clone());
+        bot_turns::Supervisor {
+            turns: bot_turns.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
         }

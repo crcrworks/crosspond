@@ -353,6 +353,9 @@ struct DocHostInner {
     /// Bots' home directories (engine assembly), read when a bot's turn is
     /// assembled into its prompt.
     bots: OnceLock<crate::bots::BotStore>,
+    /// Bot turns waiting for their chats (engine assembly): the wake RPC puts
+    /// one here, and the queue's supervisor delivers it.
+    bot_turns: OnceLock<crate::bot_turns::BotTurns>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1399,6 +1402,7 @@ impl DocHost {
                 drain_waiting: Mutex::new(HashSet::new()),
                 uploads: OnceLock::new(),
                 bots: OnceLock::new(),
+                bot_turns: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1738,6 +1742,18 @@ impl DocHost {
     /// its `BOTS.md` / `MEMORY.md` from here as the run starts.
     pub fn set_bots(&self, bots: crate::bots::BotStore) {
         let _ = self.inner.bots.set(bots);
+    }
+
+    /// Wire the bot turn queue (engine assembly): `WakeBot` writes to it, and
+    /// its supervisor hands each turn to the chat it names.
+    pub fn set_bot_turns(&self, turns: crate::bot_turns::BotTurns) {
+        let _ = self.inner.bot_turns.set(turns);
+    }
+
+    /// The bot turn queue, when this assembly has one (also how a test
+    /// shortens its waits).
+    pub fn bot_turns(&self) -> Option<crate::bot_turns::BotTurns> {
+        self.inner.bot_turns.get().cloned()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:
