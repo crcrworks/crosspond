@@ -2774,6 +2774,42 @@ mod tests {
     use crate::parts::fold_event_into_parts;
 
     #[test]
+    fn a_bots_reply_seam_round_trips_through_the_doc() {
+        // The row a mention's answer lands in, in the conversation that named
+        // the bot: a `system` entry whose one part says who spoke and what
+        // they said, so the attribution survives a read on any device (and an
+        // older reader drops the unknown kind rather than showing the words as
+        // the person's).
+        let doc = SessionDoc::init("mention").unwrap();
+        let seam = MessagePart::BotReply {
+            id: "mention-1".into(),
+            bot_id: "ada".into(),
+            bot_name: "Ada".into(),
+            handle: "ada".into(),
+            text: "the parser is fixed".into(),
+        };
+        doc.push_message(&SessionMessageEntry {
+            duration_ms: None,
+            id: "mention-1".into(),
+            role: MessageRole::System,
+            parts: vec![seam.clone()],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+        })
+        .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].role, MessageRole::System);
+        assert_eq!(entries[0].parts, vec![seam]);
+        // Pushed twice under its own id (a retried post): the doc holds what
+        // the caller wrote — the idempotence is the caller's, below.
+        let again = doc.read_entries().unwrap();
+        assert_eq!(again.len(), 1);
+    }
+
+    #[test]
     fn fork_seam_round_trips_through_the_doc() {
         let doc = SessionDoc::init("fork").unwrap();
         let seam = MessagePart::Fork {

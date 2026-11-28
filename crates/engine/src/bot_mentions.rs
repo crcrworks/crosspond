@@ -487,6 +487,42 @@ pub fn awaiting(rows: &[MentionRow]) -> HashMap<String, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_reply_row_is_a_system_entry_carrying_who_spoke() {
+        let row = MentionRow {
+            id: "mention-1".into(),
+            bot_id: "ada".into(),
+            bot_name: "Ada".into(),
+            handle: "ada".into(),
+            mention_chat_id: "thread".into(),
+            bot_chat_id: "ada-chat".into(),
+            turn_id: "bot-turn-1".into(),
+            created_at: Utc::now(),
+            posted_at: None,
+        };
+        let entry = reply_entry(&row, "the parser is fixed", 1_700_000_000_000);
+        assert_eq!(entry.id, "mention-1");
+        // Nobody in the naming conversation said it: a system entry, not the
+        // person's row.
+        assert_eq!(entry.role, zeron_doc::MessageRole::System);
+        assert_eq!(entry.created_at, 1_700_000_000_000);
+        match &entry.parts[..] {
+            [zeron_doc::MessagePart::BotReply {
+                bot_id,
+                bot_name,
+                handle,
+                text,
+                ..
+            }] => {
+                assert_eq!(bot_id, "ada");
+                assert_eq!(bot_name, "Ada");
+                assert_eq!(handle, "ada");
+                assert_eq!(text, "the parser is fixed");
+            }
+            other => panic!("one botReply part: {other:?}"),
+        }
+    }
+
     fn new_mention() -> NewMention {
         NewMention {
             bot_id: "ada".into(),

@@ -71,6 +71,8 @@ export type Message = {
 	-- ("wake": Crosspond's, not a person's: its subagents came to something, and
 	-- the agent goes on. Nothing of it shows but the working line while its
 	-- turn starts, as a native subagent's return shows nothing.)
+	-- `bot`: a bot's answer to a mention, posted into the chat that named it
+	-- (the engine's `botReply` seam; ds/bot_message draws it).
 	role: "user" | "assistant" | "switch" | "wake" | "bot",
 	text: string,
 	-- A person's: what came with it.

@@ -989,9 +989,9 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
-            // A mention: the person's words reach a bot from any conversation,
-            // and this one is the app's (a mention is a send, not a grant).
-            | methods::MENTION_BOTS
+            // (A mention is not here: it hands a bot work in a conversation
+            // the agent is not part of, so it is the app's — `MentionBots` is
+            // in no allow-list, like `WakeBot`.)
             // Commands on any of the person's devices (Crosspond MCP's
             // run_command & co.): full access only (the engine's agent gate).
             | methods::RUN_COMMAND

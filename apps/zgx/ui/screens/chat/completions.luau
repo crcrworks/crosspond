@@ -97,6 +97,23 @@ local function names(draft: string, handle: string): boolean
 	return false
 end
 
+-- The bots `draft` names that this device can hand the message to, as
+-- `{ id, handle, label }`: each one whose home is here (the engine refuses a
+-- mention of a bot another device holds) and whose handle the draft names.
+--
+-- Exported for the tests (`ui/tests/bot_mentions.test.luau`), and used by
+-- `bind` for the page's send: the same reading as the engine's
+-- (`bot_mention::mentions_in` + `matches`), kept beside the `@` list it filters.
+function M.mentionable(draft: string, bots: { any }): { any }
+	local out = {}
+	for _, b in bots do
+		if b.here and names(draft, b.handle) then
+			table.insert(out, { id = b.id, handle = b.handle, label = "@" .. b.handle })
+		end
+	end
+	return out
+end
+
 function M.bind(b: Bind): { [string]: any }
 	-- The bots a message can name (`sessions.bots`, from the engine's
 	-- `WatchBots`): each by the handle the engine derives from its name, so
@@ -322,28 +339,11 @@ function M.bind(b: Bind): { [string]: any }
 		-- The bots a draft reaches, for the page's send.
 		-- `@` is a launcher with these sections (ds/composer_mentions).
 		sections = { ["@"] = sections },
-		-- The bots a draft names that this device can hand the message to,
-		-- for the page's send (`sessions.mention`). A bot whose home is
-		-- another device is not here: the engine would refuse it, and the
-		-- composer knowing its own list is the better half of that. The
-		-- handles are returned as the bots' own (`@ada`), so the page can say
-		-- which ones went through.
+		-- The bots a draft names that this device can hand the message to
+		-- (for the page's send, `sessions.mention`): `M.mentionable`, over the
+		-- registry's bots.
 		mentionable = function(draft: string): { any }
-			local out = {}
-			for _, b in bots() do
-				if b.bot then
-					local reachable = false
-					for _, home in sessions.bots() do
-						if home.id == b.bot then
-							reachable = home.here == true
-						end
-					end
-					if reachable and names(draft, b.value) then
-						table.insert(out, { id = b.bot, handle = b.value, label = b.label })
-					end
-				end
-			end
-			return out
+			return M.mentionable(draft, sessions.bots())
 		end,
 		-- A command, skill or file picked: what its token stands for; one of
 		-- Crosspond's own runs (its token gone).

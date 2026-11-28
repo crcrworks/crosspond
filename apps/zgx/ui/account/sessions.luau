@@ -4,7 +4,7 @@
 -- Screens read `sessions.now` and ask for what changes it. Every item
 -- carries an `id`, so a page keys its rows by it and they update in place.
 --
---   sessions.now:get()     { state = "loading" | "ready", here?, devices,
+--   sessions.now:get()     { state = "loading" | "ready", here?, bots, devices,
 --                            projects, chats, archived, places, places_ready }
 --   sessions.create(req)   a new chat: a promise of its id
 --                          ({ project?, device?, config?, branch?, cwd?, title?,
@@ -14,6 +14,14 @@
 --   sessions.fork(source, parent?, id?)  a side chat starting as a copy of
 --                          `source` (Fork chat): a promise of its id, or the
 --                          engine's words for why not
+--   sessions.bots          the bots a message can name with `@handle`
+--                          (`{ id, name, handle, device, here }`; an archived
+--                          one is left out, as the engine refuses a mention of
+--                          it)
+--   sessions.mention(chat, text, title?)  a message that names bots: a
+--                          promise of `{ reached, unresolved }` — the handles
+--                          that went nowhere each with why (the bots' answers
+--                          arrive in the chat as `bot` rows)
 --   sessions.children(id)  a chat's side chats, newest first (tracked)
 --   sessions.archive(id), sessions.unarchive(id)
 --   sessions.rename(id, title)

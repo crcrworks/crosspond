@@ -118,6 +118,26 @@ A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the conversation's strip and the archive read.
 
+### Naming a bot: `@handle`
+
+A person pulls a bot into any conversation by typing `@handle` in its composer
+(ADR 0007). The handle is derived from the bot's name — never stored — by
+`zeron_proto::bot_mention::handle_of`, and the composer lists what that rule
+matches, so what `@` offers is what a send resolves against. `MentionBots {chatId,
+text}` resolves every handle in the message against this device's bots and queues
+one `[mention in …]` turn per bot through the durable turn queue (a busy bot
+defers, exactly once across a restart), with the message quoted under the label.
+A handle that names no bot — or names two — is answered in `unresolved` and
+creates nothing: no bot, no chat, no turn.
+
+The reply comes back to the conversation that named it: `bot-mentions.json`
+(`crates/engine/src/bot_mentions.rs`) records the mention before its turn is
+queued, and one supervisor reads the bot's words when that turn ends and writes
+them into the naming chat as a `system` row whose only part is a
+`MessagePart::BotReply` (which bot, which handle, the words). Attribution is in
+the message, so no reader has to infer who spoke from a bubble's shape; the row's
+id is the mention row's, so a retried post writes one entry.
+
 ## 3. Repository & Cargo workspaces
 
 Zeron uses **two Cargo workspaces** so `apps/zgx` can carry zgx's `[patch.crates-io]` (`winit`, `wgpu-hal`, `accesskit_*`) without affecting the root workspace (the engine, shared crates, and mobile core):
