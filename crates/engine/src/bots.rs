@@ -194,8 +194,10 @@ impl BotStore {
         } else {
             out.push_str(
                 "This is a thread you started, so its work is yours, but the conversation \
-                 belongs to the thread — report back rather than holding it.\n",
+                 belongs to the thread: do the work here and end your turn. Your final reply \
+                 goes back to the bot that started you by itself — do not message it to report.\n",
             );
+            out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
         if main_conversation {
             let instructions = self.section(bot, INSTRUCTIONS_FILE, &mut problems);
@@ -225,6 +227,11 @@ impl BotStore {
             instructions_path = home.join(INSTRUCTIONS_FILE).display(),
             memory_path = home.join(MEMORY_FILE).display(),
         ));
+        // How it hands work to its own threads: the bot is the one delegating,
+        // so only its main conversation is taught the brief discipline.
+        if main_conversation {
+            out.push_str(&format!("\n{}\n", BRIEF_DISCIPLINE));
+        }
         // Not every turn is the person typing: most are the machinery waking
         // this bot for a reason, and the reason is the label on the message.
         out.push_str(&format!("\n{}\n", zeron_proto::label_discipline()));
@@ -242,6 +249,35 @@ impl BotStore {
             }
         }
     }
+}
+
+/// The one paragraph a bot's own brief is held to, stated where the bot reads
+/// it (its main conversation's prompt) and shown again to the thread it starts.
+///
+/// This is guidance, not a mechanism: a brief that ignores it still runs. It is
+/// here because the measured failure mode is a bot writing a five-hundred-word
+/// brief that repeats what the thread could read itself (Jaz's 424-word
+/// handoff), and because the approach is the worker's to choose.
+pub const BRIEF_DISCIPLINE: &str = "\
+## Starting a thread\n\n\
+When you hand work to a thread of your own (`create_thread`):\n\n\
+- One paragraph, usually under 100 words. Say what to achieve and how you will \
+know it is done.\n\
+- Link existing state instead of copying it: the issue, the file, the branch, \
+when it is already written down somewhere the thread can read.\n\
+- Leave the approach to the thread. Do not script its steps.\n\
+- A follow-up on the same thread carries only what changed.\n\n\
+You get its result back as a turn labelled `[result for …]`, so end your turn \
+when you have nothing else to do: you are woken with it.\n";
+
+/// What a thread is told about how its work returns: the brief discipline's
+/// second half, in the thread's own voice (it is the worker, not the bot).
+pub fn thread_brief_note() -> &'static str {
+    "This is a thread a bot started. Its brief is above; the approach is yours.\n\
+     Your final reply is your result: it goes back to the bot that started you \
+by itself, quoted, and that bot answers the person from it. So end with what \
+changed or what you found, not with a plan — and do not message the bot to \
+report, it hears from you when your turn ends."
 }
 
 /// The home file a caller may name: the two markdown files, nothing else (no

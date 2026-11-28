@@ -53,6 +53,10 @@ pub struct Origin {
     /// How the host wants this agent to delegate
     /// ([`zeron_proto::McpServer::ASYNC_DELEGATION_ENV`]).
     pub delegation: Delegation,
+    /// The bot this chat is, when its agent speaks from a bot's own
+    /// conversation: such an agent may hand work to a thread of its own that
+    /// reports back to it ([`crate::tools::CREATE_THREAD`]).
+    pub bot_id: Option<String>,
 }
 
 /// How an agent works with others (Settings → General).
@@ -105,6 +109,7 @@ impl Origin {
             delegation: Delegation::from_env_value(
                 read(zeron_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
             ),
+            bot_id: read(zeron_proto::McpServer::BOT_ID_ENV),
         }
     }
 }

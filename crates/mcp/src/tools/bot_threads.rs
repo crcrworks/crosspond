@@ -1,0 +1,103 @@
+//! A bot handing work to a thread of its own: `create_thread`, and
+//! `bot_thread_status`.
+//!
+//! A bot is a persistent identity with one conversation ([`crate::tools`]'
+//! `create_chat` makes *chats*; this makes the bot's *work*). The thread is an
+//! ordinary chat on the bot's device carrying the bot's id — it inherits the
+//! bot's `MEMORY.md` and workspace, never its `BOTS.md` coordination rules
+//! (ADR 0004) — and its result comes back as a `[result for …]` turn in the
+//! bot's conversation, which is what lets the bot answer its person in its own
+//! voice (ADR 0006).
+//!
+//! Nothing here is the engine's: the tool asks (`SpawnBotThread`), the engine
+//! writes the row, sends the brief and queues the result. That division is why
+//! the brief discipline can be a prompt rather than a parser, and why a
+//! tampered tool cannot widen a child's access: the child is configured from
+//! the bot's row, not from these arguments.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use zeron_rpc::methods;
+
+use super::Tools;
+
+pub(super) const CREATE_THREAD: &str = "create_thread";
+pub(super) const BOT_THREAD_STATUS: &str = "bot_thread_status";
+
+#[derive(Deserialize)]
+pub(super) struct CreateThreadArgs {
+    brief: String,
+    title: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct BotThreadStatusArgs {
+    thread: Option<String>,
+}
+
+impl Tools {
+    /// The threads this bot started, newest last, as the engine holds them.
+    ///
+    /// The engine derives whose threads these are from the connection this
+    /// call arrives on (its agent gate pins an agent to the bot whose
+    /// conversation it runs in), so nothing here names a bot: a caller cannot
+    /// read another bot's work by asking for it.
+    async fn threads(&self) -> anyhow::Result<Vec<Value>> {
+        let reply = self
+            .zeron
+            .call(methods::LIST_BOT_THREADS, json!({}))
+            .await?;
+        Ok(reply["threads"].as_array().cloned().unwrap_or_default())
+    }
+
+    pub(super) async fn create_thread(&self, args: CreateThreadArgs) -> anyhow::Result<Value> {
+        let brief = args.brief.trim();
+        anyhow::ensure!(!brief.is_empty(), "a thread needs a brief");
+        // No `botId`: the engine takes the bot from the calling conversation
+        // (and refuses a chat that is not one), so the thread is always this
+        // bot's, with this bot's binding.
+        let thread = self
+            .zeron
+            .call(
+                methods::SPAWN_BOT_THREAD,
+                json!({ "brief": brief, "title": args.title }),
+            )
+            .await?;
+        Ok(json!({
+            "thread": thread,
+            "note": "Started in the background. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do — don't poll, and don't message the thread to ask.",
+        }))
+    }
+
+    /// What this bot's threads are doing: the strip a conversation shows, and
+    /// what has come back. The bot does not need it to get results (they wake
+    /// it), only to answer a person asking what is running.
+    pub(super) async fn bot_thread_status(
+        &self,
+        args: BotThreadStatusArgs,
+    ) -> anyhow::Result<Value> {
+        let mut threads = self.threads().await?;
+        if let Some(id) = args.thread.as_deref() {
+            threads.retain(|thread| {
+                thread["threadId"].as_str() == Some(id)
+                    || thread["childChatId"].as_str() == Some(id)
+            });
+            anyhow::ensure!(!threads.is_empty(), "no thread {id:?} of this bot");
+        }
+        let settled = |status: &str| {
+            matches!(status, "completed" | "failed" | "cancelled")
+        };
+        Ok(json!({
+            "threads": threads.iter().map(|thread| json!({
+                "threadId": thread["threadId"],
+                "chatId": thread["childChatId"],
+                "title": thread["title"],
+                "status": thread["status"],
+                "open": !thread["status"].as_str().is_some_and(settled),
+                "startedAt": thread["createdAt"],
+                "settledAt": thread["settledAt"],
+                "reported": thread["resultTurnId"].is_string(),
+            })).collect::<Vec<_>>()
+        }))
+    }
+}

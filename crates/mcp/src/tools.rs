@@ -22,12 +22,14 @@ use zeron_proto::{
 use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
 use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Crosspond, session_for, short};
 
+mod bot_threads;
 mod commands;
 mod delegation;
 mod mcp_servers;
 mod plugins;
 mod themes;
 pub use plugins::ListedTool;
+use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD};
 pub(crate) use plugins::is_plugin_tool_name;
 
 /// Default and ceiling for the blocking waits.
@@ -92,6 +94,11 @@ const DEVICE_STATS: &str = "device_stats";
 fn device_schema() -> Value {
     json!({ "type": "string", "description": "Host device id or exact name. Omit for the local engine." })
 }
+
+/// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
+/// conversation (a plain chat has no bot to report back to), and described with
+/// the brief discipline the engine states in the bot's prompt.
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -233,6 +240,18 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: chat_key_schema(json!({
                 "archived": { "type": "boolean", "default": true }
             })),
+        },
+        ToolDef {
+            name: "create_thread",
+            description: CREATE_THREAD_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "brief": { "type": "string", "description": "The whole task, one paragraph: what to achieve and how you will know it is done. Link existing state instead of copying it." },
+                    "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." }
+                },
+                "required": ["brief"]
+            }),
         },
     ];
     for (name, single, description) in [
@@ -898,9 +917,18 @@ impl Tools {
             .filter(|tool| match tool.name {
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
+                // A thread reports back to a bot: only a bot's own
+                // conversation can start one (ADR 0006).
+                CREATE_THREAD | BOT_THREAD_STATUS => self.bot_id().is_some(),
                 _ => true,
             })
             .collect()
+    }
+
+    /// The bot this server's agent is, when it speaks from a bot's own
+    /// conversation (the engine sets [`zeron_proto::McpServer::BOT_ID_ENV`]).
+    fn bot_id(&self) -> Option<&str> {
+        self.zeron.origin().bot_id.as_deref().filter(|bot| !bot.is_empty())
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -914,6 +942,8 @@ impl Tools {
         // set how deep a debug build's 2 MB test thread went.)
         let result = match name {
             "whoami" => self.whoami().await,
+            CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
+            BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
@@ -2287,6 +2317,31 @@ mod tests {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "ok": params["taskId"] != "nope" }))
                 }
+                methods::SPAWN_BOT_THREAD => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "threadId": "thread-1",
+                        "botId": params["botId"],
+                        "parentChatId": "chat-alpha-1",
+                        "parentTurnId": "turn",
+                        "childChatId": "chat-child-9",
+                        "deviceId": "dev-local",
+                        "title": params["title"].as_str().unwrap_or("a thread"),
+                        "brief": params["brief"],
+                        "harness": "claude-code",
+                        "status": "queued",
+                        "messageId": "m-1",
+                        "createdAt": "2026-09-01T00:00:00Z",
+                        "updatedAt": "2026-09-01T00:00:00Z",
+                    }))
+                }
+                methods::LIST_BOT_THREADS => RpcReply::Value(json!({ "threads": [{
+                    "threadId": "thread-1", "botId": "ada", "parentChatId": "chat-alpha-1",
+                    "parentTurnId": "turn", "childChatId": "chat-child-9", "deviceId": "dev-local",
+                    "title": "the failing test", "brief": "fix it", "harness": "claude-code",
+                    "status": "running", "messageId": "m-1",
+                    "createdAt": "2026-09-01T00:00:00Z", "updatedAt": "2026-09-01T00:00:00Z",
+                }] })),
                 methods::LIST_DELEGATED_TASKS => RpcReply::Value(json!([{
                     "taskId": "t1", "parentChatId": "chat-alpha-1", "parentTurnId": "turn",
                     "childChatId": "chat-beta-2", "targetDeviceId": "dev-remote", "messageId": "m",
@@ -2369,6 +2424,19 @@ mod tests {
 
     fn tools(world: Arc<World>, origin: Origin) -> Tools {
         let client = memory_client(world);
+        Tools::new(Arc::new(Crosspond::with_client(client, origin)))
+    }
+
+    /// The client a real run's MCP server speaks through: the engine's RPC
+    /// behind `zeron_rpc::agent_service`, which is what the agent token
+    /// reaches (`crates/engine/src/sessions.rs` builds it the same way). A
+    /// tool test that skips this one passes on calls production refuses.
+    fn agent_tools(world: Arc<World>, origin: Origin) -> Tools {
+        let chat = origin
+            .chat_id
+            .clone()
+            .expect("an agent connection names its chat");
+        let client = memory_client(zeron_rpc::agent_service(world, chat));
         Tools::new(Arc::new(Crosspond::with_client(client, origin)))
     }
 
@@ -3176,6 +3244,81 @@ mod tests {
 
     fn tools_from(world: &Arc<World>, chat: &str) -> Tools {
         tools(world.clone(), origin(chat))
+    }
+
+    #[tokio::test]
+    async fn a_bot_conversation_offers_create_thread_and_plain_chats_do_not() {
+        let world = Arc::new(World::default());
+        // A person's chat has no bot to report a thread's result to.
+        let plain = tools_from(&world, "chat-beta-2");
+        assert!(!plain.has("create_thread"), "no bot, no threads");
+        assert!(!plain.has("bot_thread_status"));
+
+        // The production path: the engine behind `agent_service`, which is
+        // what the run's own MCP token reaches. (A bare client would pass even
+        // when the agent guard refuses the method.)
+        let bot = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        assert!(bot.has("create_thread"));
+        let started = bot
+            .call("create_thread", json!({ "brief": "fix the failing parser test" }))
+            .await
+            .expect("the agent guard admits a bot's own thread");
+        assert_eq!(started["thread"]["childChatId"], "chat-child-9");
+        assert!(started["note"].as_str().unwrap().contains("end your turn"));
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes
+            .iter()
+            .find(|(method, _)| method == methods::SPAWN_BOT_THREAD)
+            .expect("SpawnBotThread");
+        // The agent sends no `botId`: the engine takes the bot from the
+        // calling conversation, so a caller cannot start a thread as another
+        // bot. The guard also pins the request to the calling chat.
+        assert!(params.get("botId").is_none(), "{params}");
+        assert_eq!(params["brief"], "fix the failing parser test");
+        drop(writes);
+
+        // A brief that says nothing is refused by the tool itself, on any
+        // connection.
+        let other = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-beta-2".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        assert!(other.has("create_thread"), "the flag is the engine's, honoured here");
+        let empty = other.call("create_thread", json!({ "brief": "  " })).await;
+        assert!(empty.unwrap_err().contains("needs a brief"));
+    }
+
+    #[tokio::test]
+    async fn bot_thread_status_lists_what_a_bot_started() {
+        let world = Arc::new(World::default());
+        let bot = agent_tools(
+            world,
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        let listed = bot.call("bot_thread_status", json!({})).await.unwrap();
+        assert_eq!(listed["threads"][0]["chatId"], "chat-child-9");
+        assert_eq!(listed["threads"][0]["open"], true);
+        assert_eq!(listed["threads"][0]["reported"], false);
+        let missing = bot
+            .call("bot_thread_status", json!({ "thread": "nope" }))
+            .await
+            .unwrap_err();
+        assert!(missing.contains("no thread"), "{missing}");
     }
 
     #[tokio::test]

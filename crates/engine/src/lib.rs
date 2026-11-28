@@ -36,6 +36,7 @@ pub fn build_id() -> &'static str {
     })
 }
 pub mod auth;
+pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
 mod change_request_store;
@@ -442,6 +443,18 @@ impl EngineCore {
             turns: bot_turns.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
+        }
+        .spawn();
+        // A bot's own threads: its brief is sent by one task, and the result
+        // comes back as a `[result for …]` turn in its conversation (queued
+        // through the same durable queue as every other wake).
+        let bot_threads = bot_threads::BotThreads::open(profile.store_root());
+        doc_host.set_bot_threads(bot_threads.clone());
+        bot_threads::Supervisor {
+            threads: bot_threads.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+            sessions: sessions.clone(),
         }
         .spawn();
         let commands = commands::Commands::default();

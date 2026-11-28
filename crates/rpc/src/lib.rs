@@ -217,6 +217,18 @@ pub mod methods {
     /// first — what the queue owes a bot (a restart, a busy chat, an engine
     /// that was down when the turn was written).
     pub const LIST_BOT_TURNS: &str = "ListBotTurns";
+    /// `SpawnBotThread {botId, brief, title?}` → the thread row: start a child
+    /// thread of a bot's conversation. The child is an ordinary chat on the
+    /// bot's device, carrying `botId` (identity and `MEMORY.md`, never
+    /// `BOTS.md`), configured with the bot's binding, parented by the bot's
+    /// conversation. Written down before it is sent, so an engine that stops in
+    /// between sends the brief once on its next start, and its result comes
+    /// back as a `[result for …]` turn. Bounded: a few per turn, a few open.
+    pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
+    /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
+    /// started, with their state — what its conversation's strip shows running
+    /// and what its archive keeps.
+    pub const LIST_BOT_THREADS: &str = "ListBotThreads";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -962,6 +974,13 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_DELEGATED_TASK
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
+            // A bot's own threads: started and listed by the bot itself, from
+            // its own conversation (ADR 0006). The engine's agent gate pins
+            // both to the bot whose conversation is calling, so an agent can
+            // only ever start a thread as itself — the child inherits that
+            // bot's binding and never a wider access.
+            | methods::SPAWN_BOT_THREAD
+            | methods::LIST_BOT_THREADS
             // Commands on any of the person's devices (Crosspond MCP's
             // run_command & co.): full access only (the engine's agent gate).
             | methods::RUN_COMMAND
@@ -1210,6 +1229,25 @@ mod tests {
         for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS] {
             assert!(!agent_allowed(method), "{method}");
             assert!(!local_only(method), "{method}: a wake may come from a peer's app");
+        }
+    }
+
+    #[test]
+    fn a_bot_thread_is_started_as_the_bot_and_forwarded_where_it_runs() {
+        // A bot starts a thread as itself, from its own conversation: the
+        // tool's agent token must reach both methods (ADR 0006), and the
+        // engine's agent gate pins them to the bot whose conversation is
+        // calling — so this is an allow-list entry, not a grant of power (the
+        // engine refuses an archived bot, a chat that is not a bot's, and a
+        // device that is not this one).
+        for method in [methods::SPAWN_BOT_THREAD, methods::LIST_BOT_THREADS] {
+            assert!(agent_allowed(method), "{method}: a bot starts its own threads");
+            assert!(!local_only(method), "{method}: a peer's app starts a thread where the bot runs");
+        }
+        // What stays the app's alone: a turn is written by the app, and the
+        // bot's rows are the app's (there is no agent verb for either).
+        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS, methods::CREATE_BOT] {
+            assert!(!agent_allowed(method), "{method}");
         }
     }
 
