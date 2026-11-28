@@ -1,4 +1,15 @@
-# Zeron — Architecture
+# Crosspond — Architecture
+
+Crosspond is a fork of [Zeron](https://github.com/zeronsh/zeron) (MIT). This document is
+upstream's specification of record, kept as the fork's too: what it says about the engine,
+the shell, the data model and the edge is what Crosspond does. The rebrand (issue #2)
+changed names a person sees — window titles, About, onboarding, template and theme display
+names, the bundle identifier `sh.crosspond.app` and the `crosspond://` scheme — and left the
+machine identity alone: `zeron-*` crates, `ZERON_*` variables, `~/.zeron`, wire and document
+ids, and `.zeron-plugin` / `.zeron-template` packages. What the edge and the account
+machinery mean for the MVP, and why they stay compiled and functional while local-only
+remains the default, is decided in [`docs/EDGE-AND-ACCOUNTS.md`](docs/EDGE-AND-ACCOUNTS.md)
+([ADR 0003](docs/adr/0003-keep-edge-and-accounts-optional.md)).
 
 Zeron is a local-first, multi-device controller for coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, fx, Pi, Antigravity, Muse Code). Everything device-side is written in **Rust**, with a **[zgx](https://zgx.zeron.sh)** desktop UI (native Rust host + hot-reloading Luau interface), native **iOS** and **Android** mobile clients sharing a Rust core, and a **TypeScript** Cloudflare Workers + Durable Objects edge for optional multi-device sync and Cloud sandboxes.
 

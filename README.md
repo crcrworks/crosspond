@@ -1,10 +1,17 @@
-# Zeron
+# Crosspond
 
 Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
 
+Crosspond is a **fork of [Zeron](https://github.com/zeronsh/zeron)** (MIT, © 2026 Wing), developed
+in the open at [crcrworks/crosspond](https://github.com/crcrworks/crosspond). The engine, the
+desktop shell and the mobile clients are Zeron's, renamed where a person sees them; the
+hosted edge, the WorkOS account machinery and the release feed stay upstream's, and the
+MVP is local-only. How the fork treats all of that is written down in
+[docs/EDGE-AND-ACCOUNTS.md](docs/EDGE-AND-ACCOUNTS.md) (decision: [ADR 0003](docs/adr/0003-keep-edge-and-accounts-optional.md)).
+
 *English | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
 
-![Zeron desktop app](docs/media/readme/app-screenshot.jpg)
+![Crosspond desktop app](docs/media/readme/app-screenshot.jpg)
 
 ## Desktop app
 
@@ -47,10 +54,11 @@ Devices signed in to the same account can read and write each other's workspace 
 
 ## Sponsors
 
-Thank you to [The Context Company](https://www.thecontextcompany.com/) for sponsoring Zeron. You can help fund Zeron's development too by [becoming a sponsor on GitHub](https://github.com/sponsors/zeronsh).
+Thank you to [The Context Company](https://www.thecontextcompany.com/) for sponsoring Zeron, which Crosspond is built on. You can help fund upstream Zeron's development by [becoming a sponsor on GitHub](https://github.com/sponsors/zeronsh).
 
 ---
 
-Developing or curious how it works? [Ask DeepWiki](https://deepwiki.com/zeronsh/zeron), read [ARCHITECTURE.md](ARCHITECTURE.md), or see [CONTRIBUTORS.md](CONTRIBUTORS.md) and [apps/zgx/README.md](apps/zgx/README.md).
+Developing or curious how it works? Read [ARCHITECTURE.md](ARCHITECTURE.md), [docs/EDGE-AND-ACCOUNTS.md](docs/EDGE-AND-ACCOUNTS.md), [CONTRIBUTORS.md](CONTRIBUTORS.md) and [apps/zgx/README.md](apps/zgx/README.md).
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](LICENSE). Crosspond keeps Zeron's MIT copyright notice, and the
+attribution of everything Zeron itself bundles, in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
