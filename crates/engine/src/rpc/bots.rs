@@ -717,6 +717,145 @@ impl EngineRpc {
         }
     }
 
+    /// `MentionBots {chatId, text}` → `{mentions, unresolved}`: hand a message
+    /// to every bot it names with `@handle`, from any conversation.
+    ///
+    /// This is the send side of a mention, and it is deliberately the same
+    /// machinery every other wake uses: one durable row per bot in the turn
+    /// queue ([`crate::bot_turns`]), labelled `[mention in …]` when the words
+    /// came from a conversation that is not the bot's own, and settled by that
+    /// queue (deferred while the bot is busy, delivered exactly once).
+    ///
+    /// What a mention is *not*: a way to make a bot. A handle that names no bot
+    /// is answered in `unresolved` and creates nothing — no bot, no chat, no
+    /// turn — so a typo can never leave a silent empty conversation behind.
+    /// The wording is in the answer, not only in a log, because the person who
+    /// typed it is the one who has to fix it.
+    ///
+    /// The reply's way back is a row of its own ([`crate::bot_mentions`]),
+    /// written as the turn is queued: the bot's answer is posted into `chatId`,
+    /// attributed to the bot.
+    pub(super) fn mention_bots(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            chat_id: String,
+            text: String,
+            /// What to call the conversation in the label, when the client
+            /// knows a better name than the chat row's title.
+            #[serde(default)]
+            title: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.text.trim().is_empty() {
+            return Err(RpcError::BadParams("a mention needs text".into()));
+        }
+        let handles = zeron_proto::bot_mention::mentions_in(&p.text);
+        if handles.is_empty() {
+            return RpcReply::value(&serde_json::json!({
+                "mentions": [],
+                "unresolved": [],
+            }));
+        }
+        let chat = self
+            .workspace
+            .chat(&p.chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such chat: {}", p.chat_id)))?;
+        // The bots this device can hand a turn to: its own rows. A bot whose
+        // home is another device is resolved too — its handle is the person's,
+        // and "@ada runs on the build box" is a better answer than "no bot by
+        // that name" — and then refused by name when the turn would be queued.
+        let rows = self.workspace.read_bots().map_err(failed)?;
+        let bots: Vec<zeron_proto::bot_mention::MentionableBot> = rows
+            .iter()
+            .map(|bot| zeron_proto::bot_mention::MentionableBot {
+                archived: bot.is_archived(),
+                id: bot.id.clone(),
+                name: bot.name.clone(),
+            })
+            .collect();
+        let found = zeron_proto::bot_mention::resolve(&handles, &bots);
+        let mut sent: Vec<zeron_proto::bot_mention::Mention> = Vec::new();
+        let mut unresolved = found.unresolved;
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(RpcError::Failed("the turn queue is not wired here".into()));
+        };
+        let Some(mentions) = self.doc_host.bot_mentions() else {
+            return Err(RpcError::Failed("the mention store is not wired here".into()));
+        };
+        // The label names the conversation; a client that knows a better
+        // name (a draft's title, say) may pass it.
+        let title = p
+            .title
+            .clone()
+            .or_else(|| chat.title.clone())
+            .filter(|title| !title.trim().is_empty());
+        for mention in found.mentions {
+            let bot = self
+                .workspace
+                .bot(&mention.bot_id)
+                .map_err(failed)?
+                .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", mention.bot_id)))?;
+            if bot.device_id != self.doc_host.device_id() {
+                // The turn queue is this device's file: a turn queued for a
+                // chat another engine hosts would wait forever here.
+                unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                    &mention.typed,
+                    format!("{} runs on another device — mention it there", mention.name),
+                ));
+                continue;
+            }
+            let Some(bot_chat_id) = bot.conversation_chat_id.clone() else {
+                // A mention needs a conversation to answer in; making one is
+                // `OpenBotConversation`'s job, and doing it silently here would
+                // be a bot appearing in the bot list as a side effect of a
+                // message. Refused, by name, like the other half.
+                unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                    &mention.typed,
+                    format!("{} has no conversation yet — open it first", mention.name),
+                ));
+                continue;
+            };
+            // The label says where it was named; in the bot's own conversation
+            // there is nowhere to say, so it stays `[mention]`.
+            let label = if bot_chat_id == chat.id {
+                TurnLabel::Mention { chat: None }
+            } else {
+                TurnLabel::Mention { chat: title.clone() }
+            };
+            let body = zeron_proto::bot_mention::mention_turn_body(&p.text, title.as_deref());
+            // Nobody to answer to: a mention wakes the bot where it lives and
+            // the bot answers in its own conversation, which is where the
+            // person is already reading ([`crate::bot_mentions`] posts it).
+            let turn = turns.enqueue(crate::bot_turns::NewTurn::plain(
+                bot.id.clone(),
+                bot_chat_id.clone(),
+                label,
+                body,
+            ));
+            // Written after the turn is queued but before this call answers, so
+            // the reply can land from the moment the bot could answer it, and
+            // a mention of the bot from its own conversation is not a reply to
+            // post (it is already there).
+            if chat.id != bot_chat_id {
+                mentions.record(crate::bot_mentions::NewMention {
+                    bot_id: bot.id.clone(),
+                    bot_name: bot.name.clone(),
+                    handle: mention.typed.clone(),
+                    mention_chat_id: chat.id.clone(),
+                    bot_chat_id,
+                    turn_id: turn.id,
+                });
+            }
+            sent.push(mention);
+        }
+        RpcReply::value(&serde_json::json!({
+            "mentions": sent,
+            "unresolved": unresolved,
+        }))
+    }
+
     /// `DeleteBot {botId}`: tombstone the row. The home directory and the
     /// conversation stay (a chat is never deleted by deleting its bot).
     pub(super) fn delete_bot(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {

@@ -1,4 +1,4 @@
-# ADR 0007: Bot-to-bot mail is loose, asynchronous, and goes through the turn queue
+# ADR 0008: Bot-to-bot mail is loose, asynchronous, and goes through the turn queue
 
 - Status: Accepted (implemented: `message_bot` / `list_bots`, the `[reply from …]`
   and `[undelivered to …]` labels, and the identity env for a bot's own

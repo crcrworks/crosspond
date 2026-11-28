@@ -559,6 +559,11 @@ enum Send {
 
 /// A child's final words, read from its transcript under the thread's message
 /// (empty when it wrote none, or when its transcript doesn't hold the brief).
+///
+/// The walk stops at the next person's row: the entries after the brief belong
+/// to the next turn in the child's conversation as soon as another message
+/// arrives, and reading to the end would report a later turn's words as this
+/// thread's result.
 fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Option<String> {
     use zeron_doc::{MessagePart, MessageRole};
     let entries = doc_host
@@ -567,7 +572,10 @@ fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Option<Str
         .and_then(|handle| handle.doc().read_entries_shared().ok())?;
     let at = entries.iter().position(|entry| entry.id == message_id)?;
     let mut said = String::new();
-    for entry in entries[at + 1..].iter().filter(|e| e.role == MessageRole::Assistant) {
+    let after = entries[at + 1..]
+        .iter()
+        .take_while(|entry| entry.role != MessageRole::User);
+    for entry in after.filter(|e| e.role == MessageRole::Assistant) {
         let mut text: Vec<&str> = Vec::new();
         for part in &entry.parts {
             match part {

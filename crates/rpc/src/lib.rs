@@ -238,7 +238,7 @@ pub mod methods {
     pub const LIST_BOTS: &str = "ListBots";
     /// `MessageBot {bot | botId | name, text, reply?, fromChatId?}` →
     /// `{turnId, botId, chatId}`: loose, natural-language mail from one bot to
-    /// another (ADR 0007).
+    /// another (ADR 0008).
     ///
     /// Asynchronous by construction: the message is written to the recipient's
     /// turn queue and this answers at once — the sender never waits, and the
@@ -249,7 +249,14 @@ pub mod methods {
     /// one, a name that fits two bots, a bot whose turns run on another device,
     /// and a sender that is not writing from a bot's own conversation.
     pub const MESSAGE_BOT: &str = "MessageBot";
-
+    /// `MentionBots {chatId, text}` → `{mentions, unresolved}`: hand a message
+    /// to every bot it names with `@handle`, from any conversation. Each named
+    /// bot gets one `[mention in …]` turn in its own conversation (or
+    /// `[mention]` when the message was typed there), and its reply is posted
+    /// back into `chatId` attributed to it. A handle that names no bot — or
+    /// more than one — is refused by name in `unresolved`, and nothing is
+    /// created for it: no bot, no chat, no turn.
+    pub const MENTION_BOTS: &str = "MentionBots";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -1007,6 +1014,9 @@ pub fn agent_allowed(method: &str) -> bool {
             // message only queues a turn in the recipient's chat.
             | methods::LIST_BOTS
             | methods::MESSAGE_BOT
+            // (A mention is not here: it hands a bot work in a conversation
+            // the agent is not part of, so it is the app's — `MentionBots` is
+            // in no allow-list, like `WakeBot`.)
             // Commands on any of the person's devices (Crosspond MCP's
             // run_command & co.): full access only (the engine's agent gate).
             | methods::RUN_COMMAND
@@ -1252,7 +1262,7 @@ mod tests {
         // do, so it is this device's app alone (an agent token cannot reach it),
         // and it is not routed through the peer relay (the queue is a local
         // file, and the chat's host is the only device that can start a turn).
-        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS] {
+        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS, methods::MENTION_BOTS] {
             assert!(!agent_allowed(method), "{method}");
             assert!(!local_only(method), "{method}: a wake may come from a peer's app");
         }

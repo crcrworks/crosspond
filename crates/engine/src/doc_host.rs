@@ -357,6 +357,7 @@ struct DocHostInner {
     /// one here, and the queue's supervisor delivers it.
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
+    bot_mentions: OnceLock<crate::bot_mentions::BotMentions>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1405,6 +1406,7 @@ impl DocHost {
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
                 bot_threads: OnceLock::new(),
+                bot_mentions: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1768,6 +1770,18 @@ impl DocHost {
     /// The threads bots started, when this assembly has one.
     pub fn bot_threads(&self) -> Option<crate::bot_threads::BotThreads> {
         self.inner.bot_threads.get().cloned()
+    }
+
+    /// Wire the store of mentions (`MentionBots`): a row per mentioned bot,
+    /// written before its turn, and its supervisor posts the reply back into
+    /// the conversation that named it.
+    pub fn set_bot_mentions(&self, mentions: crate::bot_mentions::BotMentions) {
+        let _ = self.inner.bot_mentions.set(mentions);
+    }
+
+    /// The mention store, when this assembly has one.
+    pub fn bot_mentions(&self) -> Option<crate::bot_mentions::BotMentions> {
+        self.inner.bot_mentions.get().cloned()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:

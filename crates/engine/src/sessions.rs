@@ -3637,7 +3637,7 @@ impl Inner {
         }
         // A bot's conversation is where its own threads report back, and where
         // it writes to the other bots: only there is `create_thread` offered
-        // (ADR 0006) and `message_bot` (ADR 0007). A thread the bot spawned
+        // (ADR 0006) and `message_bot` (ADR 0008). A thread the bot spawned
         // carries no bot of its own, so it sends as nobody rather than in the
         // bot's name.
         let bot = self.bot_of_conversation(chat_id);

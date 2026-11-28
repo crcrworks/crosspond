@@ -4813,6 +4813,7 @@ impl RpcService for EngineRpc {
             methods::LIST_BOT_THREADS => self.list_bot_threads(params),
             methods::LIST_BOTS => self.list_bots(params),
             methods::MESSAGE_BOT => self.message_bot(params),
+            methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),

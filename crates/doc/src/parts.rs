@@ -382,6 +382,22 @@ pub enum MessagePart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_harness: Option<String>,
     },
+    /// A bot's answer to a mention, in the conversation that named it: the bot
+    /// spoke, and these are its words, posted back here by the engine
+    /// (`crates/engine/src/bot_mentions.rs`). The attribution is the part —
+    /// which bot, under which handle it was named — rather than the shape of
+    /// the row, so the UI can say "Ada, answering `@ada`" without guessing
+    /// from a sender field. Old desktop builds' unknown-kind fallback renders
+    /// an invisible empty text part; iOS drops unknown kinds.
+    #[serde(rename_all = "camelCase")]
+    BotReply {
+        id: String,
+        bot_id: String,
+        bot_name: String,
+        /// The handle the person typed, without the `@`.
+        handle: String,
+        text: String,
+    },
 }
 
 impl MessagePart {
@@ -395,7 +411,8 @@ impl MessagePart {
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
-            | MessagePart::Switch { id, .. } => id,
+            | MessagePart::Switch { id, .. }
+            | MessagePart::BotReply { id, .. } => id,
         }
     }
 
@@ -442,6 +459,13 @@ impl MessagePart {
                 ..
             } => source_chat_id.len() + source_title.len(),
             MessagePart::Switch { from, to, .. } => from.len() + to.len(),
+            MessagePart::BotReply {
+                bot_id,
+                bot_name,
+                handle,
+                text,
+                ..
+            } => bot_id.len() + bot_name.len() + handle.len() + text.len(),
         }
     }
 }

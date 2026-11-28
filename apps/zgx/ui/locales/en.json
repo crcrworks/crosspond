@@ -791,6 +791,11 @@
       "show_less": "Show less",
       "show_more": "Show more"
     },
+    "bot_message": {
+      "answering": "{name}, answering @{handle}",
+      "answering_unnamed": "A bot, answering @{handle}",
+      "label": "{name}'s answer"
+    },
     "reply_picture": {
       "not_a_picture": "Not a picture this can show",
       "gone": "Its file has gone",
@@ -3221,6 +3226,7 @@
       }
     },
     "composer": {
+      "no_such_bot": "No bot by {names} — it went nowhere",
       "account_not_switched": "Couldn't switch accounts",
       "placeholder": "Ask anything, @ to mention…",
       "comments": "{n, plural, one {# comment} other {# comments}}",
@@ -3238,6 +3244,7 @@
       "commands_or_skills": "commands or skills",
       "drop_to_mention": "Drop to mention",
       "mention_sections": {
+        "bots": "Bots",
         "files": "Files",
         "chats": "Chats",
         "attachments": "Attachments"
