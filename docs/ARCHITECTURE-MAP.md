@@ -192,8 +192,15 @@ not in flight is rejected with "interrupted before completion").
 
 Part maps (`crates/doc/src/parts.rs`) carry text bodies in **`LoroText`**, never
 as rewritten values: streaming appends RLE-merge at ≈1.03× oplog overhead versus
-≈125× for whole-value rewrites (measured upstream, `oplog-shape.test.ts`). Part
-kinds: `text`, `reasoning`, `tool`, `input`, `error`, `image`. Tool parts are
+≈125× for whole-value rewrites (the numbers come from zeron's
+`packages/session-doc` test of that name; the invariant itself is restated at
+`crates/doc/src/lib.rs:7`). Part kinds (`MessagePart`,
+`crates/doc/src/parts.rs`): `text`, `reasoning`, `tool`, `input`, `error`,
+`image`, plus the host-written `visual` (an agent's `show_visual` Luau script at
+`path`, `parts.rs:244`), `fork` (the seam where a chat was forked from another,
+`parts.rs:359`) and `switch` (the seam where a chat changed provider,
+`parts.rs:376`). All three are real, rendered parts, and old clients fall back to
+an invisible empty text part for the ones they predate. Tool parts are
 **render-only**: full inputs and outputs stay in the host's run journal, and the
 doc keeps a bounded summary/tail (`crates/doc` `command_output_end`, see
 `docs/chat2-sync.md`).
@@ -385,9 +392,11 @@ the decision point is a run/finish/question event it already sees.
 
 ## 6. Worktrees (and where "0ndb" attaches)
 
-**There is no `0ndb` in this repository.** `grep -ri ndb` over `crates/`, `apps/`,
-`edge/`, `docs/`, `scripts/` returns nothing. Worktree management is implemented
-in-process, in Rust, under `crates/engine/src/`:
+**There is no `0ndb` in this repository.** `grep -rni '0ndb'` over `crates/`,
+`apps/`, `edge/`, `scripts/`, `docs/` and `.github/` returns nothing outside this
+file (`grep -ri ndb` is *not* the check: `ndb` is inside `sandbox`, so it returns
+1922 lines of noise). Worktree management is implemented in-process, in Rust,
+under `crates/engine/src/`:
 
 - `repos.rs` — the whole git surface via subprocess (`tokio::process`, never
   libgit2): known repos in `{data_dir}/repos.json`, branches, `CreateWorktree` /
@@ -458,8 +467,10 @@ later.
 ## 8. Decision: where the bot layer attaches
 
 Two questions, one decision each. Both are chosen to be the *smallest* change that
-keeps the engine as the owner of canonical state (ARCHITECTURE.md "thin client,
-warm engine") and to avoid new transports.
+keeps the engine as the owner of canonical state — the shell "Does not link the
+engine" and closing the app "leaves the engine and all running sessions alive"
+(`ARCHITECTURE.md` §1, the desktop-UI and windowed-launch bullets) — and to avoid
+new transports.
 
 ### 8.1 Where the bot layer attaches
 
@@ -513,10 +524,14 @@ path the delegation layer already uses. No new IPC verb, no new doc kind.**
 
 The pieces already in place:
 
-- `delegation.rs::deliver_wake` (`doc_host.rs:5324`) already does the hard part:
-  it takes the chat's drain lock, refuses while a turn is in flight, and dispatches
-  a synthetic turn as a queued message (`QueueSend::NextTurn`) — a wake that is
-  *not* a user prompt but goes through the same path.
+- `DocHost::deliver_wake` (`doc_host.rs:5324`, called by `delegation.rs:844`)
+  already does the hard part: it takes the chat's drain lock, refuses while a turn
+  is in flight, and dispatches a synthetic turn as a queued message
+  (`QueueSend::NextTurn`) — a wake that is *not* a user prompt but goes through the
+  same path. Two of its properties matter for a scheduler and are easy to miss:
+  it is keyed by **`chatId`** (there is no `botId` in it), and it **returns
+  `false` when the chat has a live turn** rather than queueing — so a wake that
+  fires while the previous turn still runs is *dropped*, not deferred.
 - The command plane is durable and host-executed, so a wake that sleeps through a
   restart still lands when the host next drains.
 - `self_schedule.rs` already models "a wake-up is due at time T" with
@@ -528,11 +543,17 @@ The change is therefore:
    registry doc — `botId, chatId?, dueAt, reason, label` — plus an in-memory
    `tokio` timer registry in the engine keyed by `(botId, chatId)`.
 2. **Trigger**: one engine task (`crates/engine/src/`, alongside
-   `self_schedule.rs`/`delegation.rs`) that sleeps until the earliest `dueAt`,
-   and on firing calls the existing `DocHost::deliver_wake`-shaped path with a
-   prompt prefixed by the wake label (`[routine] …`, `[owed] …` — the turn-label
-   convention from `jaz-design-extraction.md` §1). On completion it updates
-   `lastWokeAt` on the bot row and re-arms.
+   `self_schedule.rs`/`delegation.rs`) that sleeps until the earliest `dueAt`
+   and, on firing, delivers a turn carrying the wake label (`[routine] …`,
+   `[owed] …` — the turn-label convention from `jaz-design-extraction.md` §1),
+   then updates `lastWokeAt` on the bot row and re-arms. Deliberately reusing
+   `deliver_wake` brings the two properties above with it, so the task — not that
+   function — owns them: **(a)** a bot may own several threads, so `BotWake`
+   must name the `chatId` it wakes (the row's `chatId`, resolved when the wake is
+   armed; a wake with no thread wakes a fresh one); **(b)** a wake that finds the
+   chat busy is *retried* with a short backoff while `dueAt` is within its grace
+   window, then recorded as missed on the bot row — the one thing
+   `deliver_wake` itself does not do.
 3. **Surface**: `WatchBots` already carries `wakeAt`/`lastWokeAt`, so the shell can
    show "next wake at …" without a new method. A manual `WakeBot {botId, chatId?}`
    unary call is the only addition a person needs (and it is the same code path
@@ -544,8 +565,8 @@ The change is therefore:
 
 What this deliberately does **not** add: a scheduler process, a cron subsystem in
 the shell, a new document kind, or a new RPC transport. The smallest reactive
-session is: *one timer row + one engine task + reuse of `deliver_wake` and the
-command plane.*
+session is: *one timer row naming its chat + one engine task (which owns the busy
+retry) + reuse of `deliver_wake` and the command plane.*
 
 ### 8.3 Open questions for the following issues (not decided here)
 

@@ -7,9 +7,20 @@ upstream project's own packaging paths and were not re-verified here.
 
 Everything below is derived from the repository itself — `README.md`,
 `apps/zgx/README.md`, `Cargo.toml`, `apps/zgx/Cargo.toml`,
-`apps/zgx/.cargo/config.toml`, `.cargo/config.toml`, `rust-toolchain.toml`, and
-`.github/workflows/{ci,macos,zgx-build}.yml` — and then executed on this machine
-(see [Verified run](#verified-run)).
+`apps/zgx/.cargo/config.toml`, `.cargo/config.toml` (root),
+`rust-toolchain.toml`, `scripts/staging-app.sh`, `scripts/package-zgx-macos.sh`
+(the script that *refuses* an engine built with Luau's asserts),
+`apps/zeron/src/lib.rs` (`ZERON_HARNESS`, `ZERON_DATA_DIR`), `.github/workflows/`
+(`zgx-build.yml` for the platform packaging steps; `ci.yml` is the suite router
+and runs no `cargo check` itself), and `crates/harness/README.md` for the agent
+CLIs. The Zig 0.16 → Ghostty requirement and the `~/Library/Caches/zgx-ghostty`
+cache come from the `zgx-ghostty-sys` build script in the pinned `zeronsh/zgx`
+checkout (Git dependency; `apps/zgx/Cargo.toml` only names the `ghostty`
+feature). Everything here was then executed on this machine (see
+[Verified run](#verified-run)). Outside this repository, the two verification
+commands this fork's pipeline gates on are in
+`config/repos/crosspond.json` (`cargo check --workspace --locked` and
+`cd apps/zgx && cargo check --locked`).
 
 ## 1. What is built
 
@@ -66,8 +77,9 @@ cargo build --release --locked -p zeron --bin zeron-engine
 
 `--release` matters for real use: the dev profile runs this at a fraction of the
 speed (and the shell managers expect `target/release`). For a quick
-"does it compile" pass, `cargo check --workspace --locked` is the repository's own
-verification command and takes a fraction of the time.
+"does it compile" pass, `cargo check --workspace --locked` takes a fraction of
+the time; it is this fork's pipeline gate (`config/repos/crosspond.json`), not a
+step the repository's own `ci.yml` runs — that file is a suite router.
 
 Release builds of the engine are normally made with Luau's asserts compiled out
 (`LUAU_CXXFLAGS=-DNDEBUG`, a fifth of script time) — that flag lives in
@@ -169,8 +181,14 @@ Running a session needs one agent backend the shell can find on `PATH` or in the
 usual install locations (Claude Code, Codex, Cursor, OpenCode, Pi, Grok, Hermes,
 Devin, Antigravity, Muse, fx — see `crates/harness/README.md`). Signing an agent
 in is a separate, explicit step (Settings → Providers, or the CLI). For a
-smoke test without any vendor CLI, the built-in mock harness works:
-`COMET_HARNESS=mock`.
+smoke test without any vendor CLI, the built-in mock harness works: start the
+engine with `ZERON_HARNESS=mock` (`apps/zeron/src/lib.rs` `harness_from_env` — the
+same variable `scripts/e2e-smoke.sh` sets). It becomes the default harness for
+every chat created without its own config row, so a new chat runs the scripted
+mock turn with nothing else to set up. Note the doc comment on `auto_enabled` in
+`crates/engine/src/registry.rs` still says `COMET_HARNESS=mock`; nothing reads that
+name, so it is stale upstream noise, left alone here (this change is
+documentation only).
 
 ## 6. Verified run
 
@@ -219,3 +237,9 @@ The full command log, exit codes and any deviations are recorded in
 - The engine refuses to start twice on one data dir (`engine.lock`); a stale lock
   after a crash is repaired on the next start, a live one means it is already
   running (`zeron status`).
+- `COMET_HARNESS=mock` (a comment in `crates/engine/src/registry.rs:72`, and
+  `COMET_`-prefixed passthroughs in the dev rig) is **not** an engine variable;
+  the one that selects a harness is `ZERON_HARNESS`. Don't copy the comment.
+- `cargo check --workspace --locked` is this fork's pipeline gate
+  (`config/repos/crosspond.json`), not a step of the repository's own CI —
+  `.github/workflows/ci.yml` is a suite router and runs no `cargo check`.

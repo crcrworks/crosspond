@@ -22,7 +22,9 @@ Two facts from the code constrain the answer (see
   **command plane** (`QueueCommand` → session-doc entry → host drain, with a
   mark-before-execute ledger) and a **wake delivery path**
   (`DocHost::deliver_wake`, used by delegation, which dispatches a synthetic
-  non-user turn into an idle chat).
+  non-user turn into an idle chat). That path is chat-addressed and declines a
+  busy chat (`false`), so it delivers but does not schedule or retry — see the
+  consequences below.
 
 ## Decision
 
@@ -40,10 +42,16 @@ Two facts from the code constrain the answer (see
    (`bot:<id>`), which the doc's rule 1 (each principal appends only its own
    entries) already permits.
 3. **Reactivity is one timer row plus one engine task.** A `wakeAt`/`reason`/
-   `label` group (on the bot row, or a `BotWake` row) is armed in an in-memory
-   timer registry; when it fires, the engine calls the existing wake path with a
-   turn-label prefix (`[routine] …`, `[owed] …`) and re-arms. A manual
-   `WakeBot` unary call is the same code with `dueAt = now`.
+   `label`/`chatId` group (on the bot row, or a `BotWake` row) is armed in an
+   in-memory timer registry; when it fires, the engine task delivers a turn with a
+   turn-label prefix (`[routine] …`, `[owed] …`) by reusing the wake delivery
+   path, then re-arms. A manual `WakeBot {botId, chatId?}` unary call is the same
+   code with `dueAt = now`. The task, not the delivery path, owns the two things a
+   scheduler needs and the existing function does not do: it names the chat to
+   wake (a bot may own several threads), and it retries with a short backoff when
+   the chat is busy (`deliver_wake` returns `false` mid-turn, which would
+   otherwise drop the wake), recording a wake as missed once its grace window
+   passes.
 4. **Notification policy is not re-implemented.** A wake ends as a normal turn, so
    the engine's existing `desktop_notify` decides whether it rings — routines are
    silent unless they produce a question or a failure.
@@ -62,6 +70,11 @@ Two facts from the code constrain the answer (see
   existing per-command `RunRequest.harness`/`model`, which already rides every
   command; making it declarative is a later, separate change against the
   hand-mirrored per-harness match arms documented in the map (§4).
+- A wake is **not** guaranteed to land at its `dueAt`: on a busy chat it is
+  retried for a bounded window and then recorded missed on the bot row. Nothing
+  queues a wake behind a running turn, because a bot's next turn is a fresh
+  prompt rather than a continuation — the follow-up implementation must not
+  assume `deliver_wake`'s `false` means "it will go later".
 - Open items, deliberately left to the follow-up issues: whether the bot row or a
   third doc kind is the right home once workflow runs are modelled, and whether
   per-stage backends need a first-class field on the row.
