@@ -1,4 +1,4 @@
-//! Zeron's Git plugin (apps/zgx/plugins-builtin/git): its service, run by
+//! Crosspond's Git plugin (apps/zgx/plugins-builtin/git): its service, run by
 //! this engine as any plugin's is, doing its git work in scratch
 //! repositories: what changed (the work tree, a branch, a turn, a commit),
 //! staging, discarding, committing, pushing and pulling, branches and
@@ -17,7 +17,7 @@ struct Fixture {
 }
 
 async fn call(plugins: &Plugins, method: &str, params: Value) -> Value {
-    // Allowing and signing as Zeron's consent window does: with a review.
+    // Allowing and signing as Crosspond's consent window does: with a review.
     let params = super::authority_tests::as_consent_window(plugins, method, params).await;
     match plugins.dispatch(method, params).await {
         Ok(RpcReply::Value(value)) => value,

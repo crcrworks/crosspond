@@ -1,6 +1,6 @@
-//! Chat chips: a reference to another Zeron chat, dropped into a composer
+//! Chat chips: a reference to another Crosspond chat, dropped into a composer
 //! from the sidebar. The draft and the transcript keep the private link; the
-//! agent receives a plain description it can act on with Zeron's `read_chat`
+//! agent receives a plain description it can act on with Crosspond's `read_chat`
 //! tool, which accepts the chat's id.
 use std::ops::Range;
 
@@ -100,7 +100,7 @@ pub fn chat_mention_prompt(text: &str) -> String {
     for link in chat_mention_links(text) {
         out.push_str(&text[at..link.range.start]);
         out.push_str(&format!(
-            "the Zeron chat \"{}\" (chat id {}; read it with the Zeron read_chat tool)",
+            "the Crosspond chat \"{}\" (chat id {}; read it with the Crosspond read_chat tool)",
             link.title, link.chat_id
         ));
         at = link.range.end;
@@ -125,8 +125,8 @@ mod tests {
         assert_eq!(&text[links[0].range.clone()], link);
         assert_eq!(
             chat_mention_prompt(&text),
-            "Compare the Zeron chat \"Brief Hello Interaction\" (chat id 0fd51606-ab; \
-             read it with the Zeron read_chat tool) with this one"
+            "Compare the Crosspond chat \"Brief Hello Interaction\" (chat id 0fd51606-ab; \
+             read it with the Crosspond read_chat tool) with this one"
         );
         // Markup in a title stays text.
         let marked = chat_mention_link("a1", "[x](y) `z`").unwrap();

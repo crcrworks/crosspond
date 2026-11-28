@@ -113,7 +113,7 @@ struct HarnessPrefsFile {
     native_subagents_off: Vec<HarnessId>,
     /// Harnesses the user turned Code Mode on for.
     code_mode_on: Vec<HarnessId>,
-    /// Harnesses the user turned "Only Zeron's MCP servers" on for (off
+    /// Harnesses the user turned "Only Crosspond's MCP servers" on for (off
     /// until they do).
     zeron_mcp_only_on: Vec<HarnessId>,
     /// The allow-list written back when enablement was a fixed default set.
@@ -142,9 +142,9 @@ pub struct NativeSubagentSettings {
     pub off: Vec<HarnessId>,
 }
 
-/// Per-device "Only Zeron's MCP servers" preferences (Settings →
+/// Per-device "Only Crosspond's MCP servers" preferences (Settings →
 /// Providers): an agent's own MCP servers and connectors hidden for its
-/// runs, so they don't double the servers connected in Zeron. Off until the
+/// runs, so they don't double the servers connected in Crosspond. Off until the
 /// person turns it on, per agent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -262,7 +262,7 @@ pub struct HarnessRegistry {
     /// Spawn-time environment of the agent accounts zeron keeps itself
     /// (Muse's per-account roots); after the Cloud broker, never over it.
     account_environment: Mutex<Option<Arc<dyn RunEnvironment>>>,
-    /// Credits Zeron in agents' commits ([`crate::commit_credit`]).
+    /// Credits Crosspond in agents' commits ([`crate::commit_credit`]).
     commit_credit: std::sync::OnceLock<Arc<crate::commit_credit::CommitCredit>>,
     /// Told of every run's prepared environment (Cloud runner only): it
     /// keeps the account's model catalogs current on the edge.
@@ -431,7 +431,7 @@ impl HarnessRegistry {
     }
 
     /// Fill `request.env` for a spawn of `harness` (no-op without a provider),
-    /// and credit Zeron in its commits when that's on.
+    /// and credit Crosspond in its commits when that's on.
     pub async fn prepare_run(
         &self,
         harness: HarnessId,
@@ -465,7 +465,7 @@ impl HarnessRegistry {
     /// Run each agent as the person chose for Cloud (`choices`, the account's
     /// registry rows) rather than as this device's prefs say: a Cloud
     /// machine's, set once as it starts. Its native subagents, Code Mode and
-    /// "Only Zeron's MCP servers" then follow those rows, and each chat picks
+    /// "Only Crosspond's MCP servers" then follow those rows, and each chat picks
     /// a change up at its next turn as it would one made here.
     pub fn follow_cloud_choices(&self, choices: impl Fn(HarnessId) -> zeron_doc::CloudAgentChoices + Send + Sync + 'static) {
         let _ = self.cloud_choices.set(Box::new(choices));
@@ -857,7 +857,7 @@ impl HarnessRegistry {
         Ok(())
     }
 
-    /// Whether runs of `id` get only Zeron's MCP servers on this device:
+    /// Whether runs of `id` get only Crosspond's MCP servers on this device:
     /// off by default, on only by the person's choice for a harness that
     /// can hide its own.
     pub fn zeron_mcp_only(&self, id: HarnessId) -> bool {
@@ -883,7 +883,7 @@ impl HarnessRegistry {
         ZeronMcpOnlySettings { supported, on }
     }
 
-    /// Turn `id`'s "Only Zeron's MCP servers" on or off and persist. Each
+    /// Turn `id`'s "Only Crosspond's MCP servers" on or off and persist. Each
     /// chat picks the change up as Code Mode's does: at its next turn, once
     /// its background work is done.
     pub fn set_zeron_mcp_only(&self, id: HarnessId, on: bool) -> Result<(), String> {

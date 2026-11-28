@@ -77,7 +77,7 @@ pub mod methods {
     /// replies with the device's fresh `ListHarnesses` catalog.
     pub const GET_TITLE_SETTINGS: &str = "GetTitleSettings";
     pub const SET_TITLE_SETTINGS: &str = "SetTitleSettings";
-    /// Whether agents' commits on this device credit Zeron
+    /// Whether agents' commits on this device credit Crosspond
     /// (`{enabled, cloud}`; set with `{enabled}`).
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";
     pub const SET_COMMIT_CREDIT: &str = "SetCommitCredit";
@@ -89,7 +89,7 @@ pub mod methods {
     /// (`{supported, enabled}`; set with `{harness, enabled}`).
     pub const GET_CODE_MODE: &str = "GetCodeMode";
     pub const SET_CODE_MODE: &str = "SetCodeMode";
-    /// Settings → Providers: which agents run with only Zeron's MCP servers
+    /// Settings → Providers: which agents run with only Crosspond's MCP servers
     /// (their own hidden), and the choice per agent.
     pub const GET_ZERON_MCP_ONLY: &str = "GetZeronMcpOnly";
     pub const SET_ZERON_MCP_ONLY: &str = "SetZeronMcpOnly";
@@ -193,7 +193,7 @@ pub mod methods {
     /// This engine runtime's fixed device and workspace identity.
     pub const ENGINE_INFO: &str = "EngineInfo";
     /// What a device's machine can say about itself (OS, CPU, memory,
-    /// storage, GPU, load, battery, Zeron's version): `{targetDeviceId?}` →
+    /// storage, GPU, load, battery, Crosspond's version): `{targetDeviceId?}` →
     /// `DeviceStats`. Another of the account's devices answers through its
     /// relay within a few seconds, or the call says it's offline or too old.
     pub const DEVICE_STATS: &str = "DeviceStats";
@@ -204,7 +204,7 @@ pub mod methods {
     /// Headed IPC owners do not implement this method: closing another app's
     /// engine behind its windows would leave that process unusable.
     pub const STOP_ENGINE: &str = "StopEngine";
-    /// "Keep Zeron running after you quit": `{ keepRunningAfterQuit }`
+    /// "Keep Crosspond running after you quit": `{ keepRunningAfterQuit }`
     /// (the background engine's; this device's app only).
     pub const GET_BACKGROUND_SETTINGS: &str = "GetBackgroundSettings";
     pub const SET_BACKGROUND_SETTINGS: &str = "SetBackgroundSettings";
@@ -301,7 +301,7 @@ pub mod methods {
     pub const READ_BACKGROUND_TASK_OUTPUT: &str = "ReadBackgroundTaskOutput";
     /// `{chatId, taskIds, waiting?}` → `{matched, unmatched}`: the agent says
     /// it waits on these of its background processes (or, `waiting` false,
-    /// no longer), so its turn's end reads as a wait (Zeron's MCP
+    /// no longer), so its turn's end reads as a wait (Crosspond's MCP
     /// `wait_on_background`). An agent's always names its own chat. Refused
     /// where the runtime doesn't wake its agent when the work ends. Local:
     /// an agent's MCP server dials its chat's host.
@@ -317,7 +317,7 @@ pub mod methods {
     /// `AWAIT_BACKGROUND`.
     pub const REGISTER_DELEGATED_TASK: &str = "RegisterDelegatedTask";
     /// `{chatId, index, handedChatId, title?, message?}` → `{ok}`: request
-    /// `index` of the Zeron call `chatId`'s agent is making is that chat, for
+    /// `index` of the Crosspond call `chatId`'s agent is making is that chat, for
     /// its transcript to open. An agent's always names its own chat. Local.
     pub const NOTE_HANDED: &str = "NoteHanded";
     /// `{chatId, taskId, action, status?}` → `{ok}`: `cancel` (stops the
@@ -347,7 +347,7 @@ pub mod methods {
     /// one shell command run to its end on the target device (no PTY, no
     /// session), its output capped and its process group killed at the
     /// timeout; with `background`, → `CommandStatus` of one left running.
-    /// Relay-forwardable, as are the three below (Zeron MCP's `run_command`,
+    /// Relay-forwardable, as are the three below (Crosspond MCP's `run_command`,
     /// `command_output`, `stop_command`, `list_commands`).
     pub const RUN_COMMAND: &str = "RunCommand";
     /// `{id}` → `CommandStatus`: a background command's output since it was
@@ -562,7 +562,7 @@ pub mod methods {
     /// each change.
     pub const WATCH_PLUGINS: &str = "WatchPlugins";
     /// `{id, allow, hash, review?}` → `PluginItem`. Allowing needs `review`,
-    /// minted by [`REVIEW_PLUGIN`] for the same `id` and `hash`: only Zeron's
+    /// minted by [`REVIEW_PLUGIN`] for the same `id` and `hash`: only Crosspond's
     /// consent window holds one. Declining (`allow: false`) needs none.
     /// Allowing is this device's alone: never over the relay.
     pub const DECIDE_PLUGIN: &str = "DecidePlugin";
@@ -634,16 +634,16 @@ pub mod methods {
     /// looks up its own key at once (nothing in the call is trusted; it only
     /// hastens the regular check). Answered to peers; not to agents.
     pub const CHECK_PLUGIN_KEY: &str = "CheckPluginKey";
-    /// Templates (whole replacements of Zeron's interface): `{}` → `{dir,
+    /// Templates (whole replacements of Crosspond's interface): `{}` → `{dir,
     /// active, templates: [{id, name, description, author, version,
     /// zeron_version, builtin, active, status: "ok" | "errors" | "out_of_date"
     /// | "broken", error?, dir, preview?, imported?: {key, author}}], pending:
-    /// [{pending, id, name, key, author, hash, ignored, …}]}`, Zeron's own
+    /// [{pending, id, name, key, author, hash, ignored, …}]}`, Crosspond's own
     /// first. "out_of_date":
-    /// its `zeron_version` isn't this Zeron's (a real update since it was made).
+    /// its `zeron_version` isn't this Crosspond's (a real update since it was made).
     pub const LIST_TEMPLATES: &str = "ListTemplates";
     /// `{id, name?, from?}` → `{id, dir, files: [rel], map}`: a full copy of
-    /// Zeron's app (overlaid with `from`'s files) to edit.
+    /// Crosspond's app (overlaid with `from`'s files) to edit.
     pub const CREATE_TEMPLATE: &str = "CreateTemplate";
     /// `{id}` → `{active}`: the template the window runs (the app switches
     /// live).
@@ -660,12 +660,12 @@ pub mod methods {
     pub const EXPORT_TEMPLATE: &str = "ExportTemplate";
     /// `{path}` → yours (signed by this device's key): installed,
     /// `{installed, name, author, ignored}`; anyone else's: kept for you to
-    /// allow in Zeron, `{pending, id, name, …, key, author, hash, ignored,
+    /// allow in Crosspond, `{pending, id, name, …, key, author, hash, ignored,
     /// needs_consent: true}`. Unsigned or tampered packages are refused.
     pub const IMPORT_TEMPLATE: &str = "ImportTemplate";
     /// `{pending, allow, hash}` → `{installed, name, author}` or
     /// `{declined}`: the consent window's answer for a waiting package
-    /// (checked again; `hash` is the package as shown). Only Zeron's consent
+    /// (checked again; `hash` is the package as shown). Only Crosspond's consent
     /// window calls it.
     pub const DECIDE_TEMPLATE: &str = "DecideTemplate";
     /// `{pending, hash}` → `{review}`: as [`REVIEW_PLUGIN`], for
@@ -714,7 +714,7 @@ pub mod methods {
     /// landed in the window, for an agent to check its work (and, with
     /// `snapshot`, a picture of the window cut to them).
     pub const PLUGIN_STATUS: &str = "PluginStatus";
-    /// `{dir}` → the list: the app's folder of Zeron's own plugins, scanned
+    /// `{dir}` → the list: the app's folder of Crosspond's own plugins, scanned
     /// with yours (allowed what they ask, on unless turned off, never
     /// removed).
     pub const SET_BUILTIN_PLUGINS: &str = "SetBuiltinPlugins";
@@ -922,14 +922,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_DELEGATED_TASK
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
-            // Commands on any of the person's devices (Zeron MCP's
+            // Commands on any of the person's devices (Crosspond MCP's
             // run_command & co.): full access only (the engine's agent gate).
             | methods::RUN_COMMAND
             | methods::READ_COMMAND_OUTPUT
             | methods::STOP_COMMAND
             | methods::LIST_BACKGROUND_COMMANDS
             // Plugins: authoring, installing (lands waiting for the person),
-            // checking for updates, exporting (to Zeron's plugin-exports
+            // checking for updates, exporting (to Crosspond's plugin-exports
             // folder only: the engine refuses an agent's `to`), and their
             // tools.
             | methods::LIST_PLUGINS
@@ -1620,7 +1620,7 @@ mod tests {
         let asked = agent.call(methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
         assert!(asked.as_str().unwrap().starts_with("Agent"), "{asked}");
         // Exporting a plugin reaches the engine as the agent's, which keeps
-        // it to Zeron's plugin-exports folder (R29).
+        // it to Crosspond's plugin-exports folder (R29).
         let asked = agent.call(methods::EXPORT_PLUGIN, serde_json::json!({})).await.unwrap();
         assert!(asked.as_str().unwrap().starts_with("Agent"), "{asked}");
         // A command reaches the engine as the agent's, which runs it only

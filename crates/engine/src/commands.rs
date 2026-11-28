@@ -1,5 +1,5 @@
 //! Shell commands for agents, on this device or another of the person's
-//! (Zeron MCP's `run_command` & co., forwarded by `targetDeviceId`): what an
+//! (Crosspond MCP's `run_command` & co., forwarded by `targetDeviceId`): what an
 //! agent's own shell tool does on its machine, on any of them. Owned by the
 //! engine ([`crate::EngineCore`]) like its terminals, and shut down with it.
 //!
@@ -18,7 +18,7 @@
 //! and empty stdin, so a prompt for input ends instead of hanging. Each runs
 //! as an owned process ([`zeron_harness::process::owned`]): a process group
 //! (Job Object on Windows) of its own, without the markers of a Claude
-//! session Zeron may itself run in. What it costs is bounded:
+//! session Crosspond may itself run in. What it costs is bounded:
 //!
 //! - **Memory**: a run keeps at most [`HEAD`] + [`TAIL`] bytes of output (its
 //!   start and end); a background command its newest [`RING`] bytes. What's
@@ -404,7 +404,7 @@ impl Commands {
 
     fn get(&self, id: &str) -> Result<Arc<Background>, String> {
         lock(&self.inner.background).get(id).cloned().ok_or_else(|| {
-            format!("No command {id} on this device (it may have ended over an hour ago, or Zeron restarted there)")
+            format!("No command {id} on this device (it may have ended over an hour ago, or Crosspond restarted there)")
         })
     }
 
@@ -694,7 +694,7 @@ impl ShellKind {
 /// ([`ShellKind::script`]).
 const FOLDER_FILE_ENV: &str = "ZERON_COMMAND_FOLDER_FILE";
 
-/// Start the shell on `script` in `cwd` as an owned process. Zeron's own
+/// Start the shell on `script` in `cwd` as an owned process. Crosspond's own
 /// variables (its edge token, a Cloud machine's enrollment code, its ports)
 /// stay out of the command's environment, as for an agent installer
 /// (crates/harness/src/install.rs): a command that prints its environment

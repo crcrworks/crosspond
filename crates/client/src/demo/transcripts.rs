@@ -154,14 +154,14 @@ pub(crate) fn subagent_transcript(
                 ),
                 tool(
                     "k3",
-                    read("apps/ios/Zeron/Transcript/RowView.swift"),
+                    read("apps/ios/Crosspond/Transcript/RowView.swift"),
                     false,
                     None,
                 ),
                 tool(
                     "k4",
                     exec(
-                        "xcodebuild test -scheme Zeron -only-testing:ZeronUITests/ScrollPerformanceTests",
+                        "xcodebuild test -scheme Crosspond -only-testing:ZeronUITests/ScrollPerformanceTests",
                     ),
                     false,
                     Some(
@@ -175,7 +175,7 @@ pub(crate) fn subagent_transcript(
                 tool(
                     "k5",
                     exec(
-                        "xcrun xctrace record --template 'Time Profiler' --launch Zeron.app -- -demo -huge -stream",
+                        "xcrun xctrace record --template 'Time Profiler' --launch Crosspond.app -- -demo -huge -stream",
                     ),
                     false,
                     None,
@@ -386,7 +386,7 @@ const VEIL_LIVE_PREFIX: &str = "All 14 veil tests pass. Pushing `veil-fade` and"
 pub(crate) const VEIL_LIVE_REST: &str = r#" opening the pull request against `main`:
 
 - [x] `cargo test -p zeron-ui veil` — 14 passed
-- [x] `xcodebuild -scheme Zeron build`
+- [x] `xcodebuild -scheme Crosspond build`
 - [ ] Screenshots for the PR description
 
 ```bash
@@ -406,7 +406,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     };
     let attach = crate::attachments::with_attachments(
         &format!(
-            "Port the streaming fade-in veil from [transcript.rs](zeron-file:crates/ui/src/transcript.rs) into [Transcript](zeron-file:apps/ios/Zeron/Transcript/). It must never affect layout — opacity only, split at chunk boundaries. Here's how it looks today: [Image 1](zeron-image:1), and the fade is in [veil-recording.zip](zeron-attachment:2). Run {} when done.",
+            "Port the streaming fade-in veil from [transcript.rs](zeron-file:crates/ui/src/transcript.rs) into [Transcript](zeron-file:apps/ios/Crosspond/Transcript/). It must never affect layout — opacity only, split at chunk boundaries. Here's how it looks today: [Image 1](zeron-image:1), and the fade is in [veil-recording.zip](zeron-attachment:2). Run {} when done.",
             review.link()
         ),
         &[
@@ -461,11 +461,11 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     false,
                     Some("crates/ui/src/markdown/veil.rs:12: pub const VEIL_MIN_FADE_MS"),
                 ),
-                edit("k3", "apps/ios/Zeron/Transcript/Veil.swift", 84, 12),
+                edit("k3", "apps/ios/Crosspond/Transcript/Veil.swift", 84, 12),
                 tool(
                     "k4",
                     exec(
-                        "xcodebuild -scheme Zeron -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build",
+                        "xcodebuild -scheme Crosspond -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build",
                     ),
                     false,
                     Some("** BUILD SUCCEEDED **"),
@@ -932,7 +932,7 @@ fn easing(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     ]
 }
 
-/// A side chat another chat messaged through Zeron's `send_message`: its
+/// A side chat another chat messaged through Crosspond's `send_message`: its
 /// header names the Codex side chat that sent it.
 fn side(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     let sent = zeron_proto::agent_messages::agent_message(
@@ -954,7 +954,7 @@ fn side(host: &str, now: i64) -> Vec<SessionMessageEntry> {
 }
 
 /// A parent that delegated in the background: its `create_chats` call (each
-/// request's chat named on the part, as Zeron's MCP server notes them), then
+/// request's chat named on the part, as Crosspond's MCP server notes them), then
 /// its turn's end.
 fn release(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     let call = ToolCall::Mcp {

@@ -326,7 +326,7 @@ pub enum MessagePart {
         /// its verdict (approved, denied, timed out) with its risk and why.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<ToolReview>,
-        /// The chats a Zeron `create_chat(s)` or `send_message(s)` started or
+        /// The chats a Crosspond `create_chat(s)` or `send_message(s)` started or
         /// sent to: one per request, in order, empty where one failed (or
         /// isn't there yet).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -625,10 +625,10 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 } = p
                     && pid == id
                 {
-                    // Which chats it started or sent to is all of a Zeron
+                    // Which chats it started or sent to is all of a Crosspond
                     // call's result the doc keeps: what a viewer opens. (Said
                     // as it went, [`AgentEvent::Handed`]; from the result
-                    // where a run's Zeron server was older.)
+                    // where a run's Crosspond server was older.)
                     if chats.is_empty()
                         && let Some(output) = output.as_deref()
                         && zeron_proto::delegation::delegating(call).is_some()
@@ -869,7 +869,7 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 ///
 /// Keeps: command / path / pattern / url / query / todo items / server+tool names,
 /// a subagent spawn's model/type (see [`spawn_badge`] — a couple of short
-/// identifiers the chip names the child by), and whom a Zeron call delegates
+/// identifiers the chip names the child by), and whom a Crosspond call delegates
 /// to (see [`zeron_proto::delegation::badge`]: titles, agents and recipients,
 /// never a prompt or a message).
 /// Drops: WriteFile content, EditFile old/new strings, WebFetch prompt, Mcp/Unknown input.
@@ -2045,7 +2045,7 @@ mod tests {
         assert_eq!(payload.output.as_deref(), Some("full output"));
     }
 
-    /// A Zeron call that starts chats keeps whom it starts and which chats
+    /// A Crosspond call that starts chats keeps whom it starts and which chats
     /// they are, and nothing it told them.
     #[test]
     fn a_delegating_call_keeps_who_and_never_what() {
@@ -2095,7 +2095,7 @@ mod tests {
         assert!(output.is_none());
     }
 
-    /// Zeron's server says which chat each request became, in any order,
+    /// Crosspond's server says which chat each request became, in any order,
     /// before the call returns.
     #[test]
     fn handed_chats_land_on_their_requests() {

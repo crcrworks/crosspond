@@ -88,15 +88,15 @@ use wire::{
     deny_response,
 };
 
-/// Appended to a chat's system prompt (where Zeron's server offers
+/// Appended to a chat's system prompt (where Crosspond's server offers
 /// `wait_on_background`: [`McpServer::waits_on_background`]): the text Sonnet and Opus were live-probed acting
 /// on. The CLI starts a turn of its own when a background task ends, so a
 /// turn that ends on one isn't the agent's last.
 const WAIT_ON_BACKGROUND_NOTE: &str = "\
 When you start background work you will come back to once it finishes (a test run, a build, a \
-long check) and you end your turn before it finishes, call the Zeron tool wait_on_background \
+long check) and you end your turn before it finishes, call the Crosspond tool wait_on_background \
 with its task id first, so the person sees this chat waiting rather than finished. Never for work \
-you leave running on purpose (a dev server, a watcher). Zeron tools may be deferred: load it \
+you leave running on purpose (a dev server, a watcher). Crosspond tools may be deferred: load it \
 with tool search first.";
 
 /// Locate the device's installed Claude Code CLI: our own PATH, then the
@@ -204,7 +204,7 @@ fn mcp_config_arg(mcp: &zeron_proto::McpServer) -> String {
     .to_string()
 }
 
-/// One `mcpServers` entry: Zeron's own over Streamable HTTP when the engine
+/// One `mcpServers` entry: Crosspond's own over Streamable HTTP when the engine
 /// serves it ([`McpServer::http`]; Claude Code takes `"type": "http"` with
 /// headers), else a stdio command.
 fn mcp_server_entry(server: &zeron_proto::McpServer) -> Value {
@@ -228,9 +228,9 @@ fn carries_secret(server: &zeron_proto::McpServer) -> bool {
     server.http.is_some() || server.env.contains_key(McpServer::TOKEN_ENV)
 }
 
-/// The `--mcp-config` JSON for Zeron's own server plus the plugins'
+/// The `--mcp-config` JSON for Crosspond's own server plus the plugins'
 /// native servers ([`RunRequest::extra_mcp`]), or `None` when there are none,
-/// and whether it carries a credential. Zeron's own server wins a name clash.
+/// and whether it carries a credential. Crosspond's own server wins a name clash.
 fn mcp_servers_config(
     mcp: Option<&zeron_proto::McpServer>,
     extras: &[zeron_proto::McpServer],
@@ -281,11 +281,11 @@ struct McpConfigArgs {
     args: Vec<std::ffi::OsString>,
     /// The private file's directory, kept until the run ends.
     dir: Option<crate::scratch::ScratchDir>,
-    /// Zeron's own server was configured but left out (see below).
+    /// Crosspond's own server was configured but left out (see below).
     zeron_left_out: bool,
 }
 
-/// The `--mcp-config` arguments for Zeron's own server and the plugins'
+/// The `--mcp-config` arguments for Crosspond's own server and the plugins'
 /// native ones. A config carrying a credential (a run's MCP token) goes in
 /// an owner-only file made by `write`, never inline: the command line is
 /// visible to every local user in `ps`. Should that file not be made, the
@@ -658,7 +658,7 @@ impl ClaudeHarness {
         // stream-json`) forwards its own subagents' text too, which only
         // adds tagged frames to its stream.
         cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
-        // No session title of the CLI's own. Zeron titles chats itself and
+        // No session title of the CLI's own. Crosspond titles chats itself and
         // nothing reads the CLI's title, but in stream-json mode the CLI
         // sends one more Haiku request to name every session whose first
         // prompt is 10+ characters: the chat's run, and every titling run
@@ -694,7 +694,7 @@ impl ClaudeHarness {
                 cmd.arg("--strict-mcp-config");
             }
         } else {
-            // Zeron's own server (and the plugins' native ones) ride beside
+            // Crosspond's own server (and the plugins' native ones) ride beside
             // the user's configured servers (no `--strict-mcp-config`): the
             // CLI merges an inline JSON config with settings-sourced ones.
             // A config with a run's MCP token goes in an owner-only file:
@@ -703,7 +703,7 @@ impl ClaudeHarness {
                 mcp_config_args(request.mcp.as_ref(), &request.extra_mcp, private_mcp_config);
             cmd.args(&config.args);
             mcp_config_dir = config.dir;
-            // Only Zeron's MCP servers: the CLI loads those from
+            // Only Crosspond's MCP servers: the CLI loads those from
             // `--mcp-config` alone, its user's and project's servers, its
             // plugins' and claude.ai's connectors left out (its skills and
             // slash commands stay: live-checked on 2.1.325). An admin's
@@ -715,7 +715,7 @@ impl ClaudeHarness {
                 }
                 cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
             }
-            // When to say it waits on background work (the Zeron tool
+            // When to say it waits on background work (the Crosspond tool
             // `wait_on_background`), where that tool is offered. Its own
             // description and the server's instructions say so too, but
             // neither reaches the model before it decides to end a turn:
@@ -1008,7 +1008,7 @@ impl Harness for ClaudeHarness {
     /// Launched without `--strict-mcp-config`, the CLI also starts the
     /// servers of the user's own MCP scopes ([`mcp_config`]).
     fn configured_mcp_servers(&self, request: &RunRequest) -> Vec<crate::process::KnownServer> {
-        // With only Zeron's servers, the user's configured ones never start.
+        // With only Crosspond's servers, the user's configured ones never start.
         if request.zeron_mcp_only {
             return Vec::new();
         }
@@ -2684,7 +2684,7 @@ mod tests {
     }
 
     /// The CLI's own Haiku session-title request is skipped on chat runs and
-    /// titling runs alike: Zeron titles chats itself.
+    /// titling runs alike: Crosspond titles chats itself.
     #[test]
     fn runs_turn_off_the_clis_own_session_titles() {
         let request = RunRequest {
@@ -2723,7 +2723,7 @@ mod tests {
         }
     }
 
-    /// "Only Zeron's MCP servers": the CLI is told to load `--mcp-config`'s
+    /// "Only Crosspond's MCP servers": the CLI is told to load `--mcp-config`'s
     /// servers alone and claude.ai's connectors stay off; otherwise neither,
     /// and a warm process launched the other way isn't taken.
     #[test]
@@ -3163,7 +3163,7 @@ mod mcp_injection_tests {
         }
     }
 
-    /// The engine serves Zeron's tools itself: Claude gets the HTTP endpoint
+    /// The engine serves Crosspond's tools itself: Claude gets the HTTP endpoint
     /// (no server process), and the token never reaches the command line —
     /// the config is an owner-only file, gone when the run ends.
     #[test]
@@ -3246,7 +3246,7 @@ mod mcp_injection_tests {
         let servers = parsed["mcpServers"].as_object().unwrap();
         assert_eq!(servers.keys().collect::<Vec<_>>(), vec!["plugin"]);
 
-        // Only Zeron's own: no `--mcp-config` at all.
+        // Only Crosspond's own: no `--mcp-config` at all.
         let config = mcp_config_args(Some(&engine_served()), &[], |_| {
             Err(std::io::Error::other("no space left on device"))
         });

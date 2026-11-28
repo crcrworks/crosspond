@@ -235,7 +235,7 @@ async fn happy_path_normalizes_events_and_tags_subagents() {
     );
 }
 
-/// A run whose Zeron server is side-chats-only launches the CLI without its
+/// A run whose Crosspond server is side-chats-only launches the CLI without its
 /// subagent tools (`Agent`, which the init frame lists as `Task`, and
 /// `Workflow`); any other run keeps them.
 #[tokio::test]
@@ -935,7 +935,7 @@ async fn captured_live_forwarded_foreground_subagent_replays_in_order() {
 
 #[tokio::test]
 async fn captured_live_typed_forked_command_replays_into_its_chip() {
-    // Frames from claude 2.1.310 run with Zeron's launch flags and
+    // Frames from claude 2.1.310 run with Crosspond's launch flags and
     // CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1 (2026-10-25): `/fanout` typed as the
     // prompt, a `context: fork` skill whose two foreground agents sleep, then
     // reply alpha and bravo. The fork starts with no tool id, and its

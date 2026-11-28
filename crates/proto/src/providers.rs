@@ -1,4 +1,4 @@
-//! Which agents Zeron signs in to and how: the rules every app's provider
+//! Which agents Crosspond signs in to and how: the rules every app's provider
 //! settings follow (desktop Settings → Providers, the phone's Providers), so
 //! the platforms offer the same sign-ins, labels and switching. Pure.
 
@@ -119,7 +119,7 @@ pub fn login_options(harness: HarnessId) -> Vec<LoginOption> {
     }
 }
 
-/// A provider an agent reaches with an API key Zeron can add for it.
+/// A provider an agent reaches with an API key Crosspond can add for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiKeyOption {
     /// The agent's own id for the provider: its store key (Pi's and
@@ -129,7 +129,7 @@ pub struct ApiKeyOption {
     pub label: &'static str,
 }
 
-/// The providers whose API key Zeron adds for `harness`, as the agent's own
+/// The providers whose API key Crosspond adds for `harness`, as the agent's own
 /// CLI would store it (engine `agent_accounts::api_keys`), each checked
 /// with the provider before it's saved. Pure.
 pub fn api_key_options(harness: HarnessId) -> Vec<ApiKeyOption> {
@@ -155,7 +155,7 @@ pub fn api_key_options(harness: HarnessId) -> Vec<ApiKeyOption> {
     }
 }
 
-/// The API key Zeron adds for `provider` of `harness`, if it adds one.
+/// The API key Crosspond adds for `provider` of `harness`, if it adds one.
 pub fn api_key_option(harness: HarnessId, provider: &str) -> Option<ApiKeyOption> {
     api_key_options(harness)
         .into_iter()
@@ -640,7 +640,7 @@ mod tests {
             account_group_hint(HarnessId::Hermes, "minimax-oauth").as_deref(),
             Some("To add another MiniMax account, run `hermes auth add minimax-oauth`.")
         );
-        // Zeron adds these itself (a sign-in, a key): no hint.
+        // Crosspond adds these itself (a sign-in, a key): no hint.
         assert!(account_group_hint(HarnessId::Pi, "anthropic").is_none());
         assert!(account_group_hint(HarnessId::Hermes, "openrouter").is_none());
         assert!(account_group_hint(HarnessId::Opencode, "github-copilot").is_none());

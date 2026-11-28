@@ -64,7 +64,7 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Managed adapter storage. `$ZERON_ADAPTERS_DIR` wins, followed by
 /// `$ZERON_DATA_DIR/adapters`. Windows defaults to
-/// `%LOCALAPPDATA%/Zeron/adapters` (or `%USERPROFILE%/AppData/Local/...`);
+/// `%LOCALAPPDATA%/Crosspond/adapters` (or `%USERPROFILE%/AppData/Local/...`);
 /// Unix keeps `~/.zeron/adapters`.
 pub(crate) fn adapters_root() -> Option<PathBuf> {
     adapters_root_with(
@@ -90,12 +90,12 @@ fn adapters_root_with(
     }
     if platform == crate::executable::Platform::Windows {
         value("LOCALAPPDATA")
-            .map(|dir| dir.join("Zeron").join("adapters"))
+            .map(|dir| dir.join("Crosspond").join("adapters"))
             .or_else(|| {
                 value("USERPROFILE").map(|home| {
                     home.join("AppData")
                         .join("Local")
-                        .join("Zeron")
+                        .join("Crosspond")
                         .join("adapters")
                 })
             })
@@ -548,7 +548,7 @@ pub(crate) fn installed_shim(pin: &NpmPin, shim_name: &str, contents: &str) -> O
     materialize_shim(&dir, shim_name, contents).ok()
 }
 
-/// Different running Zeron builds must never replace each other's shim.
+/// Different running Crosspond builds must never replace each other's shim.
 /// Publish complete, content-addressed files; a reader never sees a partial write.
 fn materialize_shim(dir: &Path, name: &str, contents: &str) -> std::io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
@@ -954,8 +954,8 @@ mod tests {
 
     #[test]
     fn adapters_root_has_injected_windows_precedence_and_fallbacks() {
-        let explicit = PathBuf::from(r"D:\Zeron adapters");
-        let data = PathBuf::from(r"E:\Zeron data");
+        let explicit = PathBuf::from(r"D:\Crosspond adapters");
+        let data = PathBuf::from(r"E:\Crosspond data");
         let local = PathBuf::from(r"C:\Users\Ada\AppData\Local");
         let profile = PathBuf::from(r"C:\Users\Ada");
         assert_eq!(
@@ -981,7 +981,7 @@ mod tests {
                 &env(&[("LOCALAPPDATA", local.clone().into_os_string())]),
                 crate::executable::Platform::Windows,
             ),
-            Some(local.join("Zeron").join("adapters"))
+            Some(local.join("Crosspond").join("adapters"))
         );
         assert_eq!(
             adapters_root_with(
@@ -992,7 +992,7 @@ mod tests {
                 profile
                     .join("AppData")
                     .join("Local")
-                    .join("Zeron")
+                    .join("Crosspond")
                     .join("adapters")
             )
         );

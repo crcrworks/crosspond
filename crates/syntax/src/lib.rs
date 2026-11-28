@@ -1,4 +1,4 @@
-//! Syntax-highlighting contracts shared by Zeron's desktop surfaces.
+//! Syntax-highlighting contracts shared by Crosspond's desktop surfaces.
 //!
 //! This crate intentionally has no UI, RPC, or engine dependencies. Public
 //! ranges are byte offsets relative to one UTF-8 source line.
@@ -436,7 +436,7 @@ fn cached_markdown_inline_configuration() -> Result<&'static HighlightConfigurat
 
 fn rust_configuration() -> Result<HighlightConfiguration, HighlightError> {
     // The upstream Rust query groups numbers and booleans as
-    // `constant.builtin`. Zeron preserves those structural roles separately.
+    // `constant.builtin`. Crosspond preserves those structural roles separately.
     let highlights = tree_sitter_rust::HIGHLIGHTS_QUERY
         .replace(
             "(boolean_literal) @constant.builtin",
@@ -470,7 +470,7 @@ const LUAU_QUERY_REWRITES: &[(&str, &str)] = &[
     // patterns are regexes already, but for Lua's `%s` class.
     ("#lua-match?", "#match?"),
     (r#""^[-][-](%s?)@""#, r#""^[-][-](\\s?)@""#),
-    // A second capture Zeron doesn't map takes the comment's highlight.
+    // A second capture Crosspond doesn't map takes the comment's highlight.
     ("(comment) @comment @spell", "(comment) @comment"),
     // `type` is a supertype whose subtypes include `identifier`, so this
     // matches every identifier. A bare type name sits after an annotation's

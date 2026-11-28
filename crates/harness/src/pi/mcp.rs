@@ -1,4 +1,4 @@
-//! Load the existing Zeron delegation tools into this Pi process only.
+//! Load the existing Crosspond delegation tools into this Pi process only.
 use crate::{HarnessError, process::Command, scratch::ScratchDir};
 
 /// The bridge extension reads its server from this variable.
@@ -18,7 +18,7 @@ pub(super) fn configure(
     Ok(scratch)
 }
 
-/// [`configure`] for Zeron's own server plus the plugins' native servers
+/// [`configure`] for Crosspond's own server plus the plugins' native servers
 /// ([`zeron_proto::RunRequest::extra_mcp`]). The bridge drives one server
 /// per extension, so each extra gets its own copy reading its own variable
 /// (`ZERON_PI_MCP_1`, …). `None` when there is no server at all.

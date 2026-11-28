@@ -9,7 +9,7 @@
 //! ends saying so, with the command to run in a terminal on this device.
 //!
 //! Registry agents keep their logins themselves: there is no account of
-//! Zeron's to save, list or switch.
+//! Crosspond's to save, list or switch.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

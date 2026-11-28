@@ -61,7 +61,7 @@ pub const fn current_version() -> &'static str {
 
 static APP_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Set by the zgx app, the Zeron app on every platform: its updater follows
+/// Set by the zgx app, the Crosspond app on every platform: its updater follows
 /// the channel on record ([`InstallKind::follows_channels`]). Not by an
 /// engine, whose process runs this crate too.
 static APP_FOLLOWS_CHANNELS: AtomicBool = AtomicBool::new(false);
@@ -356,7 +356,7 @@ fn offer_given(
         && !channel::macos_at_least(system, minimum)
     {
         return Offer::Held(format!(
-            "Zeron {latest} needs macOS {minimum} or later. This Mac has macOS {system}."
+            "Crosspond {latest} needs macOS {minimum} or later. This Mac has macOS {system}."
         ));
     }
     if !leaving_beta {
@@ -367,7 +367,7 @@ fn offer_given(
         && version_newer(engine, target_engine)
     {
         return Offer::Held(format!(
-            "This beta's engine ({engine}) is newer than Zeron {latest}'s. You'll move to Stable once it catches up."
+            "This beta's engine ({engine}) is newer than Crosspond {latest}'s. You'll move to Stable once it catches up."
         ));
     }
     if version_newer(latest, running) {
@@ -599,12 +599,12 @@ impl std::fmt::Display for UpdateBlocker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Translocated | Self::DiskImage => f.write_str(
-                "Zeron is running from a temporary, read-only location. Move Zeron to your \
+                "Crosspond is running from a temporary, read-only location. Move Crosspond to your \
                  Applications folder and reopen it to turn on updates.",
             ),
             Self::NotWritable(dir) => write!(
                 f,
-                "Zeron doesn't have permission to replace itself in {}.",
+                "Crosspond doesn't have permission to replace itself in {}.",
                 dir.display()
             ),
         }
@@ -765,7 +765,7 @@ fn dir_writable(dir: &Path) -> bool {
     }
 }
 
-/// How this copy of Zeron is installed, as `UpdateStatus` reports it. A client
+/// How this copy of Crosspond is installed, as `UpdateStatus` reports it. A client
 /// shows what the device can do from this and `can_apply_remotely`, rather
 /// than guessing from its platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -801,7 +801,7 @@ pub struct UpdateAbility {
     pub manual_command: Option<String>,
 }
 
-/// The one command that installs Zeron on Linux.
+/// The one command that installs the engine on Linux (upstream's installer).
 const LINUX_INSTALL_COMMAND: &str = "curl -fsSL https://zeron.sh/install.sh | sh";
 
 impl UpdateAbility {
@@ -832,12 +832,12 @@ impl UpdateAbility {
         match kind {
             InstallKind::Managed { .. } if os != "linux" => Self::refused(
                 InstallMethod::Unmanaged,
-                "Zeron on a Mac updates through the Zeron app. Install the app on this Mac.",
+                "Crosspond on a Mac updates through the Crosspond app. Install the app on this Mac.",
                 None,
             ),
             InstallKind::Managed { .. } if !supervised => Self::refused(
                 InstallMethod::StartedByHand,
-                "Zeron was started by hand on this device, so nothing would start it again \
+                "Crosspond was started by hand on this device, so nothing would start it again \
                  after an update. Update it on the device, then start it again.",
                 Some("zeron update"),
             ),
@@ -861,22 +861,22 @@ impl UpdateAbility {
             // run any other way has nothing to bring it back.
             InstallKind::MacApp { .. } => Self::desktop(
                 InstallMethod::MacApp,
-                "This Zeron wasn't started by the app, so nothing would bring it back after an \
-                 update. Update it from the Zeron app on that Mac.",
+                "This Crosspond wasn't started by the app, so nothing would bring it back after an \
+                 update. Update it from the Crosspond app on that Mac.",
                 supervised,
                 blocker,
             ),
             #[cfg(windows)]
             InstallKind::WindowsPortable { .. } => Self::desktop(
                 InstallMethod::WindowsApp,
-                "This Zeron wasn't started by the app, so nothing would bring it back after an \
-                 update. Update it from the Zeron app on that PC.",
+                "This Crosspond wasn't started by the app, so nothing would bring it back after an \
+                 update. Update it from the Crosspond app on that PC.",
                 supervised,
                 blocker,
             ),
             InstallKind::Unmanaged => Self::refused(
                 InstallMethod::Unmanaged,
-                "This copy of Zeron wasn't installed by the installer, so it can't replace itself.",
+                "This copy of Crosspond wasn't installed by the installer, so it can't replace itself.",
                 (os == "linux").then_some(LINUX_INSTALL_COMMAND),
             ),
         }
@@ -1443,7 +1443,8 @@ pub fn running_as_installed_service() -> bool {
         return true;
     }
     if cfg!(target_os = "macos") {
-        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == "sh.zeron.app")
+        std::env::var("XPC_SERVICE_NAME")
+            .is_ok_and(|label| label == "sh.crosspond.app" || label == "sh.zeron.app")
     } else if cfg!(target_os = "linux") {
         std::fs::read_to_string("/proc/self/cgroup")
             .is_ok_and(|cgroups| in_zeron_service_cgroup(&cgroups))
@@ -1551,7 +1552,7 @@ pub fn restart_service() -> anyhow::Result<()> {
         let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
         run(
             "launchctl",
-            &["kickstart", "-k", &format!("gui/{uid}/sh.zeron.app")],
+            &["kickstart", "-k", &format!("gui/{uid}/sh.crosspond.app")],
         )
     } else {
         ask_systemd_to_restart(&service_unit())
@@ -1583,7 +1584,7 @@ fn restart_outcome(code: Option<i32>, stderr: &[u8]) -> anyhow::Result<()> {
 // macOS app-bundle installs — the desktop path
 // ---------------------------------------------------------------------------
 
-/// Download + unpack the app tarball into `{data_dir}/updates/<ver>/Zeron.app`
+/// Download + unpack the app tarball into `{data_dir}/updates/<ver>/Crosspond.app`
 /// (idempotent). The bundle is unpacked beside its final name and renamed in
 /// only after its binary answers with the expected version, so an interrupted
 /// unpack can never be mistaken for a staged update. Returns the staged bundle.
@@ -1601,7 +1602,7 @@ pub async fn stage_mac_app(
     );
     let updates = data_dir.join("updates");
     let dir = updates.join(version);
-    let staged = dir.join("Zeron.app");
+    let staged = dir.join("Crosspond.app");
     let staged_binary = staged.join("Contents/MacOS/zeron");
     if staged_binary.exists() && verify_staged_binary(&staged_binary, version).await.is_ok() {
         return Ok(staged);
@@ -1623,13 +1624,13 @@ pub async fn stage_mac_app(
             &unpack.to_string_lossy(),
         ],
     )
-    .map(|()| unpack.join("Zeron.app"));
+    .map(|()| unpack.join("Crosspond.app"));
     std::fs::remove_file(&tarball).ok();
     let unpacked = unpacked?;
     let unpacked_binary = unpacked.join("Contents/MacOS/zeron");
     if !unpacked_binary.exists() {
         let _ = std::fs::remove_dir_all(&dir);
-        bail!("app tarball {file} did not contain Zeron.app");
+        bail!("app tarball {file} did not contain Crosspond.app");
     }
     if let Err(err) = verify_staged_binary(&unpacked_binary, version).await {
         let _ = std::fs::remove_dir_all(&dir);
@@ -1684,8 +1685,8 @@ pub fn process_runs_from(dir: &Path) -> bool {
     }
 }
 
-/// Bundles an update set aside (`.Zeron.app.old-…`) or left half-installed
-/// (`.Zeron.app.new-…`), once nothing runs from them.
+/// Bundles an update set aside (`.Crosspond.app.old-…`) or left half-installed
+/// (`.Crosspond.app.new-…`), once nothing runs from them.
 pub fn prune_retired_mac_bundles(bundle: &Path) {
     let (Some(parent), Some(name)) = (bundle.parent(), bundle.file_name()) else {
         return;
@@ -2419,7 +2420,7 @@ impl Updater {
                 transaction::fail_request(
                     &data_dir,
                     &requested.id,
-                    "Zeron couldn't restart to install the update, so nothing changed.".into(),
+                    "Crosspond couldn't restart to install the update, so nothing changed.".into(),
                 );
                 self.refresh_update_report();
             }
@@ -2519,7 +2520,7 @@ impl Updater {
                     transaction::fail_request(
                         data_dir,
                         id,
-                        "Zeron couldn't restart to install the update, so nothing changed.".into(),
+                        "Crosspond couldn't restart to install the update, so nothing changed.".into(),
                     );
                     updater.refresh_update_report();
                 }
@@ -3244,7 +3245,7 @@ mod tests {
         assert!(read_only.cannot_apply_reason.unwrap().contains("/opt/zeron"));
 
         let bundle = InstallKind::MacApp {
-            bundle: PathBuf::from("/Applications/Zeron.app"),
+            bundle: PathBuf::from("/Applications/Crosspond.app"),
         };
         let mac = UpdateAbility::decide(&bundle, "macos", true, false, None);
         assert_eq!(mac.install, InstallMethod::MacApp);
@@ -3536,12 +3537,12 @@ mod tests {
         );
         assert_eq!(
             detect_install_from_for_os(
-                Path::new("/Applications/Zeron.app/Contents/MacOS/zeron"),
+                Path::new("/Applications/Crosspond.app/Contents/MacOS/zeron"),
                 Some(Path::new("/Users/u")),
                 "macos",
             ),
             InstallKind::MacApp {
-                bundle: PathBuf::from("/Applications/Zeron.app")
+                bundle: PathBuf::from("/Applications/Crosspond.app")
             }
         );
         // A path merely containing `.app` without the bundle layout is not a bundle.
@@ -3618,7 +3619,7 @@ mod tests {
                 .contains("not supported on windows")
         );
         assert!(
-            apply_mac_app(&data_dir.join("Zeron.app"), &data_dir.join("Installed.app"))
+            apply_mac_app(&data_dir.join("Crosspond.app"), &data_dir.join("Installed.app"))
                 .unwrap_err()
                 .to_string()
                 .contains("not supported on windows")
@@ -3905,7 +3906,7 @@ mod tests {
     #[test]
     fn a_bundle_s_engine_version_is_its_key_else_the_app_s() {
         let tmp = tempfile::tempdir().unwrap();
-        let bundle = tmp.path().join("Zeron.app");
+        let bundle = tmp.path().join("Crosspond.app");
         std::fs::create_dir_all(bundle.join("Contents")).unwrap();
         let write = |body: &str| std::fs::write(bundle.join("Contents/Info.plist"), body).unwrap();
         // A beta: the app is 0.2.136-beta.1, its engine stable's 0.2.135. An
@@ -4082,7 +4083,7 @@ mod tests {
         apply_headless(&app_root, "0.4.0").unwrap();
         assert_eq!(installed_version(&managed).as_deref(), Some("0.4.0"));
 
-        let bundle = tmp.path().join("Zeron.app");
+        let bundle = tmp.path().join("Crosspond.app");
         std::fs::create_dir_all(bundle.join("Contents")).unwrap();
         std::fs::write(
             bundle.join("Contents/Info.plist"),
@@ -4101,27 +4102,27 @@ mod tests {
         let writable = |_: &Path| true;
         let read_only = |_: &Path| false;
         assert_eq!(
-            mac_bundle_blocker(Path::new("/Applications/Zeron.app"), writable),
+            mac_bundle_blocker(Path::new("/Applications/Crosspond.app"), writable),
             None
         );
         assert_eq!(
             mac_bundle_blocker(
-                Path::new("/private/var/folders/x/T/AppTranslocation/ABC/d/Zeron.app"),
+                Path::new("/private/var/folders/x/T/AppTranslocation/ABC/d/Crosspond.app"),
                 writable
             ),
             Some(UpdateBlocker::Translocated)
         );
         assert_eq!(
-            mac_bundle_blocker(Path::new("/Volumes/Zeron/Zeron.app"), read_only),
+            mac_bundle_blocker(Path::new("/Volumes/Crosspond/Crosspond.app"), read_only),
             Some(UpdateBlocker::DiskImage)
         );
         // An external drive the user can write to updates in place.
         assert_eq!(
-            mac_bundle_blocker(Path::new("/Volumes/Work/Zeron.app"), writable),
+            mac_bundle_blocker(Path::new("/Volumes/Work/Crosspond.app"), writable),
             None
         );
         assert_eq!(
-            mac_bundle_blocker(Path::new("/Applications/Zeron.app"), read_only),
+            mac_bundle_blocker(Path::new("/Applications/Crosspond.app"), read_only),
             Some(UpdateBlocker::NotWritable(PathBuf::from("/Applications")))
         );
     }

@@ -30,7 +30,7 @@ const VERSION_FILE: &str = "zeron-version";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{AD5DEC34-E254-467B-8F24-8127EBAF4DA6}_is1";
 /// The zgx app's own files beside `zeron.exe`, by version:
 /// `beta\<version>\ui`, `plugins-builtin` and `engine\zeron.exe` (a whole
-/// Zeron executable run as `zeron.exe engine`), for a stable release as for a
+/// Crosspond executable run as `zeron.exe engine`), for a stable release as for a
 /// beta. (Named for the betas that came first. Every beta in the field checks
 /// a package for `beta\<version>` before it installs it, and the beta channel
 /// carries stable releases too, so the one name stays.) Such an app can't
@@ -351,7 +351,7 @@ pub enum Completion {
 /// its directory, when `exe` is an update-managed `zeron.exe` whose own
 /// version's folder isn't beside it.
 ///
-/// That's how an updater that only swaps the one file (every Zeron before
+/// That's how an updater that only swaps the one file (every Crosspond before
 /// the zgx app, and the zgx app's own single-file artifact,
 /// [`artifact`]) leaves a zgx app: the executable alone. And how an update's
 /// trial starts one: staged on its own, run in place of the installation.
@@ -421,7 +421,7 @@ pub async fn complete_install(
         })?;
     let latest = manifest.version.trim().to_owned();
     if latest != version && !super::version_newer(&latest, version) {
-        bail!("the release feed offers Zeron {latest}, which is older than this Zeron {version}");
+        bail!("the release feed offers Crosspond {latest}, which is older than this Crosspond {version}");
     }
     let base = manifest.channel.base(&super::release_base(edge_url)?);
     let staged = stage_package(&base, &manifest, directory).await?;
@@ -435,7 +435,7 @@ pub async fn complete_install(
         if let Some(stage) = staged.parent() {
             let _ = std::fs::remove_dir_all(stage);
         }
-        bail!("the release feed has moved on to Zeron {latest}; this Zeron {version} can't be completed from it");
+        bail!("the release feed has moved on to Crosspond {latest}; this Crosspond {version} can't be completed from it");
     }
     if latest == version {
         let result = install_version_files(&staged, directory);
@@ -511,7 +511,7 @@ fn lock_completion_blocking(directory: &Path, wait: std::time::Duration) -> anyh
         }
         ensure!(
             std::time::Instant::now() < deadline,
-            "another start of Zeron is completing this installation; try again in a moment"
+            "another start of Crosspond is completing this installation; try again in a moment"
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
     }

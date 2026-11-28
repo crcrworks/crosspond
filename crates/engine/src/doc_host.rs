@@ -5317,7 +5317,7 @@ impl DocHost {
         }
     }
 
-    /// Start `chat_id`'s next turn with a wake Zeron wrote
+    /// Start `chat_id`'s next turn with a wake Crosspond wrote
     /// ([`crate::delegation`]). `false` when a turn is in flight (or nothing
     /// may start now): it's sent once that's over. Never queued as a row: a
     /// row is the person's, and a Stop holds theirs back.
@@ -7833,7 +7833,7 @@ mod source_context_tests {
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-b", "feature/captured"]);
-        git(&repo, &["config", "user.name", "Zeron Test"]);
+        git(&repo, &["config", "user.name", "Crosspond Test"]);
         git(&repo, &["config", "user.email", "zeron@example.com"]);
         std::fs::write(repo.join("README.md"), "capture\n").unwrap();
         git(&repo, &["add", "README.md"]);

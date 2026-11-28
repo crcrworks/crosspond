@@ -113,11 +113,11 @@ pub enum Kind {
     /// A Python package, installed with uv.
     Uvx,
     /// One of your own: a program on the device and its arguments, as you
-    /// gave them (`own.<slug>`), never installed or updated by Zeron.
+    /// gave them (`own.<slug>`), never installed or updated by Crosspond.
     Own,
 }
 
-/// The registry's ids for the agents Zeron drives itself, each with its own
+/// The registry's ids for the agents Crosspond drives itself, each with its own
 /// harness: shown as built in, never added again from the registry.
 pub const BUILT_IN: &[(&str, &str)] = &[
     ("claude-acp", "claude-code"),
@@ -130,7 +130,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("antigravity-acp", "antigravity"),
 ];
 
-/// The built-in harness slug for a registry id Zeron drives itself.
+/// The built-in harness slug for a registry id Crosspond drives itself.
 pub fn built_in(registry_id: &str) -> Option<&'static str> {
     BUILT_IN
         .iter()
@@ -938,7 +938,7 @@ async fn download_checked(url: &str, sha256: Option<&str>, dest: &Path, name: &s
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| failed(e.to_string()))?;
     if response.content_length().is_some_and(|n| n > MAX_ARCHIVE_BYTES) {
-        return Err(failed("it's larger than Zeron takes".into()));
+        return Err(failed("it's larger than Crosspond takes".into()));
     }
     let mut body = response.bytes_stream();
     let mut file = tokio::fs::File::create(dest).await?;
@@ -952,7 +952,7 @@ async fn download_checked(url: &str, sha256: Option<&str>, dest: &Path, name: &s
             Some(Ok(bytes)) => {
                 received = received.saturating_add(bytes.len() as u64);
                 if received > MAX_ARCHIVE_BYTES {
-                    return Err(failed("it's larger than Zeron takes".into()));
+                    return Err(failed("it's larger than Crosspond takes".into()));
                 }
                 digest.update(&bytes);
                 file.write_all(&bytes).await?;
@@ -990,7 +990,7 @@ fn extract(url: &str, archive: &Path, dest: &Path, cmd: &Path) -> Result<(), Har
         return extract_tar(file()?, dest);
     }
     if url.ends_with(".tar.xz") || url.ends_with(".txz") || url.ends_with(".dmg") || url.ends_with(".pkg") || url.ends_with(".msi") {
-        return Err(HarnessError::Install("the build comes in a format Zeron can't unpack".into()));
+        return Err(HarnessError::Install("the build comes in a format Crosspond can't unpack".into()));
     }
     // A raw executable, named as the registry's `cmd`.
     let target = dest.join(cmd);
@@ -1039,7 +1039,7 @@ fn extract_tar(reader: impl std::io::Read, dest: &Path) -> Result<(), HarnessErr
         }
         total = total.saturating_add(entry.size());
         if total > MAX_EXTRACTED_BYTES {
-            return Err(HarnessError::Install("the archive unpacks larger than Zeron takes".into()));
+            return Err(HarnessError::Install("the archive unpacks larger than Crosspond takes".into()));
         }
         if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1081,7 +1081,7 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), HarnessError> {
         }
         total = total.saturating_add(entry.size());
         if total > MAX_EXTRACTED_BYTES {
-            return Err(HarnessError::Install("the archive unpacks larger than Zeron takes".into()));
+            return Err(HarnessError::Install("the archive unpacks larger than Crosspond takes".into()));
         }
         if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent)?;

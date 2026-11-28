@@ -156,7 +156,7 @@ pub mod reason {
     pub const NOT_FOUND: &str = "not_found";
     /// The op itself is wrong.
     pub const BAD_CALL: &str = "bad_call";
-    /// Zeron tried and it failed (the words say why).
+    /// Crosspond tried and it failed (the words say why).
     pub const FAILED: &str = "failed";
 }
 
@@ -841,7 +841,7 @@ impl Agents {
             return Err(Refused::new(reason::ALREADY, "That account is the active one already"));
         }
         if !target.switchable {
-            return Err(Refused::new(reason::FAILED, "Zeron can't switch to that account"));
+            return Err(Refused::new(reason::FAILED, "Crosspond can't switch to that account"));
         }
         self.loop_guard(by)?;
         // Switched at once, running chats or not; `when_idle` asks to wait
@@ -885,7 +885,7 @@ impl Agents {
             .find(|a| a.harness == harness && a.id == account)
             .ok_or_else(|| Refused::new(reason::NOT_FOUND, format!("There's no saved {} account {account}", harness.as_str())))?;
         if host.pin_mechanism(target).is_none() {
-            return Err(Refused::new(reason::FAILED, "Zeron can't run a chat on that account on this device"));
+            return Err(Refused::new(reason::FAILED, "Crosspond can't run a chat on that account on this device"));
         }
         if current.as_ref().is_some_and(|p| p.account == account) {
             return Err(Refused::new(reason::ALREADY, "That chat runs on that account already"));

@@ -6,7 +6,7 @@
 //! Nothing pending is ever stopped: background work, a scheduled wake-up, a
 //! question, another device reading along.
 //!
-//! And an agent's Zeron MCP tools come from the engine itself, over a token
+//! And an agent's Crosspond MCP tools come from the engine itself, over a token
 //! that names its run's chat and dies with the run.
 //!
 //! The harness models one agent process per `run()`: `run()` is a spawn, the
@@ -39,7 +39,7 @@ struct Ledger {
     resumes: Mutex<Vec<Option<String>>>,
     prompts: Mutex<Vec<String>>,
     turn: Mutex<Option<TurnControl>>,
-    /// Each spawn's Zeron MCP server, as the host stamped it.
+    /// Each spawn's Crosspond MCP server, as the host stamped it.
     mcp: Mutex<Vec<Option<zeron_proto::McpServer>>>,
     /// The real process standing in for the agent CLI, told to the host.
     process: Mutex<Option<u32>>,
@@ -579,7 +579,7 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
     rig.send("hello").await;
     let mcp = rig.ledger.mcp.lock().unwrap()[0]
         .clone()
-        .expect("the host stamps Zeron's server");
+        .expect("the host stamps Crosspond's server");
     let http = mcp.http.clone().expect("served over HTTP by the engine");
     assert!(http.url.starts_with("http://127.0.0.1:"), "{}", http.url);
     let token = http.bearer_token().expect("a bearer token").to_owned();
@@ -661,7 +661,7 @@ impl AgentProcess {
         Self(agent)
     }
 
-    /// Leading its own process group, as Zeron starts agents, with no child
+    /// Leading its own process group, as Crosspond starts agents, with no child
     /// left: its shell ran `sleep <secs> &` and exited, so the sleep is
     /// re-parented to init but still in the agent's group.
     fn with_orphan_in_its_group(secs: &str) -> Self {

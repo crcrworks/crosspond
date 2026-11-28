@@ -352,7 +352,7 @@ async fn repository_identity_spans_worktrees_and_clones() {
     .await;
     git(
         &shallow,
-        &["remote", "set-url", "origin", "https://GitHub.com/ZeronSH/Zeron.git"],
+        &["remote", "set-url", "origin", "https://GitHub.com/ZeronSH/Crosspond.git"],
     )
     .await;
     assert_eq!(
@@ -1516,7 +1516,7 @@ async fn diff_capture_truncates_at_patch_cap() {
     let snapshot = capture_diff(&repos, &repo_dir).await.expect("capture");
     assert!(snapshot.truncated, "patch cap hit");
     assert!(snapshot.patch.len() <= 3 * 1024 * 1024 + 64);
-    assert!(snapshot.patch.contains("# Zeron diff truncated"));
+    assert!(snapshot.patch.contains("# Crosspond diff truncated"));
     let (statuses, complete) = snapshot.git_status.unwrap();
     assert!(complete, "patch truncation must not truncate Git status");
     assert_eq!(statuses.len(), 1);

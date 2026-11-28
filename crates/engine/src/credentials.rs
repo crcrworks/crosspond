@@ -44,7 +44,7 @@
 //!   `{data_dir}/cloud/git-credentials` (0600) wired once via
 //!   `git config --global credential.https://github.com.helper`, and
 //!   `~/.config/gh/hosts.yml` for `gh` (only when absent or already
-//!   Zeron-managed). Refreshed in the background ~10 min before expiry. Never
+//!   Crosspond-managed). Refreshed in the background ~10 min before expiry. Never
 //!   `GH_TOKEN`/`GITHUB_TOKEN`: a run's environment is fixed at spawn, `gh`
 //!   prefers it over hosts.yml, and the token expires within the hour, so a
 //!   warm session's `gh` would start failing while `git push` kept working.
@@ -199,7 +199,7 @@ fn refresh_ahead(provider: VaultProvider) -> Duration {
 }
 const GITHUB_MAX_PAGES: usize = 10;
 const HOSTS_MARKER: &str =
-    "# Managed by Zeron Cloud (GitHub grant) — delete this line to manage gh yourself.";
+    "# Managed by Crosspond Cloud (GitHub grant) — delete this line to manage gh yourself.";
 
 /// `{data_dir}/cloud/codex-home` — the managed `CODEX_HOME`.
 pub fn managed_codex_home(data_dir: &Path) -> PathBuf {
@@ -3446,7 +3446,7 @@ fn is_managed_hosts(path: &Path) -> bool {
 }
 
 /// `~/.config/gh/hosts.yml` for interactive terminals — written only when
-/// absent or already Zeron-managed (a user's own `gh auth login` wins).
+/// absent or already Crosspond-managed (a user's own `gh auth login` wins).
 fn write_gh_hosts(home: &Path, grant: &Grant) {
     let path = gh_hosts_path(home);
     if path.exists() && !is_managed_hosts(&path) {

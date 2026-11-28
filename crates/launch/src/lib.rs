@@ -1,6 +1,6 @@
 //! How a Crosspond app starts its engine: the engine executable beside the
 //! app's ("Crosspond Engine" in a macOS bundle, `crosspond-engine` elsewhere,
-//! with the names it had as Zeron still accepted), else the app binary's
+//! with the names it had as Crosspond still accepted), else the app binary's
 //! [`ENGINE_SUBCOMMAND`]; the environment it's given; detached, so it outlives
 //! the app. The engine's `managed` module, the command line (`zeron headless`
 //! and the other engine subcommands, run in the helper) and the zgx app all
@@ -16,11 +16,11 @@ use std::process::{Child, Command, Stdio};
 pub const ENGINE_SUBCOMMAND: &str = "engine";
 
 /// The separate engine executable's names next to the app's, in the order
-/// they're looked for. The Zeron names stay last: an installation upgraded
+/// they're looked for. The Crosspond names stay last: an installation upgraded
 /// across the rebrand has its engine under the old name, and this app still
 /// starts it.
 #[cfg(target_os = "macos")]
-pub const ENGINE_EXECUTABLES: &[&str] = &["Crosspond Engine", "Zeron Engine", "crosspond-engine", "zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["Crosspond Engine", "Crosspond Engine", "crosspond-engine", "zeron-engine"];
 #[cfg(windows)]
 pub const ENGINE_EXECUTABLES: &[&str] = &["crosspond-engine.exe", "zeron-engine.exe"];
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -320,13 +320,13 @@ mod tests {
     }
 
     /// An installation upgraded across the rebrand has its engine under the
-    /// name it had as Zeron: it still starts.
+    /// name it had as Crosspond: it still starts.
     #[test]
     fn an_engine_under_an_earlier_name_still_starts() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("zeron");
         std::fs::write(&app, "").unwrap();
-        let legacy = dir.path().join("Zeron Engine");
+        let legacy = dir.path().join("Crosspond Engine");
         std::fs::write(&legacy, "").unwrap();
         assert_eq!(engine_executable(&app), Some(legacy));
     }

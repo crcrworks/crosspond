@@ -154,7 +154,7 @@ async fn an_approved_device_login_runs_real_turns_and_signs_out() {
     assert!(!out.signed_in());
 }
 
-/// One real turn on an account that is already signed in (a Zeron-kept
+/// One real turn on an account that is already signed in (a Crosspond-kept
 /// root: `MUSE_LIVE_ROOT=<agent-accounts/muse-homes/<slot>/config>`), with the
 /// session opted into Muse's experimental surface: the turn completes and
 /// the subscription's usage arrives as `PlanUsage`.

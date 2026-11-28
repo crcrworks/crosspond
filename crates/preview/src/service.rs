@@ -40,7 +40,7 @@ pub(crate) struct ProbeMemory {
 /// long before) before discovery connects to it. A test's fixture server
 /// lives for its test — milliseconds to a second or two — while a dev
 /// server stays up for minutes or hours, so 3 s spares nearly every fixture
-/// (those of test runners Zeron recognises are never probed at all:
+/// (those of test runners Crosspond recognises are never probed at all:
 /// [`discovery::Listener::is_test_run`]) and costs a dev server about 3 s
 /// before it is listed. It is above [`SCAN_CADENCE`], so a listener is never
 /// probed by the scan right after the one that first saw it.
@@ -53,7 +53,7 @@ enum Verdict {
     },
 }
 const NOT_HTTP_INITIAL_BACKOFF: Duration = Duration::from_secs(4);
-/// How often discovery scans while something Zeron started is alive.
+/// How often discovery scans while something Crosspond started is alive.
 const SCAN_CADENCE: Duration = Duration::from_secs(2);
 /// The longest discovery waits between scans while only processes left
 /// running (an agent's warm session, a server left up) keep it going and
@@ -375,7 +375,7 @@ impl PreviewService {
         &self.0.catalog
     }
     /// Scan for development servers now: a run or terminal here started or
-    /// changed state. Discovery parks while nothing Zeron started is alive,
+    /// changed state. Discovery parks while nothing Crosspond started is alive,
     /// and only this wakes it.
     pub fn rescan(&self) {
         self.0.scan_wake.notify_one();
@@ -648,7 +648,7 @@ impl Connector for LocalConnector {
 
 
 /// The local preview proxy, listening: on its usual port, or, with that
-/// taken (another Zeron engine on this computer has it: the app's and a
+/// taken (another Crosspond engine on this computer has it: the app's and a
 /// development one, say), on one the system picks. Every preview address is
 /// built from the port it got (`PreviewSnapshot::proxy_port`), so nothing
 /// that opens a preview depends on which.
@@ -780,8 +780,8 @@ mod tests {
         assert_eq!(planned.settling_until, Some(at(t0, 2) + PROBE_SETTLE));
         assert!(PROBE_SETTLE > SCAN_CADENCE, "never the scan right after the first sighting");
     }
-    /// A chat's development server is found by the scan of what Zeron
-    /// started, and with nothing Zeron started alive the scan finds nothing
+    /// A chat's development server is found by the scan of what Crosspond
+    /// started, and with nothing Crosspond started alive the scan finds nothing
     /// to do: the loop parks instead of scanning again.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]

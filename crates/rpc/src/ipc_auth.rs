@@ -94,7 +94,7 @@ pub fn issue_token(data_dir: &Path) -> io::Result<String> {
 /// a torn write.
 ///
 /// Windows has no mode bits: the file inherits the ACL of the data dir
-/// (`%LOCALAPPDATA%\Zeron` — owner, SYSTEM and Administrators only by
+/// (`%LOCALAPPDATA%\Crosspond` — owner, SYSTEM and Administrators only by
 /// default), the same protection `session.json` relies on there.
 pub fn write_token(path: &Path, token: &str) -> io::Result<()> {
     let dir = path

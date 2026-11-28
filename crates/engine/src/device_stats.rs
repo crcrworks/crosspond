@@ -1,5 +1,5 @@
 //! What this device's machine says about itself, for `DeviceStats`: the OS,
-//! CPU, memory, storage, GPU, load, battery and Zeron's own version.
+//! CPU, memory, storage, GPU, load, battery and Crosspond's own version.
 //!
 //! Everything comes from OS APIs (through `sysinfo` and a few small
 //! per-platform readers), never a child process, and a report is reused for
@@ -10,7 +10,7 @@
 //!
 //! Privacy: a report names volumes by their mount points only. It never
 //! carries the data dir's or the home folder's own path, a user name, the
-//! machine's hostname (it often holds a person's name; the device's Zeron
+//! machine's hostname (it often holds a person's name; the device's Crosspond
 //! name says which machine it is), or a serial number.
 
 use std::path::{Path, PathBuf};
@@ -73,7 +73,7 @@ pub struct MemoryStats {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageStats {
-    /// The volume that holds Zeron's data folder.
+    /// The volume that holds Crosspond's data folder.
     pub zeron_data: Option<VolumeStats>,
     /// The volume that holds the user's home folder.
     pub home: Option<VolumeStats>,

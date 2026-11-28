@@ -446,7 +446,7 @@ async fn kill_crash_recovers_resume_from_journal_and_stamps_aborted() {
 struct PersistentHarness {
     runs_started: Arc<Mutex<usize>>,
     id: HarnessId,
-    /// Per launch: whether its Zeron server was side-chats-only.
+    /// Per launch: whether its Crosspond server was side-chats-only.
     side_chats_only: Arc<Mutex<Vec<bool>>>,
     /// Per launch: whether Code Mode was enabled.
     code_mode: Arc<Mutex<Vec<bool>>>,
@@ -721,7 +721,7 @@ async fn a_credential_decided_while_preparing_keeps_the_parked_session() {
 }
 
 /// Turning a provider's native subagents off (Settings → Providers) between
-/// turns replaces the parked child, whose successor's Zeron server is
+/// turns replaces the parked child, whose successor's Crosspond server is
 /// side-chats-only; an unchanged setting keeps it warm.
 #[tokio::test]
 async fn switched_native_subagents_replace_the_parked_session() {
@@ -740,7 +740,7 @@ async fn switched_native_subagents_replace_the_parked_session() {
     }));
     let core = EngineCore::assemble(&dir, registry.clone(), HarnessId::ClaudeCode, None)
         .expect("engine core assembles");
-    // A served IPC port: runs carry Zeron's own MCP server.
+    // A served IPC port: runs carry Crosspond's own MCP server.
     core.sessions.set_ipc_port(27699);
     pre_title(&core);
 
@@ -1030,7 +1030,7 @@ async fn fresh_crash_auto_resumes_and_notes_the_interruption() {
 
 /// Boot recovery revives a cut-off turn while the engine is still being
 /// assembled, before it serves its IPC port. Dispatched then, the run went out
-/// with no Zeron MCP server: its agent found its Zeron tools gone. It waits for
+/// with no Crosspond MCP server: its agent found its Crosspond tools gone. It waits for
 /// the port, and carries the server once it's recorded.
 #[tokio::test]
 async fn a_revived_turn_waits_for_the_port_its_zeron_tools_dial() {
@@ -1074,7 +1074,7 @@ async fn a_revived_turn_waits_for_the_port_its_zeron_tools_dial() {
     let zeron = revived
         .mcp
         .as_ref()
-        .expect("the revived run carries Zeron's MCP server");
+        .expect("the revived run carries Crosspond's MCP server");
     assert_eq!(
         zeron.env.get("ZERON_IPC_PORT").map(String::as_str),
         Some("27699")

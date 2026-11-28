@@ -305,7 +305,7 @@ impl Harness for CursorHarness {
     }
     /// "Installed" means the user evidently uses Cursor: their own
     /// cursor-agent CLI, or credentials the SDK itself runs on —
-    /// `CURSOR_API_KEY`, or its saved login (which Zeron's own Cursor sign-in
+    /// `CURSOR_API_KEY`, or its saved login (which Crosspond's own Cursor sign-in
     /// writes). The SDK never uses the CLI, so requiring it hid Cursor from
     /// users who signed in without installing it (common on Windows). The SDK
     /// itself is a managed install zeron performs on demand.
@@ -463,7 +463,7 @@ impl Harness for CursorHarness {
             "modelOptions": request.model_options,
             "resume": request.resume,
             "mcp": request.mcp,
-            // The plugins' native servers, beside Zeron's own.
+            // The plugins' native servers, beside Crosspond's own.
             "extraMcp": request.extra_mcp,
             "storeDir": lease.as_ref().and_then(|lease| lease.store_dir.as_ref()),
             "images": images,

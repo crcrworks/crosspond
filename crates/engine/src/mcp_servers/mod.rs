@@ -1588,7 +1588,7 @@ fn agent_slug(input: &str, max: usize) -> String {
 /// name's: two custom servers of one name are two accounts of it. One
 /// account goes by the service's name (`linear`); several by it and each's
 /// account name (`linear_work`), or its place among them when it has none
-/// (`linear_2`). Never `zeron` (Zeron's own server), never two alike.
+/// (`linear_2`). Never `zeron` (Crosspond's own server), never two alike.
 fn assign_agent_names(servers: &mut [McpServerView]) {
     const SERVICE_MAX: usize = 20;
     let service = |v: &McpServerView| {
@@ -1808,7 +1808,7 @@ mod tests {
                 methods::UPSERT_MCP_SERVER,
                 serde_json::json!({
                     "id": "zeron",
-                    "name": "Zeron",
+                    "name": "Crosspond",
                     "transport": "http",
                     "url": "https://example.com/mcp",
                     "authKind": "none"
@@ -1875,7 +1875,7 @@ mod tests {
         let factory: ToolsFactory = Arc::new(|origin| {
             let client = zeron_rpc::memory_client(Arc::new(NoopRpc));
             Arc::new(zeron_mcp::Tools::new(Arc::new(
-                zeron_mcp::Zeron::with_client(client, origin.clone()),
+                zeron_mcp::Crosspond::with_client(client, origin.clone()),
             )))
         });
         let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway()))
@@ -2172,7 +2172,7 @@ mod tests {
         let factory: ToolsFactory = Arc::new(|origin| {
             let client = zeron_rpc::memory_client(Arc::new(NoopRpc));
             Arc::new(zeron_mcp::Tools::new(Arc::new(
-                zeron_mcp::Zeron::with_client(client, origin.clone()),
+                zeron_mcp::Crosspond::with_client(client, origin.clone()),
             )))
         });
         let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway()))
@@ -2498,7 +2498,7 @@ mod tests {
     #[test]
     fn agent_names_are_never_zeron_alike_or_long() {
         let mut servers = [
-            view("zeron-1", "Zeron", None, None),
+            view("zeron-1", "Crosspond", None, None),
             view("a", "Sentry", Some("sentry"), Some("Work")),
             view("b", "Sentry", Some("sentry"), Some("work")),
             view("c", "Sentry", Some("sentry"), Some("an account name far longer than any tool name allows")),
@@ -2564,7 +2564,7 @@ mod tests {
         let factory: ToolsFactory = Arc::new(|origin| {
             let client = zeron_rpc::memory_client(Arc::new(NoopRpc));
             Arc::new(zeron_mcp::Tools::new(Arc::new(
-                zeron_mcp::Zeron::with_client(client, origin.clone()),
+                zeron_mcp::Crosspond::with_client(client, origin.clone()),
             )))
         });
         let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway())).await.unwrap();

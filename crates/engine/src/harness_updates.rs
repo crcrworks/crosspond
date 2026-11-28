@@ -85,7 +85,7 @@ enum LatestSource {
     /// Muse's release channel manifest (see [`MUSE_CHANNELS`]).
     Muse,
     /// An agent from the ACP registry: the registry's current version
-    /// (`crate::acp_registry`), installed by Zeron.
+    /// (`crate::acp_registry`), installed by Crosspond.
     Registry,
     /// The release Cursor's installer installs, which `cursor-agent update`
     /// fetches too.
@@ -178,7 +178,7 @@ fn homebrew_tap(receipt: &Path) -> Option<String> {
 
 enum UpdatePlan {
     /// An agent from the ACP registry: the registry's build, installed by
-    /// Zeron in a folder of its own.
+    /// Crosspond in a folder of its own.
     Registry(zeron_proto::RegistryAgent),
     Command {
         executable: PathBuf,
@@ -256,7 +256,7 @@ impl UpdatePlan {
     fn while_chats_run(&self, harness: HarnessId) -> Result<(), &'static str> {
         const REPLACES_FILES: &str = "Updating replaces files running chats still load.";
         match self {
-            // Zeron's own installers: a folder per version, and old ones go only
+            // Crosspond's own installers: a folder per version, and old ones go only
             // when nothing is running from them.
             UpdatePlan::Registry(_) | UpdatePlan::AntigravityArchive | UpdatePlan::CodexStandalone(_) => Ok(()),
             UpdatePlan::Homebrew(_) => Err("Homebrew deletes the old version straight away."),
@@ -378,8 +378,8 @@ struct CodexPackageManifest {
     path_dir: String,
 }
 
-/// Held for the complete standalone install so Zeron cannot race the Codex
-/// installer (which uses the same lock file) or another Zeron process.
+/// Held for the complete standalone install so Crosspond cannot race the Codex
+/// installer (which uses the same lock file) or another Crosspond process.
 struct InstallFileLock {
     file: File,
 }
@@ -524,7 +524,7 @@ fn provider(id: HarnessId) -> ProviderSpec {
         HarnessId::Antigravity => ProviderSpec {
             version_args: &["--version"],
             latest: LatestSource::AntigravityAcp,
-            // Zeron installs and updates the Antigravity ACP server from the
+            // Crosspond installs and updates the Antigravity ACP server from the
             // ACP registry (`UpdatePlan::AntigravityArchive`); custom binaries
             // remain user-managed.
             update_args: None,
@@ -698,7 +698,7 @@ fn manual_update_command(harness: HarnessId, executable: &Path, can_apply: bool)
     if harness == HarnessId::Antigravity
         && zeron_harness::acp::is_managed_antigravity_server(executable)
     {
-        return Some("Update Zeron to install this release".into());
+        return Some("Update Crosspond to install this release".into());
     }
     // Homebrew owns it: the CLI's own updater would write a second copy.
     if let Some(package) = homebrew_package(executable).filter(|package| !package.is_node_runtime())
@@ -1511,7 +1511,7 @@ impl HarnessUpdateCoordinator {
                 return self.fail_check_with_installed(harness, installed, source, error);
             }
         };
-        // Zeron installs a registry release only when it can verify it (code
+        // Crosspond installs a registry release only when it can verify it (code
         // signature on macOS/Windows, or a published SHA-256 digest on Linux).
         let can_apply = can_apply
             && (harness != HarnessId::Antigravity
@@ -1869,7 +1869,7 @@ impl HarnessUpdateCoordinator {
         //
         // The wait for the lease can be long. Everything that decides what
         // runs is read again here, with nothing able to change it under us
-        // except the world outside Zeron: who owns the install now, and what's
+        // except the world outside Crosspond: who owns the install now, and what's
         // installed now.
         let executable = match self.executable(harness) {
             Ok(executable) if self.is_checked_binary(harness, &executable) => executable,
@@ -1927,7 +1927,7 @@ impl HarnessUpdateCoordinator {
             intent.finish();
             return Ok(installed);
         }
-        // Zeron's own installers put each release in a folder of its own; any
+        // Crosspond's own installers put each release in a folder of its own; any
         // other updater replaces what's at the path chats run.
         let same_launcher = !matches!(plan, UpdatePlan::Registry(_) | UpdatePlan::AntigravityArchive);
         let applied = match plan {
@@ -2082,7 +2082,7 @@ impl HarnessUpdateCoordinator {
             Ok(now) if same_launcher && now != executable => {
                 let _ = self.install_changed(harness);
                 Err(format!(
-                    "the update ran, but Zeron now finds the CLI at {} instead of {}",
+                    "the update ran, but Crosspond now finds the CLI at {} instead of {}",
                     now.display(),
                     executable.display()
                 ))
@@ -3395,7 +3395,7 @@ fn parse_hermes_update_check(output: &str) -> Result<UpdateCheck, String> {
 }
 
 /// The version installed: an agent from the ACP registry's is its record's
-/// (Zeron installed it), every other CLI's what it says of itself.
+/// (Crosspond installed it), every other CLI's what it says of itself.
 async fn installed_version_of(harness: HarnessId, executable: &Path, args: &[&str]) -> Result<String, String> {
     if let Some(agent) = harness.registry() {
         return zeron_harness::acp_registry::record(agent)
@@ -3952,7 +3952,7 @@ impl ScoopApp {
     /// The program and arguments that run `scoop update <app>` with this root's Scoop.
     ///
     /// Not through `shims\scoop.cmd`: it turns each `"` in its arguments into
-    /// `'`, and a batch file's arguments are always quoted when Zeron runs
+    /// `'`, and a batch file's arguments are always quoted when Crosspond runs
     /// one, so Scoop would be asked for `'update'`. The script the shim runs,
     /// run as the shim runs it (with `-File`, which takes each argument as is).
     fn update_command(&self) -> (PathBuf, Vec<String>) {
@@ -4087,7 +4087,7 @@ fn scoop_app_in(path: &Path) -> Option<ScoopApp> {
 }
 
 /// The Chocolatey package that installed `executable`: `…\chocolatey\lib\<pkg>\…`,
-/// or for a shim in `…\chocolatey\bin`, the package Zeron knows the CLI by.
+/// or for a shim in `…\chocolatey\bin`, the package Crosspond knows the CLI by.
 fn chocolatey_package(harness: HarnessId, executable: &Path) -> Option<String> {
     let canonical = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
     for path in [executable, canonical.as_path()] {
@@ -6621,7 +6621,7 @@ esac
     }
 
     /// Scoop's `scoop.cmd` shim turns every `"` in its arguments into `'`,
-    /// and a batch file's arguments are always quoted when Zeron runs one:
+    /// and a batch file's arguments are always quoted when Crosspond runs one:
     /// through the shim, Scoop is asked for `'update'`, which it doesn't know.
     /// The root's own `scoop.ps1` is run instead, as the shim itself does.
     #[cfg(windows)]
@@ -6808,7 +6808,7 @@ esac
         }
     }
 
-    /// An updater that writes a new copy elsewhere, which Zeron then finds
+    /// An updater that writes a new copy elsewhere, which Crosspond then finds
     /// first, didn't update the copy that was asked about: not "Updated".
     #[cfg(unix)]
     #[tokio::test]

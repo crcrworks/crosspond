@@ -1,7 +1,7 @@
 //! The ACP registry through the engine's RPCs, on an isolated engine: a
 //! registry served on the loopback lists a build of the fake ACP agent;
 //! `ListAcpRegistry` lists it as this device sees it (its build, checksum,
-//! icon, the agents Zeron drives itself marked built in); `AddAcpAgent`
+//! icon, the agents Crosspond drives itself marked built in); `AddAcpAgent`
 //! installs it and it becomes a harness, which `ListHarnesses` shows only to
 //! a client that asks for registry agents, with its icon, and whose models
 //! come from its own handshake; `RemoveAcpAgent` takes it away again.
@@ -83,7 +83,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
         "version": "1.0.0",
         "agents": [
             { "id": "fake-agent", "name": "Fake Agent", "version": "2.0.0", "description": "Answers in scripts.",
-              "authors": ["Zeron tests <tests@zeron.sh>"], "license": "MIT", "repository": "https://github.com/zeronsh/fake-agent",
+              "authors": ["Crosspond tests <tests@zeron.sh>"], "license": "MIT", "repository": "https://github.com/zeronsh/fake-agent",
               "icon": "http://127.0.0.1:PORT/fake-agent.svg",
               "distribution": { "binary": { platform: { "archive": "http://127.0.0.1:PORT/fake.tar.gz", "cmd": "./agent", "sha256": sha } } } },
             { "id": "claude-acp", "name": "Claude Agent", "version": "0.99.1", "description": "Built in.",
@@ -116,7 +116,7 @@ async fn registry_agents_are_listed_added_as_harnesses_and_removed() {
     assert!(fake["icon"].as_str().is_some_and(|i| i.contains("<svg")), "{fake}");
     assert!(fake.get("added").is_none());
     assert_eq!(find(&listed["agents"], "id", "claude-acp").unwrap()["builtIn"], "claude-code");
-    // Zeron's own can't be added again.
+    // Crosspond's own can't be added again.
     assert!(client.call(methods::ADD_ACP_AGENT, json!({ "id": "claude-acp" })).await.is_err());
 
     let added = client.call(methods::ADD_ACP_AGENT, json!({ "id": "fake-agent" })).await.unwrap();

@@ -35,7 +35,7 @@ pub mod capabilities {
     /// rows and answers `StopBackgroundTask` / `ReadBackgroundTaskOutput`
     /// (forwarding them, for a chat another device hosts).
     pub const BACKGROUND_TASKS_V1: &str = "background-tasks-v1";
-    /// The host serves the zgx interface (Zeron.app's beta): `AccessToken`,
+    /// The host serves the zgx interface (Crosspond.app's beta): `AccessToken`,
     /// plugins and templates, the ACP registry, `setSpaceIcon`,
     /// `PostNotification`, `TerminalStatus` and change-request threads. The
     /// interface asks for it on connect and offers Stable on an engine

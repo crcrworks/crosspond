@@ -1,4 +1,4 @@
-//! "Keep Zeron running after you quit" (Settings → General), this device's
+//! "Keep Crosspond running after you quit" (Settings → General), this device's
 //! own setting for its background engine ([`crate::managed`]).
 //!
 //! On (the default): quitting the app leaves the engine running, as it

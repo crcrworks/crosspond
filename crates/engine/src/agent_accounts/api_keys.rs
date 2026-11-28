@@ -310,7 +310,7 @@ impl AgentAccounts {
         let key = key.trim();
         let Some(option) = api_key_option(harness, provider) else {
             return Err(EngineError::Other(format!(
-                "Zeron doesn't add {provider} keys for {}.",
+                "Crosspond doesn't add {provider} keys for {}.",
                 stores::cli_name(harness)
             )));
         };
@@ -363,7 +363,7 @@ impl AgentAccounts {
     async fn check_api_key(&self, provider: &str, key: &str) -> Result<(), EngineError> {
         let Some(check) = key_check(provider) else {
             return Err(EngineError::Other(
-                "Zeron can't check that provider's keys yet.".into(),
+                "Crosspond can't check that provider's keys yet.".into(),
             ));
         };
         let base = self

@@ -3,7 +3,7 @@
 //! them from a background shell among the agent's children
 //! ([`crate::process::unexpected_descendants`]).
 //!
-//! Zeron launches Claude without `--strict-mcp-config`, so the CLI also
+//! Crosspond launches Claude without `--strict-mcp-config`, so the CLI also
 //! starts the servers configured in its documented MCP scopes
 //! (code.claude.com/docs/en/mcp, /managed-mcp, /claude-directory):
 //!

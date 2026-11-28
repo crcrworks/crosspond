@@ -78,7 +78,7 @@ pub(crate) fn next_version() -> u64 {
 
 pub(crate) struct UserBubble {
     /// `Message from [mark] Chat` over the bubble, for a message another
-    /// chat sent through Zeron's `send_message`.
+    /// chat sent through Crosspond's `send_message`.
     pub sender: Option<PText>,
     pub text: PText,
     pub images: Vec<String>,
@@ -412,7 +412,7 @@ impl RowBuilder {
                 .collect::<Vec<_>>()
                 .join("\n");
             let gap = if first { Gap::First } else { Gap::Turn };
-            // Zeron waking it with what its subagents came to: nobody's words,
+            // Crosspond waking it with what its subagents came to: nobody's words,
             // and nothing to show (the agent goes on, as after a native
             // subagent's return).
             if zeron_proto::delegation::wake_notice(&text).is_some() {

@@ -473,7 +473,7 @@ async fn clearing_the_words_of_a_row_with_files_keeps_it() {
 /// Another Windows user's (or device's) path for an upload this device also
 /// holds: what reached the agent on 2026-11-07 as `C:\Users\ADMIN\…`, from a
 /// chat running as `HP MEDIA`.
-const THEIRS: &str = r"C:\Users\ADMIN\AppData\Local\Zeron\uploads\2fbd2b3b-image.png";
+const THEIRS: &str = r"C:\Users\ADMIN\AppData\Local\Crosspond\uploads\2fbd2b3b-image.png";
 
 /// The same upload committed on this device: its path here.
 async fn committed_here(rig: &Rig) -> String {

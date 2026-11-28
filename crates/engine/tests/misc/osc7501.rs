@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::Utc;
 use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_mcp::{Origin, Tools, Zeron};
+use zeron_mcp::{Origin, Tools, Crosspond};
 use zeron_proto::{ChatIndicator, HarnessId, Session, SessionStatus, TerminalEvent};
 use zeron_rpc::memory_client;
 
@@ -69,7 +69,7 @@ async fn pty_states_match_sidebar_mcp_and_synced_registry_without_a_viewport() {
         .unwrap();
     core.terminals.associate_chat(&terminal.id, "chat").unwrap();
     let mut rows = core.sessions.watch_sessions();
-    let zeron = Arc::new(Zeron::with_client(
+    let zeron = Arc::new(Crosspond::with_client(
         memory_client(core.rpc_service()),
         Origin::default(),
     ));

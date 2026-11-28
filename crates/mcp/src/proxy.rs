@@ -1,4 +1,4 @@
-//! `mcp-proxy`: Zeron's MCP tools on stdio for an agent that only speaks
+//! `mcp-proxy`: Crosspond's MCP tools on stdio for an agent that only speaks
 //! stdio MCP, forwarded to the engine's own HTTP endpoint ([`crate::http`]).
 //!
 //! It is what an agent's run starts in place of a whole `zeron mcp` server:
@@ -65,7 +65,7 @@ impl Endpoint {
         })
     }
 
-    /// Only Zeron's own `/mcp` endpoint serves 2026 `subscriptions/listen`.
+    /// Only Crosspond's own `/mcp` endpoint serves 2026 `subscriptions/listen`.
     fn should_listen_for_changes(&self) -> bool {
         self.path == "/mcp"
     }
@@ -280,9 +280,9 @@ fn forward_request(endpoint: &Endpoint, out: &Out, id: Value, line: &str) {
     });
     if !answered {
         let why = match result {
-            Ok(401) => "the Zeron engine no longer knows this agent's run (it restarted?)".to_owned(),
-            Ok(status) => format!("the Zeron engine answered HTTP {status}"),
-            Err(err) => format!("the Zeron engine can't be reached: {err}"),
+            Ok(401) => "the Crosspond engine no longer knows this agent's run (it restarted?)".to_owned(),
+            Ok(status) => format!("the Crosspond engine answered HTTP {status}"),
+            Err(err) => format!("the Crosspond engine can't be reached: {err}"),
         };
         write_line(out, &failure(id, why));
     }

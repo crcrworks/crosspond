@@ -1050,7 +1050,7 @@ fn devin_auth_fixture() -> PathBuf {
     path
 }
 
-/// Zeron's "Add account" for Devin: an explicit method (Devin has no
+/// Crosspond's "Add account" for Devin: an explicit method (Devin has no
 /// default), a throwaway data home the new login lands in, and a url filter
 /// that skips the handshake's unrelated link for the real sign-in page.
 #[tokio::test]

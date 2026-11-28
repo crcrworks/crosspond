@@ -5,7 +5,7 @@ use zeron_proto::{McpAuthKind, McpPreset, McpTransport};
 /// Predefined catalog of popular official remote MCP servers.
 ///
 /// Every one signs in with no app of the person's own: its OAuth server
-/// registers Zeron's client itself (RFC 7591), each checked on 2026-11-23 by
+/// registers Crosspond's client itself (RFC 7591), each checked on 2026-11-23 by
 /// registering a client as `oauth::register_dynamic_client` does. Servers
 /// that need an app of your own (Slack, GitHub, Figma) are added as custom
 /// servers with one.

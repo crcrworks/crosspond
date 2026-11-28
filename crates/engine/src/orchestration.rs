@@ -1,10 +1,10 @@
 //! Whether this device's agents delegate in the background (Settings →
 //! General): a chat hands work to child chats, ends its turn into Waiting,
-//! and Zeron wakes it with the results ([`crate::delegation`]). Off, an agent
+//! and Crosspond wakes it with the results ([`crate::delegation`]). Off, an agent
 //! waits for a child inside its turn, as before this existed.
 //!
 //! It changes how every agent works with others, so it's chosen for nobody
-//! who already had Zeron set up: an installation that predates it stays as it
+//! who already had Crosspond set up: an installation that predates it stays as it
 //! was until the person turns it on. A new one has it on from the start,
 //! unless it joins an account whose other devices don't — a new computer of
 //! someone who hasn't opted in isn't a new user.
@@ -31,7 +31,7 @@ pub struct AsyncDelegationStatus {
 struct Stored {
     /// The person's own choice.
     chosen: Option<bool>,
-    /// Zeron was first set up here with this feature in it.
+    /// Crosspond was first set up here with this feature in it.
     new_install: bool,
 }
 
@@ -41,7 +41,7 @@ pub struct AsyncDelegation {
     workspace: OnceLock<WorkspaceHost>,
 }
 
-/// Whether nothing of Zeron's chats has been kept under `data_dir` yet. Asked
+/// Whether nothing of Crosspond's chats has been kept under `data_dir` yet. Asked
 /// before this run's store is opened.
 fn is_new_install(data_dir: &Path) -> bool {
     // (The device id alone is made before an engine first opens its store.)

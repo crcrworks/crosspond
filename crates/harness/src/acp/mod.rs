@@ -211,7 +211,7 @@ fn default_effort_values(
 }
 
 /// Devin's `thought_level` also offers `none` ("No Thinking"), which the
-/// catalog maps to Zeron's lowest level.
+/// catalog maps to Crosspond's lowest level.
 fn devin_effort_values(
     reasoning: Option<ReasoningLevel>,
     model: Option<&str>,
@@ -1283,7 +1283,7 @@ fn select_antigravity_install_target(
     fallback.map(AntigravityInstallTarget::Fallback)
 }
 
-/// Whether the listing device supports Zeron's managed Antigravity archive install.
+/// Whether the listing device supports Crosspond's managed Antigravity archive install.
 pub fn can_install(harness: HarnessId) -> bool {
     harness == HarnessId::Antigravity && antigravity_manifest_target().is_some()
 }
@@ -1450,10 +1450,10 @@ fn json_has_nonempty_str(value: &Value, pointer: &str) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
-/// Whether Zeron's Antigravity runs read their login from `home`'s token file
+/// Whether Crosspond's Antigravity runs read their login from `home`'s token file
 /// rather than the Keychain: once either `antigravity-oauth-token` or legacy
 /// `acp_token.json` holds a Google login (a refresh token), as a sign-in
-/// through Zeron leaves it. Without one the CLI keeps its own default, so a
+/// through Crosspond leaves it. Without one the CLI keeps its own default, so a
 /// Keychain login made elsewhere still runs.
 pub fn antigravity_reads_token_file(home: &Path) -> bool {
     let has_unified = std::fs::read(antigravity_oauth_token_file(home))
@@ -3370,7 +3370,7 @@ impl AcpHarness {
                 Launch::Program(program, args)
             });
         }
-        // For Antigravity, prefer Zeron's managed install before falling back
+        // For Antigravity, prefer Crosspond's managed install before falling back
         // to legacy `agy_acp_server` on PATH (and never pick up an IDE wrapper
         // named `antigravity` from PATH unless explicitly overridden).
         if self.spec.id == HarnessId::Antigravity {
@@ -4693,7 +4693,7 @@ fn initialize_params(harness: HarnessId) -> Value {
         // Devin otherwise exposes only the parent's run_subagent call. This
         // unlocks lifecycle tags plus every nested message, thought, and tool
         // update, all of which DevinTracker can route. Do not advertise the
-        // separate subagentControl extension: Zeron has no matching UI yet.
+        // separate subagentControl extension: Crosspond has no matching UI yet.
         capabilities["_meta"] = json!({ "cognition.ai/subagentSupport": true });
     }
     // No `_meta.clientType` here. Grok's is added only for an Auto run, by
@@ -4704,7 +4704,7 @@ fn initialize_params(harness: HarnessId) -> Value {
         "protocolVersion": 1,
         "clientInfo": {
             "name": "zeron",
-            "title": "Zeron",
+            "title": "Crosspond",
             "version": env!("CARGO_PKG_VERSION"),
         },
         // Declined: agents fall back to their own fs/terminal access, which
@@ -4779,8 +4779,8 @@ fn takes_http_mcp(init: &Value) -> bool {
 }
 
 /// [`acp_mcp_servers`] plus the plugins' native servers
-/// ([`RunRequest::extra_mcp`]), Zeron's own first. With `http` (the agent
-/// takes HTTP servers), Zeron's own is the engine's endpoint
+/// ([`RunRequest::extra_mcp`]), Crosspond's own first. With `http` (the agent
+/// takes HTTP servers), Crosspond's own is the engine's endpoint
 /// (`{type: "http", name, url, headers: [{name, value}]}`) and no process
 /// starts; otherwise its stdio command — the engine's `mcp-proxy`.
 fn acp_session_mcp_servers(
@@ -8268,11 +8268,11 @@ mod tests {
 
     #[test]
     fn windows_browser_suppression_quotes_the_executable_path() {
-        let command = windows_noop_browser(Path::new(r"C:\Program Files\Zeron\zeron.exe"))
+        let command = windows_noop_browser(Path::new(r"C:\Program Files\Crosspond\zeron.exe"))
             .expect("browser command");
         assert_eq!(
             command,
-            r#""C:\\Program Files\\Zeron\\zeron.exe" --noop-browser %s"#
+            r#""C:\\Program Files\\Crosspond\\zeron.exe" --noop-browser %s"#
         );
         for path in [r"C:\semi;colon\zeron.exe", r"C:\percent%s\zeron.exe"] {
             assert!(windows_noop_browser(Path::new(path)).is_err());
@@ -8310,8 +8310,8 @@ mod tests {
         (home, path)
     }
 
-    /// Zeron's Antigravity reads the token file once it holds a Google login
-    /// (a sign-in through Zeron), and the Keychain otherwise.
+    /// Crosspond's Antigravity reads the token file once it holds a Google login
+    /// (a sign-in through Crosspond), and the Keychain otherwise.
     #[test]
     fn antigravity_reads_its_token_file_once_it_holds_a_google_login() {
         let home = tempfile::tempdir().unwrap();
@@ -10224,7 +10224,7 @@ mod mcp_injection_tests {
     }
 
     /// An agent that takes HTTP servers gets the engine's endpoint for
-    /// Zeron's own (no process); one that doesn't gets the stdio proxy.
+    /// Crosspond's own (no process); one that doesn't gets the stdio proxy.
     #[test]
     fn zeron_s_server_is_http_only_where_the_agent_takes_it() {
         let zeron = zeron_proto::McpServer {

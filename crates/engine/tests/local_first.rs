@@ -46,7 +46,7 @@ async fn rejecting_edge() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<
                 let mut request = [0u8; 4096];
                 let n = stream.read(&mut request).await.unwrap_or(0);
                 // A `HEAD /` is preview discovery probing this listener on
-                // localhost (seen from the Zeron engine already running on a
+                // localhost (seen from the Crosspond engine already running on a
                 // developer's Mac), not a request to the edge.
                 if !request[..n].starts_with(b"HEAD / ") {
                     seen.fetch_add(1, Ordering::SeqCst);
