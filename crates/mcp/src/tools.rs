@@ -3401,7 +3401,6 @@ mod tests {
             Origin {
                 chat_id: Some("ada-chat".into()),
                 bot_id: Some("ada".into()),
-                bot_name: Some("Ada".into()),
                 ..Default::default()
             },
         );

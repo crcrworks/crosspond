@@ -38,8 +38,9 @@ words. The person reads every exchange: each conversation shows what it sent\n\
 and received.\n\n\
 - `list_bots` says who is here (id, name, whether it is archived).\n\
 - `message_bot` writes to one, by id or exact name. Pass `reply: true` when you\n\
-  are answering a `[message from …]`; pass `replyToTurnId` (from\n\
-  `list_bot_turns`) on `WakeBot` to answer a bot that wrote to you.\n\
+  are answering a `[message from …]`:\n\
+  that is the whole of answering — the other bot then reads your words as your\n\
+  reply, and can answer you in turn.\n\
 - Sending never blocks: the message is queued, you carry on with your turn and\n\
   the person. **Do not wait for an answer**, and do not poll for one — it\n\
   arrives later, as a new turn starting `[reply from …]` (or `[undelivered to\n\

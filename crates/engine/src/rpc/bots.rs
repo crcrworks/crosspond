@@ -621,6 +621,9 @@ impl EngineRpc {
         let turn = turns.enqueue(crate::bot_turns::NewTurn {
             bot_id: target.id.clone(),
             chat_id: chat_id.clone(),
+            // Both directions name the bot that is writing: the recipient
+            // reads `[message from Ada]`, or `[reply from Ada]` when these words
+            // answer its own.
             label: if p.reply {
                 zeron_proto::TurnLabel::Reply {
                     from: sender_name.clone(),
@@ -634,7 +637,6 @@ impl EngineRpc {
             reply_to: Some(crate::bot_turns::ReplyTo {
                 bot_id: sender.id.clone(),
                 chat_id: sender_chat,
-                name: sender_name,
             }),
         });
         RpcReply::value(&serde_json::json!({

@@ -4820,8 +4820,8 @@ pub(crate) fn built_entry(
         }
     }
     let mut row = match with_host(entry, doc, device) {
-        Some(entry) => message(&entry, model),
-        None => message(entry, model),
+        Some(entry) => message_in(&entry, Some(doc), model),
+        None => message_in(entry, Some(doc), model),
     };
     if !settled && let Some(row) = &row {
         live_row_keep(entry, row, model);
@@ -5608,6 +5608,13 @@ fn wake_row(id: &str) -> Value {
 
 /// An entry as ds/transcript's message; nil for one it doesn't show.
 pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
+    message_in(entry, None, model)
+}
+
+/// [`message`], knowing the chat's doc id and device: what decides whether a
+/// `[message from …]` turn there is a bot's mail (a bot's conversation) or the
+/// person's own words that merely start alike.
+pub(crate) fn message_in(entry: &Json, doc: Option<&str>, model: Option<&str>) -> Option<Value> {
     let id = entry["id"].as_str()?;
     match entry["role"].as_str()? {
         "user" => {
@@ -5637,9 +5644,24 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             // a chat's message shows its sender. Every other label (`[mention]`,
             // `[owed]`, a thread's result) is left as it is: there the label is
             // the only thing saying why the bot woke.
+            //
+            // Only where a bot wrote: in the bot's own conversation (the chat
+            // carries `botId`), or a chat the app has no row for (a replica
+            // still arriving). The same words typed by the person in their own
+            // chat are exactly that — their first line is not machinery to hide,
+            // and their words are not a bot's.
             let mut bot_sender = Value::Nil;
             let mut text = text;
-            if let Some((label, body)) = zeron_proto::TurnLabel::parse(&text)
+            let from_a_bot = entry["botId"].as_str().is_some_and(|bot| !bot.is_empty())
+                || match doc {
+                    // A chat whose row has not arrived yet (a synced replica
+                    // still landing): treat it as a bot's, so mail never shows
+                    // its machinery. `message` (no doc) assumes the person's.
+                    Some(doc) => CHATS.with(|chats| chats.chat(doc).is_none()),
+                    None => false,
+                };
+            if from_a_bot
+                && let Some((label, body)) = zeron_proto::TurnLabel::parse(&text)
                 && let Some(from) = match &label {
                     zeron_proto::TurnLabel::Message { from } => Some(from),
                     zeron_proto::TurnLabel::Reply { from } => Some(from),
@@ -8714,7 +8736,8 @@ mod tests {
     /// stays as it is — there it is the only thing saying why the bot woke.
     #[test]
     fn mail_from_another_bot_hides_its_label_and_names_the_sender() {
-        let said = |text: &str| json!({ "id": "u", "role": "user", "parts": [{ "kind": "text", "id": "t", "text": text }] });
+        let said = |text: &str| json!({ "id": "u", "role": "user", "botId": "ada",
+            "parts": [{ "kind": "text", "id": "t", "text": text }] });
         let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
         let m = message(
             &said(&zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the pond test is red")),
@@ -8743,6 +8766,19 @@ mod tests {
             assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{text}");
             assert!(is(m.field("text"), &text), "{text}");
         }
+        // The person's own words, in their own chat: a chat with no botId is
+        // theirs, so text that merely starts like mail keeps its first line and
+        // is nobody else's.
+        let typed = zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("my own note");
+        let theirs = json!({ "id": "u", "role": "user",
+            "parts": [{ "kind": "text", "id": "t", "text": typed }] });
+        let m = message(&theirs, None).unwrap();
+        assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{m:?}");
+        assert!(is(m.field("text"), &typed), "{m:?}");
+        // The same in a chat whose row has not arrived yet is treated as a
+        // bot's: mail never shows its machinery, and a replica lands rowless.
+        let m = message_in(&theirs, Some("an-unknown-chat"), None).unwrap();
+        assert!(is(m.field("text"), "my own note"), "{m:?}");
     }
 
     /// Chats attached travel in a block after the words (carried.luau

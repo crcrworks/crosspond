@@ -711,5 +711,16 @@ async fn the_prompt_teaches_mail_only_where_it_can_be_sent() {
     assert!(prompt.contains("## Other bots"), "{prompt}");
     assert!(prompt.contains("message_bot"), "{prompt}");
     assert!(prompt.contains("Do not wait for an answer") || prompt.contains("Do not wait"), "{prompt}");
+    // What it names, a bot can reach: `reply: true` on `message_bot`, which is
+    // the whole of answering. A tool or parameter a bot cannot call — a turn
+    // queue verb an agent token is refused (`WakeBot`, `ListBotTurns`), or a
+    // `message_bot` argument the tool does not have — must not be taught.
+    assert!(prompt.contains("reply: true"), "{prompt}");
+    for unreachable in ["replyToTurnId", "list_bot_turns", "WakeBot", "ListBotTurns"] {
+        assert!(
+            !prompt.contains(unreachable),
+            "the prompt teaches {unreachable}, which a bot cannot call: {prompt}"
+        );
+    }
     rig.core.shutdown().await;
 }

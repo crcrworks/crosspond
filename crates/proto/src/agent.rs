@@ -844,10 +844,6 @@ impl McpServer {
     /// so it sends as nobody ([ADR 0007](../adr/0007-bot-to-bot-mail.md)).
     pub const BOT_ID_ENV: &'static str = "ZERON_BOT_ID";
 
-    /// A bot's own name, as the other bots should see it: the label on a turn
-    /// it wakes reads `[message from <name>]`.
-    pub const BOT_NAME_ENV: &'static str = "ZERON_BOT_NAME";
-
     /// Set to `1` on Crosspond's own server for a chat's run when the runtime
     /// brings its agent back on its own as background work ends: only then
     /// is the agent offered `wait_on_background` (anywhere else a turn that

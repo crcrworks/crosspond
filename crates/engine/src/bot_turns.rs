@@ -98,8 +98,6 @@ pub struct Turn {
 pub struct ReplyTo {
     pub bot_id: String,
     pub chat_id: String,
-    /// How the recipient names the sender in the label (`[reply from …]`).
-    pub name: String,
 }
 
 /// A turn asked for: the queue supplies its id and timestamps.

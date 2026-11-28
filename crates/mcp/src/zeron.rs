@@ -58,9 +58,6 @@ pub struct Origin {
     /// reports back to it ([`crate::tools::CREATE_THREAD`]), and write to the
     /// other bots (`message_bot`).
     pub bot_id: Option<String>,
-    /// A bot's own name, which is what it signs a message to another bot with:
-    /// the recipient reads `[message from <name>]`.
-    pub bot_name: Option<String>,
 }
 
 /// How an agent works with others (Settings → General).
@@ -114,7 +111,6 @@ impl Origin {
                 read(zeron_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
             ),
             bot_id: read(zeron_proto::McpServer::BOT_ID_ENV),
-            bot_name: read(zeron_proto::McpServer::BOT_NAME_ENV),
         }
     }
 }

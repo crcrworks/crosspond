@@ -3501,14 +3501,15 @@ impl Inner {
     }
 
     /// The bot whose own conversation `chat_id` is, when it is one: the
-    /// identity behind `message_bot`, given to the run's MCP server.
+    /// identity behind `message_bot` and `create_thread`, given to the run's
+    /// MCP server. Read from the chat's own `botId` and then the bot's row, so
+    /// a chat that carries no bot, or whose bot is archived, is nobody's — and
+    /// the conversation has to be the bot's *own*, not a thread it spawned.
     fn bot_of_conversation(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
         let workspace = self.workspace()?;
-        workspace
-            .read_bots()
-            .ok()?
-            .into_iter()
-            .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id) && !bot.is_archived())
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        (!bot.is_archived() && bot.conversation_chat_id.as_deref() == Some(chat_id)).then_some(bot)
     }
 
     /// A message the user already sent follows the turn that is ending
@@ -3546,14 +3547,6 @@ impl Inner {
     /// exist, must not be archived, and must name this chat as its
     /// conversation — the same reading [`crate::doc_host::DocHost::bot_prompt`]
     /// uses, so the tools offered and the identity applied cannot disagree.
-    fn bot_of(&self, chat_id: &str) -> Option<String> {
-        let workspace = self.workspace()?;
-        let chat = workspace.chat(chat_id).ok().flatten()?;
-        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
-        (!bot.is_archived() && bot.conversation_chat_id.as_deref() == Some(chat_id))
-            .then_some(bot.id)
-    }
-
     /// How a run of `chat_id` is told to delegate (Settings → General).
     pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
         if !self.async_delegation.get().is_some_and(|setting| setting.enabled())
@@ -3657,10 +3650,6 @@ impl Inner {
                 zeron_proto::McpServer::BOT_ID_ENV.to_owned(),
                 bot.id.clone(),
             );
-            env.insert(
-                zeron_proto::McpServer::BOT_NAME_ENV.to_owned(),
-                bot.name.trim().to_string(),
-            );
         }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
@@ -3671,10 +3660,6 @@ impl Inner {
                 waits_on_background: waits,
                 delegation,
                 bot_id: bot.as_ref().map(|bot| bot.id.clone()),
-                bot_name: bot.as_ref().map(|bot| {
-                    let name = bot.name.trim();
-                    if name.is_empty() { bot.id.clone() } else { name.to_string() }
-                }),
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {
