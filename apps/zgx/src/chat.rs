@@ -5631,13 +5631,34 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             if zeron_proto::delegation::wake_notice(&text).is_some() {
                 return Some(wake_row(id));
             }
+            // Mail from another bot arrives as a labelled turn (`[message from
+            // Ada]`, `[reply from Ada]`): the label is Crosspond's, not anyone's
+            // words, so it is not shown — but who sent it is, over its words, as
+            // a chat's message shows its sender. Every other label (`[mention]`,
+            // `[owed]`, a thread's result) is left as it is: there the label is
+            // the only thing saying why the bot woke.
+            let mut bot_sender = Value::Nil;
+            let mut text = text;
+            if let Some((label, body)) = zeron_proto::TurnLabel::parse(&text)
+                && let Some(from) = match &label {
+                    zeron_proto::TurnLabel::Message { from } => Some(from),
+                    zeron_proto::TurnLabel::Reply { from } => Some(from),
+                    _ => None,
+                }
+            {
+                bot_sender = Value::record([
+                    // No chat to open: a bot's conversation is not the person's
+                    // to jump to from here (its name is the whole attribution).
+                    ("chat", Value::from("")),
+                    ("title", Value::from(from.as_str())),
+                ]);
+                text = body.to_owned();
+            }
+            let text = text.as_str();
             // A message from another chat: its routing header is the agent's to
             // read; the transcript shows who sent it, over its words.
-            let sender = zeron_proto::agent_messages::agent_message_sender(&text);
-            let body = sender.as_ref().map_or(text.as_str(), |(_, body)| *body);
-            let sender = sender.as_ref().map_or(Value::Nil, |(from, _)| {
-                Value::record([("chat", Value::from(from.chat_id.as_str())), ("title", Value::from(from.title.as_str()))])
-            });
+            let sender = zeron_proto::agent_messages::agent_message_sender(text);
+            let body = sender.as_ref().map_or(text, |(_, body)| *body);
             let (words, mut paths) = split_attachments(body);
             // (An Appshot's context isn't what the person said: its picture
             // says which app instead.)
@@ -5646,6 +5667,10 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             let (words, comments) = split_comments(&words);
             let (words, quotes) = split_quotes(&words);
             let (words, picks) = split_annotations(&words);
+            // A bot's mail names the bot that wrote it, over its words.
+            let sender = sender.map_or(bot_sender, |(from, _)| {
+                Value::record([("chat", Value::from(from.chat_id.as_str())), ("title", Value::from(from.title.as_str()))])
+            });
             for p in entry["parts"].as_array().into_iter().flatten() {
                 if p["kind"].as_str() == Some("image")
                     && let Some(path) = p["path"].as_str()
@@ -8682,6 +8707,42 @@ mod tests {
         let m = message(&said(typed.to_owned()), None).unwrap();
         assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)));
         assert!(is(m.field("text"), typed));
+    }
+
+    /// Mail from another bot: the label is machinery (never shown), the words
+    /// are the sender's, and the sender is named over them. Every other label
+    /// stays as it is — there it is the only thing saying why the bot woke.
+    #[test]
+    fn mail_from_another_bot_hides_its_label_and_names_the_sender() {
+        let said = |text: &str| json!({ "id": "u", "role": "user", "parts": [{ "kind": "text", "id": "t", "text": text }] });
+        let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
+        let m = message(
+            &said(&zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the pond test is red")),
+            None,
+        )
+        .unwrap();
+        let sender = m.field("sender").unwrap();
+        assert!(is(sender.field("title"), "Ada"), "{sender:?}");
+        assert!(is(m.field("text"), "the pond test is red"));
+        assert!(is(m.field("copy"), "the pond test is red"), "the label is not copied as words");
+        let m = message(
+            &said(&zeron_proto::TurnLabel::Reply { from: "Bo".into() }.message("on it")),
+            None,
+        )
+        .unwrap();
+        assert!(is(m.field("sender").and_then(|s| s.field("title")), "Bo"));
+        assert!(is(m.field("text"), "on it"));
+        // A mention, an owed promise, a thread's result: no sender, and the
+        // label stays (it is why the bot woke).
+        for text in [
+            zeron_proto::TurnLabel::Mention { chat: None }.message("look at this"),
+            zeron_proto::TurnLabel::Owed.message("still unfixed"),
+            zeron_proto::TurnLabel::Undelivered { to: "Ada".into() }.message("gone"),
+        ] {
+            let m = message(&said(&text), None).unwrap();
+            assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{text}");
+            assert!(is(m.field("text"), &text), "{text}");
+        }
     }
 
     /// Chats attached travel in a block after the words (carried.luau

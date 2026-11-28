@@ -3500,6 +3500,17 @@ impl Inner {
         lock(&self.doc_host).clone()
     }
 
+    /// The bot whose own conversation `chat_id` is, when it is one: the
+    /// identity behind `message_bot`, given to the run's MCP server.
+    fn bot_of_conversation(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let workspace = self.workspace()?;
+        workspace
+            .read_bots()
+            .ok()?
+            .into_iter()
+            .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id) && !bot.is_archived())
+    }
+
     /// A message the user already sent follows the turn that is ending
     /// (see [`crate::doc_host::ChatDocHandle::continues_with_sent_message`]).
     fn continues_with_sent_message(&self, chat_id: &str) -> bool {
@@ -3635,13 +3646,20 @@ impl Inner {
                 value.to_owned(),
             );
         }
-        // A bot's conversation is where its own threads report back: only there
-        // is `create_thread` offered (ADR 0006).
-        let bot_id = self.bot_of(chat_id);
-        if let Some(bot_id) = bot_id.as_deref() {
+        // A bot's conversation is where its own threads report back, and where
+        // it writes to the other bots: only there is `create_thread` offered
+        // (ADR 0006) and `message_bot` (ADR 0007). A thread the bot spawned
+        // carries no bot of its own, so it sends as nobody rather than in the
+        // bot's name.
+        let bot = self.bot_of_conversation(chat_id);
+        if let Some(bot) = bot.as_ref() {
             env.insert(
                 zeron_proto::McpServer::BOT_ID_ENV.to_owned(),
-                bot_id.to_owned(),
+                bot.id.clone(),
+            );
+            env.insert(
+                zeron_proto::McpServer::BOT_NAME_ENV.to_owned(),
+                bot.name.trim().to_string(),
             );
         }
         let endpoint = lock(&self.mcp_endpoint).clone();
@@ -3652,7 +3670,11 @@ impl Inner {
                 side_chats_only,
                 waits_on_background: waits,
                 delegation,
-                bot_id,
+                bot_id: bot.as_ref().map(|bot| bot.id.clone()),
+                bot_name: bot.as_ref().map(|bot| {
+                    let name = bot.name.trim();
+                    if name.is_empty() { bot.id.clone() } else { name.to_string() }
+                }),
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {

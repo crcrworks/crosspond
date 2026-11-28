@@ -81,6 +81,17 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        // A bot message is signed by the conversation its MCP server runs in,
+        // whatever chat it names: a chat cannot send as another bot.
+        if method == methods::MESSAGE_BOT {
+            let Some(chat) = chat else {
+                return Err(refused(
+                    "Only a crosspond bot writing from its own conversation sends bot messages",
+                ));
+            };
+            params["fromChatId"] = json!(chat);
+            return Ok(params);
+        }
         // What an agent waits on is its own chat's to say, whatever it sends.
         // So is what it delegated.
         if matches!(

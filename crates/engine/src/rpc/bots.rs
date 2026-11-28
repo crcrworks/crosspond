@@ -482,6 +482,7 @@ impl EngineRpc {
             chat_id: chat_id.clone(),
             label,
             body: p.text,
+            reply_to: None,
         });
         RpcReply::value(&serde_json::json!({ "turnId": turn.id, "chatId": chat_id }))
     }
@@ -508,6 +509,212 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "turns": waiting }))
     }
 
+    /// `ListBots {}` → `{bots}`: who an agent may write to. The id (the
+    /// address), the name (how it is spoken of), whether it is archived (an
+    /// archived bot takes no turns), and the device its turns run on (mail
+    /// reaches one whose home is here). Deliberately not the home paths or the
+    /// backend: a sender needs an address, not the bot's insides.
+    pub(super) fn list_bots(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let _ = super::parse_params::<serde_json::Map<String, serde_json::Value>>(params)?;
+        let mut bots = self.workspace.read_bots().map_err(failed)?;
+        // Stable order: an agent that lists twice sees the same list.
+        bots.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        let bots: Vec<serde_json::Value> = bots
+            .iter()
+            .map(|bot| {
+                serde_json::json!({
+                    "id": bot.id,
+                    "name": bot.name,
+                    "archived": bot.is_archived(),
+                    "deviceId": bot.device_id,
+                    "local": bot.device_id == self.doc_host.device_id(),
+                })
+            })
+            .collect();
+        RpcReply::value(&serde_json::json!({ "bots": bots }))
+    }
+
+    /// `MessageBot {bot?, botId?, name?, text, fromChatId?}` → `{turnId,
+    /// botId, chatId}`: a bot writes to another bot, loosely and in its own
+    /// words.
+    ///
+    /// The sender is the calling chat when an agent asks (its `zeron mcp`
+    /// server names it, and the engine vouches for that name), or, for this
+    /// device's app, `fromChatId`. Either way it must be a bot's own
+    /// conversation: a chat that is nobody's bot has no identity to sign with
+    /// and no conversation for an answer to come back to.
+    ///
+    /// Delivery is the turn queue's ([`crate::bot_turns`]): this writes the row
+    /// and answers, so the sender carries on and is answered later, as a
+    /// `[reply from …]` turn — never blocking, never waiting.
+    pub(super) fn message_bot(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot: Option<String>,
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+            text: String,
+            /// The sender is answering a message it was given, so the turn
+            /// reads `[reply from …]` rather than `[message from …]`.
+            #[serde(default)]
+            reply: bool,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.text.trim().is_empty() {
+            return Err(RpcError::BadParams("a message needs text".into()));
+        }
+        let sender_chat = match zeron_rpc::caller() {
+            zeron_rpc::Caller::Agent { chat: Some(chat) } => chat,
+            zeron_rpc::Caller::Agent { chat: None } => {
+                return Err(RpcError::Failed(
+                    "only a bot writing from its own conversation sends a bot message".into(),
+                ));
+            }
+            _ => p.from_chat_id.clone().ok_or_else(|| {
+                RpcError::BadParams("fromChatId names the bot's conversation that is writing".into())
+            })?,
+        };
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(RpcError::Failed("the turn queue is not wired here".into()));
+        };
+        let sender = self.bot_of_conversation(&sender_chat)?;
+        let sender_name = display_name(&sender);
+        let target = self.resolve_bot(p.bot.as_deref(), p.bot_id.as_deref(), p.name.as_deref())?;
+        if target.id == sender.id {
+            return Err(RpcError::Failed("a bot cannot message itself".into()));
+        }
+        if target.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: it takes no turns",
+                target.id
+            )));
+        }
+        let chat_id = target
+            .conversation_chat_id
+            .clone()
+            .ok_or_else(|| RpcError::Failed(format!("bot {} has no conversation yet", target.id)))?;
+        let chat = self
+            .workspace
+            .chat(&chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("bot {}'s conversation is missing", target.id)))?;
+        if chat.archived {
+            return Err(RpcError::Failed(format!(
+                "bot {}'s conversation is archived: it takes no turns",
+                target.id
+            )));
+        }
+        if chat.device_id != self.doc_host.device_id() {
+            // The queue is this device's file: a message queued here for a
+            // chat another device hosts would never be delivered.
+            return Err(RpcError::Failed(format!(
+                "bot {} runs on {} — message it there",
+                target.id, chat.device_id
+            )));
+        }
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: target.id.clone(),
+            chat_id: chat_id.clone(),
+            label: if p.reply {
+                zeron_proto::TurnLabel::Reply {
+                    from: sender_name.clone(),
+                }
+            } else {
+                zeron_proto::TurnLabel::Message {
+                    from: sender_name.clone(),
+                }
+            },
+            body: p.text,
+            reply_to: Some(crate::bot_turns::ReplyTo {
+                bot_id: sender.id.clone(),
+                chat_id: sender_chat,
+                name: sender_name,
+            }),
+        });
+        RpcReply::value(&serde_json::json!({
+            "turnId": turn.id,
+            "botId": target.id,
+            "chatId": chat_id,
+        }))
+    }
+
+    /// The bot whose *own* conversation `chat_id` is. A chat the bot spawned
+    /// (a worker thread) is not: mail from a worker would arrive signed as the
+    /// bot, and its answer would land in a thread the person is not reading.
+    fn bot_of_conversation(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
+        let bot = self
+            .workspace
+            .read_bots()
+            .map_err(failed)?
+            .into_iter()
+            .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id));
+        match bot {
+            Some(bot) if !bot.is_archived() => Ok(bot),
+            Some(bot) => Err(RpcError::Failed(format!(
+                "bot {} is archived: it sends no messages",
+                bot.id
+            ))),
+            None => Err(RpcError::Failed(format!(
+                "chat {chat_id} is not a bot's own conversation, so there is no bot here to send as"
+            ))),
+        }
+    }
+
+    /// The bot a message names: by id (or a unique id prefix), else by exact
+    /// name. A name two bots share is refused rather than guessed — the same
+    /// rule an ambiguous chat key follows.
+    fn resolve_bot(
+        &self,
+        bot: Option<&str>,
+        bot_id: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<zeron_proto::Bot, RpcError> {
+        let bots = self.workspace.read_bots().map_err(failed)?;
+        let key = bot.or(bot_id).map(str::trim).filter(|k| !k.is_empty());
+        if let Some(key) = key {
+            if let Some(found) = bots.iter().find(|b| b.id == key) {
+                return Ok(found.clone());
+            }
+            let prefix: Vec<&zeron_proto::Bot> = bots.iter().filter(|b| b.id.starts_with(key)).collect();
+            match prefix.as_slice() {
+                [one] => return Ok((*one).clone()),
+                [] if name.is_none() => {
+                    return Err(RpcError::Failed(format!("no such bot: {key}")));
+                }
+                [] => {}
+                several => {
+                    return Err(RpcError::BadParams(format!(
+                        "{key} fits {} bots: {} — name one by its full id",
+                        several.len(),
+                        several.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(", ")
+                    )));
+                }
+            }
+        }
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        let Some(name) = name else {
+            return Err(RpcError::BadParams(
+                "a bot message names its recipient (bot, botId or name)".into(),
+            ));
+        };
+        let named: Vec<&zeron_proto::Bot> = bots.iter().filter(|b| b.name.trim() == name).collect();
+        match named.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(RpcError::Failed(format!("no such bot: {name}"))),
+            several => Err(RpcError::BadParams(format!(
+                "{name} names {} bots: {} — use the id",
+                several.len(),
+                several.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(", ")
+            ))),
+        }
+    }
+
     /// `DeleteBot {botId}`: tombstone the row. The home directory and the
     /// conversation stay (a chat is never deleted by deleting its bot).
     pub(super) fn delete_bot(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -519,6 +726,17 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         let deleted = self.workspace.delete_bot(&p.bot_id).map_err(failed)?;
         RpcReply::value(&serde_json::json!({ "deleted": deleted }))
+    }
+}
+
+/// How a bot's own name is spoken of in a label: its name, or its id when it
+/// has none (the same fallback its prompt uses).
+fn display_name(bot: &Bot) -> String {
+    let name = bot.name.trim();
+    if name.is_empty() {
+        bot.id.clone()
+    } else {
+        name.to_string()
     }
 }
 

@@ -538,6 +538,7 @@ impl Supervisor {
                 about: thread.title.clone(),
             },
             body,
+            reply_to: None,
         });
         // Marked reported with the turn's id: a crash before this line leaves
         // the thread owed (and the next look queues it again), a crash after
