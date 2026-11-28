@@ -495,7 +495,7 @@ fn the_model_stays_ready_as_long_as_the_setting_says() {
         held >= Duration::from_millis(400) && held < WAIT,
         "{held:?}"
     );
-    // Always (while Zeron is open): still there long after.
+    // Always (while Crosspond is open): still there long after.
     keep.store(ALWAYS, Ordering::Release);
     dictate();
     assert_eq!(life.recv_timeout(WAIT).unwrap(), "loaded");

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// The wire prefix of an agent added from the ACP registry: its harness
 /// slug is `acp.<registry id>` (`acp.gemini`), kept apart from the built-in
-/// slugs (the registry also lists agents Zeron drives itself, `cursor`,
+/// slugs (the registry also lists agents Crosspond drives itself, `cursor`,
 /// `devin`, …) and safe as a directory name on every platform.
 pub const REGISTRY_SLUG_PREFIX: &str = "acp.";
 
@@ -508,7 +508,7 @@ impl SandboxLevel {
 
 /// What an agent-made chat may run with: `sandbox` and `access` no more
 /// trusting than its creator's (`ceiling`), and whether either was lowered.
-/// A chat created through Zeron's MCP never gets more access than the chat
+/// A chat created through Crosspond's MCP never gets more access than the chat
 /// that created it.
 pub fn cap_access(
     (sandbox, access): (SandboxLevel, AccessMode),
@@ -627,7 +627,7 @@ pub struct RunRequest {
     /// Load only the MCP servers this request carries (`mcp`, `extra_mcp`):
     /// the agent's own (its user config's servers, its account's
     /// connectors such as ChatGPT apps or claude.ai's) stay off for the
-    /// run, so they don't double Zeron's managed servers and their tool
+    /// run, so they don't double Crosspond's managed servers and their tool
     /// tokens. Stamped by the host from Settings → Providers like
     /// `code_mode`; honored by drivers that support it
     /// (`zeron_harness::supports_zeron_mcp_only`). Additive +
@@ -650,12 +650,12 @@ pub struct RunRequest {
     /// host ignores it and runs in `cwd` (the repo's main checkout).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeSpec>,
-    /// Zeron's own MCP server, injected by the HOST engine as it starts the
+    /// Crosspond's own MCP server, injected by the HOST engine as it starts the
     /// run: the `zeron mcp` subcommand of this same binary, pointed at the
     /// engine's loopback IPC and stamped with the originating chat so the
     /// agent can spawn, read, and message side chats. Additive +
     /// serde-defaulted — an old host leaves it unset and the agent simply has
-    /// no Zeron tools; title runs never carry it.
+    /// no Crosspond tools; title runs never carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpServer>,
     /// Native MCP servers from the host's plugins (those `on` with `native`
@@ -730,7 +730,7 @@ impl std::fmt::Debug for RunRequest {
 /// (Claude `--mcp-config`, ACP `session/new` `mcpServers`, Codex
 /// `mcp_servers.*` config overrides).
 ///
-/// Zeron's own server also carries [`Self::http`]: the engine serves its
+/// Crosspond's own server also carries [`Self::http`]: the engine serves its
 /// tools itself, over loopback Streamable HTTP, so a driver whose agent
 /// speaks HTTP MCP adds that and starts no process. `command`/`args`/`env`
 /// then name a small stdio-to-HTTP proxy for agents that only speak stdio.
@@ -815,7 +815,7 @@ impl McpServer {
     /// revoked when the run ends.
     pub const TOKEN_ENV: &'static str = "ZERON_MCP_TOKEN";
 
-    /// Set to `1` on Zeron's own server when its host turned the provider's
+    /// Set to `1` on Crosspond's own server when its host turned the provider's
     /// native subagents off (Settings → Providers) and the chat has no
     /// parent: the agent delegates through this server's side chats instead,
     /// and the driver launches it without its subagent tools.
@@ -827,23 +827,23 @@ impl McpServer {
             .is_some_and(|value| value == "1")
     }
 
-    /// Set on Zeron's own server where the host runs delegated work in the
+    /// Set on Crosspond's own server where the host runs delegated work in the
     /// background (Settings → General): `parent` for an agent whose children
     /// report back by themselves (it works with them alone unless told
     /// otherwise), `child` for one of those children.
     pub const ASYNC_DELEGATION_ENV: &'static str = "ZERON_ASYNC_DELEGATION";
 
-    /// The chat Zeron's own server speaks for, set when the engine launched
+    /// The chat Crosspond's own server speaks for, set when the engine launched
     /// it for a chat's run (its in-chat tools are offered only then).
     pub const CHAT_ID_ENV: &'static str = "ZERON_CHAT_ID";
 
-    /// Set to `1` on Zeron's own server for a chat's run when the runtime
+    /// Set to `1` on Crosspond's own server for a chat's run when the runtime
     /// brings its agent back on its own as background work ends: only then
     /// is the agent offered `wait_on_background` (anywhere else a turn that
     /// ends is the agent done, and the call would only be refused).
     pub const WAITS_ON_BACKGROUND_ENV: &'static str = "ZERON_WAITS_ON_BACKGROUND";
 
-    /// Whether this is Zeron's server for a chat's run whose agent may say
+    /// Whether this is Crosspond's server for a chat's run whose agent may say
     /// it waits on background work.
     pub fn waits_on_background(&self) -> bool {
         self.env.get(Self::CHAT_ID_ENV).is_some_and(|id| !id.is_empty())
@@ -1021,7 +1021,7 @@ pub const SUBAGENT_INPUT_KEEP: [&str; 5] = [
 ];
 
 /// Bounds on an agent's inline visual ([`AgentEvent::Visual`]): a Luau
-/// script Zeron runs in a sandbox and renders natively.
+/// script Crosspond runs in a sandbox and renders natively.
 pub const VISUAL_MAX_BYTES: usize = 256 * 1024;
 pub const VISUAL_MAX_TITLE_CHARS: usize = 200;
 /// Files a visual may ship with (models, textures, environment maps).
@@ -1253,7 +1253,7 @@ pub enum AgentEvent {
     },
     /// A raster image in the reply: one a harness generated (the engine
     /// materializes this path before publication) or one an agent showed with
-    /// Zeron's `show_image` MCP tool (already stored in uploads).
+    /// Crosspond's `show_image` MCP tool (already stored in uploads).
     #[serde(rename_all = "camelCase")]
     GeneratedImage {
         id: String,
@@ -1263,7 +1263,7 @@ pub enum AgentEvent {
     },
     /// An agent-authored visual shown inline in the reply: a Luau script
     /// that builds native UI (`zeron-visual`). The engine emits it when the
-    /// agent calls Zeron's `show_visual` MCP tool; `path` is the stored
+    /// agent calls Crosspond's `show_visual` MCP tool; `path` is the stored
     /// script on the host device.
     Visual {
         id: String,
@@ -1403,8 +1403,8 @@ pub enum AgentEvent {
         parent_tool_use_id: String,
         event: Box<AgentEvent>,
     },
-    /// One request of the Zeron call now running (`create_chats`,
-    /// `send_message`, …) is chat `chat_id`: Zeron's own MCP server says so
+    /// One request of the Crosspond call now running (`create_chats`,
+    /// `send_message`, …) is chat `chat_id`: Crosspond's own MCP server says so
     /// as it goes, whatever the harness does with the call's result.
     #[serde(rename_all = "camelCase")]
     Handed {

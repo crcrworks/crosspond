@@ -793,7 +793,7 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Local Files"), "missing stdio server: {texts:?}");
         assert!(texts.iter().any(|t| t == "Context7"), "missing preset Context7: {texts:?}");
         // No storage banner: the page's line under its title says it.
-        assert!(!texts.iter().any(|t| t == "Zeron Vault"), "storage banner is back: {texts:?}");
+        assert!(!texts.iter().any(|t| t == "Crosspond Vault"), "storage banner is back: {texts:?}");
         // Linear is added (one card, two accounts), so it's not offered again.
         assert_eq!(texts.iter().filter(|t| *t == "Linear").count(), 1, "{texts:?}");
         assert!(texts.iter().any(|t| t == "mcp.linear.app · 2 accounts"), "{texts:?}");

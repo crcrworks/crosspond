@@ -1,4 +1,4 @@
--- Markdown as it is typed, as Zeron's composer edits it
+-- Markdown as it is typed, as Crosspond's composer edits it
 -- (crates/ui/src/composer_markdown.rs). The draft stays plain markdown;
 -- this only says how to show it and how a line break continues it.
 --

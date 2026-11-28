@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::zeron::Zeron;
+use crate::zeron::Crosspond;
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
@@ -61,7 +61,7 @@ fn factory(engine: Arc<Engine>) -> ToolsFactory {
             engine.clone(),
             origin.chat_id.clone().unwrap_or_default(),
         );
-        Arc::new(Tools::new(Arc::new(Zeron::with_client(
+        Arc::new(Tools::new(Arc::new(Crosspond::with_client(
             memory_client(service),
             origin.clone(),
         ))))

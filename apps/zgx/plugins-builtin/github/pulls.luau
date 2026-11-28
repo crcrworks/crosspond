@@ -256,7 +256,7 @@ return function(zeron: any)
 	-- The pull request at `url`, as GitHub has it now. Unless `refresh`,
 	-- what was kept is told first (`kept`), so it shows at once.
 	-- How long what was kept stands as GitHub's word without asking again
-	-- (Zeron's own: five minutes).
+	-- (Crosspond's own: five minutes).
 	local FRESH_SECONDS = 5 * 60
 
 	function M.pr(url: string, refresh: boolean?, kept: ((d: any) -> ())?): Gh.Task
@@ -504,7 +504,7 @@ return function(zeron: any)
 				end)
 			elseif o.refresh and not o.after then
 				-- (Refresh pressed again within 15 seconds of an answer asks
-				-- nothing: that answer is GitHub's word still, as Zeron's.)
+				-- nothing: that answer is GitHub's word still, as Crosspond's.)
 				gh.cached(key, function(value: any?, at: number?)
 					if type(value) == "table" and at and os.time() - at < 15 then
 						resolve(value)

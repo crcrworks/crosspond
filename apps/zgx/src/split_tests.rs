@@ -1,11 +1,11 @@
-//! Zeron v3's split chats (ui/screens/shell/split.luau, page.luau), and
-//! Zeron v2, the single-page layout, as the window runs them: mounted
+//! Crosspond v3's split chats (ui/screens/shell/split.luau, page.luau), and
+//! Crosspond v2, the single-page layout, as the window runs them: mounted
 //! headless on the shell's fixture (ui/shell_fixture.luau).
 //!
 //! A chat dragged from the sidebar onto a chat's edge sits beside it; a
 //! click focuses a pane; ⌘W takes it out; the split is kept across a
 //! reload and a launch; and resizing the window moves the panes without
-//! running any more script than one chat does. Zeron v2 (installed as
+//! running any more script than one chat does. Crosspond v2 (installed as
 //! `live` installs it, composed into `.live` as a switch composes it) has
 //! none of that: one page, no cards; and switching back gives v3 again.
 //!
@@ -402,7 +402,7 @@ fn a_pane_s_grown_composer_takes_a_drop_as_a_mention() {
     assert!(near(app.bounds("shell-page").x, app.bounds("#split-pane-a3").x), "the pane stayed where it was");
 }
 
-// ── Zeron v2 ────────────────────────────────────────────────────────────────
+// ── Crosspond v2 ────────────────────────────────────────────────────────────────
 
 /// The window going to the back closes the composer's menu, as every popover; it
 /// isn't dismissed, so back at the front it opens again. Escape does dismiss it.
@@ -513,10 +513,10 @@ fn zeron_v2_is_installed_as_zeron_s_and_runs_one_page() {
     let listed = live::installed(&t);
     let ids: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(&ids[..2], [live::BUILTIN, "zeron-v2"]);
-    assert_eq!((listed[0].name.as_str(), listed[1].name.as_str()), ("Zeron v3", "Zeron v2"));
-    assert_eq!(listed[1].description, "The single-page layout from before Zeron v3.");
+    assert_eq!((listed[0].name.as_str(), listed[1].name.as_str()), ("Crosspond v3", "Crosspond v2"));
+    assert_eq!(listed[1].description, "The single-page layout from before Crosspond v3.");
     assert!(listed[1].official.is_some() && !listed[1].out_of_date);
-    assert!(preview::trusted_at(&t, "zeron-v2", &root.join("approvals.json")), "no consent asked of Zeron's own");
+    assert!(preview::trusted_at(&t, "zeron-v2", &root.join("approvals.json")), "no consent asked of Crosspond's own");
     assert!(official::verified(&t.join("zeron-v2")).is_some());
 
     // v3, the default: the page a card under the top bar.

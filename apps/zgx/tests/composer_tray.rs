@@ -7,7 +7,7 @@
 //! Read off the scene, where zgx paints it: a token `rounded` with
 //! `rounded_tl`/`rounded_tr` of 0 drew a rounded top regardless (the
 //! refinement lost to the token), so this checks what's painted, not the
-//! props. With Zeron's radii and a template's (Hot Pink: the pill's 36, the
+//! props. With Crosspond's radii and a template's (Hot Pink: the pill's 36, the
 //! trays' 24), as ui/composer_place_fixture.luau sets them.
 
 use std::path::PathBuf;

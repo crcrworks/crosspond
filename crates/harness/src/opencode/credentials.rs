@@ -36,7 +36,7 @@ use crate::HarnessError;
 pub const CREDENTIALS_ENV: &str = "ZERON_OPENCODE_CREDENTIALS";
 
 /// The label of every credential the harness installs.
-pub const LABEL: &str = "Zeron Cloud";
+pub const LABEL: &str = "Crosspond Cloud";
 
 /// One login to install.
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]

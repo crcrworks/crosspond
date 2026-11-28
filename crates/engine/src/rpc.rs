@@ -454,7 +454,7 @@ const CANVAS_TERMINAL_PREFIX: &str = "space-canvas:";
 /// `chat_image_root`), as configured: the jail matches a reply's path against
 /// it raw or canonical. Fails closed: no folder of its own (a legacy
 /// projectless chat runs in home), a relative or missing folder, and any
-/// folder that is `home` or above it, or holds one of `data` (Zeron's own
+/// folder that is `home` or above it, or holds one of `data` (Crosspond's own
 /// dirs), are refused, comparing canonical forms. A scratch folder is
 /// resolved under `scratch_root`, never created: only a run creates it.
 fn chat_image_folder(
@@ -484,7 +484,7 @@ fn chat_image_folder(
             .filter_map(|dir| std::fs::canonicalize(dir).ok())
             .any(|dir| dir.starts_with(&canonical))
     {
-        return Err("the chat works in the home folder, above it, or around Zeron's data");
+        return Err("the chat works in the home folder, above it, or around Crosspond's data");
     }
     Ok(folder)
 }
@@ -826,12 +826,12 @@ enum MutateParams {
         /// Cwd override (isolated-worktree path); default = the space's folder.
         #[serde(default)]
         cwd: Option<String>,
-        /// The chat whose agent is creating this one (Zeron MCP); recorded
+        /// The chat whose agent is creating this one (Crosspond MCP); recorded
         /// on the row as `parentChatId` for orchestration trees.
         #[serde(default)]
         parent_chat_id: Option<String>,
         /// What the child is to its parent (`childKind`: `side` | `subagent`,
-        /// the Zeron MCP's `kind`): kept on the row only with a parent. An
+        /// the Crosspond MCP's `kind`): kept on the row only with a parent. An
         /// unknown kind reads as none (a side chat).
         #[serde(default, deserialize_with = "zeron_proto::lenient_child_kind")]
         child_kind: Option<zeron_proto::ChildKind>,
@@ -1358,7 +1358,7 @@ impl EngineRpc {
             // asking a computer it can reach.
             if !zeron_rpc::caller().is_local() {
                 return Err(RpcError::Failed(format!(
-                    "{method}: how agents run on Cloud is changed in Zeron's own window"
+                    "{method}: how agents run on Cloud is changed in Crosspond's own window"
                 )));
             }
             let p: SetHarnessEnabledParams = parse_params(params)?;
@@ -1552,7 +1552,7 @@ impl EngineRpc {
             .find(|repo| repo.full_name.eq_ignore_ascii_case(&full_name))
             .ok_or_else(|| {
                 RpcError::Failed(format!(
-                    "Cloud can't reach {full_name} — install the Zeron GitHub App on it in Settings → Cloud."
+                    "Cloud can't reach {full_name} — install the Crosspond GitHub App on it in Settings → Cloud."
                 ))
             })?;
         let session = cloud_client
@@ -1663,7 +1663,7 @@ impl EngineRpc {
     /// The one folder a chat's reply images (`![alt](path)`) may come from:
     /// its working folder on this host. Refused, failing closed, when the chat
     /// runs elsewhere, has no folder of its own, or works in the home folder,
-    /// above it, or around Zeron's own data — so a reply can never show an
+    /// above it, or around Crosspond's own data — so a reply can never show an
     /// image from all of home, or another chat's attachments.
     fn chat_image_root(&self, chat_id: &str) -> Result<std::path::PathBuf, RpcError> {
         let refused = |why: &str| RpcError::BadParams(why.into());
@@ -2482,7 +2482,7 @@ impl EngineRpc {
                 }
                 if switching && !self.host_switches_providers(&chat_id) {
                     return Err(RpcError::Failed(
-                        "This chat's computer needs a newer Zeron to switch provider".into(),
+                        "This chat's computer needs a newer Crosspond to switch provider".into(),
                     ));
                 }
                 self.voice.retire_chat(&chat_id);
@@ -3686,7 +3686,7 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         // An agent's chats: capped at its own access, runs as the chat is
-        // set, attributed by Zeron (rpc/agent_gate.rs). Before forwarding.
+        // set, attributed by Crosspond (rpc/agent_gate.rs). Before forwarding.
         let params = self.agent_gate(method, params)?;
         // Machine stats: answered here, or asked of another of the
         // account's devices with its own deadline and error words.
@@ -3714,7 +3714,7 @@ impl RpcService for EngineRpc {
                     "{method}: only that device's own window can do that. It's waiting for you there."
                 )));
             }
-            // A review, an allow and a file sent there are Zeron's consent
+            // A review, an allow and a file sent there are Crosspond's consent
             // window's and Settings → Plugins': this device's app, never an
             // agent's token (which can't call them here either).
             if zeron_rpc::app_forward_only(method, &params) {
@@ -4393,7 +4393,7 @@ impl RpcService for EngineRpc {
                         .is_some_and(|current| current.harness != cfg.harness);
                     if switching && !self.host_switches_providers(&p.chat_id) {
                         return Err(RpcError::Failed(
-                            "This chat's computer needs a newer Zeron to switch provider".into(),
+                            "This chat's computer needs a newer Crosspond to switch provider".into(),
                         ));
                     }
                 }
@@ -4775,7 +4775,7 @@ impl RpcService for EngineRpc {
                             .and_then(|p| p.file_name())
                             .map(|s| s.to_string_lossy().into_owned());
                         // Servers in this checkout, and any this chat's agent
-                        // or terminals started elsewhere. Only Zeron-started
+                        // or terminals started elsewhere. Only Crosspond-started
                         // ones: an older peer advertises every listener.
                         snapshot.services.retain(|service| {
                             service.device_id == device
@@ -6320,7 +6320,7 @@ impl RpcService for EngineRpc {
                     .is_some_and(|target| !target.is_empty() && target != self.doc_host.device_id())
                 {
                     return Err(RpcError::Failed(
-                        "API keys are added on the device that runs the agent — open Zeron there."
+                        "API keys are added on the device that runs the agent — open Crosspond there."
                             .into(),
                     ));
                 }
@@ -7495,10 +7495,10 @@ mod tests {
             (Some(home_text.as_str()), "home folder, above it"),
             (Some(above_home.as_str()), "home folder, above it"),
             (Some(root.as_str()), "home folder, above it"),
-            (Some(data_text.as_str()), "around Zeron's data"),
-            (Some(scratch_text.as_str()), "around Zeron's data"),
-            (Some("~/.zeron/scratch/."), "around Zeron's data"),
-            (Some("~/.zeron/scratch/.."), "around Zeron's data"),
+            (Some(data_text.as_str()), "around Crosspond's data"),
+            (Some(scratch_text.as_str()), "around Crosspond's data"),
+            (Some("~/.zeron/scratch/."), "around Crosspond's data"),
+            (Some("~/.zeron/scratch/.."), "around Crosspond's data"),
         ] {
             let error = folder(cwd).expect_err(&format!("{cwd:?}"));
             assert!(error.contains(why), "{cwd:?}: {error}");

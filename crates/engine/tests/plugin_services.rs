@@ -168,7 +168,7 @@ async fn install_asking(e: &Engine, dir: &Path, version: &str, more: &[&str]) {
         "icon": "icon.svg",
     });
     std::fs::write(folder.join("zeron-plugin.json"), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-    // As Zeron's consent window signs: with a review for it as listed.
+    // As Crosspond's consent window signs: with a review for it as listed.
     let review = review(e, "hello-devices").await;
     let signed = e
         .client

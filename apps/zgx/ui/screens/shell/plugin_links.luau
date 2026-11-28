@@ -1,6 +1,6 @@
 -- A web link a built-in plugin can show itself: a pull request's, in the GitHub
 -- plugin's tab beside the chat, while that plugin is on and its "Open pull request
--- links in Zeron" setting is. Anything else goes where links go.
+-- links in Crosspond" setting is. Anything else goes where links go.
 --
 --   plugin_links.take(session, url)   true when a plugin's tab took it
 --   plugin_links.unclaimed(open)      runs `open` with no tab taking its link

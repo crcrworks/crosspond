@@ -1183,7 +1183,7 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
-        // Agents' commits credit Zeron (always on Cloud, else per the
+        // Agents' commits credit Crosspond (always on Cloud, else per the
         // device's setting).
         core.registry
             .set_commit_credit(Arc::new(commit_credit::CommitCredit::open(
@@ -1288,7 +1288,7 @@ impl Engine {
             reserved_ports: zeron_harness::agent_ports::reserved(),
             live: preview_sessions.active_count() > 0 || preview_terminals.any_open(),
         });
-        // Discovery parks while nothing Zeron started is alive. A run
+        // Discovery parks while nothing Crosspond started is alive. A run
         // changing state (a turn starting) or a terminal opening is what can
         // start a server: wake it then. It keeps its cadence from there for
         // as long as the run, the terminal, or anything they started lives.
@@ -1507,7 +1507,7 @@ impl Engine {
             .core()
             .sessions
             .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&config.data_dir));
-        // Agents' Zeron tools come from this engine itself (before the port:
+        // Agents' Crosspond tools come from this engine itself (before the port:
         // a run revived on boot waits on the port, then reads both).
         if let Err(err) = runtime
             .core()
@@ -1703,7 +1703,7 @@ pub async fn terminal_sign_in(auth: &Auth) -> Result<(), EngineError> {
                 }
                 if stdin_reader.is_none() {
                     let url = auth.start_headless_sign_in();
-                    println!("Sign in to Zeron:\n\n  {url}\n");
+                    println!("Sign in to Crosspond:\n\n  {url}\n");
                     println!("Then paste the code shown in the browser here and press enter.");
                     let auth = auth.clone();
                     stdin_reader = Some(tokio::spawn(async move {
@@ -1760,7 +1760,7 @@ async fn run_org_onboarding(auth: Auth) {
         Ok(orgs) => orgs,
         Err(err) => {
             println!(
-                "Could not list workspaces ({err}) — create or select one from the Zeron UI to continue."
+                "Could not list workspaces ({err}) — create or select one from the Crosspond UI to continue."
             );
             return;
         }

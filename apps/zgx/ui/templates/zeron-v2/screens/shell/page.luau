@@ -28,7 +28,7 @@ export type Props = {
 	width: () -> number,
 }
 
--- The title bar's height (Zeron's): the pages start under it, the
+-- The title bar's height (Crosspond's): the pages start under it, the
 -- wallpaper runs under it to the window's top.
 local TITLE_H = 38
 -- The title line's own room: under the bar's 4 of top padding, its
@@ -36,7 +36,7 @@ local TITLE_H = 38
 local TITLE_TOP, TITLE_RIGHT = 4, 64
 -- How wide a session's files stand beside it: at least, and by default
 -- (room for the tree beside a file, ds/files_pane's 288 + 360).
--- The panel's least (Zeron's surface host's: screens/shell/fit) and its
+-- The panel's least (Crosspond's surface host's: screens/shell/fit) and its
 -- width until it's first split or dragged.
 local FILES_MIN, FILES_W = fit.RIGHT_PANE_MIN, 660
 
@@ -108,7 +108,7 @@ return function(props: Props): Node
 	-- A new chat's wallpaper: your picture (Settings → Appearance), or what
 	-- a plugin draws in `#new-chat-background` while it's used as the
 	-- wallpaper (it replaces that box, and reads where the pointer is as
-	-- `pointer`); Zeron's effect over either.
+	-- `pointer`); Crosspond's effect over either.
 	table.insert(
 		pane,
 		ds.Wallpaper {
@@ -134,7 +134,7 @@ return function(props: Props): Node
 				if string.find(key, "^image:") and image then
 					return ds.wallpaper.Picture { src = image.path, w = image.w, h = image.h, x = image.x, y = image.y, zoom = image.zoom }
 				end
-				-- Where a plugin draws: nothing of Zeron's own.
+				-- Where a plugin draws: nothing of Crosspond's own.
 				return ui.div { id = "new-chat-background", absolute = true, left = 0, right = 0, top = 0, bottom = 0 }
 			end,
 			-- (A record, not two numbers: a plugin reading it follows it
@@ -162,7 +162,7 @@ return function(props: Props): Node
 	local chat_screen = boundary.load("@app/screens/chat")
 	if chat_screen and chat_screen.Composer then
 		-- (Not while a new chat has nowhere to work: its page asks for a
-		-- project instead, as Zeron's. The composer hides itself then: a
+		-- project instead, as Crosspond's. The composer hides itself then: a
 		-- `ui.show` round it would be a box over the whole pane, taking the
 		-- pointer and the wheel from the page, as boundary's pass explains.)
 		table.insert(pane, boundary.screen(boundary.named("shell.boundary.screen.composer"), "@app/screens/chat", function(c): Node
@@ -208,7 +208,7 @@ return function(props: Props): Node
 		return if c and c.agent then c.agent else ""
 	end)
 	local inset = (ui.theme.get("space.4") :: number?) or 16
-	-- (Collapsed, past the bar's controls by as much as Zeron's title
+	-- (Collapsed, past the bar's controls by as much as Crosspond's title
 	-- stands past its last control's glyph.)
 	local after_controls = (ui.theme.get("space.1") :: number?) or 4
 	-- Where the title starts: past the title bar's controls while they
@@ -366,7 +366,7 @@ return function(props: Props): Node
 	-- A session's files, beside it: sliding in from the window's edge as
 	-- the toggle opens them, at their own width (the pane keeps it as it
 	-- slides, so nothing re-lays out on the way).
-	-- Its docked tree's room while the window's fit shows Zeron's Files:
+	-- Its docked tree's room while the window's fit shows Crosspond's Files:
 	-- the tree's own width, so that as the tree goes to float over the file
 	-- the panel narrows by just that, and the file stays where it was.
 	local TREE = fit.TREE
@@ -374,7 +374,7 @@ return function(props: Props): Node
 	-- neighbour opening or closing) or dragged. Kept across launches.
 	local files_w = ui.persist("shell_files_width", FILES_W)
 	-- Whether a width was chosen (its edge dragged, or keyed): from then on
-	-- it opens at that width, as Zeron's does (its `right_pane_width`), the
+	-- it opens at that width, as Crosspond's does (its `right_pane_width`), the
 	-- fit narrowing it only as it must. Until then each opening splits.
 	local chosen = ui.persist("shell_panel_width_chosen", false)
 	local from_x, from_w, resizing = 0, 0, false
@@ -530,7 +530,7 @@ return function(props: Props): Node
 	-- Its width is where it's going (`base`, which a window resize moves at
 	-- once) and, after a step (opened, closed, expanded, a column going or
 	-- coming beside it, a neighbour's share), what's left of that step
-	-- (`off`), easing to nothing on its own clock (Zeron's column motion,
+	-- (`off`), easing to nothing on its own clock (Crosspond's column motion,
 	-- ds/motion). So a step glides whatever the window does meanwhile, and
 	-- is over in its time; nothing lags the window's edge.
 	local base = open_w:peek()
@@ -634,9 +634,9 @@ return function(props: Props): Node
 			open_w:set(w)
 		end
 	end)
-	-- Its share, as Zeron's: its tree's allowance and half of what the
+	-- Its share, as Crosspond's: its tree's allowance and half of what the
 	-- sidebar and the tree leave the chat and it, as it opens. A dragged
-	-- edge holds until then. (Not as the sidebar opens or closes, as Zeron
+	-- edge holds until then. (Not as the sidebar opens or closes, as Crosspond
 	-- does: halving it then squeezed a panel the chat had room beside, its
 	-- tree going to float. It gives way only as it must, above, and comes
 	-- back as the sidebar goes.)

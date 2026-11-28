@@ -6,7 +6,7 @@
 set -e
 HERE=${0:A:h}
 TMP=$(mktemp -d)
-# Zeron's ui with the lane as it was before the app's workaround.
+# Crosspond's ui with the lane as it was before the app's workaround.
 cp -R ui $TMP/ui
 git show dd32e339:apps/zgx/ui/ds/transcript.luau > $TMP/ui/ds/transcript.luau
 swiftc -O -o $TMP/pxdiff $HERE/pxdiff.swift

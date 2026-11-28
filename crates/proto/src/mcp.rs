@@ -137,7 +137,7 @@ pub struct McpServersSnapshot {
     pub requests: Vec<McpRequestView>,
 }
 
-/// A change to the MCP servers an agent asks for (Zeron MCP's
+/// A change to the MCP servers an agent asks for (Crosspond MCP's
 /// `request_mcp_change`). It carries no secret: a server that signs in does
 /// so in the person's browser once they allow it, and one that takes a key
 /// is the person's to add in Settings → MCP.

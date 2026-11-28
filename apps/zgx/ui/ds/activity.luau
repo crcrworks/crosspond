@@ -1,4 +1,4 @@
--- What an agent did on its way to a reply, as Zeron's transcript draws its
+-- What an agent did on its way to a reply, as Crosspond's transcript draws its
 -- tools (transcript.rs, `activity_rail`): a quiet summary ("Ran 3 commands ·
 -- read 2 files"), the working loader before it while it works, and under it,
 -- open (a click on the summary), a
@@ -48,7 +48,7 @@ export type Tool = {
 	-- Its call is prose (a thought's words), not code.
 	prose: boolean?,
 	-- Being written now (a thought's words still coming): its fold shows
-	-- the latest lines, as Zeron's streaming thought keeps its tail.
+	-- the latest lines, as Crosspond's streaming thought keeps its tail.
 	live: boolean?,
 	added: number?,
 	removed: number?,
@@ -70,7 +70,7 @@ export type Tool = {
 	diff: ToolDetail.Diff?,
 	-- The pictures its result carried (a Read of a screenshot), as the
 	-- engine keeps them: copies on the chat's host, which the row opens to
-	-- (Zeron's chip previews, crates/ui tool_images.rs).
+	-- (Crosspond's chip previews, crates/ui tool_images.rs).
 	pictures: { { path: string, name: string? } }?,
 }
 
@@ -81,7 +81,7 @@ export type Props = {
 	live: (() -> boolean)?,
 	-- How long it worked, in seconds, once it is done ("Worked for 42s").
 	worked: (() -> number?)?,
-	-- Its line, as the caller words it (Zeron's grouping, the host's); by
+	-- Its line, as the caller words it (Crosspond's grouping, the host's); by
 	-- default, counted from its tools here.
 	summary: (() -> string?)?,
 	-- A name to keep whether the reader opened or folded it under, across
@@ -129,11 +129,11 @@ local GLYPH: { [Kind]: Icon.Name } = {
 }
 
 -- The tree, in points: the trunk's x (under the working loader's middle, so
--- the trunk runs down from it), the elbow's radius (Zeron's), where the
+-- the trunk runs down from it), the elbow's radius (Crosspond's), where the
 -- branch ends, the glyph's place and size, and the gutter they take before
--- the words. Zeron hangs its tree off a chevron 12 points in; with no
+-- the words. Crosspond hangs its tree off a chevron 12 points in; with no
 -- chevron the tree starts at the reply's own left edge. Rows are a little
--- tighter than Zeron's 32: a long run of tools reads as one list, not a
+-- tighter than Crosspond's 32: a long run of tools reads as one list, not a
 -- column of chips.
 -- (Their numbers: ds/tree_line, whose tree ds/delegation hangs its rows on.)
 local TREE = tree_line.TREE
@@ -355,7 +355,7 @@ local GROUPS_CHOSEN = ui.state("activity_groups_chosen", {} :: { [string]: boole
 -- nothing rewraps as it opens.
 --
 -- Being written or settled, the fold is the same: its first lines, fading
--- out at the foot, "Show all N lines" under them. (Zeron's streaming thought
+-- out at the foot, "Show all N lines" under them. (Crosspond's streaming thought
 -- keeps its tail, the fade at the top; the user wanted one fold, faded at
 -- the foot, Nov 2 2026.)
 local THOUGHT_LINES = 4

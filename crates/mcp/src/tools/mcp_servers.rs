@@ -2,7 +2,7 @@
 //! and asking to change them.
 //!
 //! An agent reads the servers (no secret is in the list) and asks for a
-//! change; the person answers in Zeron's window, which alone can (the
+//! change; the person answers in Crosspond's window, which alone can (the
 //! engine's `ResolveMcpRequest` is this device's app's, never an agent's:
 //! see `crates/engine/src/mcp_servers/requests.rs`). A server that signs in
 //! does so in the person's browser once they allow it.
@@ -28,14 +28,14 @@ pub(super) fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: LIST_MCP_SERVERS,
-            description: "The person's MCP servers in Zeron (Settings → MCP): each with its id, name, account (when a service is connected more than once), `agentName` (what agents see it as: their tools are mcp__<agentName>__…), status (connected, needsAuth, reauthRequired, error, disabled), whether it's on, and where it's kept (the vault syncs it to their devices and Cloud). `presets`: services that can be added by id (request_mcp_change). `requests`: changes asked for and how they were answered. No secret is listed.",
+            description: "The person's MCP servers in Crosspond (Settings → MCP): each with its id, name, account (when a service is connected more than once), `agentName` (what agents see it as: their tools are mcp__<agentName>__…), status (connected, needsAuth, reauthRequired, error, disabled), whether it's on, and where it's kept (the vault syncs it to their devices and Cloud). `presets`: services that can be added by id (request_mcp_change). `requests`: changes asked for and how they were answered. No secret is listed.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
             name: REQUEST_MCP_CHANGE,
             description: concat!(
                 "Ask to change the person's MCP servers: add one (a preset by id, a remote server by https URL that signs in with OAuth or needs nothing, or a command run on this device), remove one, or turn one on or off (by id or agentName, from list_mcp_servers). ",
-                "Nothing changes until the person allows it in Zeron's window, which shows them what you asked and why: you can't allow it for them. ",
+                "Nothing changes until the person allows it in Crosspond's window, which shows them what you asked and why: you can't allow it for them. ",
                 "Once allowed, a server that signs in opens its sign-in in their browser. ",
                 "A server that takes an API key can't be asked for (it would carry the key): ask the person to add it in Settings → MCP. ",
                 "With wait_secs, waits up to that long for their answer (and, for a sign-in, for them to finish it) and says how it went; otherwise returns at once with the request's id: call again with the same change to see it, or list_mcp_servers. ",
@@ -137,7 +137,7 @@ fn plain(error: RpcError) -> String {
     match error {
         RpcError::Failed(message) => message,
         RpcError::UnknownMethod(_) => {
-            "This Zeron can't manage MCP servers for agents yet; update Zeron to use it.".into()
+            "This Crosspond can't manage MCP servers for agents yet; update Crosspond to use it.".into()
         }
         other => other.to_string(),
     }
@@ -224,7 +224,7 @@ impl Tools {
         }
         let server = self.server_of(&request).await;
         let said = match request["status"].as_str().unwrap_or_default() {
-            "pending" => "Waiting for the person to allow it in Zeron's window (Settings → MCP).".to_owned(),
+            "pending" => "Waiting for the person to allow it in Crosspond's window (Settings → MCP).".to_owned(),
             "declined" => "The person declined it.".to_owned(),
             "failed" => format!(
                 "Allowed, but it couldn't be done: {}",

@@ -1,4 +1,4 @@
--- The theme layer: Zeron's two themes (themes/*.json, which restyle in
+-- The theme layer: Crosspond's two themes (themes/*.json, which restyle in
 -- place as they are saved) and the app's own tokens, declared in standard
 -- terms so any theme styles them. Values live here and in the theme files,
 -- nowhere else.
@@ -47,11 +47,11 @@ function M.setup()
 				radius = "{radius.lg}",
 			},
 			-- The lines of a tree (a group's sessions off its header, as
-			-- Zeron's transcript draws its tools): the text's own ink, faint
-			-- (Zeron's hairline at 12%), so it reads in both themes.
+			-- Crosspond's transcript draws its tools): the text's own ink, faint
+			-- (Crosspond's hairline at 12%), so it reads in both themes.
 			tree = "alpha({text.primary}, 0.12)",
 			-- The open session's title in the window's top strip: the text's
-			-- own ink a little under full (Zeron's at 85%), so it reads as the
+			-- own ink a little under full (Crosspond's at 85%), so it reads as the
 			-- window's, not as the page's heading.
 			title = "alpha({text.primary}, 0.85)",
 			-- A raised thing: its edge, the light on its top (an inset shadow;
@@ -100,7 +100,7 @@ function M.setup()
 			},
 			-- An island: controls gathered on glass over the page (the title
 			-- bar's at the window's top left as the sidebar goes, the sidebar's
-			-- rail at its bottom left), one look for both, as Zeron's
+			-- rail at its bottom left), one look for both, as Crosspond's
 			-- (shell.rs `titlebar_island_vertical_geometry`): its corner, its
 			-- inset from the window's edges, its padding round its controls,
 			-- its controls' size, the gap between them and between their
@@ -130,11 +130,11 @@ function M.setup()
 				radius = 26,
 				text = 14,
 				line = 22,
-				-- The caret: the accent, two points wide, as Zeron's.
+				-- The caret: the accent, two points wide, as Crosspond's.
 				caret = "{accent}",
 				caret_width = 2,
 				-- What the message carries, as chips in a strip over the draft
-				-- (ds/composer_cargo), at Zeron's inline chip's scale (chip.rs:
+				-- (ds/composer_cargo), at Crosspond's inline chip's scale (chip.rs:
 				-- a row less three, corner 5, a 14 glyph): a chip's height and
 				-- corner, its glyph, how wide it may grow, the gap between chips,
 				-- the strip's inset from the pill's edge (the draft's own, so
@@ -215,10 +215,10 @@ function M.setup()
 			-- Inline code and code blocks in what is typed: a wash behind them.
 			code = { wash = "{zeron.secondary.bg}" },
 			-- The code editor: Geist Mono at the transcript's code size; the
-			-- wash behind the caret's row (Zeron's 2.5%, a breath); a matched
+			-- wash behind the caret's row (Crosspond's 2.5%, a breath); a matched
 			-- bracket's; a search's matches, the current one firmer; a line
 			-- just gone to, washed in the accent as it lands; its selection (the
-			-- accent, as Zeron's editor); a folded line's summary; and its status
+			-- accent, as Crosspond's editor); a folded line's summary; and its status
 			-- bar's height.
 			editor = {
 				size = 13,
@@ -240,7 +240,7 @@ function M.setup()
 			-- glass than a menu's tint over its own blur.
 			palette = { tint = "{surface.overlay}", solid = "{zeron.menu.solid}" },
 			-- A transcript, set for reading at length. Prose a step up from
-			-- Zeron's 14 on 22: 15 on 24 (a 1.6 leading) reads easier over a
+			-- Crosspond's 14 on 22: 15 on 24 (a 1.6 leading) reads easier over a
 			-- long reply on glass. Headings in three real steps, tight above
 			-- what they head; tables a touch smaller than prose; code in Geist
 			-- Mono at 13 on 20, which sits at the prose's x-height, and inline
@@ -270,8 +270,8 @@ function M.setup()
 					sky = "{palette.sky.500}",
 				},
 			},
-			-- The bubble: Zeron's wash (one step softer than a selection) and
-			-- its 16 corner; an attachment's thumbnail, Zeron's size.
+			-- The bubble: Crosspond's wash (one step softer than a selection) and
+			-- its 16 corner; an attachment's thumbnail, Crosspond's size.
 			prose = {
 				size = 15,
 				line = 24,
@@ -341,10 +341,10 @@ function M.setup()
 			-- checks behind an image's transparency (over the panel's own fill).
 			-- The pane's band (ds/files_pane): the tree's head and the file's
 			-- header share it, one line high (`head`), or two (`stack`); the
-			-- tree's width beside the file (Zeron's files panel, 286), and the
-			-- least a file wants beside it (Zeron's narrowest pane, 360): with
+			-- tree's width beside the file (Crosspond's files panel, 286), and the
+			-- least a file wants beside it (Crosspond's narrowest pane, 360): with
 			-- less, the tree hides and comes over the file instead.
-			-- Files carried over a chat: the scrim over all of it (Zeron's at
+			-- Files carried over a chat: the scrim over all of it (Crosspond's at
 			-- two thirds; the light theme's own in its file).
 			drop = { scrim = "#00000066" },
 			files = {
@@ -448,7 +448,7 @@ function M.setup()
 			-- colour laid under it this faint, its ink this strong (the
 			-- sidebar's pull request badge, generalised).
 			-- Lit (under the pointer, a badge that's a link): stronger, as
-			-- Zeron's sidebar badge brightens.
+			-- Crosspond's sidebar badge brightens.
 			badge = { wash = 0.12, ink = 0.9, lit = { wash = 0.22, ink = 1 } },
 			-- A review's verdict, as a chip: its hue.
 			review = { approved = "{success}", changes = "{danger}", commented = "{text.secondary}", pending = "{warning}" },
@@ -578,7 +578,7 @@ function M.setup()
 				},
 			},
 			-- Code's colours, by what each piece of it is (ds/syntax). Here in
-			-- the standard tokens, so any theme colours code; Zeron's themes pick
+			-- the standard tokens, so any theme colours code; Crosspond's themes pick
 			-- palette hues for them. The structure (comments, punctuation,
 			-- operators) is the text's own ink, fainter, so it takes the colour
 			-- of whatever is behind it, glass or opaque, and the words carry the
@@ -639,7 +639,7 @@ function M.setup()
 		},
 	}
 	-- A chip in a message (a file, a chat, a skill or a command mentioned:
-	-- ds/markdown), as Zeron's shipping app paints one (composer/chip.rs
+	-- ds/markdown), as Crosspond's shipping app paints one (composer/chip.rs
 	-- `paint_chip`): a pill of the text's ink at 9% (white on dark, black
 	-- on light: theme.rs `ink(0.09)`), its icon on a well of its own, a
 	-- point in from the pill's edge, white on light and black on dark, at
@@ -664,7 +664,7 @@ function M.setup()
 	ui.theme.load("ds/themes/zeron-dark.json")
 	ui.theme.load("ds/themes/zeron-light.json")
 	-- The theme chosen for each scheme, else the template's own (its
-	-- theme.luau; the default's returns nil), else Zeron's, worn over those
+	-- theme.luau; the default's returns nil), else Crosspond's, worn over those
 	-- themes through the one mapping (ds/palettes), and worn again as the
 	-- choice or the themes change. (Guarded: a plugin, lent the design
 	-- system, has no app of its own to read.)

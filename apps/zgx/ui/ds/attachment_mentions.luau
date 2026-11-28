@@ -1,4 +1,4 @@
--- What a prompt's words say of what it carries: Zeron's canonical
+-- What a prompt's words say of what it carries: Crosspond's canonical
 -- attachment mentions (crates/proto attachment_mentions.rs), as the shipping
 -- app, mobile and the engine read them. A draft's attachment is referred to
 -- by its number in that draft, never a path: a picture as

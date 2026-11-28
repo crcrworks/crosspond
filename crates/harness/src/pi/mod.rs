@@ -63,11 +63,11 @@ impl Default for PiHarness {
     }
 }
 /// The first Pi with `--no-mcp`: its built-in MCP (the user's `mcp.json`
-/// servers) off for the run, while Zeron's servers, which ride its own
+/// servers) off for the run, while Crosspond's servers, which ride its own
 /// extension (`mcp.rs`), still load.
 const NO_MCP_SINCE: semver::Version = semver::Version::new(1, 0, 4);
 
-/// `--no-mcp` for a run with only Zeron's MCP servers, where a Pi of
+/// `--no-mcp` for a run with only Crosspond's MCP servers, where a Pi of
 /// `version` knows it; an older one (or one whose version can't be read)
 /// keeps its own servers rather than refusing to start.
 fn no_mcp_arg(version: Option<semver::Version>) -> Option<String> {
@@ -87,7 +87,7 @@ impl PiHarness {
         self
     }
     /// Pi's settings/credentials directory (`PI_CODING_AGENT_DIR`) for the
-    /// child and for Zeron's own reads of it; defaults to the inherited one.
+    /// child and for Crosspond's own reads of it; defaults to the inherited one.
     pub fn with_agent_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.agent_dir = Some(path.into());
         self
@@ -627,7 +627,7 @@ impl Runner {
         self.submit(text, images, false)
     }
     async fn bootstrap(&mut self, backlog: &mut Vec<Value>) -> Result<Value, HarnessError> {
-        // Pi defaults to one-at-a-time. Zeron's pending steers belong together
+        // Pi defaults to one-at-a-time. Crosspond's pending steers belong together
         // at the next model step. Pi persists this in its global settings, so
         // select it only while no mode is configured: an explicit choice (the
         // user's, or `/steering` in a chat) is never overwritten.

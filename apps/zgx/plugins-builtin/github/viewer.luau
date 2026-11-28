@@ -1,9 +1,9 @@
 --!strict
 -- A pull request in a chat's panel (the `github-pr` tab), and beside the
 -- board's list: the gallery's review (demos/example_git_review), drawn from
--- Zeron's design system as it is lent to plugins (`@ds`, the running app's,
+-- Crosspond's design system as it is lent to plugins (`@ds`, the running app's,
 -- so it follows the template in use), with what GitHub says of it. Its
--- behaviour is Zeron's viewer's (crates/ui/src/pull_request_detail.rs).
+-- behaviour is Crosspond's viewer's (crates/ui/src/pull_request_detail.rs).
 --
 -- Its header: its state and number, its title, who opened it and when,
 -- from which branch into which, how much it changes; a way to it on GitHub
@@ -181,7 +181,7 @@ local function humanize(raw: string): string
 	return string.upper(string.sub(text, 1, 1)) .. string.sub(text, 2)
 end
 
--- What a status says and how it stands, as Zeron's viewer has them
+-- What a status says and how it stands, as Crosspond's viewer has them
 -- (`status_style`): passing, failing, running, or anything else.
 local function style(raw: string): (string, string)
 	local key = string.gsub(string.upper(raw), " ", "_")
@@ -823,13 +823,13 @@ end
 
 return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 	T = zeron
-	-- A link in GitHub's words opens where Zeron opens links: this VM's own
+	-- A link in GitHub's words opens where Crosspond opens links: this VM's own
 	-- copy of the design system's links, set for the plugin's markdown.
 	Links.opener = function(url: string): boolean
 		zeron.open_url(url)
 		return true
 	end
-	-- Its menus: Open, where Zeron opens links ("links.open"), the only
+	-- Its menus: Open, where Crosspond opens links ("links.open"), the only
 	-- place it may. Copy link needs "clipboard" in zeron-plugin.json, which
 	-- it doesn't ask for: left out until it does.
 	Links.system = false
@@ -1790,7 +1790,7 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 			}
 		end
 
-		-- What a review did, as Zeron's viewer says it.
+		-- What a review did, as Crosspond's viewer says it.
 		local VERB: { [string]: string } = {
 			APPROVED = "viewer.activity.verbs.approved",
 			CHANGES_REQUESTED = "viewer.activity.verbs.changes",

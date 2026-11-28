@@ -1,8 +1,8 @@
-//! `zeron mcp …`: the MCP servers Zeron gives agents, managed through the
-//! running Zeron (the same local connection `zeron plugin …` uses) as
-//! Settings → MCP manages them: list them, add one (one of Zeron's, a remote
+//! `zeron mcp …`: the MCP servers Crosspond gives agents, managed through the
+//! running Crosspond (the same local connection `zeron plugin …` uses) as
+//! Settings → MCP manages them: list them, add one (one of Crosspond's, a remote
 //! server, one this device runs), sign in and out, name an account, turn one
-//! on or off, remove it. Plain `zeron mcp` is the Zeron MCP server itself
+//! on or off, remove it. Plain `zeron mcp` is the Crosspond MCP server itself
 //! (`crate::run_mcp`).
 //!
 //! A server is named by its id, the name agents see it by (`linear_work`),
@@ -171,7 +171,7 @@ impl Mcp {
             .map(str::to_owned);
         let mut request = UpsertMcpServerRequest {
             enabled: Some(true),
-            // Kept in Zeron Vault when there is one (on every device), as
+            // Kept in Crosspond Vault when there is one (on every device), as
             // Settings → MCP adds it; a stdio server is always this device's.
             local_only: !snapshot.vault_available,
             account_label: account.clone(),
@@ -241,7 +241,7 @@ impl Mcp {
             }
         } else {
             // (The parser takes exactly one of the three.)
-            anyhow::bail!("Name a server to add: one of Zeron's, --url or --command.");
+            anyhow::bail!("Name a server to add: one of Crosspond's, --url or --command.");
         }
         if request.auth_kind != McpAuthKind::OAuth && app.id.is_some() {
             anyhow::bail!("--client-id is for a server that signs in with OAuth.");
@@ -291,7 +291,7 @@ impl Mcp {
             .servers
             .iter()
             .find(|s| !before.contains(s.id.as_str()))
-            .ok_or_else(|| anyhow::anyhow!("Zeron didn't add it (it isn't in the list after)."))?;
+            .ok_or_else(|| anyhow::anyhow!("Crosspond didn't add it (it isn't in the list after)."))?;
         println!("Added {}, kept {}.", full_name(made), kept_in(made));
         if made.auth_kind == McpAuthKind::OAuth && made.transport != McpTransport::Stdio {
             println!();
@@ -337,7 +337,7 @@ impl Mcp {
         };
         if !openable_auth_url(&started.auth_url) {
             self.cancel(&started.flow_id).await;
-            anyhow::bail!("Zeron's sign-in page for {name} isn't a web address to open.");
+            anyhow::bail!("Crosspond's sign-in page for {name} isn't a web address to open.");
         }
         println!(
             "Sign in to {name} in your browser:\n\n  {}\n",
@@ -482,7 +482,7 @@ fn confirm_remove(server: &McpServerView) -> anyhow::Result<bool> {
         anyhow::bail!("Removing {name} takes a yes: run it again with --yes.");
     }
     let from = match server.storage {
-        McpStorage::Vault => "from Zeron Vault, on every device",
+        McpStorage::Vault => "from Crosspond Vault, on every device",
         McpStorage::Local => "from this device",
     };
     print!(
@@ -530,7 +530,7 @@ fn passed_env(var: &str) -> anyhow::Result<String> {
 /// person's own (the engine answered [`MCP_CLIENT_REQUIRED`]).
 fn client_required(name: &str, redirect_uri: &str, retry: &str) -> String {
     format!(
-        "{name} signs in only with an OAuth app of your own: it can't register Zeron's by itself.\n\
+        "{name} signs in only with an OAuth app of your own: it can't register Crosspond's by itself.\n\
          Make one in its developer settings, allowing the redirect URL\n\n  {redirect_uri}\n\n\
          then run\n\n  {retry} --client-id <ID> --client-secret-env <VAR>\n\n\
          (<VAR> names the environment variable holding its client secret; leave it out for an app without one)."
@@ -546,7 +546,7 @@ fn find_preset<'a>(snapshot: &'a McpServersSnapshot, id: &str) -> anyhow::Result
         .ok_or_else(|| {
             let ids: Vec<&str> = snapshot.presets.iter().map(|p| p.id.as_str()).collect();
             anyhow::anyhow!(
-                "Zeron has no server {id:?}. Its servers: {}. Add another by its address with --url, or one this device runs with --command.",
+                "Crosspond has no server {id:?}. Its servers: {}. Add another by its address with --url, or one this device runs with --command.",
                 ids.join(", ")
             )
         })
@@ -725,7 +725,7 @@ fn service_name(snapshot: &McpServersSnapshot, server: &McpServerView) -> String
 
 fn kept_in(server: &McpServerView) -> &'static str {
     match server.storage {
-        McpStorage::Vault => "in Zeron Vault",
+        McpStorage::Vault => "in Crosspond Vault",
         McpStorage::Local => "on this device",
     }
 }
@@ -785,7 +785,7 @@ fn list_text(snapshot: &McpServersSnapshot) -> String {
                         agent_name(server).to_owned(),
                         status_text(server).to_owned(),
                         match server.storage {
-                            McpStorage::Vault => "Zeron Vault".into(),
+                            McpStorage::Vault => "Crosspond Vault".into(),
                             McpStorage::Local => "this device".into(),
                         },
                         server.id.clone(),
@@ -847,7 +847,7 @@ fn list_text(snapshot: &McpServersSnapshot) -> String {
         }
     }
     if !snapshot.vault_available {
-        out.push_str("\nZeron Vault isn't available here (sign in to Zeron for it): servers are kept on this device.\n");
+        out.push_str("\nZeron Vault isn't available here (sign in to Crosspond for it): servers are kept on this device.\n");
     }
     out
 }
@@ -887,10 +887,10 @@ fn plain(error: zeron_rpc::RpcError) -> String {
     match error {
         zeron_rpc::RpcError::Failed(message) => message,
         zeron_rpc::RpcError::UnknownMethod(_) => {
-            "This Zeron is too old to manage MCP servers from the command line. Update it first."
+            "This Crosspond is too old to manage MCP servers from the command line. Update it first."
                 .into()
         }
-        zeron_rpc::RpcError::Closed => "Zeron closed the connection (did it quit?).".into(),
+        zeron_rpc::RpcError::Closed => "Crosspond closed the connection (did it quit?).".into(),
         other => other.to_string(),
     }
 }
@@ -1063,7 +1063,7 @@ mod tests {
             list_text(&snapshot),
             "\
 SERVICE   ACCOUNT   AGENT NAME       STATUS         KEPT         ID
-Linear    Work      linear_work      connected      Zeron Vault  linear
+Linear    Work      linear_work      connected      Crosspond Vault  linear
           Personal  linear_personal  error          this device  linear-2
           token expired
 Context7  -         context7         off            this device  context7
@@ -1077,7 +1077,7 @@ Add with `zeron mcp add <id>`:
         let empty = McpServersSnapshot::default();
         assert_eq!(
             list_text(&empty),
-            "No MCP servers yet.\n\nZeron Vault isn't available here (sign in to Zeron for it): servers are kept on this device.\n"
+            "No MCP servers yet.\n\nZeron Vault isn't available here (sign in to Crosspond for it): servers are kept on this device.\n"
         );
     }
 

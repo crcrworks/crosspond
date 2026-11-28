@@ -1,4 +1,4 @@
--- Zeron's sidebar glyph (icons.zeron.sh "Sidebar", as the shipping app draws
+-- Crosspond's sidebar glyph (icons.zeron.sh "Sidebar", as the shipping app draws
 -- it in crates/ui/src/icons.rs): a rounded frame holding a panel that
 -- narrows as the sidebar closes. `SidebarIcon { open = state, size = 16 }`.
 -- `side = "right"`: the same glyph mirrored, its panel at the right, for a

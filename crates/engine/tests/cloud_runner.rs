@@ -1371,7 +1371,7 @@ async fn a_run_without_a_github_grant_for_other_reasons_still_starts() {
     rig.grant(
         "github",
         404,
-        json!({"error": "not_found", "message": "github_app_not_installed: The Zeron GitHub App isn't installed on acme"}),
+        json!({"error": "not_found", "message": "github_app_not_installed: The Crosspond GitHub App isn't installed on acme"}),
     );
     let broker = rig.broker(identity, "http://127.0.0.1:9");
     let mut request = run_request();
@@ -1612,7 +1612,7 @@ async fn list_github_repos_on_a_local_engine_asks_for_a_signed_in_account() {
     // Laptops list through the edge's vault (they hold no GitHub grant); a
     // local profile has no edge, so it answers with the sign-in hint and
     // never pretends GitHub is merely disconnected.
-    assert!(err.to_string().contains("signed-in Zeron account"), "{err}");
+    assert!(err.to_string().contains("signed-in Crosspond account"), "{err}");
     assert!(!err.to_string().contains(GITHUB_NOT_CONNECTED), "{err}");
     core.shutdown().await;
 }

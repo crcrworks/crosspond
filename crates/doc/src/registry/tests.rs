@@ -2569,7 +2569,7 @@ fn a_device_removed_from_another_is_gone_everywhere_and_comes_back_on_its_own_bo
     assert!(!a.rename_device("dev-b", "x").unwrap());
     assert_eq!(a.pending_len(), 0);
 
-    // Zeron opening on the box again revives its row everywhere.
+    // Crosspond opening on the box again revives its row everywhere.
     b.upsert_device(&device("dev-b", "Old box")).unwrap();
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     for ws in [&a, &b] {
@@ -3250,7 +3250,7 @@ fn cloud_agent_choices_are_kept_per_field_and_written_only_when_changed() {
 #[test]
 fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
     let mut doc = RegistryDoc::new("cloud-1");
-    // Made on the laptop: Claude Code with only Zeron's servers.
+    // Made on the laptop: Claude Code with only Crosspond's servers.
     let row = applied(None, &RowOp {
         kind: KIND_CLOUD_AGENTS.into(),
         id: "claude-code".into(),

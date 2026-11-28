@@ -104,7 +104,7 @@ cp -cR $ZGX/ui $RUN/ui
 	git add -A && git -c user.name=smoke -c user.email=smoke@example.invalid commit -qm "smoke project"
 )
 
-# Only what we set: none of this shell's Zeron settings (they name the
+# Only what we set: none of this shell's Crosspond settings (they name the
 # engine this shell runs under).
 CLEAN=(env -i PATH=$PATH TMPDIR=${TMPDIR:-/tmp} LANG=${LANG:-en_US.UTF-8} USER=$USER LOGNAME=${LOGNAME:-$USER} SHELL=/bin/zsh TERM=xterm-256color)
 

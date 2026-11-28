@@ -194,7 +194,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
         DemoChat {
             last_ago_ms: 5 * HOUR,
             status: Some(SessionStatus::Idle),
-            waiting_on: Some("xcodebuild test -scheme Zeron"),
+            waiting_on: Some("xcodebuild test -scheme Crosspond"),
             ..chat(
                 "chat-ios-keyboard",
                 Some("space-mobile"),
@@ -435,7 +435,7 @@ pub(crate) fn spaces(now: i64) -> Vec<Space> {
             "space-mobile",
             MAC,
             "/Users/dev/zeron-ios",
-            Some("Zeron iOS"),
+            Some("Crosspond iOS"),
             true,
             2 * DAY,
         ),

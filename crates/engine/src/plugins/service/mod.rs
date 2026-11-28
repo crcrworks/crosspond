@@ -520,7 +520,7 @@ impl Services {
         timeout: Duration,
     ) -> Result<Json, Refusal> {
         if self.inner.closed.load(Ordering::SeqCst) {
-            return Err(Refusal::new(reason::OFF, "Zeron is stopping"));
+            return Err(Refusal::new(reason::OFF, "Crosspond is stopping"));
         }
         let slot = self.slot(&plan.plugin);
         {
@@ -650,12 +650,12 @@ impl Services {
         out
     }
 
-    /// Stop every service (Zeron quitting).
+    /// Stop every service (Crosspond quitting).
     pub fn shutdown(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
         let slots: Vec<Arc<Slot>> = lock(&self.inner.slots).drain().map(|(_, s)| s).collect();
         for slot in slots {
-            retire(&slot, "Zeron is stopping");
+            retire(&slot, "Crosspond is stopping");
         }
     }
 }

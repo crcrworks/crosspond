@@ -1,20 +1,20 @@
--- Account pin's service: run by Zeron's engine on each device that allowed
--- it, with no window open. Right before a chat's first run, Zeron asks
+-- Account pin's service: run by Crosspond's engine on each device that allowed
+-- it, with no window open. Right before a chat's first run, Crosspond asks
 -- (`run.preparing`) which saved account it should run on; this answers with
 -- the one that has the fewest chats pinned to it, so new chats take turns
 -- across your accounts. The active account is never switched: other chats
 -- and your own terminals keep running on it.
 --
 -- The count comes from `zeron.pins()`, not from memory, so the service can
--- stop between chats. Zeron asks one chat at a time, so each sees the last
+-- stop between chats. Crosspond asks one chat at a time, so each sees the last
 -- one's pin. A chat it doesn't answer for runs on the active account.
 
 local zeron = require("./zeron")("account-pin")
 
 local PROVIDER = "claude-code"
 
--- The saved account (that Zeron can run a chat on, and that's signed in)
--- with the fewest chats pinned to it: the first, in Zeron's order, on a tie.
+-- The saved account (that Crosspond can run a chat on, and that's signed in)
+-- with the fewest chats pinned to it: the first, in Crosspond's order, on a tie.
 local function fewest(): (string?, string?)
 	local accounts = zeron.accounts({ provider = PROVIDER }):await()
 	local count: { [string]: number } = {}

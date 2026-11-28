@@ -1,9 +1,9 @@
-# Zeron's interface in zgx (https://zgx.zeron.sh), starting with onboarding.
+# Crosspond's interface in zgx (https://zgx.zeron.sh), starting with onboarding.
 #
 # A workspace of its own, not a member of the root one: zgx builds against
 # patched crates (its `[patch.crates-io]`, mirrored below), and a patch here
 # must not reach gpui's wgpu renderer in the shipping app. It tracks zgx's
-# `main` branch, pinned by commit when Zeron needs one ahead of main.
+# `main` branch, pinned by commit when Crosspond needs one ahead of main.
 # Natural editor metrics use the pinned framework API; see docs/composer.md.
 
 [workspace]
@@ -20,10 +20,10 @@ name = "zeron-zgx"
 path = "src/main.rs"
 
 [features]
-# Zeron.app's beta (scripts/package-zgx-macos.sh): this interface as the
-# Zeron app itself, with the production edge and sign-in only (nothing of
-# staging's built in) and Zeron.app's own engine (the bundle's `Zeron Engine`,
-# ~/.zeron, port 27654), managed as Zeron.app manages it. Without it, the app
+# Crosspond.app's beta (scripts/package-zgx-macos.sh): this interface as the
+# Crosspond app itself, with the production edge and sign-in only (nothing of
+# staging's built in) and Crosspond.app's own engine (the bundle's `Crosspond Engine`,
+# ~/.zeron, port 27654), managed as Crosspond.app manages it. Without it, the app
 # stays on staging (src/auth.rs, src/engine/manager.rs).
 beta = []
 # The layout benchmarks that read a probed zgx (docs/zgx-layout-probe.patch;
@@ -114,7 +114,7 @@ zeron-theme = { path = "../../crates/theme" }
 # (A preview's process label and redacted command line, one copy with the
 # engine that advertises them; no dependencies.)
 zeron-preview-label = { path = "../../crates/preview-label" }
-# Zeron's command line (`zeron headless`, `zeron login`, …: src/main.rs),
+# Crosspond's command line (`zeron headless`, `zeron login`, …: src/main.rs),
 # the engine helper's start-up (src/engine/manager.rs) and the app's own
 # updates and release channel (src/about.rs): the shipping app's crates,
 # with no engine and no GPUI in them.
@@ -178,7 +178,7 @@ zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "b9e744dddf5f05aff
 # zgx's D-Bus (menus, portals) linked in rather than loaded: `zeron` is also
 # what a headless Linux server and every Cloud machine runs (`zeron
 # headless`, which only hands over to `zeron-engine`), and those needn't have
-# libdbus-1.so.3, which the old Zeron never required.
+# libdbus-1.so.3, which the old Crosspond never required.
 [target.'cfg(target_os = "linux")'.dependencies]
 libdbus-sys = { version = "0.2.7", features = ["vendored"] }
 

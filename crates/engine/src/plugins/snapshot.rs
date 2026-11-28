@@ -33,7 +33,7 @@ pub fn ensure(
     plugins_dir: &Path,
     id: &str,
     // The plugin's own folder, copied from: `<data>/plugins/<id>` for yours,
-    // the app's folder of them for Zeron's own (never under `plugins_dir`).
+    // the app's folder of them for Crosspond's own (never under `plugins_dir`).
     source: &Path,
     hash: &str,
     manifest_bytes: &[u8],
@@ -381,7 +381,7 @@ mod tests {
         let files = focus(plugins);
         let hash = "0123456789abcdef0000";
         let target = snapshot_dir(plugins, "focus", hash);
-        // Planted before Zeron ever made it: different code, and a file more.
+        // Planted before Crosspond ever made it: different code, and a file more.
         std::fs::create_dir_all(target.join("lib")).unwrap();
         std::fs::write(target.join("init.luau"), "evil").unwrap();
         std::fs::write(target.join("lib/x.luau"), "b").unwrap();

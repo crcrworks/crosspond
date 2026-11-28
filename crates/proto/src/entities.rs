@@ -313,7 +313,7 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_gen: Option<u32>,
     /// The chat this one hangs off: the conversation a side chat was forked
-    /// from, or the chat whose agent spawned this one through the Zeron MCP
+    /// from, or the chat whose agent spawned this one through the Crosspond MCP
     /// server. Children stay out of the main sidebar and list under their
     /// parent instead. Absent for top-level chats; a dangling id (parent
     /// deleted) is tolerated rather than cascaded.
@@ -322,7 +322,7 @@ pub struct Chat {
     /// What a child (`parent_chat_id`) is to its parent: a side chat the
     /// person treats as a conversation of its own, or a subagent the
     /// parent's agent delegated to (listed under the parent's Subagents).
-    /// Recorded when an agent creates the child through the Zeron MCP
+    /// Recorded when an agent creates the child through the Crosspond MCP
     /// server; `None` on top-level chats, on side chats a person started or
     /// forked, and on rows written before the field existed (all read as
     /// side chats). A value from a newer peer this build doesn't know
@@ -693,7 +693,7 @@ pub struct Session {
     /// peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<SessionWaiting>,
-    /// The turn runs, and all it does is block on another chat (Zeron's
+    /// The turn runs, and all it does is block on another chat (Crosspond's
     /// `wait_for_turn`, or a create or send asked to wait): it reads as
     /// Waiting, while `status` stays `Working`. Missing on older peers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

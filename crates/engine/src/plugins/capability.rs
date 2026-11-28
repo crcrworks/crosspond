@@ -6,8 +6,8 @@
 //! - the programs it runs (`commands`);
 //! - its MCP server (`mcp.command`, `args`, `env`);
 //! - the screens it replaces (`ui.replace`: the module runs as the app);
-//! - the parts of Zeron it changes (`ui.change` targets: shown, never
-//!   asked about, and not bound: a plugin may change anything but Zeron's
+//! - the parts of Crosspond it changes (`ui.change` targets: shown, never
+//!   asked about, and not bound: a plugin may change anything but Crosspond's
 //!   Settings and its decision controls, which zgx keeps);
 //! - its tools (name, input and description: the description is read by
 //!   every agent);

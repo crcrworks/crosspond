@@ -1,4 +1,4 @@
--- Zeron's light theme on its solid window: muted text darkens to stay legible
+-- Crosspond's light theme on its solid window: muted text darkens to stay legible
 -- there, the window, sidebar and page stay one colour (no card, no edge of
 -- their own), glass keeps its own tones, and the dark theme is untouched.
 -- Driven through Settings on the shell in ui/shell_fixture.luau.

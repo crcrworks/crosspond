@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zeron's words (ui/locales): keep the catalog whole while it grows.
+"""Crosspond's words (ui/locales): keep the catalog whole while it grows.
 
   tools/i18n.py merge <fragment.json>   add a fragment's keys to en.json (a
                                         lock held: several editors at once);
@@ -47,7 +47,7 @@ PSEUDO = "en-XA"
 # Kept in English in every locale: product and proper names, and what the
 # source spells in another language already.
 SAME_OK = re.compile(
-    r"^(Zeron|Appshots|GitHub|Cloud|Claude|Codex|Claude Code|Gemini|Grok|Cursor|OpenCode|Amp|"
+    r"^(Crosspond|Zeron|Appshots|GitHub|Cloud|Claude|Codex|Claude Code|Gemini|Grok|Cursor|OpenCode|Amp|"
     r"Git|Slack|Linear|macOS|Mac|iOS|Android|Linux|Windows|Geist|English|简体中文|"
     r"OK|URL|API|PR|SSH|MCP|JSON|PNG|PDF)$"
 )

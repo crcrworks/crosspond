@@ -1,6 +1,6 @@
 //! The desktop app's background engine: started by the app when nothing
 //! serves its port, it outlives the app's window — close or quit the app and
-//! sessions keep running — and shows up as its own process ("Zeron Engine"
+//! sessions keep running — and shows up as its own process ("Crosspond Engine"
 //! in Activity Monitor, `zeron-engine` elsewhere).
 //!
 //! It is started as a detached child of the app rather than through a
@@ -158,7 +158,7 @@ impl RpcService for ManagedRpc {
     }
 }
 
-/// Once the app quit with "Keep Zeron running after you quit" off
+/// Once the app quit with "Keep Crosspond running after you quit" off
 /// ([`crate::keep_running`]): until nothing is pending (or there's no
 /// runtime to have any).
 async fn stop_after_quit(
@@ -212,12 +212,12 @@ fn installed_executable(exe: &Path, install: &zeron_update::InstallKind) -> Path
     }
 }
 
-/// The binary agents launch as their Zeron MCP server: this process's own
+/// The binary agents launch as their Crosspond MCP server: this process's own
 /// image while it is still there, else the installation's current copy. An
 /// image an update replaced, or a sandbox moved aside, names a path the
 /// agent's next spawn of the server can't run (Linux even reports a deleted
 /// one as `"<path> (deleted)"`), and an agent whose server won't start has
-/// no Zeron tools for the rest of its session.
+/// no Crosspond tools for the rest of its session.
 pub(crate) fn mcp_executable() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let raw = exe.to_string_lossy();
@@ -230,7 +230,7 @@ pub(crate) fn mcp_executable() -> Option<PathBuf> {
         return Some(exe);
     }
     let installed = installed_executable(&exe, &zeron_update::detect_install());
-    tracing::info!(stale = %exe.display(), installed = %installed.display(), "this engine's image moved; agents launch the installed Zeron MCP");
+    tracing::info!(stale = %exe.display(), installed = %installed.display(), "this engine's image moved; agents launch the installed Crosspond MCP");
     installed.exists().then_some(installed)
 }
 
@@ -649,7 +649,7 @@ fn after_a_failed_update(data_dir: &Path) -> AfterFailedUpdate {
             transaction::fail_request(
                 data_dir,
                 &update.id,
-                "Zeron couldn't start the new version, so it stayed on this one.".into(),
+                "Crosspond couldn't start the new version, so it stayed on this one.".into(),
             );
             let failed = transaction::read(data_dir)
                 .is_some_and(|now| now.id == update.id && now.phase == Phase::Failed);
@@ -702,12 +702,12 @@ mod tests {
         );
         assert_eq!(
             installed_executable(
-                Path::new("/Applications/Zeron.app/Contents/MacOS/Zeron Engine"),
+                Path::new("/Applications/Crosspond.app/Contents/MacOS/Crosspond Engine"),
                 &zeron_update::InstallKind::MacApp {
-                    bundle: PathBuf::from("/Applications/Zeron.app"),
+                    bundle: PathBuf::from("/Applications/Crosspond.app"),
                 }
             ),
-            PathBuf::from("/Applications/Zeron.app/Contents/MacOS/Zeron Engine")
+            PathBuf::from("/Applications/Crosspond.app/Contents/MacOS/Crosspond Engine")
         );
         assert_eq!(
             installed_executable(exe, &zeron_update::InstallKind::Unmanaged),
@@ -715,7 +715,7 @@ mod tests {
         );
     }
 
-    /// `/Applications`-like folder with the installed `Zeron.app` at 1.0.0
+    /// `/Applications`-like folder with the installed `Crosspond.app` at 1.0.0
     /// (its engine executable included) and a data directory.
     #[cfg(target_os = "macos")]
     struct MacInstall {
@@ -730,8 +730,8 @@ mod tests {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(root.path()).unwrap();
-            let bundle = base.join("Applications/Zeron.app");
-            let engine = bundle.join("Contents/MacOS/Zeron Engine");
+            let bundle = base.join("Applications/Crosspond.app");
+            let engine = bundle.join("Contents/MacOS/Crosspond Engine");
             std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
             std::fs::write(&engine, "").unwrap();
             std::fs::write(
@@ -746,7 +746,7 @@ mod tests {
 
         /// What `ApplyUpdate` records: 1.0.0 → 2.0.0, into a bundle beside.
         fn request_update(&self) {
-            let incoming = self.bundle.with_file_name(".Zeron.app.new-next");
+            let incoming = self.bundle.with_file_name(".Crosspond.app.new-next");
             std::fs::create_dir_all(incoming.join("Contents/MacOS")).unwrap();
             zeron_update::transaction::request(
                 &self.data,
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn a_newer_app_installed_by_the_app_still_stops_the_engine() {
         let install = MacInstall::new();
-        let elsewhere = install.data.join("not-the-installation/Zeron Engine");
+        let elsewhere = install.data.join("not-the-installation/Crosspond Engine");
         for exe in [&install.engine, &elsewhere] {
             assert_eq!(install.restart_from(exe), (true, true, false), "{}", exe.display());
         }
@@ -802,8 +802,8 @@ mod tests {
     fn an_update_this_engine_carries_out_stops_it_flagged() {
         let install = MacInstall::new();
         install.request_update();
-        let earlier = install.bundle.with_file_name(".Zeron.app.new-earlier");
-        for exe in [install.engine.clone(), earlier.join("Contents/MacOS/Zeron Engine")] {
+        let earlier = install.bundle.with_file_name(".Crosspond.app.new-earlier");
+        for exe in [install.engine.clone(), earlier.join("Contents/MacOS/Crosspond Engine")] {
             assert_eq!(install.restart_from(&exe), (true, true, true), "{}", exe.display());
         }
     }
@@ -815,7 +815,7 @@ mod tests {
     fn an_update_this_engine_cant_start_never_stops_it() {
         let install = MacInstall::new();
         install.request_update();
-        let beside = install.data.join("build/Zeron Engine");
+        let beside = install.data.join("build/Crosspond Engine");
         assert_eq!(install.restart_from(&beside), (false, false, false));
         let refused = stop_for_update(false).unwrap_err().to_string();
         assert!(refused.contains("kept running"), "{refused}");
@@ -939,7 +939,7 @@ mod tests {
             std::process::Command::new(&exe).spawn().unwrap()
         };
         assert!(!app_running(&macos), "nothing runs from the bundle yet");
-        let mut engine = start("Zeron Engine");
+        let mut engine = start("Crosspond Engine");
         std::thread::sleep(Duration::from_millis(200));
         assert!(!app_running(&macos), "the engine isn't the app");
         let mut app = start("zeron");

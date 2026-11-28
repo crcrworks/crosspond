@@ -185,7 +185,7 @@ pub enum TurnOutcome {
     TimedOut,
 }
 
-pub struct Zeron {
+pub struct Crosspond {
     /// Engine IPC port; `None` = wrapped client only (no redial).
     port: Option<u16>,
     /// Data dir whose `ipc-token` authenticates each (re)dial.
@@ -194,7 +194,7 @@ pub struct Zeron {
     rpc: Mutex<Option<Arc<RpcClient>>>,
 }
 
-impl Zeron {
+impl Crosspond {
     /// Lazy dialer: nothing connects until the first tool call, so `zeron
     /// mcp` starts (and answers `initialize`) even before the engine is up.
     /// Every (re)dial re-reads the engine's agent-scoped IPC token
@@ -235,7 +235,7 @@ impl Zeron {
             .await
             .map_err(|e| {
                 anyhow!(
-                    "no Zeron engine reachable at ws://127.0.0.1:{port} ({e}) — is Zeron running?"
+                    "no Crosspond engine reachable at ws://127.0.0.1:{port} ({e}) — is Crosspond running?"
                 )
             })?;
         let client = Arc::new(client);
@@ -996,7 +996,7 @@ mod tests {
                 current.last_turn_outcome.as_mut().unwrap().finished_at = now;
             }
             let rpc = zeron_rpc::memory_client(Arc::new(Service(current)));
-            let client = Zeron::with_client(rpc, Origin::default());
+            let client = Crosspond::with_client(rpc, Origin::default());
             let (outcome, _) = client
                 .wait_for_turn(
                     &chat("chat", None),
@@ -1047,7 +1047,7 @@ mod tests {
             row("working", Some("t0"), false),
             row("idle", Some("t0"), true),
         ])));
-        let client = Zeron::with_client(rpc, Origin::default());
+        let client = Crosspond::with_client(rpc, Origin::default());
         let (outcome, _) = client
             .wait_for_turn(&chat("chat", None), Some(&baseline), true, Duration::from_millis(80))
             .await
@@ -1059,7 +1059,7 @@ mod tests {
             row("idle", Some("t0"), true),
             row("idle", Some("t1"), false),
         ])));
-        let client = Zeron::with_client(rpc, Origin::default());
+        let client = Crosspond::with_client(rpc, Origin::default());
         let (outcome, _) = client
             .wait_for_turn(&chat("chat", None), Some(&baseline), true, Duration::from_millis(80))
             .await
@@ -1098,7 +1098,7 @@ mod tests {
         }
         let (watched, _) = tokio::sync::watch::channel(());
         let rpc = zeron_rpc::memory_client(Arc::new(Service(watched.clone())));
-        let client = Zeron::with_client(rpc, Origin::default());
+        let client = Crosspond::with_client(rpc, Origin::default());
         for _ in 0..16 {
             assert!(client.transcript("quiet").await.unwrap().is_empty());
             client

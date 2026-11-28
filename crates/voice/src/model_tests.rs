@@ -1,5 +1,5 @@
 //! The real models on real speech. Needs the downloads (740 MB and 1.8 GB):
-//! `ZERON_VOICE_MODELS` is a folder of them (`<id>/`, as Zeron keeps them),
+//! `ZERON_VOICE_MODELS` is a folder of them (`<id>/`, as Crosspond keeps them),
 //! else they're fetched into the temp folder.
 //!
 //!     cargo test -p zeron-voice --release model_ -- --ignored --nocapture

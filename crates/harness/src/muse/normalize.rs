@@ -4,7 +4,7 @@
 //! `item/updated` and `item/completed` with a rising `revision`, plus
 //! `item/delta` appends to one field (`text`, `summary.<n>`, `output`).
 //! Text is emitted as the suffix past what was already sent, so a full
-//! re-send after deltas never duplicates. Items Zeron does not show:
+//! re-send after deltas never duplicates. Items Crosspond does not show:
 //! `userMessage` (the prompt itself), `reminderChild` (Muse's per-step
 //! housekeeping agents) and `compaction`.
 use serde_json::{Value, json};

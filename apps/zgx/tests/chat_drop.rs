@@ -1,4 +1,4 @@
-//! Files carried over a chat drop anywhere on it, as Zeron's conversation
+//! Files carried over a chat drop anywhere on it, as Crosspond's conversation
 //! takes them (crates/ui shell/chat_dropzone.rs): the whole chat dims under
 //! "Drop to attach" while files are over it, a drop on the transcript
 //! attaches them to the composer, and a drag that isn't files shows

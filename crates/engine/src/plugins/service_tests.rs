@@ -29,7 +29,7 @@ fn fixture() -> Fixture {
 }
 
 async fn call(plugins: &Plugins, method: &str, params: serde_json::Value) -> serde_json::Value {
-    // Allowing and signing as Zeron's consent window does: with a review.
+    // Allowing and signing as Crosspond's consent window does: with a review.
     let params = super::authority_tests::as_consent_window(plugins, method, params).await;
     match plugins.dispatch(method, params).await {
         Ok(RpcReply::Value(value)) => value,
@@ -157,7 +157,7 @@ async fn a_peer_is_refused_with_a_reason() {
     let refused = serve(&f.plugins, "2.0.0", "hello").await;
     assert_eq!(refused["reason"], reason::VERSION_MISMATCH, "{refused}");
     assert!(refused["message"].as_str().unwrap().contains("1.0.0"), "{refused}");
-    // A method it doesn't serve, and one that's Zeron's.
+    // A method it doesn't serve, and one that's Crosspond's.
     assert_eq!(serve(&f.plugins, "1.0.0", "nope").await["reason"], reason::UNKNOWN_METHOD);
     assert_eq!(serve(&f.plugins, "1.0.0", "@nope").await["reason"], reason::BAD_CALL);
     // Turned off here.

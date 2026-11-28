@@ -1,4 +1,4 @@
-//! Zeron's source-neutral theme domain model.
+//! Crosspond's source-neutral theme domain model.
 //!
 //! Runtime code consumes complete [`ThemeVariant`] values. Import formats such
 //! as VS Code are deliberately isolated in [`vscode`], so a component never
@@ -277,8 +277,12 @@ pub struct ColorParseError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccentPreset {
+    /// Crosspond's own accent, serialised under the name it had as Zeron:
+    /// the app's scripts persist the accent as `"zeron"` (`ds/look.luau`), so
+    /// a value read anywhere is the same string as the one they wrote.
     #[default]
-    Zeron,
+    #[serde(rename = "zeron")]
+    Crosspond,
     Orange,
     Amber,
     Green,
@@ -289,7 +293,7 @@ pub enum AccentPreset {
 
 impl AccentPreset {
     pub const ALL: [Self; 7] = [
-        Self::Zeron,
+        Self::Crosspond,
         Self::Orange,
         Self::Amber,
         Self::Green,
@@ -300,7 +304,7 @@ impl AccentPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Zeron => "Zeron",
+            Self::Crosspond => "Crosspond",
             Self::Orange => "Orange",
             Self::Amber => "Amber",
             Self::Green => "Green",
@@ -312,7 +316,7 @@ impl AccentPreset {
 
     pub fn color(self, appearance: Appearance) -> Color {
         let (dark, light) = match self {
-            Self::Zeron => ("#8b7cf6", "#5b43e8"),
+            Self::Crosspond => ("#8b7cf6", "#5b43e8"),
             Self::Orange => ("#fb923c", "#c2410c"),
             Self::Amber => ("#fbbf24", "#a16207"),
             Self::Green => ("#4ade80", "#15803d"),
@@ -561,7 +565,7 @@ impl ThemeRegistry {
                     "zeron-light"
                 })
             })
-            .expect("the built-in registry always contains both Zeron variants")
+            .expect("the built-in registry always contains both Crosspond variants")
     }
 
     pub fn validate(&self) -> Vec<ValidationIssue> {
@@ -764,6 +768,25 @@ mod tests {
             let json = serde_json::to_string(&color).unwrap();
             assert_eq!(serde_json::from_str::<Color>(&json).unwrap(), color);
         }
+    }
+
+    #[test]
+    fn the_default_accent_keeps_the_name_the_scripts_persist() {
+        // `apps/zgx/ui/ds/look.luau` keeps the accent as `ui.persist("accent")`
+        // with the value `"zeron"`, and asks for `zeron.accents.zeron`; the
+        // crate must not disagree with that when it writes one.
+        assert_eq!(
+            serde_json::to_string(&AccentPreset::Crosspond).unwrap(),
+            "\"zeron\""
+        );
+        assert_eq!(
+            serde_json::from_str::<AccentPreset>("\"zeron\"").unwrap(),
+            AccentPreset::Crosspond
+        );
+        assert_eq!(
+            serde_json::to_string(&AccentPreset::Orange).unwrap(),
+            "\"orange\""
+        );
     }
 
     #[test]

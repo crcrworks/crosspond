@@ -4,7 +4,7 @@
 //! interface's scripts, the plugins', the engine's first answers and the
 //! agents' model lists commit 150-180 MB of mimalloc's heap for about 27 MB
 //! in use a minute later. mimalloc keeps the freed pages dirty for reuse,
-//! and the system counts them against Zeron (`footprint`'s "App-Specific
+//! and the system counts them against Crosspond (`footprint`'s "App-Specific
 //! Tag 1"). Once the window has settled, a forced collect returns them; the
 //! heap commits again as it needs to, as it would anyway.
 //!

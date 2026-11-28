@@ -169,7 +169,7 @@ async fn the_run_credential_follows_the_pin_so_a_parked_session_is_replaced() {
     let pinned = env.credential(HarnessId::ClaudeCode, Some("c1")).await.expect("a credential");
     assert!(pinned.starts_with("claude:"), "{pinned}");
     assert_eq!(env.credential(HarnessId::ClaudeCode, Some("c1")).await, Some(pinned.clone()), "stable");
-    // A token Zeron has since refreshed is another credential.
+    // A token Crosspond has since refreshed is another credential.
     let mut slot = d.accounts.read_slot(HarnessId::ClaudeCode, &d.saved).unwrap();
     slot.credentials["claudeAiOauth"]["accessToken"] = "at-b2".into();
     d.accounts.write_slot(&slot).unwrap();

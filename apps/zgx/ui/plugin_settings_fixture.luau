@@ -47,19 +47,19 @@ local function declared(words_default: string, every_default: number): { any }
 end
 
 -- (Greeter's manifest also declares a Screen Recording row: it isn't one
--- of Zeron's own, so the host leaves it out, as here.)
+-- of Crosspond's own, so the host leaves it out, as here.)
 local model = {
 	on = false,
-	-- Greeter as someone else's, signed by no one Zeron knows.
+	-- Greeter as someone else's, signed by no one Crosspond knows.
 	unverified = false,
 	settings = declared("Hello", 30),
 	-- What's been set (only that): kept while the plugin is off.
 	stored = {} :: { [string]: any },
 	-- What it reports of its settings (held while it's on).
 	status = {} :: { [string]: any },
-	-- Snapper: one of Zeron's own, with permission rows.
+	-- Snapper: one of Crosspond's own, with permission rows.
 	snapper = false,
-	-- Parallax scenes: Zeron's own plugin that draws a new chat's
+	-- Parallax scenes: Crosspond's own plugin that draws a new chat's
 	-- background (it replaces #new-chat-background), with settings of its
 	-- own. (Load the real one too, ZERON_ZGX_DEV_PLUGINS=plugins-builtin/
 	-- parallax-scenes, and its scene draws in the new chat.)
@@ -121,7 +121,7 @@ local function publish()
 					id = "parallax-scenes",
 					name = "Parallax scenes",
 					version = "1.0.0",
-					description = "Zeron's member-card scenes behind a new chat, each layer moving with the pointer.",
+					description = "Crosspond's member-card scenes behind a new chat, each layer moving with the pointer.",
 					author = { kind = "zeron" },
 					status = "on",
 					permissions = { "ui.change" },
@@ -176,7 +176,7 @@ local function publish()
 		table.insert(list, {
 			plugin = "parallax-scenes",
 			name = "Parallax scenes",
-			description = "Zeron's member-card scenes behind a new chat. Use it as the wallpaper here; Zeron's effect is drawn over the scene.",
+			description = "Crosspond's member-card scenes behind a new chat. Use it as the wallpaper here; Crosspond's effect is drawn over the scene.",
 			settings = SCENES_SETTINGS,
 			values = scene_values,
 			status = {},
@@ -284,7 +284,7 @@ ui.command {
 }
 ui.command {
 	id = "snapper_on",
-	title = "Zeron's own Snapper is on",
+	title = "Crosspond's own Snapper is on",
 	run = function()
 		model.snapper = true
 		publish()
@@ -316,7 +316,7 @@ ui.command {
 }
 ui.command {
 	id = "grant_capture",
-	title = "Screen Recording granted in System Settings (Zeron hasn't looked yet)",
+	title = "Screen Recording granted in System Settings (Crosspond hasn't looked yet)",
 	run = function()
 		granted.capture = true
 	end,

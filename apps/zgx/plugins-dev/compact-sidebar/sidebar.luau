@@ -1,5 +1,5 @@
 -- The sidebar, as one short list: every session, newest first, its title
--- and where it stands. It keeps Zeron's own module's interface (pin,
+-- and where it stands. It keeps Crosspond's own module's interface (pin,
 -- archive, rename, the rail) by wrapping it, and draws only the full
 -- sidebar itself. Rows are keyed by session, so a session's state or title
 -- moving changes its row in place.

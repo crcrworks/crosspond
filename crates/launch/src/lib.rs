@@ -1,9 +1,10 @@
-//! How a Zeron app starts its engine: the engine executable beside the app's
-//! ("Zeron Engine" in a macOS bundle, `zeron-engine` elsewhere), else the app
-//! binary's [`ENGINE_SUBCOMMAND`]; the environment it's given; detached, so
-//! it outlives the app. The engine's `managed` module, the command line
-//! (`zeron headless` and the other engine subcommands, run in the helper) and
-//! the zgx app all start it through here, without linking the engine.
+//! How a Crosspond app starts its engine: the engine executable beside the
+//! app's ("Crosspond Engine" in a macOS bundle, `crosspond-engine` elsewhere,
+//! with the names it had as Crosspond still accepted), else the app binary's
+//! [`ENGINE_SUBCOMMAND`]; the environment it's given; detached, so it outlives
+//! the app. The engine's `managed` module, the command line (`zeron headless`
+//! and the other engine subcommands, run in the helper) and the zgx app all
+//! start it through here, without linking the engine.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -14,13 +15,21 @@ use std::process::{Child, Command, Stdio};
 /// that only built the app).
 pub const ENGINE_SUBCOMMAND: &str = "engine";
 
-/// The separate engine executable's name next to the app's.
+/// The separate engine executable's names next to the app's, in the order
+/// they're looked for. The Zeron names stay last: an installation upgraded
+/// across the rebrand has its engine under the old name, and this app still
+/// starts it.
 #[cfg(target_os = "macos")]
-pub const ENGINE_EXECUTABLES: &[&str] = &["Zeron Engine", "zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &[
+    "Crosspond Engine",
+    "crosspond-engine",
+    "Zeron Engine",
+    "zeron-engine",
+];
 #[cfg(windows)]
-pub const ENGINE_EXECUTABLES: &[&str] = &["zeron-engine.exe"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["crosspond-engine.exe", "zeron-engine.exe"];
 #[cfg(not(any(target_os = "macos", windows)))]
-pub const ENGINE_EXECUTABLES: &[&str] = &["zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &["crosspond-engine", "zeron-engine"];
 
 /// Set on the background engine's environment by the app that started it.
 pub const MANAGED_ENV: &str = "ZERON_MANAGED_ENGINE";
@@ -306,12 +315,49 @@ mod tests {
     #[test]
     fn app_path_is_the_bundle_on_macos_layouts() {
         assert_eq!(
-            app_path(Path::new("/Applications/Zeron.app/Contents/MacOS/zeron")),
-            PathBuf::from("/Applications/Zeron.app")
+            app_path(Path::new(
+                "/Applications/Crosspond.app/Contents/MacOS/zeron"
+            )),
+            PathBuf::from("/Applications/Crosspond.app")
         );
         assert_eq!(
             app_path(Path::new("/home/me/.zeron/app/current/zeron")),
             PathBuf::from("/home/me/.zeron/app/current/zeron")
+        );
+    }
+
+    /// An installation upgraded across the rebrand has its engine under the
+    /// name it had as Zeron: it still starts, and the name this app ships wins
+    /// when both are there.
+    #[test]
+    fn an_engine_under_an_earlier_name_still_starts() {
+        for legacy in ["Zeron Engine", "zeron-engine"] {
+            if !ENGINE_EXECUTABLES.contains(&legacy) {
+                continue; // (not a name this platform looks for)
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let app = dir.path().join("zeron");
+            std::fs::write(&app, "").unwrap();
+            let engine = dir.path().join(legacy);
+            std::fs::write(&engine, "").unwrap();
+            assert_eq!(
+                engine_executable(&app),
+                Some(engine),
+                "{legacy} beside the app"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("zeron");
+        std::fs::write(&app, "").unwrap();
+        let current = ENGINE_EXECUTABLES[0];
+        let engine = dir.path().join(current);
+        std::fs::write(&engine, "").unwrap();
+        let legacy = dir.path().join("Zeron Engine");
+        std::fs::write(&legacy, "").unwrap();
+        assert_eq!(
+            engine_executable(&app),
+            Some(engine),
+            "{current} beside the app"
         );
     }
 

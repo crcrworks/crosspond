@@ -1206,7 +1206,7 @@ impl WorkspaceHost {
     }
 
     /// [`create_chat`](Self::create_chat) recording the creating chat
-    /// (`parentChatId`) — the Zeron MCP's orchestration link.
+    /// (`parentChatId`) — the Crosspond MCP's orchestration link.
     pub fn create_chat_with_parent(
         &self,
         chat_id: &str,

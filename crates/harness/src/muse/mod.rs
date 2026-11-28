@@ -2,7 +2,7 @@
 //! (MSP): `muse serve` speaking newline-delimited JSON-RPC 2.0 on stdio —
 //! the protocol Muse's own SDK drives, with no adapter in between.
 //!
-//! - One host process per Zeron runtime, one session in it ([`session`]).
+//! - One host process per Crosspond runtime, one session in it ([`session`]).
 //!   The session is resumed by id on the next runtime; one the host no
 //!   longer has starts fresh with a visible notice.
 //! - Turns end on the host's `turn/completed`, including the turns Muse

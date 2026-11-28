@@ -34,7 +34,7 @@ mod shim {
         plugins.register_key().await;
     }
 
-    /// What allowing needs from Zeron's consent window (a review), if anything.
+    /// What allowing needs from Crosspond's consent window (a review), if anything.
     pub async fn review(plugins: &Plugins, id: &str, hash: &serde_json::Value) -> serde_json::Value {
         match super::call(plugins, methods::REVIEW_PLUGIN, serde_json::json!({ "id": id, "hash": hash })).await {
             Ok(reply) => reply["review"].clone(),
@@ -174,7 +174,7 @@ async fn r3_an_update_inside_its_powers_does_not_ask() {
     let mut fewer = extra.clone();
     fewer["commands"] = serde_json::json!(["gh"]);
     fewer["name"] = serde_json::json!("Focus, renamed");
-    // A new place in Zeron's UI it changes: shown, never asked about.
+    // A new place in Crosspond's UI it changes: shown, never asked about.
     fewer["ui"] = serde_json::json!({ "change": ["#composer", "#sidebar"] });
     std::fs::write(&path, package(&ada, "focus", "1.1.0", fewer)).unwrap();
     let updated = call(&f.plugins, methods::UPDATE_PLUGIN, serde_json::json!({ "id": "focus" })).await.unwrap();
@@ -347,7 +347,7 @@ async fn r14_deliveries_fail_closed() {
     let r = call(&f.plugins, methods::PLUGIN_DELIVER, deliver("sync", Some(eve.public()), serde_json::json!(1))).await.unwrap();
     assert_eq!(r["outcome"], "not_allowed", "exactly one side signed");
     let r = call(&f.plugins, methods::PLUGIN_DELIVER, deliver("sync", Some("zeron".into()), serde_json::json!(1))).await.unwrap();
-    assert_eq!(r["outcome"], "not_allowed", "only Zeron's own say they're Zeron's");
+    assert_eq!(r["outcome"], "not_allowed", "only Crosspond's own say they're Crosspond's");
     // Its size, checked where it lands.
     let big = "x".repeat(MAX_SEND_BYTES + 1);
     let r = call(&f.plugins, methods::PLUGIN_DELIVER, deliver("sync", None, serde_json::json!(big))).await.unwrap();
@@ -368,7 +368,7 @@ async fn r14_deliveries_fail_closed() {
     assert_eq!(stamped["outcome"], "delivered");
     assert_eq!(channel.next().await.unwrap()["from"]["id"], "dev-7");
 
-    // Zeron's own only with Zeron's own.
+    // Crosspond's own only with Crosspond's own.
     let shipped = f.data.join("app-plugins");
     std::fs::create_dir_all(shipped.join("git")).unwrap();
     std::fs::write(shipped.join("git/init.luau"), "return 1").unwrap();
@@ -379,7 +379,7 @@ async fn r14_deliveries_fail_closed() {
     .unwrap();
     call(&f.plugins, methods::SET_BUILTIN_PLUGINS, serde_json::json!({ "dir": shipped })).await.unwrap();
     let r = call(&f.plugins, methods::PLUGIN_DELIVER, deliver("git", None, serde_json::json!(1))).await.unwrap();
-    assert_eq!(r["outcome"], "not_allowed", "an unsigned plugin named git isn't Zeron's");
+    assert_eq!(r["outcome"], "not_allowed", "an unsigned plugin named git isn't Crosspond's");
     let r = call(&f.plugins, methods::PLUGIN_DELIVER, deliver("git", Some("zeron".into()), serde_json::json!(1))).await.unwrap();
     assert_eq!(r["outcome"], "delivered");
 }

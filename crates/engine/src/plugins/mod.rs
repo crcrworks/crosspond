@@ -1,4 +1,4 @@
-//! Zeron plugins, engine side (the plugins contract, v1).
+//! Crosspond plugins, engine side (the plugins contract, v1).
 //!
 //! Folders under `<data>/plugins/<id>/` are watched, hashed, checked against
 //! their ed25519 signature and the user's decisions, and listed to the app
@@ -93,7 +93,7 @@ pub(crate) fn sweep_removed(plugins_dir: &Path) {
 pub const MAX_SEND_BYTES: usize = 64 * 1024;
 /// A service call's `args` from another device, serialized.
 pub const MAX_CALL_BYTES: usize = 1024 * 1024;
-/// The author Zeron's own plugins say they are across devices: never a
+/// The author Crosspond's own plugins say they are across devices: never a
 /// key, so never the same as one.
 pub const BUILTIN_AUTHOR: &str = "zeron";
 /// How often this device looks for signing keys added on the account's
@@ -252,10 +252,10 @@ struct Inner {
     watch: Mutex<Option<crate::fs_watch::FsWatch>>,
     /// The plugins dir as the watcher reports it (canonical).
     root: Mutex<Option<PathBuf>>,
-    /// Zeron's own plugins, the app's folder of them (`SetBuiltinPlugins`).
+    /// Crosspond's own plugins, the app's folder of them (`SetBuiltinPlugins`).
     builtin_dir: Mutex<Option<PathBuf>>,
-    /// Zeron's own plugins' folder, watched as yours are: an edit to one
-    /// (developing Zeron) loads as it's saved, not at the next rescan.
+    /// Crosspond's own plugins' folder, watched as yours are: an edit to one
+    /// (developing Crosspond) loads as it's saved, not at the next rescan.
     builtin_watch: Mutex<Option<crate::fs_watch::FsWatch>>,
     /// Plugins' services (plugins/service).
     services: Services,
@@ -270,7 +270,7 @@ struct Inner {
     notifier: Mutex<Option<NotifyFn>>,
     /// Where this device's chats and projects are (`zeron.folders`).
     folders: Mutex<Option<FoldersFn>>,
-    /// One-time capabilities for Zeron's consent window (`ReviewPlugin`,
+    /// One-time capabilities for Crosspond's consent window (`ReviewPlugin`,
     /// `ReviewTemplate`): what allowing and signing need.
     reviews: Mutex<reviews::Reviews>,
     /// Plugin files on their way here from another of your devices
@@ -793,7 +793,7 @@ impl Plugins {
         *lock(&self.inner.watch) = Some(watch);
     }
 
-    /// Watches Zeron's own plugins' folder: any change there rescans (the
+    /// Watches Crosspond's own plugins' folder: any change there rescans (the
     /// worker's debounce), so a built-in plugin edited in a checkout
     /// reloads as it's saved. In an installed app the folder never changes.
     fn watch_builtin(&self, dir: &Path) {
@@ -1208,7 +1208,7 @@ impl Plugins {
                 scan::entry(inspected, author, &state)
             })
             .collect();
-        // Zeron's own, from the app's folder of them. A folder of yours by
+        // Crosspond's own, from the app's folder of them. A folder of yours by
         // the same name gives way, said so.
         if let Some(dir) = lock(&self.inner.builtin_dir).clone() {
             for dir in scan::plugin_dirs(&dir) {
@@ -1254,7 +1254,7 @@ impl Plugins {
         (entries, owed, keeps)
     }
 
-    /// Forget own ids and decisions whose folder is gone (yours, or Zeron's
+    /// Forget own ids and decisions whose folder is gone (yours, or Crosspond's
     /// own for its off switch). Under the scan lock, which installs hold
     /// while they swap a folder.
     fn prune_state(&self) {
@@ -1545,7 +1545,7 @@ impl Plugins {
         keys::same_account(&old, &new)
     }
 
-    /// The plugin `id`: Zeron's own when a folder of yours squats its id
+    /// The plugin `id`: Crosspond's own when a folder of yours squats its id
     /// (that folder is listed Broken beside it, and what's kept under the id
     /// is the built-in's).
     fn entry(&self, id: &str) -> Option<Entry> {
@@ -1711,7 +1711,7 @@ impl Plugins {
             }
             methods::DECIDE_PLUGIN => {
                 let p: DecideParams = parse_params(params)?;
-                // Allowing is Zeron's consent window's alone: this device's
+                // Allowing is Crosspond's consent window's alone: this device's
                 // app's, or another of the account's devices' (its Settings →
                 // Plugins), with a review minted for this plugin as shown,
                 // for whoever decides.
@@ -1772,7 +1772,7 @@ impl Plugins {
                 let p: BuiltinParams = parse_params(params)?;
                 let dir = PathBuf::from(p.dir.trim());
                 if !dir.is_absolute() || !dir.is_dir() {
-                    return Err(failed("Zeron's own plugins: that isn't a folder"));
+                    return Err(failed("Crosspond's own plugins: that isn't a folder"));
                 }
                 *lock(&self.inner.builtin_dir) = Some(dir.clone());
                 self.watch_builtin(&dir);
@@ -1785,7 +1785,7 @@ impl Plugins {
                 let entry = self
                     .entry(&p.id)
                     .ok_or_else(|| failed(format!("There's no plugin {}", p.id)))?;
-                // Zeron's own: on or off is all there is to decide.
+                // Crosspond's own: on or off is all there is to decide.
                 if entry.item.builtin {
                     self.update_state(|state| {
                         let mut decision = state.decisions.get(&p.id).cloned().unwrap_or_else(|| entry.facts().record(true));
@@ -1866,7 +1866,7 @@ impl Plugins {
                     .find(|x| !manifest::KNOWN_PERMISSIONS.contains(&x.as_str()))
                 {
                     return Err(failed(format!(
-                        "\"{unknown}\" isn't a permission Zeron knows"
+                        "\"{unknown}\" isn't a permission Crosspond knows"
                     )));
                 }
                 let dir = self.inner.plugins_dir.join(&p.id);
@@ -2217,7 +2217,7 @@ impl Plugins {
                     review: Option<String>,
                 }
                 let p: PackageParams = parse_params(params)?;
-                // Allowing a template is Zeron's template consent window's
+                // Allowing a template is Crosspond's template consent window's
                 // alone, with a review minted for this package as shown.
                 if method == methods::DECIDE_TEMPLATE && p.allow {
                     let pending = p.pending.as_deref().unwrap_or_default().trim();
@@ -2228,14 +2228,14 @@ impl Plugins {
                         p.review.as_deref(),
                     )?;
                 }
-                // R29: an agent exports to Zeron's exports folder only; a
+                // R29: an agent exports to Crosspond's exports folder only; a
                 // path of its choosing is the person's (their save dialog).
                 if method == methods::EXPORT_TEMPLATE
                     && !zeron_rpc::caller().is_local()
                     && p.path.as_deref().is_some_and(|path| !path.trim().is_empty())
                 {
                     return Err(failed(
-                        "Agents export to Zeron's exports folder: leave out `path` (the reply says where it went)",
+                        "Agents export to Crosspond's exports folder: leave out `path` (the reply says where it went)",
                     ));
                 }
                 let dir = self.inner.data_dir.join(TEMPLATES_DIR);
@@ -2251,7 +2251,7 @@ impl Plugins {
                                 return Err("Say which template (`id`).".to_string());
                             };
                             // Where it's asked to go, if that's a folder of
-                            // yours; else Zeron's exports folder.
+                            // yours; else Crosspond's exports folder.
                             let path = match path {
                                 Some(path) => {
                                     template_packages::check_export_path(&path, &this.inner.data_dir, Some(&crate::repos::home_dir()))?;
@@ -2330,7 +2330,7 @@ impl Plugins {
                     }
                     Err(CallError::NotOpen) => {
                         out["open"] = serde_json::json!(false);
-                        out["note"] = serde_json::json!("Zeron's window isn't open on this device: open it to see where the plugin shows.");
+                        out["note"] = serde_json::json!("Crosspond's window isn't open on this device: open it to see where the plugin shows.");
                     }
                     Err(CallError::TimedOut) => {
                         out["open"] = serde_json::json!(true);
@@ -2346,10 +2346,10 @@ impl Plugins {
             methods::DESCRIBE_ELEMENTS => {
                 let path = self.inner.plugins_dir.join(ELEMENTS_FILE);
                 let text = tokio::fs::read_to_string(&path).await.map_err(|_| {
-                    failed("Zeron's window hasn't said where plugins can go yet: open Zeron, then ask again.")
+                    failed("Crosspond's window hasn't said where plugins can go yet: open Crosspond, then ask again.")
                 })?;
                 let mut map: serde_json::Value = serde_json::from_str(&text)
-                    .map_err(|_| failed("Zeron's map of where plugins can go couldn't be read."))?;
+                    .map_err(|_| failed("Crosspond's map of where plugins can go couldn't be read."))?;
                 let (guide, _) = guides::ensure(&self.inner.data_dir);
                 map["guide"] = serde_json::json!(guide.display().to_string());
                 map["guide_summary"] = serde_json::json!(guides::PLUGINS_SUMMARY);
@@ -2531,7 +2531,7 @@ impl Plugins {
         {
             Ok(value) => RpcReply::value(&serde_json::json!({ "ok": true, "value": value })),
             Err(CallError::NotOpen) => Err(failed(format!(
-                "Open Zeron on {} to use {tool}",
+                "Open Crosspond on {} to use {tool}",
                 self.device_name(&self.inner.device_id)
             ))),
             Err(CallError::TimedOut) => Err(failed(format!("{plugin_name} didn't answer in time"))),
@@ -2655,8 +2655,8 @@ impl Plugins {
         }
     }
 
-    /// Both sides have to be the same author, failing closed: Zeron's own
-    /// only with Zeron's own; a signed one only with one signed by the same
+    /// Both sides have to be the same author, failing closed: Crosspond's own
+    /// only with Crosspond's own; a signed one only with one signed by the same
     /// key, or by a key of the same account (each looked up now: stale or
     /// offline is Unknown, which matches nothing); unsigned only with
     /// unsigned (the ids, already equal, are all there is).
@@ -2736,7 +2736,7 @@ impl service::Hooks for ServiceHooks {
 
     fn agents(&self, plugin: &str, args: serde_json::Value, done: service::vm::Done) {
         let (Some(inner), Ok(runtime)) = (self.inner.upgrade(), tokio::runtime::Handle::try_current()) else {
-            return done(Err("Zeron is stopping".into()));
+            return done(Err("Crosspond is stopping".into()));
         };
         let (agents, plugin) = (inner.agents.clone(), plugin.to_owned());
         drop(inner);
@@ -2763,7 +2763,7 @@ impl service::Hooks for ServiceHooks {
         if let (Some(inner), Ok(runtime)) = (self.inner.upgrade(), tokio::runtime::Handle::try_current()) {
             runtime.spawn(async move { Plugins { inner }.rescan().await });
         }
-        Err(format!("its files changed since you allowed it ({why}); Zeron is checking it again"))
+        Err(format!("its files changed since you allowed it ({why}); Crosspond is checking it again"))
     }
 }
 
@@ -2924,7 +2924,7 @@ impl Plugins {
             Ok(Ok(value)) => value,
             Ok(Err(RpcError::UnknownMethod(_))) => Refusal::new(
                 reason::OLD_ENGINE,
-                format!("{name} runs a Zeron from before plugins could read usage: update Zeron there"),
+                format!("{name} runs a Crosspond from before plugins could read usage: update Crosspond there"),
             )
             .to_json(),
             Ok(Err(error)) => {
@@ -3109,7 +3109,7 @@ impl Plugins {
             Ok(Ok(value)) => value,
             Ok(Err(RpcError::UnknownMethod(_))) => Refusal::new(
                 reason::OLD_ENGINE,
-                format!("{name} runs a Zeron from before plugin services: update Zeron there"),
+                format!("{name} runs a Crosspond from before plugin services: update Crosspond there"),
             )
             .to_json(),
             Ok(Err(RpcError::BadParams(why))) => Refusal::new(reason::BAD_CALL, why).to_json(),
@@ -3241,7 +3241,7 @@ pub fn same_account(a: &Author, b: &Author) -> bool {
 /// What a device that isn't vouched for is called (`from`).
 pub const UNKNOWN_DEVICE: &str = "unknown";
 
-/// Who a plugin's author is across devices: Zeron for its own, else its
+/// Who a plugin's author is across devices: Crosspond for its own, else its
 /// signing key (none when unsigned).
 fn author_identity(entry: &Entry) -> Option<String> {
     if entry.item.builtin {

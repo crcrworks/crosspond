@@ -1,11 +1,11 @@
 //! A plugin's own words: `locales/<locale>.json` in its folder (`en.json`
-//! its source, as Zeron's ui/locales), each flattened to dotted keys and
+//! its source, as Crosspond's ui/locales), each flattened to dotted keys and
 //! published to the plugin alone as `plugin.<id>.locales`
 //! (`{ en = { ["greeting.title"] = "…" }, ["zh-Hans"] = { … } }`). The SDK's
 //! `zeron.t` / `zeron.s` (plugins-sdk/zeron.luau) show them in the locale
 //! the app shows, falling back to the plugin's English, then the key.
 //!
-//! zgx keeps one catalog per host (the app's: Zeron's own words, which the
+//! zgx keeps one catalog per host (the app's: Crosspond's own words, which the
 //! lent design system shows), so a plugin's words are read here and
 //! formatted by the SDK, not by `ui.t`. A plugin with no `locales` folder
 //! gets an empty table and loses nothing.

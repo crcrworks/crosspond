@@ -1,5 +1,5 @@
-//! The templates that ship with Zeron beside the default: Zeron v2, the
-//! single-page layout from before Zeron v3 (the default's id stays
+//! The templates that ship with Crosspond beside the default: Crosspond v2, the
+//! single-page layout from before Crosspond v3 (the default's id stays
 //! `zeron`, whatever its name).
 //!
 //! An official template is like anyone's: a folder of files laid over the
@@ -12,17 +12,17 @@
 //!
 //! Each sync of the default's copy writes each one into
 //! `<data>/templates/<id>/` (`install`), rewriting only what changed, so it
-//! comes and updates with Zeron:
+//! comes and updates with Crosspond:
 //!
-//! - A folder is Zeron's to write (`ours`) only if it's a real folder whose
+//! - A folder is Crosspond's to write (`ours`) only if it's a real folder whose
 //!   manifest is marked with the template's id (`MARK`), holding nothing but
-//!   what Zeron writes there now or wrote before (its `.base.json` names
+//!   what Crosspond writes there now or wrote before (its `.base.json` names
 //!   those): one with anything more (an agent's screen, an imported
 //!   package's record) or not marked is someone's, and never touched. The
 //!   official one then takes the next free id (`<id>-2`…).
-//! - One exactly as this build writes it (`verified`) is Zeron's: listed as
-//!   built in (no Delete, no Export, "By Zeron"), and run with the app's
-//!   powers without asking, as the default is, its files being Zeron's own.
+//! - One exactly as this build writes it (`verified`) is Crosspond's: listed as
+//!   built in (no Delete, no Export, "By Crosspond"), and run with the app's
+//!   powers without asking, as the default is, its files being Crosspond's own.
 //!   Anything else is an ordinary template: a preview until you keep it.
 
 use std::{
@@ -42,7 +42,7 @@ pub const SOURCE: &str = "templates";
 const MANIFEST: &str = "zeron-template.json";
 const BASE: &str = ".base.json";
 
-/// An official template, as Zeron ships it.
+/// An official template, as Crosspond ships it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Official {
     pub id: &'static str,
@@ -53,10 +53,10 @@ pub struct Official {
 /// Every official template, in the order the Templates page lists them
 /// (after the default).
 pub const OFFICIAL: &[Official] =
-    &[Official { id: "zeron-v2", name: "Zeron v2", description: "The single-page layout from before Zeron v3." }];
+    &[Official { id: "zeron-v2", name: "Crosspond v2", description: "The single-page layout from before Crosspond v3." }];
 
 /// The default template's name and description (its id is `live::BUILTIN`).
-pub const DEFAULT_NAME: &str = "Zeron v3";
+pub const DEFAULT_NAME: &str = "Crosspond v3";
 pub const DEFAULT_DESCRIPTION: &str = "The default interface. Chats can sit side by side.";
 
 pub fn find(id: &str) -> Option<Official> {
@@ -81,7 +81,7 @@ pub fn manifest(o: &Official, id: &str) -> serde_json::Value {
         "id": id,
         "name": o.name,
         "description": o.description,
-        "author": "Zeron",
+        "author": "Crosspond",
         "version": live::ZERON_VERSION,
         "zeron_version": live::ZERON_VERSION,
         MARK: o.id,
@@ -133,7 +133,7 @@ fn contents(dir: &Path) -> Option<BTreeMap<String, PathBuf>> {
 }
 
 /// Whether `dir` is `o`'s to write: free, or a real folder marked as `o`'s
-/// holding only what Zeron writes there (`want`) or wrote there before (its
+/// holding only what Crosspond writes there (`want`) or wrote there before (its
 /// `.base.json`'s files).
 fn ours(dir: &Path, o: &Official, want: &BTreeMap<String, Vec<u8>>) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(dir) else { return true };
@@ -165,7 +165,7 @@ fn place(ui: &Path, templates: &Path, o: &Official) -> (String, PathBuf) {
 
 /// `o` written into `templates` from `ui` (or brought up to date there):
 /// its id. Its manifest goes last (a folder with a manifest is a
-/// template), and files an earlier Zeron wrote that this one doesn't, go.
+/// template), and files an earlier Crosspond wrote that this one doesn't, go.
 pub fn install_one(ui: &Path, templates: &Path, o: &Official) -> Result<String, String> {
     let (id, dir) = place(ui, templates, o);
     let want = wanted(ui, o, &id);
@@ -280,7 +280,7 @@ pub fn verified(dir: &Path) -> Option<Official> {
 }
 
 /// A template's place in the Templates page's list: the default first,
-/// then the official ones in Zeron's order, then the rest (by name).
+/// then the official ones in Crosspond's order, then the rest (by name).
 pub fn order(id: &str, official: Option<Official>) -> usize {
     match official {
         _ if id == live::BUILTIN => 0,
@@ -312,14 +312,14 @@ mod tests {
 
     const V2: Official = OFFICIAL[0];
 
-    /// The files Zeron v2 lays over the default, as `ui/templates/zeron-v2`
+    /// The files Crosspond v2 lays over the default, as `ui/templates/zeron-v2`
     /// has them.
     fn overlay() -> Vec<String> {
         live::files(&source(&ui(), &V2), |_| true).into_keys().collect()
     }
 
-    /// The staleness guard. Zeron v2 is the default's single-page layout
-    /// as it stood before Zeron v3: each file it replaces is its own copy,
+    /// The staleness guard. Crosspond v2 is the default's single-page layout
+    /// as it stood before Crosspond v3: each file it replaces is its own copy,
     /// which goes stale as the default moves on. Its `.base.json` records
     /// the hash of each of those default files as it was when v2 was last
     /// brought in step with it. Change one, and this fails until whoever
@@ -352,7 +352,7 @@ mod tests {
         let gone: Vec<&String> = base.keys().filter(|rel| !now.contains_key(*rel)).collect();
         assert!(
             moved.is_empty() && gone.is_empty(),
-            "The default's {moved:?} changed since Zeron v2 was last brought in step with it (and {gone:?} left v2). \
+            "The default's {moved:?} changed since Crosspond v2 was last brought in step with it (and {gone:?} left v2). \
              v2 keeps its own copy of each (ui/templates/zeron-v2/). Bring your change over to v2's copy if it \
              applies to the single-page layout, then record it: ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step"
         );
@@ -376,7 +376,7 @@ mod tests {
                 "screens/shell/page.luau",
                 "screens/shell/view.luau",
             ],
-            "Zeron v2's files"
+            "Crosspond v2's files"
         );
         for rel in &files {
             let v2 = std::fs::read_to_string(source(&ui(), &V2).join(rel)).unwrap();
@@ -409,20 +409,20 @@ mod tests {
         want.sort();
         assert_eq!(held, want, "its interface, its .base.json and its manifest: nothing else");
         let m = read_json(&at.join(MANIFEST));
-        assert_eq!((m["name"].as_str(), m["author"].as_str(), m[MARK].as_str()), (Some("Zeron v2"), Some("Zeron"), Some("zeron-v2")));
+        assert_eq!((m["name"].as_str(), m["author"].as_str(), m[MARK].as_str()), (Some("Crosspond v2"), Some("Crosspond"), Some("zeron-v2")));
         assert_eq!(m["zeron_version"], live::ZERON_VERSION);
         // Again: the same place, nothing rewritten.
         let stamp = live::template_stamp(&at);
         assert_eq!(install(&ui(), &t), ids);
         assert_eq!(live::template_stamp(&at), stamp);
-        // Edited in place: not Zeron's (a preview, deletable) until the next
-        // install puts Zeron's back.
+        // Edited in place: not Crosspond's (a preview, deletable) until the next
+        // install puts Crosspond's back.
         write(&t, "zeron-v2-2/screens/shell/page.luau", "ui.call('terminal.start', {})");
         assert!(verified_at(&ui(), &at).is_none());
         install(&ui(), &t);
         assert_eq!(verified_at(&ui(), &at), Some(V2));
-        // A file an earlier Zeron wrote and this one doesn't: gone. One
-        // added by someone: the folder isn't Zeron's any more.
+        // A file an earlier Crosspond wrote and this one doesn't: gone. One
+        // added by someone: the folder isn't Crosspond's any more.
         write(&t, "zeron-v2-2/.base.json", r#"{"screens/old.luau":"x"}"#);
         write(&t, "zeron-v2-2/screens/old.luau", "-- an earlier v2's");
         install(&ui(), &t);
@@ -444,8 +444,8 @@ mod tests {
     }
 
     /// R18, as for the retired theme templates: a folder that says it's
-    /// Zeron's (an imported package's, one written by hand) is never
-    /// listed or trusted as Zeron's unless it's this build's, byte for byte.
+    /// Crosspond's (an imported package's, one written by hand) is never
+    /// listed or trusted as Crosspond's unless it's this build's, byte for byte.
     #[test]
     fn a_folder_posing_as_zeron_v2_is_never_zeron_s() {
         let t = dir("posing");
@@ -478,9 +478,9 @@ mod tests {
         let listed = live::installed(&t);
         assert!(listed.iter().find(|i| i.id == "zeron-v2").unwrap().official.is_none());
         std::fs::remove_file(t.join("zeron-v2/.imported.json")).unwrap();
-        write(&t, ".zeron/zeron-template.json", r#"{"name":"Zeron v3","author":"Zeron"}"#);
+        write(&t, ".zeron/zeron-template.json", r#"{"name":"Crosspond v3","author":"Crosspond"}"#);
         let listed = live::installed(&t);
-        assert_eq!(listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [live::BUILTIN, "zeron-v2", "my-v2"], "the default, Zeron's, then the rest");
+        assert_eq!(listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [live::BUILTIN, "zeron-v2", "my-v2"], "the default, Crosspond's, then the rest");
         assert_eq!(listed[1].official, Some(V2));
     }
 }

@@ -1,4 +1,4 @@
--- Icons: Zeron's own (assets/icons, Solar Linear), drawn in the
+-- Icons: Crosspond's own (assets/icons, Solar Linear), drawn in the
 -- colour of the text around them (a button's, hover included).
 -- `Icon { name = "plus", size = 16 }`.
 
@@ -122,7 +122,7 @@ export type Name =
 	| "tag"
 	| "inbox"
 	| "chat-add"
-	-- Settings' pages, as Zeron's settings sidebar names them: a person, a
+	-- Settings' pages, as Crosspond's settings sidebar names them: a person, a
 	-- group of people, tuning dials, a plug, a wallet.
 	| "user-rounded"
 	| "users-group-rounded"

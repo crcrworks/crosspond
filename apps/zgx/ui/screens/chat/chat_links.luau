@@ -1,4 +1,4 @@
--- Another Zeron chat mentioned in a message (crates/proto chat_mentions.rs):
+-- Another Crosspond chat mentioned in a message (crates/proto chat_mentions.rs):
 -- `[title](zeron-chat:<id>)`, its title on one line with its brackets,
 -- backslashes and backticks escaped, and only a plain chat id. The engine
 -- reads it out to the agent as that chat and how to read it.

@@ -1,7 +1,7 @@
 -- Agents' marks, light and dark side by side, as each place draws them
 -- (ds.AgentMark): Providers' cards (32), the registry's rows (32), the model
 -- picker's tabs and rows (16 and 14, bare) and the sidebar's rows (14,
--- bare). Zeron's own agents in their bundled brand marks beside agents from
+-- bare). Crosspond's own agents in their bundled brand marks beside agents from
 -- the ACP registry in the registry's own icons (assets/icons/registry), in
 -- the theme's ink; one whose icon didn't come (the registry's glyph); and
 -- one of your own (its initial). For captures and tests

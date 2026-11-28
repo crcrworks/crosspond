@@ -232,7 +232,7 @@ export type CornerProps = {
 
 -- The corner as a row wears it: its state (or time) at rest; under the
 -- pointer, its action, its glyph on the state's own centre; ⌘ held alone,
--- its jump's keys in its place (as Zeron's). The two share one box as wide
+-- its jump's keys in its place (as Crosspond's). The two share one box as wide
 -- as the wider (what's at rest stays, unseen, so its width holds): ⌘1 fits
 -- where a time stood and nothing moves, and a wider Ctrl+1 widens the
 -- corner, the badges before it giving way, never drawn over.
@@ -282,7 +282,7 @@ function M.Corner(props: CornerProps): Node
 	}
 end
 
--- A pull request's badge, as Zeron's: its glyph and number in its state's
+-- A pull request's badge, as Crosspond's: its glyph and number in its state's
 -- colour, on a wash of it; its state and title a tooltip.
 function M.pr_badge(pr: { number: number, state: string?, title: string? }): Node
 	local state = pr.state or "open"
@@ -311,7 +311,7 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 	}
 end
 
--- Subagents running under it (Zeron's running_pill.rs): its working dot
+-- Subagents running under it (Crosspond's running_pill.rs): its working dot
 -- and how many (99+ past that), on a wash of the working hue; none, nothing.
 function M.subagents(n: () -> number): Node
 	return ui.show(
@@ -345,14 +345,14 @@ function M.subagents(n: () -> number): Node
 	)
 end
 
--- A group's tree, as Zeron's transcript draws its tools: a hairline trunk
+-- A group's tree, as Crosspond's transcript draws its tools: a hairline trunk
 -- down from under the group's tile (`trunk`: how far in), and at each row
 -- a rounded elbow off it toward the row. `last`: the trunk ends there.
 -- `through`: outer groups' trunks going on past this row (with two levels
 -- of groups, the outer one's, past an inner group's rows), by x.
 export type Tree = { last: () -> boolean, trunk: () -> number, through: (() -> { number })? }
 -- The elbow's radius, how far the gutter runs past it, and the break
--- between the branch's tip and what starts the row (Zeron's 6, 0, 4).
+-- between the branch's tip and what starts the row (Crosspond's 6, 0, 4).
 M.BEND, M.REACH, M.BREAK = 6, 0, 4
 function M.gutter(t: Tree): number
 	return t.trunk() + M.BEND + M.REACH

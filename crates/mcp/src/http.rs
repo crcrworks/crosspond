@@ -1,4 +1,4 @@
-//! Zeron's MCP tools served by the engine itself, over loopback Streamable
+//! Crosspond's MCP tools served by the engine itself, over loopback Streamable
 //! HTTP — so an agent's run needs no `zeron mcp` process of its own.
 //!
 //! **Stateless.** The server keeps nothing per client connection: every
@@ -91,7 +91,7 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 type Body = UnsyncBoxBody<Bytes, Infallible>;
 
-/// Builds the tools one grant's requests run: Zeron's tools speaking for
+/// Builds the tools one grant's requests run: Crosspond's tools speaking for
 /// `origin`, over a connection to the engine scoped to `origin`'s chat.
 pub type ToolsFactory = Arc<dyn Fn(&Origin) -> Arc<Tools> + Send + Sync>;
 

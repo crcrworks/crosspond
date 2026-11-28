@@ -648,7 +648,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				edits.finish("commit")
 				return
 			end
-			-- A draft that is only one of Zeron's own commands runs it.
+			-- A draft that is only one of Crosspond's own commands runs it.
 			local command = completions.command_of(draft:peek())
 			if command then
 				ui.batch(function()

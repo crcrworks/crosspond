@@ -1,10 +1,10 @@
 //! Which engine this app works through, and keeping it running: the one
 //! place that starts, restarts and refuses engines.
 //!
-//! **Zeron.app's beta** (the `beta` feature: this interface as the Zeron app
-//! itself, scripts/package-zgx-macos.sh) manages Zeron.app's own engine, as
+//! **Crosspond.app's beta** (the `beta` feature: this interface as the Crosspond app
+//! itself, scripts/package-zgx-macos.sh) manages Crosspond.app's own engine, as
 //! the shipping app does (crates/engine/src/managed.rs, through the same
-//! crates/launch): the bundle's `Contents/MacOS/Zeron Engine`, started
+//! crates/launch): the bundle's `Contents/MacOS/Crosspond Engine`, started
 //! detached with `ZERON_MANAGED_ENGINE` and the bundle as `ZERON_APP`, its
 //! data in `ZERON_DATA_DIR` or ~/.zeron (crates/cli's paths), on
 //! `ZERON_IPC_PORT` or 27654. One already serving that port is used as it is
@@ -36,8 +36,8 @@
 //!   ZERON_ZGX_ENGINE_SPAWN=0      never start one; only use one that runs
 //!
 //! A development build never uses the production engine by accident: ports
-//! 27654 and 27655 (Zeron v3's on Windows), ~/.zeron (and the pre-0.2.0
-//! ~/.comet-native) and, on Windows, %LOCALAPPDATA%\Zeron are refused unless
+//! 27654 and 27655 (Crosspond v3's on Windows), ~/.zeron (and the pre-0.2.0
+//! ~/.comet-native) and, on Windows, %LOCALAPPDATA%\Crosspond are refused unless
 //! it's asked for by name:
 //!
 //!   ZERON_ZGX_ENGINE_PRODUCTION=1 the production engine is allowed (the real
@@ -57,18 +57,18 @@ use std::time::{Duration, Instant};
 /// it was renamed from in 0.2.0.
 const PRODUCTION_DATA: &[&str] = &[".zeron", ".comet-native"];
 
-/// The ports the production engine serves: Zeron's, and the one Zeron v3's
+/// The ports the production engine serves: Crosspond's, and the one Crosspond v3's
 /// Windows install serves beside it.
 const PRODUCTION_PORTS: &[u16] = &[zeron_cli::DEFAULT_IPC_PORT, 27655];
 
 /// The production engine's data dirs: [`PRODUCTION_DATA`] under home, and on
-/// Windows where zeron_cli puts it there (%LOCALAPPDATA%\Zeron, which no
+/// Windows where zeron_cli puts it there (%LOCALAPPDATA%\Crosspond, which no
 /// HOME moves).
 fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
     if cfg!(windows) {
         let local = var("LOCALAPPDATA").map(PathBuf::from).or_else(|| var("USERPROFILE").map(|p| Path::new(&p).join("AppData").join("Local")));
-        dirs.extend(local.map(|local| local.join("Zeron")));
+        dirs.extend(local.map(|local| local.join("Crosspond")));
     }
     dirs
 }
@@ -92,7 +92,7 @@ pub struct Config {
     edge: String,
     client: String,
     callback_port: u16,
-    /// Zeron.app's engine, managed as Zeron.app manages it (the beta): its
+    /// Crosspond.app's engine, managed as Crosspond.app manages it (the beta): its
     /// bundle's, started through crates/launch; it restarts into a newer
     /// bundle by itself.
     managed: bool,
@@ -112,7 +112,7 @@ impl Config {
         if self.spawn { self.bin.as_deref() } else { None }
     }
 
-    /// Whether this is Zeron.app's engine, which follows its bundle by
+    /// Whether this is Crosspond.app's engine, which follows its bundle by
     /// itself (no "older than the one on disk" of this app's to judge).
     pub fn follows_bundle(&self) -> bool {
         self.managed
@@ -164,7 +164,7 @@ impl Config {
         }
     }
 
-    /// The beta's: Zeron.app's engine, resolved as Zeron.app resolves it.
+    /// The beta's: Crosspond.app's engine, resolved as Crosspond.app resolves it.
     fn zeron_app(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
@@ -301,7 +301,7 @@ impl Spawner {
                     "zeron-zgx: engine: nothing answers on {} and there's no engine to start: {}",
                     config.describe(),
                     if config.managed {
-                        "this app has no Zeron Engine beside it"
+                        "this app has no Crosspond Engine beside it"
                     } else {
                         "build one (`cargo build -p zeron --bin zeron-engine` at the repository's root) \
                          or set ZERON_ZGX_ENGINE_BIN"
@@ -340,7 +340,7 @@ impl Spawner {
     }
 }
 
-/// Zeron.app's engine, started as Zeron.app starts it (crates/launch).
+/// Crosspond.app's engine, started as Crosspond.app starts it (crates/launch).
 fn launch(config: &Config) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let child = zeron_launch::launch(
@@ -376,7 +376,7 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         .env("ZERON_CALLBACK_PORT", config.callback_port.to_string())
         // Not the shipping app's: no app to open from a banner.
         .env_remove("ZERON_APP")
-        // Nor a chat's (this app run from a Zeron terminal): an engine that
+        // Nor a chat's (this app run from a Crosspond terminal): an engine that
         // carries a chat's origin marker lends it to everything it runs, so
         // the shipping engine's preview scan would probe its agents'
         // sign-in callbacks (Gemini CLI's OAuth ends on the first stray
@@ -482,9 +482,9 @@ mod tests {
         assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".zeron")));
         // Windows' own place for it, which no HOME moves.
         if cfg!(windows) {
-            let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
+            let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Crosspond")];
             assert!(config_of(&local, home, None, edge).is_err());
-            let profile = [("USERPROFILE", r"C:\Users\someone"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
+            let profile = [("USERPROFILE", r"C:\Users\someone"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Crosspond")];
             assert!(config_of(&profile, home, None, edge).is_err());
         }
         let staging = config_of(&[], home, None, edge).unwrap();
@@ -492,25 +492,25 @@ mod tests {
         assert!(!staging.follows_bundle());
     }
 
-    /// The beta manages Zeron.app's own engine: its port and data, the
+    /// The beta manages Crosspond.app's own engine: its port and data, the
     /// bundle's engine, production's edge and sign-in; never staging's.
     #[cfg(feature = "beta")]
     #[test]
     fn a_beta_build_manages_zeron_app_s_engine() {
         let dir = std::env::temp_dir().join(format!("zgx-beta-engine-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let macos = dir.join("Zeron.app/Contents/MacOS");
+        let macos = dir.join("Crosspond.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
         let exe = macos.join("zeron");
-        std::fs::write(macos.join("Zeron Engine"), "").unwrap();
+        std::fs::write(macos.join("Crosspond Engine"), "").unwrap();
         let home = Path::new("/Users/someone");
         let prod = crate::auth::production();
         let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeron")));
-        assert_eq!(beta.startable(), Some(macos.join("Zeron Engine").as_path()));
+        assert_eq!(beta.startable(), Some(macos.join("Crosspond Engine").as_path()));
         assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27641));
         assert!(beta.follows_bundle());
-        // As Zeron.app: ZERON_DATA_DIR and ZERON_IPC_PORT move it; the
+        // As Crosspond.app: ZERON_DATA_DIR and ZERON_IPC_PORT move it; the
         // development variables don't.
         let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));

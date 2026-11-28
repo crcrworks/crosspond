@@ -10,7 +10,7 @@
 --            the colour;
 --   Image    a picture of yours (chosen, or dropped on the dialog), placed
 --            in the tile's square by dragging and zooming, as Account's
---            photo is, cut here and kept by Zeron's edge.
+--            photo is, cut here and kept by Crosspond's edge.
 -- What's chosen is the project's on every device (sessions.set_project_icon).
 --
 --   editor.open(id, start?, also?)  asks about that project (`also`: other

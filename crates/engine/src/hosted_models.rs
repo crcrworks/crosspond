@@ -1,6 +1,6 @@
-//! The hosted model list: a small JSON file on Zeron's edge
+//! The hosted model list: a small JSON file on Crosspond's edge
 //! (`<edge>/models/v1.json`) that lets the model pickers learn new models,
-//! a better order and better labels without a Zeron release.
+//! a better order and better labels without a Crosspond release.
 //!
 //! It only ever adjusts the catalog the harness already built (curated rows
 //! plus what the installed CLI reports): it can add a row the installed CLI is
@@ -385,7 +385,7 @@ fn now() -> u64 {
 }
 
 /// The list's URL on `edge`, or `None` when that edge may not serve it: only
-/// HTTPS on Zeron's own domain (`zeron.sh` and its subdomains).
+/// HTTPS on Crosspond's own domain (`zeron.sh` and its subdomains).
 pub fn list_url(edge: &str) -> Option<String> {
     let url = reqwest::Url::parse(edge.trim()).ok()?;
     let host = url.host_str()?;

@@ -1038,7 +1038,7 @@ async fn orphaned_history_steer_still_owes_the_history() {
 
 /// Native subagents off (Settings → Providers) is for top-level chats:
 /// delegation is one level deep, so a side chat, which can't create chats,
-/// launches with its provider's subagent tools, and its Zeron server never
+/// launches with its provider's subagent tools, and its Crosspond server never
 /// tells it to delegate through side chats. So does a chat whose run reached
 /// its host before its row: the claimed row can't say it has no parent.
 #[tokio::test]
@@ -1053,13 +1053,13 @@ async fn a_side_chat_keeps_its_subagent_tools_when_native_subagents_are_off() {
     ));
     let core =
         EngineCore::assemble(dir.path(), registry.clone(), HarnessId::ClaudeCode, None).unwrap();
-    // A served IPC port: runs carry Zeron's own MCP server.
+    // A served IPC port: runs carry Crosspond's own MCP server.
     core.sessions.set_ipc_port(27699);
     registry
         .set_native_subagents(HarnessId::ClaudeCode, false)
         .unwrap();
     // Per chat: the init frame's tools, then the fake CLI's reply naming
-    // its Zeron server's mode.
+    // its Crosspond server's mode.
     let mut launched = Vec::new();
     // `None`: no createChat yet, the run claims the row.
     for (chat, parent) in [

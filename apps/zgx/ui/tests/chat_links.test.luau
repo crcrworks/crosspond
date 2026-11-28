@@ -1,4 +1,4 @@
--- A transcript's file links, read as Zeron reads them (crates/ui
+-- A transcript's file links, read as Crosspond reads them (crates/ui
 -- workspace_links.rs, its tests' cases): screens/chat/file_links `resolve`.
 
 local links = require("../screens/chat/file_links")

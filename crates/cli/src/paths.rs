@@ -8,7 +8,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// [`data_dir`] from `env` (`ZERON_DATA_DIR`, `HOME`, and on Windows
-/// `LOCALAPPDATA`/`USERPROFILE`): for an app resolving it as Zeron does.
+/// `LOCALAPPDATA`/`USERPROFILE`): for an app resolving it as Crosspond does.
 pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBuf {
     if let Some(dir) = env("ZERON_DATA_DIR") {
         return PathBuf::from(dir);
@@ -27,6 +27,7 @@ pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBu
                     .map(|home| PathBuf::from(home).join("AppData").join("Local"))
             })
             .expect("LOCALAPPDATA and USERPROFILE not set; set ZERON_DATA_DIR");
+        // The data dir keeps its name across the rebrand: an install keeps its chats.
         local.join("Zeron")
     }
     #[cfg(not(windows))]

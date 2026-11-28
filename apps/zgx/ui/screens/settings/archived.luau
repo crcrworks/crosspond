@@ -1,5 +1,5 @@
 -- Settings → Archived: the sessions put away, hidden from the sidebar until
--- restored (Zeron's: crates/ui/src/settings/archived.rs). Searched from one
+-- restored (Crosspond's: crates/ui/src/settings/archived.rs). Searched from one
 -- field and laid out by when each last moved (today, yesterday, this week,
 -- earlier), each group a card of settings rows (as Plugins' are, washed
 -- edge to edge under the pointer): its project's tile, its title, where it

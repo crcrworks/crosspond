@@ -275,7 +275,7 @@ fn the_sidebars_headers_keep_their_height_through_a_toggle() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-/// Zeron's column motion (crates/ui `WidthTween::panel`: motion
+/// Crosspond's column motion (crates/ui `WidthTween::panel`: motion
 /// `PANEL_RESIZE`, CSS `ease`, 180 ms, longer moves stretched by the square
 /// root of the distance over the sidebar's 256 to at most 240 ms): where a
 /// column is `ms` into a move from `from` to `to`.
@@ -307,7 +307,7 @@ fn panels(from: f32, to: f32, ms: f32) -> f32 {
     from + (to - from) * at(y1, y2, (lo + hi) / 2.)
 }
 
-/// The sidebar folding and coming back moves as Zeron's columns do, and a
+/// The sidebar folding and coming back moves as Crosspond's columns do, and a
 /// session's panel opening and closing on its own motion: frame by frame on
 /// each curve and duration (from the frame after the toggle, as the move
 /// starts).

@@ -1,9 +1,9 @@
 --!strict
--- Git's service: run by Zeron's engine on each device that has the plugin,
+-- Git's service: run by Crosspond's engine on each device that has the plugin,
 -- with no window open. It is where a session's checkout is (this Mac, or a
 -- devbox), and it does every piece of git work there with that device's
 -- own `git` ("commands": ["git"]), for the plugin's windows on this device
--- or another of yours. Nothing here is Zeron's: it is git, asked plainly.
+-- or another of yours. Nothing here is Crosspond's: it is git, asked plainly.
 --
 -- The work tree's state, as one id: a snapshot of every file in it (the
 -- tracked ones and the new ones git doesn't ignore) written as a tree into
@@ -25,7 +25,7 @@ local zeron = require("./zeron")("git")
 -- git could trip over.
 local ENV = { LC_ALL = "C", GIT_TERMINAL_PROMPT = "0", GIT_OPTIONAL_LOCKS = "0" }
 -- What git prints and the plugin reads: never its colours or a pager, and
--- no filesystem monitor a repository's config names. (Hooks are Zeron's
+-- no filesystem monitor a repository's config names. (Hooks are Crosspond's
 -- runner's to decide: a commit, merge or push in a chat's or project's
 -- checkout runs its hooks, as git does for you; nothing else does.)
 local BASE = {
@@ -528,7 +528,7 @@ local function changes(args: any): any
 		elseif scope == "turn" then
 			local turn = (turns:get() or {})[args.chat or ""]
 			if not turn or turn.cwd ~= cwd then
-				error("no_turn: No turn has started here since Zeron was set up", 0)
+				error("no_turn: No turn has started here since Crosspond was set up", 0)
 			end
 			out.a = turn.tree
 			out.at = turn.at

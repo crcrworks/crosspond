@@ -7,8 +7,8 @@ pub const PREVIEW_PROXY_PORT: u16 = 7331;
 /// [`chat_origin`] for agent runs, [`terminal_origin`] for its terminals
 /// (project actions run in one). Children inherit it, through `nohup`,
 /// daemonizing and an engine restart alike, so preview discovery lists
-/// exactly the servers Zeron started and knows which chat started them. One
-/// variable, so the nearest Zeron launch always overwrites an outer one.
+/// exactly the servers Crosspond started and knows which chat started them. One
+/// variable, so the nearest Crosspond launch always overwrites an outer one.
 pub const ORIGIN_ENV: &str = "ZERON_ORIGIN";
 
 pub fn chat_origin(chat_id: &str) -> String {

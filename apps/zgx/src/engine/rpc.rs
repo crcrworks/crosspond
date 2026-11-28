@@ -1,4 +1,4 @@
-//! A client for a Zeron engine's local IPC: one WebSocket at
+//! A client for a Crosspond engine's local IPC: one WebSocket at
 //! `ws://127.0.0.1:{port}`, one JSON object per message. Requests are
 //! `{id, method, params}`; replies `{id, ok}` or `{id, err}`; watches stream
 //! `{id, item}` until `{id, done}` and stop with `{id, cancel: true}`

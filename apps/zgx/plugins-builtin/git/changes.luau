@@ -1,7 +1,7 @@
 --!strict
 -- Changes: what changed in a session's checkout, the gallery's commit page
 -- (demos/example_git_commit) on the design system's list
--- (ds/git_changes). Three scopes, as Zeron's Changes pane has them: the
+-- (ds/git_changes). Three scopes, as Crosspond's Changes pane has them: the
 -- work tree (against the last commit: staged or not, a box each), the
 -- branch (since it left its base) and the last turn (since a chat's turn
 -- started on its device). Under the list, the commit: its message and
@@ -370,7 +370,7 @@ return function(zeron: any, Repo: any, words: any)
 
 		-- A comment being written: under the line asked (a range's last),
 		-- the range's lines lit. Sent, it's a chip on the chat's draft
-		-- (`zeron.compose_comment`: Zeron's review comments block, its file,
+		-- (`zeron.compose_comment`: Crosspond's review comments block, its file,
 		-- lines, side, the code and the note); the lines keep a mark while
 		-- the chip is there, lit as it's pointed at.
 		local composing = ui.use_state(nil :: { path: string, key: string, lines: { git.Line } }?)

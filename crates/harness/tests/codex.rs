@@ -2382,7 +2382,7 @@ async fn idle_voice_runtime_has_no_initial_turn_and_preserves_mcp() {
     drop(stream);
 }
 
-/// A run whose Zeron server is side-chats-only starts its thread without
+/// A run whose Crosspond server is side-chats-only starts its thread without
 /// Codex's agent tools, as a title run does; any other run keeps them.
 #[tokio::test]
 async fn a_side_chats_only_thread_starts_without_agent_tools() {
@@ -2494,9 +2494,9 @@ async fn code_mode_thread_starts_with_feature_flag() {
     }
 }
 
-/// "Only Zeron's MCP servers": the thread starts with ChatGPT's apps off
+/// "Only Crosspond's MCP servers": the thread starts with ChatGPT's apps off
 /// and each of the user's configured servers (as the run's folder sees
-/// them) switched off by name, never a server Zeron itself passes (even one
+/// them) switched off by name, never a server Crosspond itself passes (even one
 /// named alike). Off, none of that is sent.
 #[tokio::test]
 async fn zeron_mcp_only_hides_apps_and_configured_servers() {
@@ -2531,7 +2531,7 @@ async fn zeron_mcp_only_hides_apps_and_configured_servers() {
         let mut req = request("only zeron's");
         req.cwd = dir.path().display().to_string();
         req.zeron_mcp_only = only;
-        // Zeron's own managed Linear, named as the user's is.
+        // Crosspond's own managed Linear, named as the user's is.
         req.extra_mcp = vec![zeron_proto::McpServer {
             name: "linear".into(),
             command: "zeron".into(),

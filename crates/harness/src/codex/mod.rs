@@ -152,7 +152,7 @@ fn agent_tools_off() -> [(String, Value); 3] {
 /// to the user's `mcp_servers` table.
 fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
     let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
-    // The engine serves Zeron's tools itself over Streamable HTTP, which
+    // The engine serves Crosspond's tools itself over Streamable HTTP, which
     // Codex speaks: no server process. These overrides ride `thread/start`
     // on the app-server's stdin, never the command line.
     let transport = match &mcp.http {
@@ -167,11 +167,11 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
         ],
     };
     transport.into_iter().chain([
-        // Our injected server's tools are Zeron's own: approve them in every
+        // Our injected server's tools are Crosspond's own: approve them in every
         // access mode, so Codex neither rejects a call under `never` nor
         // asks about one under the others.
         (key("default_tools_approval_mode"), "approve".into()),
-        // Codex gives up on a tool call after 60 s by default, and a Zeron
+        // Codex gives up on a tool call after 60 s by default, and a Crosspond
         // `wait_for_turn` (or a send that waits) may block for up to an hour
         // while another chat works: past the longest wait, plus margin.
         (key("tool_timeout_sec"), ZERON_TOOL_TIMEOUT_SECS.into()),
@@ -183,7 +183,7 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
 }
 
 /// Dotted `thread/start` config overrides for extra MCP servers
-/// ([`RunRequest::extra_mcp`], plugins and managed servers). Unlike Zeron's own
+/// ([`RunRequest::extra_mcp`], plugins and managed servers). Unlike Crosspond's own
 /// server they get no `default_tools_approval_mode` or custom timeout: their
 /// tools are approved (or refused) under the chat's access mode like any
 /// user-configured server.
@@ -272,7 +272,7 @@ async fn plugin_mcp_servers_off(client: &RpcClient, cwd: &str) -> Option<Value> 
     (!off.is_empty()).then_some(Value::Object(off))
 }
 
-/// The longest a Zeron MCP tool may take: its longest wait (an hour) plus
+/// The longest a Crosspond MCP tool may take: its longest wait (an hour) plus
 /// margin for the reply.
 const ZERON_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
 
@@ -422,7 +422,7 @@ impl CodexHarness {
                     json!({
                         "clientInfo": {
                             "name": "zeron-native",
-                            "title": "Zeron",
+                            "title": "Crosspond",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -473,7 +473,7 @@ impl CodexHarness {
                     json!({
                         "clientInfo": {
                             "name": "zeron-native",
-                            "title": "Zeron",
+                            "title": "Crosspond",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
                         "capabilities": { "experimentalApi": true },
@@ -620,7 +620,7 @@ fn reasoning_level(value: &str) -> Option<ReasoningLevel> {
     })
 }
 
-/// Codex accepts both names, but Zeron has historically persisted `fast`.
+/// Codex accepts both names, but Crosspond has historically persisted `fast`.
 /// Normalize the app server's `priority` id so live and fallback catalogs do
 /// not produce two different settings for the same tier.
 fn normalized_service_tier(value: &str) -> &str {
@@ -897,7 +897,7 @@ impl Harness for CodexHarness {
     /// a change applies from the next turn without a new app-server.
     /// Clearing a model, effort or tier back to the default cannot be
     /// expressed that way (an omitted parameter keeps the previous value).
-    /// Code Mode and "Only Zeron's MCP servers" are `thread/start` /
+    /// Code Mode and "Only Crosspond's MCP servers" are `thread/start` /
     /// `thread/resume` config overrides, so switching either starts a fresh
     /// thread.
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
@@ -1275,7 +1275,7 @@ fn initialize_params(opt_out: bool) -> Value {
     json!({
         "clientInfo": {
             "name": "zeron-native",
-            "title": "Zeron",
+            "title": "Crosspond",
             "version": env!("CARGO_PKG_VERSION"),
         },
         "capabilities": capabilities,
@@ -1563,7 +1563,7 @@ fn command_request(
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
             Err(HarnessError::Protocol(format!(
-                "/{name} is not mapped in Zeron's Codex integration. Available commands: /compact and /review."
+                "/{name} is not mapped in Crosspond's Codex integration. Available commands: /compact and /review."
             )))
         }
         _ => Ok(None),
@@ -1666,7 +1666,7 @@ async fn run_session(session: Session) {
         }
         p.insert("cwd".into(), Value::String(request.cwd.clone()));
         if let Some(mcp) = request.mcp.as_ref().filter(|_| !title_only) {
-            // Zeron's own MCP server as dotted config overrides on top of the
+            // Crosspond's own MCP server as dotted config overrides on top of the
             // user's `mcp_servers` table (the same layer the title run uses
             // to switch servers off).
             let overrides = p
@@ -1690,7 +1690,7 @@ async fn run_session(session: Session) {
                 .extend(codex_extra_mcp_overrides(&request.extra_mcp));
         }
         if !title_only && request.zeron_mcp_only {
-            // Only Zeron's MCP servers: ChatGPT's apps (its `codex_apps`
+            // Only Crosspond's MCP servers: ChatGPT's apps (its `codex_apps`
             // server) off for this thread; the user's own configured servers
             // are switched off by name once the config is read (below).
             p.entry("config")
@@ -1853,7 +1853,7 @@ async fn run_session(session: Session) {
             // Disable each configured MCP server explicitly: an empty table
             // would merge with user configuration and leave servers enabled.
             // As the run's folder sees it, so a project's own
-            // `.codex/config.toml` servers count too. Never one Zeron put
+            // `.codex/config.toml` servers count too. Never one Crosspond put
             // there itself (its own server, plugins', the managed ones).
             let config = client
                 .request(
@@ -3168,7 +3168,7 @@ fn handle_server_request(
             let mode = params["mode"].as_str().unwrap_or_default();
             tracing::info!(
                 target: "zeron_harness::codex",
-                mode, "declining an MCP elicitation Zeron can't ask"
+                mode, "declining an MCP elicitation Crosspond can't ask"
             );
             client.respond(&id, elicitation::decline());
             return;
@@ -3746,7 +3746,7 @@ mod tests {
 mod mcp_injection_tests {
     use super::*;
 
-    /// The engine serves Zeron's tools itself: Codex gets its URL and
+    /// The engine serves Crosspond's tools itself: Codex gets its URL and
     /// header (over the app-server's stdin), no command to start.
     #[test]
     fn an_engine_served_zeron_server_is_codex_http() {
@@ -3795,7 +3795,7 @@ mod mcp_injection_tests {
             overrides["mcp_servers.zeron.default_tools_approval_mode"],
             "approve"
         );
-        // Long Zeron waits must outlive Codex's 60 s default tool timeout.
+        // Long Crosspond waits must outlive Codex's 60 s default tool timeout.
         assert!(overrides["mcp_servers.zeron.tool_timeout_sec"].as_u64().unwrap() > 3600);
         assert_eq!(overrides["mcp_servers.zeron.startup_timeout_sec"], 30);
     }

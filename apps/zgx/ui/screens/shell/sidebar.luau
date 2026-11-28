@@ -47,7 +47,7 @@ export type Props = {
 	card: boolean?,
 }
 
--- What the sidebar and its rail share: the view options (Zeron's Organize,
+-- What the sidebar and its rail share: the view options (Crosspond's Organize,
 -- Sort and Show), its width, where sessions are put, and the session open.
 -- Kept across launches, but the session open (the route's) and the places
 -- (the engine's).
@@ -69,9 +69,9 @@ local shared = {
 		harness = ui.persist("shell_sidebar_show_harness", true),
 		project_icon = ui.persist("shell_sidebar_show_project_icon", true),
 		location = ui.persist("shell_sidebar_show_location", true),
-		-- (Zeron's "Show archived": off until asked for.)
+		-- (Crosspond's "Show archived": off until asked for.)
 		archived = ui.persist("shell_sidebar_show_archived", false),
-		-- (Zeron's project filter over the list: off until asked for.)
+		-- (Crosspond's project filter over the list: off until asked for.)
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		-- The projects with none but archived sessions, folded into one row
 		-- at the projects' end: listed there (closed until it's opened), or
@@ -324,7 +324,7 @@ end
 -- none). Written by a plugin, so read with care: what isn't that shape is
 -- nil, and a word it doesn't know counts for nothing. Who's narrowing it is
 -- the host's word (`sidebar.filter_by`: the name of the plugin allowed to,
--- src/plugins), never the plugin's own `by`, which could claim to be Zeron.
+-- src/plugins), never the plugin's own `by`, which could claim to be Crosspond.
 local KNOWN = { working = true, waiting = true, input = true, approval = true, failed = true, done = true, woke = true, idle = true }
 local filter = ui.shared("sidebar.filter", nil :: any)
 local filter_by = ui.shared("sidebar.filter_by", nil :: any)
@@ -371,7 +371,7 @@ local function only_project(): string?
 	end
 	return nil
 end
--- (The filter put away: it shows everything again, as Zeron's clears it.)
+-- (The filter put away: it shows everything again, as Crosspond's clears it.)
 ui.effect(function()
 	if not shared.details.project_filter:get() and shared.project:peek() ~= nil then
 		shared.project:set(nil)
@@ -605,7 +605,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	return out
 end)
 
--- The project filter (Zeron's, its view options' "Project filter"): all
+-- The project filter (Crosspond's, its view options' "Project filter"): all
 -- projects, or one, searched for, the list narrowed to it.
 local ALL = "::all"
 local function project_filter(): Node
@@ -637,7 +637,7 @@ local function project_filter(): Node
 				search = function(): string
 					return locale.s("shell.sidebar.project_filter.search")
 				end,
-				-- (Zeron's, pinned under the projects.)
+				-- (Crosspond's, pinned under the projects.)
 				actions = {
 					{
 						label = ui.t("shell.sidebar.project_filter.new_project") :: any,
@@ -717,7 +717,7 @@ local function filter_notice(): Node
 end
 
 -- You, at the foot: your name, else your email; signed out, the
--- workspace's ("Local", as Zeron's: kept on this device); nothing until the
+-- workspace's ("Local", as Crosspond's: kept on this device); nothing until the
 -- engine has said which.
 type User = { id: string?, name: string }
 local function user(): User
@@ -827,7 +827,7 @@ local function foot_notes(): Node
 end
 
 -- "Star on GitHub", over you at the foot, until it's put away (its × or
--- following it), and then never again on this Mac: Zeron's, to where its
+-- following it), and then never again on this Mac: Crosspond's, to where its
 -- landing page links.
 local REPO = "https://github.com/zeronsh/comet"
 local starred = ui.persist("shell_star_banner_dismissed", false)
@@ -883,7 +883,7 @@ end
 -- Renaming a session: which, and the name being typed.
 local renaming = ui.state("shell_renaming", nil :: string?)
 local rename_open = ui.state("shell_rename_open", false)
--- The session renamed in its row (Zeron's inline rename), while it is.
+-- The session renamed in its row (Crosspond's inline rename), while it is.
 local renaming_row = ui.state("shell_renaming_row", nil :: string?)
 -- The sessions asked about deleting (one, or those picked out), and their
 -- dialog.
@@ -1031,8 +1031,8 @@ end)
 -- The sessions the list shows, in its order (those folded away, and those
 -- past a group's "Show N more", left out): ⌘1–9 go to its first nine.
 M.order = ui.state("shell_sidebar_order", {} :: { string })
--- ⌘ held alone: those nine wear their keys (Zeron's jump hints): shown at
--- once, as Zeron's are, kept through the ⌘1–9 they offer, and only while
+-- ⌘ held alone: those nine wear their keys (Crosspond's jump hints): shown at
+-- once, as Crosspond's are, kept through the ⌘1–9 they offer, and only while
 -- this window is the one typed in and no palette has the keys. Any other
 -- key pressed meanwhile is a shortcut (⌘C), not a look at them: they go
 -- until the modifiers held change again (`M.key_pressed`, from the shell's
@@ -1092,7 +1092,7 @@ function M.archive(id: string)
 	sessions.archive(id)
 end
 
--- (Copied, said so, as Zeron's: "Path copied".)
+-- (Copied, said so, as Crosspond's: "Path copied".)
 local function copy(text: string?, what: string)
 	if text then
 		ui.clipboard.write(text)
@@ -1297,7 +1297,7 @@ local function stop_delegated_entry(chats: { sessions.Chat }): any
 		end,
 	}
 end
--- Deleting asks once more (Zeron's "Delete session?"), once it knows what
+-- Deleting asks once more (Crosspond's "Delete session?"), once it knows what
 -- goes with them, to say so.
 local function ask_delete(ids: { string })
 	local subagents, sides, left = 0, 0, #ids
@@ -1320,7 +1320,7 @@ local function ask_delete(ids: { string })
 	end
 end
 
--- A session's menu, as the gallery's (Zeron's sidebar chat menu): rename,
+-- A session's menu, as the gallery's (Crosspond's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
 -- items, under their names (screens/plugins/menus: the app's registry of
@@ -1496,7 +1496,7 @@ local function project_dialogs(): Node
 		end
 		return n
 	end
-	-- (Its sessions as Zeron counts them: those in it, not archived.)
+	-- (Its sessions as Crosspond counts them: those in it, not archived.)
 	local function removing(): string
 		local id = project_acting:get()
 		local p = project_of(id)
@@ -1602,7 +1602,7 @@ local function project_dialogs(): Node
 	}
 end
 
--- Deleting sessions, asked once more (Zeron's "Delete session?"): for
+-- Deleting sessions, asked once more (Crosspond's "Delete session?"): for
 -- good, so its red Delete waits on Cancel.
 local function title_of(c: sessions.Chat?): string
 	return if c and c.title ~= "" then (string.gsub(c.title, "%s+", " ")) else locale.s("shell.sidebar.session.new_session")
@@ -1743,7 +1743,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		shown = if card then view.sidebar_shown else nil,
 		before = if card then 5 else nil,
 		-- (Its edge double-clicked: the chat and the panel split again, as
-		-- Zeron's `reset_panel_widths`.)
+		-- Crosspond's `reset_panel_widths`.)
 		on_reset = function()
 			view.seam_reset:set(view.seam_reset:peek() + 1)
 		end,
@@ -1864,7 +1864,7 @@ end
 -- `Sidebar { … }` builds it; `sidebar.pin(id)`, `sidebar.archive(id)` and
 -- `sidebar.rename(id)` act on a session as its menu does.
 function M.rename(id: string)
-	-- In its row, where the list shows it (as Zeron's); else (folded away,
+	-- In its row, where the list shows it (as Crosspond's); else (folded away,
 	-- filtered out) the dialog.
 	if table.find(M.order:peek(), id) then
 		renaming_row:set(id)

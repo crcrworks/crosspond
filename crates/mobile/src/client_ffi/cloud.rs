@@ -118,7 +118,7 @@ pub struct VaultConnectionInfo {
 pub struct VaultInfo {
     pub available: bool,
     pub connections: Vec<VaultConnectionInfo>,
-    /// Where to install the Zeron GitHub App on more repositories.
+    /// Where to install the Crosspond GitHub App on more repositories.
     pub github_install_url: Option<String>,
 }
 

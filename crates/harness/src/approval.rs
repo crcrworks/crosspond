@@ -22,7 +22,7 @@ pub fn allowed_without_asking(access: AccessMode, action: Action) -> bool {
         AccessMode::FullAccess => true,
         AccessMode::AutoAcceptEdits => action == Action::Edit,
         // The agent's reviewer already let through what it judged safe:
-        // what reaches Zeron is what it escalated, so it's asked.
+        // what reaches Crosspond is what it escalated, so it's asked.
         AccessMode::Auto | AccessMode::Supervised => false,
     }
 }

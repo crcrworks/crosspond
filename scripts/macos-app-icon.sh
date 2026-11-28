@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The app's icon, into a bundle's Contents/Resources:
 #
-#   Assets.car   dist/macos/Zeron.icon, which follows the system's light, dark,
+#   Assets.car   dist/macos/Crosspond.icon, which follows the system's light, dark,
 #                clear and tinted looks on macOS 26 and later
 #   zeron.icns   dist/macos/icon-1024.png, for earlier macOS and the dmg
 #
 #   scripts/macos-app-icon.sh <Contents/Resources>
 #
-# Compiling Zeron.icon takes Xcode 26 or later.
+# Compiling Crosspond.icon takes Xcode 26 or later.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,13 +31,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$RESOURCES/zeron.icns"
 
-# actool also writes a Zeron.icns of its own, which would land on zeron.icns on
+# actool also writes a Crosspond.icns of its own, which would land on zeron.icns on
 # a case-insensitive disk, so only its catalog is taken.
 mkdir "$WORK/car"
-xcrun actool "$ROOT/dist/macos/Zeron.icon" \
+xcrun actool "$ROOT/dist/macos/Crosspond.icon" \
   --compile "$WORK/car" \
   --platform macosx \
   --minimum-deployment-target 13.0 \
-  --app-icon Zeron \
+  --app-icon Crosspond \
   --output-partial-info-plist "$WORK/partial.plist" >/dev/null
 mv "$WORK/car/Assets.car" "$RESOURCES/Assets.car"

@@ -1,4 +1,4 @@
--- A project's files as a tree: Zeron's file panel (crates/ui/src/files),
+-- A project's files as a tree: Crosspond's file panel (crates/ui/src/files),
 -- and a step past it.
 --
 -- One virtualized list, however many files: only the rows in view are
@@ -8,7 +8,7 @@
 -- folder of ten thousand moves only the rows that can show; the rest stand
 -- in as one.
 --
--- Each row: a chevron (folders), the file's icon (Zeron's Symbols set), its
+-- Each row: a chevron (folders), the file's icon (Crosspond's Symbols set), its
 -- name fading out where it doesn't fit, and at its end its git status: a
 -- letter in the status's hue (M, A, U, R, D, C), its name in the same ink;
 -- a folder, a dot for the most pressing thing inside it. What git ignores
@@ -91,7 +91,7 @@ export type Model = {
 
 -- Geometry: a row (its wash a point in from each edge, so washes never
 -- touch unless they're one selection), its inset from the panel's edge,
--- each level's indent (Zeron's), the chevron's slot and the icon.
+-- each level's indent (Crosspond's), the chevron's slot and the icon.
 local ROW = 26
 local PAD_PANE = 8
 -- A 28 control's room in the 40 head band.

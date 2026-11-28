@@ -1,4 +1,4 @@
--- A reply's markdown, set for reading, from what Zeron's transcript draws
+-- A reply's markdown, set for reading, from what Crosspond's transcript draws
 -- (crates/ui/src/markdown/render.rs) and a step past it.
 --
 -- `Markdown { text }`: `text` a string, or a function of the text as it
@@ -109,7 +109,7 @@ export type Props = {
 	-- wholly above it changes.)
 	window: { key: string, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
 	-- A reply's own pictures (screens/chat/reply_images): each drawn as
-	-- Zeron's reply image row (ds/reply_picture), read as it is asked for;
+	-- Crosspond's reply image row (ds/reply_picture), read as it is asked for;
 	-- `group` names the reply, whose pictures open together in the
 	-- lightbox (← →).
 	pictures: ReplyPicture.Pictures?,
@@ -136,7 +136,7 @@ export type Find = {
 
 -- What a document's links and pictures resolve by (Props' `image`, `open`).
 -- The streaming veil: text arriving is laid out at once and fades in, colour only, so
--- nothing moves or wraps for it (as Zeron's crates/veil). Each paragraph remembers what
+-- nothing moves or wraps for it (as Crosspond's crates/veil). Each paragraph remembers what
 -- it has shown; what's new is a chunk, fading exactly once, its time following how fast
 -- text is coming. Kept by the reply's key, so a row made again doesn't fade again.
 local VEIL_MIN, VEIL_MAX, VEIL_EMA_SEED, VEIL_GAP_MAX = 120, 400, 160, 1000
@@ -525,7 +525,7 @@ end
 -- instead of cramping the upper/lower gap around the well.
 local CHIP_PADDING = { 2, 7, 2 }
 local CHIP_PADDING_TIGHT = { 2, 7, 3 }
-local CHIP_RADIUS = ui.raw(5, "Zeron's inline chip corner (chip.rs)")
+local CHIP_RADIUS = ui.raw(5, "Crosspond's inline chip corner (chip.rs)")
 local function chip_padding(span: { [any]: any }): { number }
 	return if span.text_size ~= nil then CHIP_PADDING_TIGHT else CHIP_PADDING
 end
@@ -538,8 +538,8 @@ local function chip_icon(icon: { [string]: any }): { [string]: any }
 	return icon
 end
 
--- A mention in a prompt (Zeron's `[name](zeron-file:path)`, a chat's
--- `zeron-chat:`): a chip in the line, as Zeron's sent bubble draws it
+-- A mention in a prompt (Crosspond's `[name](zeron-file:path)`, a chat's
+-- `zeron-chat:`): a chip in the line, as Crosspond's sent bubble draws it
 -- (transcript.rs `user_bubble_text`, composer/chip.rs `paint_chip`): its
 -- name in the body's ink on the composer chip's wash, corner 5, its file's
 -- icon (or a chat's) before it. Its click is the document's `open`.
@@ -831,7 +831,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 	for _, run in list do
 		-- A picture among the words, not drawn as one (a reply's that it can
 		-- show are: `block`'s paragraph): the link it is, by its alt or its
-		-- file's name, as Zeron's markdown keeps a picture the host won't
+		-- file's name, as Crosspond's markdown keeps a picture the host won't
 		-- draw. (One byte to a find: ds/markdown_find `words`.)
 		local r = run
 		if run.img then
@@ -859,9 +859,9 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			-- shipping app's; else the text's own.)
 			span.color = accented_ink(span.color)
 			span.padding = { 4, 1 }
-			-- Zeron's inline code corner (markdown/render.rs's 4.5), each
+			-- Crosspond's inline code corner (markdown/render.rs's 4.5), each
 			-- line's piece of a wrapped span rounded on its own.
-			span.radius = ui.raw(4.5, "Zeron's inline code corner")
+			span.radius = ui.raw(4.5, "Crosspond's inline code corner")
 			span.text_size = inline
 		end
 		-- (What the page says a link is: one of the chat's files, or one of
@@ -1485,7 +1485,7 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 	if b.t == "p" then
 		local style = if ink then { color = ink } else nil
 		-- Pictures among a reply's words that it can show: drawn, the words
-		-- around them lines of their own above and below, as Zeron's
+		-- around them lines of their own above and below, as Crosspond's
 		-- markdown draws a picture its host takes (render.rs
 		-- `text_element`); those with only spaces between on one tray. One
 		-- it won't show stays its link (`runs`).
@@ -1686,7 +1686,7 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 	elseif (b.t == "img" or b.t == "pics") and ctx and ctx.pictures then
 		-- A reply's pictures (ds/reply_picture): one alone, or several that
 		-- follow one another together on a tray. One it won't draw (a URL, a
-		-- home path, a GIF) is the link the reply wrote, as Zeron keeps it.
+		-- home path, a GIF) is the link the reply wrote, as Crosspond keeps it.
 		local pictures = ctx.pictures :: ReplyPicture.Pictures
 		local group = ctx.group or "reply"
 		local function set(): { ReplyPicture.Entry }

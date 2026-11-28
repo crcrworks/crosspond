@@ -1,21 +1,21 @@
-//! Templates, for agents: a template is a whole replacement of Zeron's
+//! Templates, for agents: a template is a whole replacement of Crosspond's
 //! interface (its Luau app: `app.luau`, `screens/`, `ds/`, `assets/`…), kept
-//! under `<data>/templates/<id>/`. The app runs the main window from Zeron's
+//! under `<data>/templates/<id>/`. The app runs the main window from Crosspond's
 //! own files overlaid with the active template's; this module only stores
 //! templates and answers the agent tools (`ListTemplates`, `CreateTemplate`,
 //! `UseTemplate`, `TemplateStatus`, `DeleteTemplate`, `DescribeApp`).
 //!
 //! The templates folder:
 //!
-//! - `.zeron/`: Zeron's own app, written by the app (read here only), with
+//! - `.zeron/`: Crosspond's own app, written by the app (read here only), with
 //!   `zeron-template.json`, `.hashes.json` (`{rel: hash}` for each of its
 //!   files) and `.catalog.json` (`{screens: [..]}`);
 //! - `.active`: the active template's id (`zeron` when absent or empty);
 //! - `.active.by.json`: who switched to it, when an agent or another device
 //!   did (`{id, by, at}`; a record for the app's preview bar, nothing more);
 //! - `.status.json`: written by the app, `{id: {root?, files: {rel: error}}}`;
-//! - `<id>/`: a template: `zeron-template.json`, any subset of Zeron's files
-//!   (it inherits the rest), `.base.json` (`{rel: Zeron's hash as copied}`)
+//! - `<id>/`: a template: `zeron-template.json`, any subset of Crosspond's files
+//!   (it inherits the rest), `.base.json` (`{rel: Crosspond's hash as copied}`)
 //!   and an optional `preview.png`;
 //! - `.removed/<id>-<unix>/`: deleted templates;
 //! - `.pending/`: someone else's packages, waiting for you to allow them
@@ -47,7 +47,7 @@ pub const REMOVED: &str = ".removed";
 /// The one dotfile an app keeps, at its root.
 const LUAURC: &str = ".luaurc";
 
-const NOT_SET_UP: &str = "Zeron hasn't set up its templates yet. Open Zeron once, then try again.";
+const NOT_SET_UP: &str = "Crosspond hasn't set up its templates yet. Open Crosspond once, then try again.";
 
 /// The short guide `CreateTemplate` and `DescribeApp` give.
 pub const MAP: &str = "\
@@ -58,9 +58,9 @@ screens/files is the files pane.
 ds/ is the design system: tokens.luau, themes/*.json, and the components.
 assets/ holds icons and art.
 Elements are named by id and class (id = \"…\", class = \"…\"): plugins place their nodes by those (describe_elements lists them), so keep the names to keep plugins working.
-screens/plugins and account/ always load Zeron's own, whatever the template has.
-Each saved edit shows live while Zeron is open and this template is in use.
-A file with an error falls back to Zeron's own for that file; template_status gives the error.";
+screens/plugins and account/ always load Crosspond's own, whatever the template has.
+Each saved edit shows live while Crosspond is open and this template is in use.
+A file with an error falls back to Crosspond's own for that file; template_status gives the error.";
 
 #[derive(Debug, Default, Deserialize)]
 struct Manifest {
@@ -74,7 +74,7 @@ struct Manifest {
     version: Option<String>,
     #[serde(default)]
     zeron_version: Option<String>,
-    /// One of Zeron's official templates (Zeron v2), as the app installs
+    /// One of Crosspond's official templates (Crosspond v2), as the app installs
     /// it: its id.
     #[serde(default)]
     builtin_template: Option<String>,
@@ -151,7 +151,7 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-/// Zeron's own app folder, if the app has written it.
+/// Crosspond's own app folder, if the app has written it.
 fn zeron_dir(dir: &Path) -> Result<PathBuf, String> {
     let zeron = dir.join(ZERON_DIR);
     if zeron.is_dir() {
@@ -222,7 +222,7 @@ pub fn app_files(root: &Path, skip: &[&str]) -> Vec<String> {
     out
 }
 
-/// Zeron's own app files (its folder without its bookkeeping).
+/// Crosspond's own app files (its folder without its bookkeeping).
 fn zeron_files(zeron: &Path) -> Vec<String> {
     app_files(zeron, &[MANIFEST, HASHES, CATALOG])
 }
@@ -252,10 +252,10 @@ fn health(dir: &Path, id: &str) -> Health {
         .unwrap_or_default()
 }
 
-/// Whether a template made for Zeron `made_for` is out of date in Zeron
+/// Whether a template made for Crosspond `made_for` is out of date in Crosspond
 /// `now`: both known, and not the same. One with no version recorded (written
 /// by hand) never is, nor one stamped "0.0.0" (what development builds
-/// stamped before Zeron's version reached them). A save to Zeron's own while
+/// stamped before Crosspond's version reached them). A save to Crosspond's own while
 /// developing changes no version, so only a real update says so; which files
 /// changed is `TemplateStatus`'s (`out_of_date` below).
 fn version_out_of_date(made_for: &str, now: &str) -> bool {
@@ -264,8 +264,8 @@ fn version_out_of_date(made_for: &str, now: &str) -> bool {
     known(made_for) && known(now) && made_for != now
 }
 
-/// The template's files whose Zeron original has changed since they were
-/// copied (and that Zeron still has).
+/// The template's files whose Crosspond original has changed since they were
+/// copied (and that Crosspond still has).
 fn out_of_date(template: &Path, hashes: &BTreeMap<String, String>) -> Vec<String> {
     let base: BTreeMap<String, String> = read_json(&template.join(BASE));
     base.into_iter()
@@ -295,12 +295,12 @@ fn set_active(dir: &Path, id: &str) -> Result<(), String> {
     write_atomic(dir, ACTIVE, id.as_bytes())
 }
 
-/// Whether `folder` (template `id`) is one of Zeron's official templates as
+/// Whether `folder` (template `id`) is one of Crosspond's official templates as
 /// the app installs it (apps/zgx `plugins::official`): marked with its id,
 /// at that id (or `<id>-N`, where someone's has it), and no one's package.
-/// Built in, as the default is: it comes and updates with Zeron, and it
+/// Built in, as the default is: it comes and updates with Crosspond, and it
 /// isn't deleted. (Whether it's this build's, byte for byte, is the app's to
-/// say before it runs it with Zeron's powers; this only keeps it listed.)
+/// say before it runs it with Crosspond's powers; this only keeps it listed.)
 fn official(id: &str, folder: &Path, manifest: &Manifest) -> bool {
     let Some(mark) = manifest.builtin_template.as_deref().filter(|m| !m.is_empty()) else {
         return false;
@@ -365,7 +365,7 @@ fn entry(
     out
 }
 
-/// `ListTemplates`: `{dir, active, templates: [..]}`, Zeron's first, then by
+/// `ListTemplates`: `{dir, active, templates: [..]}`, Crosspond's first, then by
 /// name.
 pub fn list(dir: &Path) -> Result<Value, String> {
     let zeron = zeron_dir(dir)?;
@@ -405,7 +405,7 @@ fn copy_file(from_root: &Path, to_root: &Path, rel: &str) -> Result<(), String> 
     std::fs::write(&to, bytes).map_err(|e| format!("Couldn't copy {rel}: {e}"))
 }
 
-/// Writes a new template into `tmp`: Zeron's files, then `from`'s, its
+/// Writes a new template into `tmp`: Crosspond's files, then `from`'s, its
 /// manifest and its `.base.json`.
 fn fill(tmp: &Path, zeron: &Path, from: Option<&Path>, id: &str, name: &str, guide: &Path) -> Result<(), String> {
     let zeron_manifest: Manifest = read_json(&zeron.join(MANIFEST));
@@ -445,7 +445,7 @@ fn fill(tmp: &Path, zeron: &Path, from: Option<&Path>, id: &str, name: &str, gui
         .map_err(|e| format!("Couldn't write {}: {e}", super::guides::README))
 }
 
-/// `CreateTemplate`: a full copy of Zeron's app (overlaid with `from`'s
+/// `CreateTemplate`: a full copy of Crosspond's app (overlaid with `from`'s
 /// files) as a new template. `{id, dir, files, map}`.
 pub fn create(dir: &Path, id: &str, name: &str, from: Option<&str>, guide: &Path) -> Result<Value, String> {
     if !valid_id(id) {
@@ -506,7 +506,7 @@ pub fn create(dir: &Path, id: &str, name: &str, from: Option<&str>, guide: &Path
 /// A plain switch, never an approval: the app runs any template the person
 /// hasn't kept in its own consent window as a preview (a host bar to Keep
 /// or Revert, and only what's safe until they keep it), so `preview` says
-/// a switch to anything but Zeron's own may land as one; the app's bar is
+/// a switch to anything but Crosspond's own may land as one; the app's bar is
 /// the truth. `by` is who asked when it wasn't this device's own app (an
 /// agent's chat, another device), kept beside `.active` in [`ACTIVE_BY`]
 /// for the app to name in its bar: a record, never an authority.
@@ -583,7 +583,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<Value, String> {
     let manifest: Manifest = read_json(&folder.join(MANIFEST));
     if official(id, &folder, &manifest) {
         let name = manifest.name.unwrap_or_else(|| id.to_owned());
-        return Err(format!("{name} comes with Zeron and can't be deleted."));
+        return Err(format!("{name} comes with Crosspond and can't be deleted."));
     }
     let was_active = active(dir) == id;
     let removed = dir.join(REMOVED);
@@ -631,7 +631,7 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    /// A templates folder with Zeron's own app written.
+    /// A templates folder with Crosspond's own app written.
     fn with_zeron(name: &str) -> PathBuf {
         let d = dir(name);
         let z = d.join(ZERON_DIR);
@@ -643,7 +643,7 @@ mod tests {
         write(&z.join("ds/.DS_Store"), "junk");
         write(
             &z.join(MANIFEST),
-            r#"{"id":"zeron","name":"Zeron","description":"Zeron's own.","author":"Zeron","version":"1","zeron_version":"0.9.0"}"#,
+            r#"{"id":"zeron","name":"Crosspond","description":"Crosspond's own.","author":"Crosspond","version":"1","zeron_version":"0.9.0"}"#,
         );
         write(
             &z.join(HASHES),
@@ -682,7 +682,7 @@ mod tests {
         let zeron = &list["templates"][0];
         assert_eq!(zeron["builtin"], true);
         assert_eq!(zeron["active"], true);
-        assert_eq!(zeron["name"], "Zeron");
+        assert_eq!(zeron["name"], "Crosspond");
         assert_eq!(zeron["status"], "ok");
         assert_eq!(zeron["dir"], d.join(ZERON_DIR).display().to_string());
         let aaa = &list["templates"][2];
@@ -699,7 +699,7 @@ mod tests {
         assert!(
             super::list(&dir("list-empty"))
                 .unwrap_err()
-                .contains("Open Zeron once")
+                .contains("Open Crosspond once")
         );
     }
 
@@ -728,7 +728,7 @@ mod tests {
         // Its README links the guide, and isn't one of its files.
         let readme = std::fs::read_to_string(t.join(super::super::guides::README)).unwrap();
         assert!(readme.contains("docs/templates.md") && readme.starts_with("# Mine"));
-        // Zeron's bookkeeping and stray dotfiles stay behind.
+        // Crosspond's bookkeeping and stray dotfiles stay behind.
         assert!(
             !t.join(HASHES).exists()
                 && !t.join(CATALOG).exists()
@@ -765,7 +765,7 @@ mod tests {
         write(&first.join("app.luau"), "-- first's app");
         write(&first.join("screens/extra.luau"), "-- extra");
         write(&first.join(PREVIEW), "png");
-        // first's copy of the sidebar was taken from an older Zeron.
+        // first's copy of the sidebar was taken from an older Crosspond.
         let mut base: BTreeMap<String, String> = read_json(&first.join(BASE));
         base.insert("screens/shell/sidebar.luau".into(), "s0".into());
         std::fs::write(first.join(BASE), serde_json::to_vec(&base).unwrap()).unwrap();
@@ -793,7 +793,7 @@ mod tests {
         let base: BTreeMap<String, String> = read_json(&t.join(BASE));
         assert_eq!(base["screens/shell/sidebar.luau"], "s0");
         assert_eq!(base["ds/tokens.luau"], "t1");
-        // A file of first's own has no Zeron original.
+        // A file of first's own has no Crosspond original.
         assert!(!base.contains_key("screens/extra.luau"));
 
         assert!(
@@ -820,7 +820,7 @@ mod tests {
         ] {
             assert!(create(&d, bad, "Bad", None, Path::new("docs/templates.md")).is_err(), "{bad:?}");
         }
-        assert!(create(&d, "zeron", "Zeron", None, Path::new("docs/templates.md")).is_err());
+        assert!(create(&d, "zeron", "Crosspond", None, Path::new("docs/templates.md")).is_err());
         assert!(valid_id("ab") && valid_id(&"x".repeat(40)) && valid_id("0-day"));
         create(&d, "mine", "Mine", None, Path::new("docs/templates.md")).unwrap();
         assert!(
@@ -857,7 +857,7 @@ mod tests {
             json!({ "active": "zeron", "preview": false })
         );
         assert_eq!(std::fs::read_to_string(bare.join(ACTIVE)).unwrap(), "zeron");
-        // An absent or empty .active is Zeron.
+        // An absent or empty .active is Crosspond.
         std::fs::write(bare.join(ACTIVE), "  \n").unwrap();
         assert_eq!(active(&bare), "zeron");
     }
@@ -870,7 +870,7 @@ mod tests {
         create(&d, "dead", "Dead", None, Path::new("docs/templates.md")).unwrap();
         create(&d, "fresh", "Fresh", None, Path::new("docs/templates.md")).unwrap();
         use_template(&d, "mine", None).unwrap();
-        // slim was made for an earlier Zeron; fresh for this one.
+        // slim was made for an earlier Crosspond; fresh for this one.
         write(
             &d.join("slim").join(MANIFEST),
             r#"{"id":"slim","name":"Slim","author":"you","version":"1.0.0","zeron_version":"0.8.0"}"#,
@@ -883,7 +883,7 @@ mod tests {
             &d.join(STATUS),
             r#"{"mine":{"files":{"screens/shell/sidebar.luau":"sidebar.luau:3: attempt to index nil"}},"dead":{"root":"app.luau:1: syntax error"}}"#,
         );
-        // Zeron's sidebar and tokens changed since; its chat was dropped.
+        // Crosspond's sidebar and tokens changed since; its chat was dropped.
         zeron_hashes(
             &d,
             r#"{"app.luau":"a1",".luaurc":"r1","screens/shell/sidebar.luau":"s2","ds/tokens.luau":"t2"}"#,
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(slim["active"], false);
         assert_eq!(slim["files"], 2);
         assert_eq!(slim["inherits"], 3);
-        // Its tokens are Zeron's again, so they can't be out of date.
+        // Its tokens are Crosspond's again, so they can't be out of date.
         assert_eq!(slim["out_of_date"], json!(["screens/shell/sidebar.luau"]));
 
         assert_eq!(
@@ -943,8 +943,8 @@ mod tests {
         );
         assert_eq!(of("slim")["status"], "out_of_date");
         assert_eq!(of("slim")["zeron_version"], "0.8.0");
-        // Zeron's files changed under it (a save while developing), but it's
-        // this Zeron's: not out of date, though its status names the files.
+        // Crosspond's files changed under it (a save while developing), but it's
+        // this Crosspond's: not out of date, though its status names the files.
         assert_eq!(of("fresh")["status"], "ok");
         assert_eq!(
             status(&d, "fresh").unwrap()["out_of_date"],
@@ -996,7 +996,7 @@ mod tests {
         assert!(d.join(ZERON_DIR).join("app.luau").is_file());
     }
 
-    /// Zeron v2, as the app installs it, is built in: listed so, and never
+    /// Crosspond v2, as the app installs it, is built in: listed so, and never
     /// deleted. One that only says so (someone's package, another id) is
     /// an ordinary template.
     #[test]
@@ -1005,7 +1005,7 @@ mod tests {
         let marked = |id: &str| {
             write(
                 &d.join(id).join(MANIFEST),
-                &format!(r#"{{"id":"{id}","name":"Zeron v2","author":"Zeron","builtin_template":"zeron-v2"}}"#),
+                &format!(r#"{{"id":"{id}","name":"Crosspond v2","author":"Crosspond","builtin_template":"zeron-v2"}}"#),
             );
             write(&d.join(id).join("screens/shell/page.luau"), "-- v2");
         };
@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(builtin("zeron-v2-2"), true);
         assert_eq!(builtin("my-v2"), false);
         assert_eq!(builtin("posing"), false);
-        assert!(delete(&d, "zeron-v2").unwrap_err().contains("Zeron v2 comes with Zeron and can't be deleted"));
+        assert!(delete(&d, "zeron-v2").unwrap_err().contains("Crosspond v2 comes with Crosspond and can't be deleted"));
         assert!(d.join("zeron-v2").is_dir());
         assert!(delete(&d, "my-v2").is_ok());
         assert!(delete(&d, "posing").is_ok());

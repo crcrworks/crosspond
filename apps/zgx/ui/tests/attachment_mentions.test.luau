@@ -213,7 +213,7 @@ end)
 -- composer (ui/panel_context_fixture): each is what the draft carries, the
 -- file numbered as anything attached; `@` offers both under Attachments,
 -- and each goes as its mention: the file's link by its number, the chat's
--- Zeron chat mention. The sent message shows both as chips.
+-- Crosspond chat mention. The sent message shows both as chips.
 test("dragged in from the panel, a file and a side chat are mentioned as what's attached", function()
 	local app = mount("panel_context_fixture.luau")
 	app:resize(1400, 900)

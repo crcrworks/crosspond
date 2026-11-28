@@ -63,7 +63,7 @@ pub struct Listing {
     /// registry publishes no checksum for (false); none for packages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checksum: Option<bool>,
-    /// The built-in harness Zeron drives this agent with, if it does.
+    /// The built-in harness Crosspond drives this agent with, if it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub built_in: Option<String>,
     /// The version added on this device, if it is.
@@ -569,7 +569,7 @@ impl AcpRegistry {
     /// Adds (or updates to the registry's version) one agent.
     async fn add(&self, id: &str) -> Result<reg::Record, RpcError> {
         if reg::built_in(id).is_some() {
-            return Err(RpcError::Failed("Zeron drives this agent itself".into()));
+            return Err(RpcError::Failed("Crosspond drives this agent itself".into()));
         }
         // The registry's current entry (a fresh copy if this one is missing).
         let mut entry = self.cache().entries.iter().find(|e| e.id == id).cloned();

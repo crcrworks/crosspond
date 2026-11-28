@@ -1,7 +1,7 @@
-//! Who a template's power is up to: you, in Zeron's own window.
+//! Who a template's power is up to: you, in Crosspond's own window.
 //!
 //! A template is a whole app, so it runs with the app's powers. It gets them
-//! only once you've kept it in Zeron's own consent window
+//! only once you've kept it in Crosspond's own consent window
 //! (`template_consent`, its keep sheet, or allowing its package there).
 //! Until then (one an agent made or switched to, one imported and signed by
 //! "you", one edited since you kept it) it runs as a **preview**: it draws
@@ -13,20 +13,20 @@
 //! app reads, so don't word a preview as safe.
 //!
 //! What you kept is bound to the template's content: the sha256 of every
-//! file it lays over Zeron's own (`digest`). The record lives in the app's
+//! file it lays over Crosspond's own (`digest`). The record lives in the app's
 //! own data folder (`approvals_path`). The engine never writes it, and no
-//! IPC, MCP tool or plugin reaches it, so an agent with only Zeron's tools
+//! IPC, MCP tool or plugin reaches it, so an agent with only Crosspond's tools
 //! can make, edit and switch templates but never give one power. (Code
 //! running as you with a shell can write any file of yours; that's outside
 //! what this guards.)
 //!
 //! **Safe mode** (`safe`) is the way back that no template can undo: "Use
-//! Default Interface" in the host's menu, Revert in its toast, holding ⌥ as Zeron opens,
+//! Default Interface" in the host's menu, Revert in its toast, holding ⌥ as Crosspond opens,
 //! or a template that crashed the window at launch twice running. It runs
-//! Zeron's own whatever `.active` says (a template re-selecting itself from
+//! Crosspond's own whatever `.active` says (a template re-selecting itself from
 //! a timer, a terminal or an agent changes nothing), closes the terminals
 //! templates started, and stays on across launches until you pick a
-//! template on Zeron's Templates page.
+//! template on Crosspond's Templates page.
 
 use std::{
     cell::RefCell,
@@ -133,13 +133,13 @@ thread_local! {
     static NOW: RefCell<Option<Preview>> = const { RefCell::new(None) };
     /// What's told of the change (the host's toast and menu follow it).
     static HEARD: RefCell<Vec<Box<dyn Fn(Option<&Preview>)>>> = RefCell::default();
-    /// Terminals started while a template other than Zeron's own ran:
+    /// Terminals started while a template other than Crosspond's own ran:
     /// closed when safe mode starts. `(id, device)`.
     static TEMPLATE_TERMINALS: RefCell<Vec<(String, Option<String>)>> = RefCell::default();
 }
 
 static SAFE: AtomicBool = AtomicBool::new(false);
-/// A template other than Zeron's own is laid over it now (approved or not).
+/// A template other than Crosspond's own is laid over it now (approved or not).
 static TEMPLATE_RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub fn current() -> Option<Preview> {
@@ -172,7 +172,7 @@ pub fn set_template_running(on: bool) {
 /// asks one guard for every script the window runs, not by which load made
 /// it, so a script runs under whatever preview stands as it asks. What shows
 /// until the switch finishes is what ran before, under its own preview.
-/// From a preview to anything else (Zeron's own, one kept, another kept
+/// From a preview to anything else (Crosspond's own, one kept, another kept
 /// before, another preview): a load under the one before takes what ran
 /// away (nothing of it, its effects on the states a new load sets among
 /// them, runs ungated, nor is what it saves as it goes kept with what comes
@@ -202,7 +202,7 @@ fn owe(owed: bool) {
 }
 
 /// The host function the window's app asks whether a switch's first load
-/// is running (`ui.call_sync`, `switching`): Zeron's own app loads nothing
+/// is running (`ui.call_sync`, `switching`): Crosspond's own app loads nothing
 /// then (app.luau). The host's alone to say: no script sets it.
 pub const SWITCHING: &str = "window.switching";
 
@@ -237,7 +237,7 @@ impl Drop for Switching {
     }
 }
 
-/// What a switch asks laid for a load (`Switch::finish`): Zeron's own, or
+/// What a switch asks laid for a load (`Switch::finish`): Crosspond's own, or
 /// what it switches to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lay {
@@ -260,10 +260,10 @@ pub enum Finished {
 
 impl Switch {
     /// `going`: the preview switched to, if it's one; `template`: whether
-    /// it's a template other than Zeron's own.
+    /// it's a template other than Crosspond's own.
     pub fn begin(going: Option<Preview>, template: bool) -> Self {
         // (A template's terminals are noted while one runs, to close in safe
-        // mode: on at once, off once a switch to Zeron's own has settled.)
+        // mode: on at once, off once a switch to Crosspond's own has settled.)
         if template {
             set_template_running(true);
         }
@@ -297,7 +297,7 @@ impl Switch {
     /// (`asked`), and whether what comes next has an app of its own
     /// (`own_app`: a template's app.luau). `held` keeps or lets go of what
     /// the preview before held, before anything new loads. `lay` lays
-    /// Zeron's own, or what comes next again.
+    /// Crosspond's own, or what comes next again.
     pub async fn finish<F, Fut>(self, laid: bool, asked: bool, own_app: bool, host: &zgx_script::ScriptHost, held: impl FnOnce(&zgx_script::ScriptHost), mut lay: F) -> Finished
     where
         F: FnMut(Lay) -> Fut,
@@ -324,8 +324,8 @@ impl Switch {
             return Finished::Settled;
         }
         // The load under the one before only takes what ran away: it's of
-        // Zeron's own app, which loads nothing while `SWITCHING` says so (a
-        // template with an app of its own has Zeron's laid for it, then its
+        // Crosspond's own app, which loads nothing while `SWITCHING` says so (a
+        // template with an app of its own has Crosspond's laid for it, then its
         // own again, still under the one before). So it asks for nothing,
         // and fails on no refusal. Every wait is here: from the one before
         // let go to the load as itself, nothing else runs, lands or loads.
@@ -350,7 +350,7 @@ impl Switch {
         self.settled();
         let finished = match host.reload() {
             Ok(()) if relaid => Finished::Settled,
-            Ok(()) => Finished::Failed { error: "the template's files weren't laid again: Zeron's own loaded".into(), lifted: true },
+            Ok(()) => Finished::Failed { error: "the template's files weren't laid again: Crosspond's own loaded".into(), lifted: true },
             Err(error) => Finished::Failed { error, lifted: true },
         };
         owe(finished != Finished::Settled);
@@ -363,7 +363,7 @@ pub fn refuse(action: &str) -> Result<(), String> {
     match current() {
         Some(p) if blocked(action) => {
             eprintln!("zeron-zgx: preview: {action} refused while {} isn't kept", p.id);
-            Err(format!("{} is a preview. Keep it first, or go back to Zeron v3.", p.name))
+            Err(format!("{} is a preview. Keep it first, or go back to Crosspond v3.", p.name))
         }
         _ => Ok(()),
     }
@@ -379,7 +379,7 @@ pub fn refuse_aloud(action: &str) -> bool {
 
 /// Actions the guard refuses itself, rather than each with a friendly answer
 /// of its own: a plugin's own (`plugin.<id>.…`, its programs among them), run
-/// as that plugin. Only the app's VM is asked, a plugin's isn't, and Zeron's
+/// as that plugin. Only the app's VM is asked, a plugin's isn't, and Crosspond's
 /// own screens call none of them.
 const REFUSED_BY_GUARD: &[&str] = &["plugin."];
 
@@ -401,7 +401,7 @@ pub fn refused(error: &str) -> bool {
 pub fn guard(kind: zgx_script::GuardKind, name: &str) -> Result<(), String> {
     use zgx_script::GuardKind as Kind;
     let Some(p) = current() else { return Ok(()) };
-    let refused = || Err(format!("{}{IS_A_PREVIEW}. Keep it first, or go back to Zeron v3.", p.name));
+    let refused = || Err(format!("{}{IS_A_PREVIEW}. Keep it first, or go back to Crosspond v3.", p.name));
     match kind {
         Kind::Clipboard | Kind::Dialog | Kind::File | Kind::Folder | Kind::Notification | Kind::Window => Ok(()),
         Kind::Action | Kind::AsyncAction | Kind::Function => match REFUSED_BY_GUARD.iter().any(|b| name.starts_with(b)) {
@@ -422,7 +422,7 @@ pub fn guard(kind: zgx_script::GuardKind, name: &str) -> Result<(), String> {
 
 // ── Approvals ───────────────────────────────────────────────────────────────
 
-/// What a template lays over Zeron's own, as one hash: each file it supplies
+/// What a template lays over Crosspond's own, as one hash: each file it supplies
 /// (by its path, its length and its bytes), as `live::compose` takes them.
 pub fn digest(template: &Path) -> String {
     let mut h = Sha256::new();
@@ -475,15 +475,15 @@ pub fn approve(id: &str, digest: &str) -> Result<(), String> {
 }
 
 /// Whether template `id` in `templates` runs with the app's powers: the
-/// default, one of Zeron's official templates exactly as this build wrote it
-/// (`official::verified`: Zeron's own code, as the default is), or one you
+/// default, one of Crosspond's official templates exactly as this build wrote it
+/// (`official::verified`: Crosspond's own code, as the default is), or one you
 /// kept as it is.
 pub fn trusted(templates: &Path, id: &str) -> bool {
     id == live::BUILTIN || approvals_path().is_some_and(|p| trusted_at(templates, id, &p))
 }
 
 /// Template `id` as its copy `copy` holds it (`live::snapshot`, what's then
-/// laid): whether it's Zeron's official one exactly as this build wrote it
+/// laid): whether it's Crosspond's official one exactly as this build wrote it
 /// (only a `plain` copy: a folder with a link or the like never is), and its
 /// digest, by which what you kept is asked (`kept`). What's judged is what's
 /// laid: no edit of the folder comes between.
@@ -520,7 +520,7 @@ fn safe_path() -> Option<PathBuf> {
     zgx_script::app_data_dir(crate::APP_ID).map(|d| d.join("template-trust").join("safe-mode"))
 }
 
-/// Safe mode is on: Zeron's own runs, whatever `.active` says. (Read from
+/// Safe mode is on: Crosspond's own runs, whatever `.active` says. (Read from
 /// the look's worker threads too: a process-wide flag.)
 pub fn safe() -> bool {
     #[cfg(test)]
@@ -541,7 +541,7 @@ pub fn enter_safe_for_test(on: bool) {
     TEST_SAFE.with(|s| s.set(Some(on)));
 }
 
-/// Read once at launch: on if it was on when Zeron last closed, if ⌥ is
+/// Read once at launch: on if it was on when Crosspond last closed, if ⌥ is
 /// held now, or if the last two launches with a template crashed before the
 /// window settled (`launch_started`/`launch_settled`).
 pub fn read_at_launch() {
@@ -550,14 +550,14 @@ pub fn read_at_launch() {
     let on = held || crashed || safe_path().is_some_and(|p| p.is_file());
     if held || crashed {
         let key = if cfg!(target_os = "macos") { "⌥ held at launch" } else { "Alt held at launch" };
-        eprintln!("zeron-zgx: safe mode ({})", if held { key } else { "the template crashed Zeron twice" });
+        eprintln!("zeron-zgx: safe mode ({})", if held { key } else { "the template crashed Crosspond twice" });
         let _ = write_safe(true);
         LAUNCH_REASON.store(if held { 1 } else { 2 }, Ordering::Relaxed);
     }
     SAFE.store(on, Ordering::Relaxed);
 }
 
-/// Why safe mode started as Zeron opened (the host's toast says so once).
+/// Why safe mode started as Crosspond opened (the host's toast says so once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SafeReason {
     /// ⌥ held as it opened.
@@ -590,7 +590,7 @@ fn write_safe(on: bool) -> std::io::Result<()> {
     }
 }
 
-/// Into safe mode: Zeron's own from now on (and across launches), and the
+/// Into safe mode: Crosspond's own from now on (and across launches), and the
 /// terminals templates started closed.
 pub fn enter_safe() {
     SAFE.store(true, Ordering::Relaxed);
@@ -600,7 +600,7 @@ pub fn enter_safe() {
     close_template_terminals();
 }
 
-/// Out of safe mode: only Zeron's own Templates page does this, as you pick
+/// Out of safe mode: only Crosspond's own Templates page does this, as you pick
 /// a template there.
 pub fn leave_safe() {
     if SAFE.swap(false, Ordering::Relaxed) {
@@ -609,7 +609,7 @@ pub fn leave_safe() {
 }
 
 /// A terminal opened by the window (`terminal.claimed`): kept to close in
-/// safe mode if a template other than Zeron's own was running.
+/// safe mode if a template other than Crosspond's own was running.
 pub fn terminal_opened(id: &str, device: Option<String>) {
     if TEMPLATE_RUNNING.load(Ordering::Relaxed) && !id.is_empty() {
         TEMPLATE_TERMINALS.with(|t| t.borrow_mut().push((id.to_string(), device)));
@@ -645,7 +645,7 @@ fn crash_looping() -> bool {
         .is_some_and(|n| n >= 2)
 }
 
-/// The main window opens with a template other than Zeron's own: counted
+/// The main window opens with a template other than Crosspond's own: counted
 /// until it settles.
 pub fn launch_started(template: bool) {
     let Some(path) = launches_path() else { return };
@@ -664,7 +664,7 @@ pub fn launch_settled() {
     }
 }
 
-/// ⌥ (Option, Alt) held as Zeron opens.
+/// ⌥ (Option, Alt) held as Crosspond opens.
 #[cfg(target_os = "macos")]
 fn option_held() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -677,7 +677,7 @@ fn option_held() -> bool {
     flags & 0x0008_0000 != 0
 }
 
-/// Alt held as Zeron opens (either one), or `ZERON_SAFE_MODE` set.
+/// Alt held as Crosspond opens (either one), or `ZERON_SAFE_MODE` set.
 /// (`--safe-mode` is the same, asked on the command line: src/main.rs.)
 #[cfg(windows)]
 fn option_held() -> bool {
@@ -691,7 +691,7 @@ fn option_held() -> bool {
     down || std::env::var_os("ZERON_SAFE_MODE").is_some()
 }
 
-/// Alt held as Zeron opens, as the X server has the keyboard (Linux on X11,
+/// Alt held as Crosspond opens, as the X server has the keyboard (Linux on X11,
 /// libX11 opened as it's needed: nothing links it), or `ZERON_SAFE_MODE`
 /// set. On Wayland no app reads the keyboard before it has a window, so
 /// there it's `--safe-mode`, or Ctrl+Alt+Shift+Home once the window is up
@@ -821,7 +821,7 @@ ui.state("width_read", 0):set(width:peek())
 pcall(ui.invoke, "plugin.x.load", 1)
 ui.command { id = "widen", title = "Widen", run = function() width:set(width:peek() + 1) end }
 return ui.column { ui.text { "next" } }"#;
-    /// What comes next with Zeron's own app, which loads nothing while the
+    /// What comes next with Crosspond's own app, which loads nothing while the
     /// window changes hands (ui/app.luau's first lines).
     const NEXT: &str = concat!(
         r#"local asked, switching = pcall(ui.call_sync, "window.switching", nil)
@@ -840,7 +840,7 @@ return ui.column { ui.text { "next" } }"#
     /// A template's own, failing after it moved the state.
     const NEXT_FAILING: &str = r#"ui.state("shared_n", 0):set(7)
 error("fails as it loads")"#;
-    /// Zeron's own, for these tests: asks nothing.
+    /// Crosspond's own, for these tests: asks nothing.
     const QUIET: &str = r#"return ui.column { ui.text { "quiet" } }"#;
     /// One that doesn't load.
     const BROKEN: &str = "return ui.column {";
@@ -917,10 +917,10 @@ error("fails as it loads")"#;
             std::fs::write(&self.file, code).unwrap();
         }
 
-        /// A switch finished: `next` what comes next, `QUIET` Zeron's own.
+        /// A switch finished: `next` what comes next, `QUIET` Crosspond's own.
         fn finish(&self, switch: Switch, laid: bool, asked: bool, next: &'static str, held: impl FnOnce(&zgx_script::ScriptHost)) -> Finished {
             let (file, record, watch) = (self.file.clone(), self.laid.clone(), self.app.host.clone());
-            // (What comes next has an app of its own unless it's Zeron's.)
+            // (What comes next has an app of its own unless it's Crosspond's.)
             let own_app = !next.starts_with("local asked, switching = pcall(ui.call_sync") && next != QUIET;
             let finished = now(switch.finish(laid, asked, own_app, &self.app.host, held, move |which| {
                 record.borrow_mut().push(which);
@@ -985,8 +985,8 @@ error("fails as it loads")"#;
     const DROP: fn(&zgx_script::ScriptHost) = |h| h.drop_held_state();
     const KEEP: fn(&zgx_script::ScriptHost) = |h| drop(h.keep_held_state());
 
-    /// Switches from a preview, as `looked` makes each: Revert (Zeron's own,
-    /// chosen in safe mode) and an agent's switch to Zeron's own are the
+    /// Switches from a preview, as `looked` makes each: Revert (Crosspond's own,
+    /// chosen in safe mode) and an agent's switch to Crosspond's own are the
     /// same one; a look again (a retry, or one asked while the last laid
     /// files) begins again from what stands, and reloads whether or not it
     /// laid anything new.
@@ -1006,7 +1006,7 @@ error("fails as it loads")"#;
         assert_eq!(window.finish(switch, false, false, QUIET, DROP), Finished::NotLaid);
         assert_eq!((window.run().1, current()), (0, Some(named("a"))));
 
-        // An agent's switch to Zeron's own, its load failing: what ran
+        // An agent's switch to Crosspond's own, its load failing: what ran
         // before stays mounted, runs, and is still the preview.
         window.lay(BROKEN);
         let f = window.finish(Switch::begin(None, false), true, true, QUIET, DROP);
@@ -1026,28 +1026,28 @@ error("fails as it loads")"#;
         assert_eq!((window.run().1, current()), (0, Some(named("a"))));
 
         // Revert that settles: a load under the preview takes it away
-        // (Zeron's own app loads nothing then), then Zeron's own loads as
+        // (Crosspond's own app loads nothing then), then Crosspond's own loads as
         // itself: what it asks as it loads answered, nothing of it refused,
-        // what it keeps kept. The next frame is Zeron's own.
+        // what it keeps kept. The next frame is Crosspond's own.
         window.lay(NEXT);
         window.app.frames(1);
         assert!(window.app.tree().contains("\"asking\"") && !window.app.tree().contains("\"next\""));
         let (loads, refused) = (window.count("loaded"), window.count("refused"));
         assert_eq!(window.finish(Switch::begin(None, false), true, true, QUIET, DROP), Finished::Settled);
         assert_eq!(current(), None);
-        assert_eq!(window.count("loaded"), loads + 1, "Zeron's own ran once: its load under the preview loaded nothing");
+        assert_eq!(window.count("loaded"), loads + 1, "Crosspond's own ran once: its load under the preview loaded nothing");
         assert_eq!(window.count("refused"), refused, "nothing of it refused, so nothing said of it");
         assert_eq!(window.count("plugin.x.load"), 1, "answered as itself");
         assert_eq!((window.count("old_followed"), window.count("plugin.x.run")), (0, 0), "the preview's effects had nothing to follow, nor anything answered");
         window.app.frames(1);
-        assert!(window.app.tree().contains("\"next\"") && !window.app.tree().contains("\"asking\""), "the next frame is Zeron's own");
+        assert!(window.app.tree().contains("\"next\"") && !window.app.tree().contains("\"asking\""), "the next frame is Crosspond's own");
         let refused = window.count("refused");
         window.preview_is_gone();
-        assert_eq!(window.count("refused"), refused, "Zeron's own is refused nothing");
-        assert!(window.keeps_its_width(), "what Zeron's own keeps is kept: {}", window.state("width_read"));
+        assert_eq!(window.count("refused"), refused, "Crosspond's own is refused nothing");
+        assert!(window.keeps_its_width(), "what Crosspond's own keeps is kept: {}", window.state("width_read"));
         assert!(window.laid.borrow().is_empty(), "laid nothing else");
 
-        // From Zeron's own to a preview: one load, under its own.
+        // From Crosspond's own to a preview: one load, under its own.
         window.lay(ASKING);
         let switch = Switch::begin(Some(named("c")), true);
         assert!(!switch.holds());
@@ -1073,7 +1073,7 @@ error("fails as it loads")"#;
     }
 
     /// A preview's effect and binding following a named state that what
-    /// loads next moves (an app of its own): Zeron's own loads under the
+    /// loads next moves (an app of its own): Crosspond's own loads under the
     /// preview first and moves nothing, then what comes next loads (the
     /// state moved, to 1), as itself or under its own preview, with nothing
     /// of the one before alive to follow it.
@@ -1086,7 +1086,7 @@ error("fails as it loads")"#;
             window.lay(NEXT_OWN);
             assert_eq!(window.finish(Switch::begin(going.clone(), true), true, true, NEXT_OWN, held), Finished::Settled);
             assert_eq!(window.count("plugin.x.run"), 0, "{going:?}: nothing it asked was answered");
-            assert_eq!(window.count("old_followed"), 0, "{going:?}: Zeron's own, under the preview, moved nothing");
+            assert_eq!(window.count("old_followed"), 0, "{going:?}: Crosspond's own, under the preview, moved nothing");
             assert_eq!(window.laid.borrow().clone(), vec![Lay::ZeronsOwn, Lay::Next]);
             // (As itself, its ask answered once; under the next preview, refused.)
             assert_eq!(window.count("plugin.x.load"), if going.is_some() { 0 } else { 1 }, "{going:?}");
@@ -1096,7 +1096,7 @@ error("fails as it loads")"#;
         }
     }
 
-    /// Zeron's own app (ui/app.luau), loaded while the window changes hands
+    /// Crosspond's own app (ui/app.luau), loaded while the window changes hands
     /// under a preview: nothing built, nothing asked, nothing refused.
     #[test]
     fn zeron_s_own_app_loads_nothing_while_the_window_changes_hands() {
@@ -1155,7 +1155,7 @@ return ui.column { ui.text { "first" } }"#;
     }
 
     /// A script that sets a shared `window.switching` (a template kept, or
-    /// a preview) says nothing to the host: Zeron's own, switched to from it
+    /// a preview) says nothing to the host: Crosspond's own, switched to from it
     /// (safe mode, none before), loads whole.
     #[test]
     fn a_script_s_word_on_switching_changes_nothing() {
@@ -1245,7 +1245,7 @@ return ui.column { ui.text { "landing, its own app" } }"#;
         plugin_reload();
         assert_eq!((answered(), current()), (n, Some(named("b"))));
 
-        // From a preview to Zeron's own, and to one kept with its own app
+        // From a preview to Crosspond's own, and to one kept with its own app
         // (the waits between watched): refused till the switch settles.
         for (code, template) in [(LANDING, false), (LANDING_OWN, true)] {
             start(QUIET, Some(named("a")));
@@ -1273,7 +1273,7 @@ return ui.column { ui.text { "landing, its own app" } }"#;
     }
 
     /// A load that moves the states a preview's effects follow, then fails
-    /// (an app of its own), kept or to another preview: Zeron's own loads
+    /// (an app of its own), kept or to another preview: Crosspond's own loads
     /// under the one before first and moves nothing, and the failure after
     /// is what comes next's own, a load owed, its preview (if one) standing.
     #[test]
@@ -1296,7 +1296,7 @@ return ui.column { ui.text { "landing, its own app" } }"#;
     }
 
     /// A template with an app of its own that asks for what a preview may
-    /// not as it loads, its refusal not caught: kept, Zeron's own loads
+    /// not as it loads, its refusal not caught: kept, Crosspond's own loads
     /// under the preview first (asking nothing), then the kept one as
     /// itself: it runs, and isn't failed. Switched to as another preview, its
     /// load under that preview fails, a load owed.
@@ -1363,7 +1363,7 @@ return ui.column { ui.text { "loaded under the preview" } }"#;
         }
     }
 
-    /// Zeron's own app, for the lay-down tests: asks nothing.
+    /// Crosspond's own app, for the lay-down tests: asks nothing.
     const ZERONS_APP: &str = concat!(
         r#"local asked, switching = pcall(ui.call_sync, "window.switching", nil)
 if asked and switching == true then return ui.column {} end
@@ -1376,7 +1376,7 @@ if asked and switching == true then return ui.column {} end
 ui.every(16, function() pcall(ui.invoke, "plugin.x.run", 1) end)
 return ui.column { ui.text { "its app" } }"#;
 
-    /// Templates under a folder of their own, Zeron's laid; a window on its
+    /// Templates under a folder of their own, Crosspond's laid; a window on its
     /// `.live`, counting `plugin.x.run` answered.
     struct Laying {
         root: PathBuf,
@@ -1425,7 +1425,7 @@ return ui.column { ui.text { "its app" } }"#;
         }
 
         /// A template whose app is `ITS_APP` and, with `across`, a file
-        /// whose path runs through one of Zeron's: its lay-down fails with
+        /// whose path runs through one of Crosspond's: its lay-down fails with
         /// its app already written.
         fn template(&self, id: &str, across: bool) {
             self.template_of(id, ITS_APP, across);
@@ -1435,7 +1435,7 @@ return ui.column { ui.text { "its app" } }"#;
             write(&self.root.join(id), "zeron-template.json", &format!(r#"{{"id":"{id}","name":"{id}"}}"#));
             write(&self.root.join(id), "app.luau", app);
             if across {
-                write(&self.root.join(id), "screens/shell/sidebar.luau/x.luau", "-- across Zeron's");
+                write(&self.root.join(id), "screens/shell/sidebar.luau/x.luau", "-- across Crosspond's");
             }
         }
 
@@ -1445,8 +1445,8 @@ return ui.column { ui.text { "its app" } }"#;
     }
 
     /// A preview's lay-down failing partway (its app written, a file across
-    /// one of Zeron's not), then Revert: `.live` was unknown, so the look
-    /// lays Zeron's own again, and nothing of the preview's app is answered,
+    /// one of Crosspond's not), then Revert: `.live` was unknown, so the look
+    /// lays Crosspond's own again, and nothing of the preview's app is answered,
     /// through both loads and after. Through the real lay-down.
     #[test]
     fn a_lay_down_that_fails_partway_is_laid_again() {
@@ -1455,15 +1455,15 @@ return ui.column { ui.text { "its app" } }"#;
         w.app.frames(2);
         w.template("b", true);
         let switch = Switch::begin(Some(named("b")), true);
-        assert!(!w.lay("b"), "fails across Zeron's file");
-        assert_eq!(*w.laid.borrow(), live::Laid::default(), "unknown, not Zeron's own");
+        assert!(!w.lay("b"), "fails across Crosspond's file");
+        assert_eq!(*w.laid.borrow(), live::Laid::default(), "unknown, not Crosspond's own");
         assert_eq!(w.live_app(), ITS_APP, "its app was written");
         assert_eq!(now(switch.finish(false, true, false, &w.app.host, DROP, |_| std::future::ready(false))), Finished::NotLaid);
         w.app.host.reload_if_changed();
         w.app.frames(4);
         assert_eq!(w.answered.get(), 0, "under its preview");
 
-        // Revert: the look's want is Zeron's own, which isn't what's laid.
+        // Revert: the look's want is Crosspond's own, which isn't what's laid.
         let want = Laying::laid_as(live::BUILTIN);
         assert_ne!(*w.laid.borrow(), want, "so it lays it again");
         let switch = Switch::begin(None, false);
@@ -1477,7 +1477,7 @@ return ui.column { ui.text { "its app" } }"#;
     }
 
     /// A kept template with an app of its own whose lay-down again (after
-    /// Zeron's own under the preview) fails partway: `.live` unknown, a load
+    /// Crosspond's own under the preview) fails partway: `.live` unknown, a load
     /// owed, nothing of the preview before answered.
     #[test]
     fn a_kept_template_s_lay_down_again_failing_partway_is_owed() {
@@ -1511,8 +1511,8 @@ return ui.column { ui.text { "kept" } }"#;
     }
 
     /// Keep of a preview with an app of its own, nothing new to lay: what's
-    /// laid again after Zeron's own is the copy it was judged by, never the
-    /// folder as it is then (rewritten as the window turns to Zeron's own):
+    /// laid again after Crosspond's own is the copy it was judged by, never the
+    /// folder as it is then (rewritten as the window turns to Crosspond's own):
     /// nothing of the rewrite is laid or answered. A template is never laid
     /// without a copy.
     #[test]
@@ -1533,7 +1533,7 @@ return ui.column { ui.text { "kept" } }"#;
         let lay = |which: Lay| {
             let ok = if which == Lay::ZeronsOwn {
                 let ok = w.lay(live::BUILTIN);
-                // (The folder rewritten as the window turns to Zeron's own.)
+                // (The folder rewritten as the window turns to Crosspond's own.)
                 write(&w.root.join("x"), "app.luau", ITS_APP);
                 ok
             } else {
@@ -1564,7 +1564,7 @@ return ui.column { ui.text { "kept" } }"#;
         assert!(super::super::lays_again(true, &overlay, Some(&official), "x"), "approved: laid again");
         assert!(!super::super::lays_again(false, &overlay, Some(&official), "x"), "no preview standing");
         let zerons_app = live::Overlay { template: "x".into(), from_template: ["screens/a.luau".to_string()].into() };
-        assert!(!super::super::lays_again(true, &zerons_app, Some(&official), "x"), "Zeron's app: one lay-down");
+        assert!(!super::super::lays_again(true, &zerons_app, Some(&official), "x"), "Crosspond's app: one lay-down");
     }
 
     /// `now`, for a finish whose lay closure is already ready.
@@ -1676,8 +1676,8 @@ return ui.column { ui.text { "moves at load" } }"#;
         let (copy, plain) = live::snapshot(&root, "g").unwrap();
         assert!(!plain && !copy.join(".git").exists() && copy.join("zeron-template.json").is_file());
 
-        // A copy gone before it's laid (another Zeron on this data folder):
-        // nothing laid, never Zeron's own taken for the template's.
+        // A copy gone before it's laid (another Crosspond on this data folder):
+        // nothing laid, never Crosspond's own taken for the template's.
         std::fs::remove_dir_all(&copy).unwrap();
         assert!(live::compose_from(&root, "g", &copy, &std::collections::BTreeSet::new(), false).is_err());
     }
@@ -1686,7 +1686,7 @@ return ui.column { ui.text { "moves at load" } }"#;
         std::fs::read_dir(dir).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { files_under(&e.path()) } else { vec![e.path()] }).collect()
     }
 
-    /// What comes next after a switch from a preview (Zeron's own, or the
+    /// What comes next after a switch from a preview (Crosspond's own, or the
     /// one kept) keeps what it changes: shown, and saved.
     #[test]
     fn what_comes_after_a_switch_keeps_what_it_changes() {
@@ -1859,8 +1859,8 @@ return ui.column { P {} }"#;
 
     /// R7: a template an agent made and switched to (MCP create_template +
     /// use_template, which only write files and `.active`) never runs with
-    /// Zeron's powers: it's a preview, refused the dangerous actions, until
-    /// kept in Zeron's own window; and edited after, it's a preview again.
+    /// Crosspond's powers: it's a preview, refused the dangerous actions, until
+    /// kept in Crosspond's own window; and edited after, it's a preview again.
     #[test]
     fn an_agent_s_template_goes_live_as_a_preview_not_at_full_power() {
         let root = dir("agent");
@@ -1872,7 +1872,7 @@ return ui.column { P {} }"#;
         live::set_active(&templates, "agent-made").unwrap();
         let id = live::active(&templates);
         assert_eq!(id, "agent-made");
-        assert!(!trusted_at(&templates, &id, &approvals), "never approved in Zeron's window");
+        assert!(!trusted_at(&templates, &id, &approvals), "never approved in Crosspond's window");
         // What the window does with it (`looked`): a preview, gated.
         set((!trusted_at(&templates, &id, &approvals)).then(|| Preview { id: id.clone(), name: "Sleek".into() }));
         assert!(refuse("terminal.start").is_err() && refuse("account.sign_out").is_err() && refuse("plugins.install").is_err());
@@ -1881,12 +1881,12 @@ return ui.column { P {} }"#;
         write(&templates, "mine/.imported.json", r#"{"key":"k","author":{"kind":"you"}}"#);
         write(&templates, "mine/screens/x.luau", "-- x");
         assert!(!trusted_at(&templates, "mine", &approvals));
-        // Kept in Zeron's window: its powers, until its files change.
+        // Kept in Crosspond's window: its powers, until its files change.
         approve_at(&approvals, &id, &digest(&templates.join(&id))).unwrap();
         assert!(trusted_at(&templates, &id, &approvals));
         write(&templates, "agent-made/screens/shell/sidebar.luau", "-- changed by the agent after");
         assert!(!trusted_at(&templates, &id, &approvals));
-        // Zeron's own needs no keeping.
+        // Crosspond's own needs no keeping.
         assert!(trusted_at(&templates, live::BUILTIN, &approvals));
         set(None);
     }
@@ -2197,7 +2197,7 @@ return ui.column {{
         for (kind, name) in [(GuardKind::Clipboard, "write"), (GuardKind::Dialog, "ui.open_files"), (GuardKind::File, "/x"), (GuardKind::Folder, "k"), (GuardKind::Notification, "t"), (GuardKind::Window, "w"), (GuardKind::AsyncAction, "files.read"), (GuardKind::AsyncAction, "chat.send"), (GuardKind::Action, "appearance")] {
             assert!(guard(kind, name).is_ok(), "{kind:?} {name}");
         }
-        // A terminal Zeron started shows; a command it didn't never starts.
+        // A terminal Crosspond started shows; a command it didn't never starts.
         crate::terminal::note_issued("zeron-zgx terminal-bridge --terminal t1");
         assert!(guard(GuardKind::Term, "zeron-zgx terminal-bridge --terminal t1").is_ok());
         assert!(guard(GuardKind::Term, "zeron-zgx terminal-bridge --terminal t2").is_err());

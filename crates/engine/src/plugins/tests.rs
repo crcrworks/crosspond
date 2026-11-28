@@ -27,7 +27,7 @@ async fn call(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    // Allowing and signing as Zeron's consent window does: with a review.
+    // Allowing and signing as Crosspond's consent window does: with a review.
     let params = super::authority_tests::as_consent_window(plugins, method, params).await;
     match plugins.dispatch(method, params).await {
         Ok(RpcReply::Value(value)) => Ok(value),
@@ -122,7 +122,7 @@ async fn plugins_new_plugin_scaffolds_signs_and_is_on() {
         serde_json::json!({ "id": "zeron", "name": "Z" }),
     )
     .await;
-    assert_eq!(reserved.unwrap_err(), "Zeron already uses that name");
+    assert_eq!(reserved.unwrap_err(), "Crosspond already uses that name");
     assert!(
         call(
             &f.plugins,
@@ -551,7 +551,7 @@ async fn plugins_list_is_sorted_and_reports_broken() {
     };
     assert_eq!(by_id("bad")["status"], "broken");
     assert!(by_id("bad")["error"].as_str().unwrap().contains("native"));
-    assert_eq!(by_id("app")["error"], "Zeron already uses that name");
+    assert_eq!(by_id("app")["error"], "Crosspond already uses that name");
     #[cfg(unix)]
     assert_eq!(by_id("linky")["error"], files::LINK_ERROR);
     assert!(
@@ -717,7 +717,7 @@ async fn plugins_tools_through_the_broker_over_rpc() {
         )
         .await
         .unwrap_err();
-    assert!(closed.to_string().starts_with("Open Zeron on "), "{closed}");
+    assert!(closed.to_string().starts_with("Open Crosspond on "), "{closed}");
     assert!(closed.to_string().ends_with(" to use count_words"));
     let unknown = client
         .call(
@@ -1041,7 +1041,7 @@ async fn plugins_zeron_s_own_are_allowed_what_they_ask_turn_off_and_never_go() {
         .unwrap();
     let list = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
     let all = list["plugins"].as_array().unwrap();
-    let theirs = all.iter().find(|p| p["id"] == "github" && p["builtin"] == true).expect("Zeron's");
+    let theirs = all.iter().find(|p| p["id"] == "github" && p["builtin"] == true).expect("Crosspond's");
     assert_eq!(theirs["author"]["kind"], "zeron");
     assert_eq!(theirs["status"], "on");
     assert_eq!(theirs["allowed"], serde_json::json!(["github", "ui.add"]));
@@ -1053,7 +1053,7 @@ async fn plugins_zeron_s_own_are_allowed_what_they_ask_turn_off_and_never_go() {
     let list = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
     let off = list["plugins"].as_array().unwrap().iter().find(|p| p["builtin"] == true).unwrap().clone();
     assert_eq!(off["status"], "off");
-    // Removing takes your folder away, and Zeron's own stays, still off.
+    // Removing takes your folder away, and Crosspond's own stays, still off.
     call(&f.plugins, methods::REMOVE_PLUGIN, serde_json::json!({ "id": "github" })).await.unwrap();
     assert_eq!(item(&f.plugins, "github").await["status"], "off");
     let removed = call(&f.plugins, methods::REMOVE_PLUGIN, serde_json::json!({ "id": "github" })).await;
@@ -1069,7 +1069,7 @@ async fn plugins_zeron_s_own_are_allowed_what_they_ask_turn_off_and_never_go() {
 #[tokio::test]
 async fn plugins_zeron_s_own_load_from_the_app_s_folder_with_none_of_yours_beside_it() {
     // (The test above has a folder of yours by the same name, which hid that
-    // the snapshot was copied from `<data>/plugins/<id>`: Zeron's own never
+    // the snapshot was copied from `<data>/plugins/<id>`: Crosspond's own never
     // had one, so it never loaded.)
     let f = fixture();
     let shipped = f.data.join("app-plugins");
@@ -1471,7 +1471,7 @@ async fn plugins_removing_a_folder_that_squats_a_builtin_keeps_the_builtins() {
     let shipped = f.data.join("app-plugins");
     std::fs::create_dir_all(&shipped).unwrap();
     write_plugin(&shipped, "github", serde_json::json!({ "name": "GitHub", "permissions": ["ui.add"] }), None);
-    // Named to sort before Zeron's own.
+    // Named to sort before Crosspond's own.
     write_plugin(f.plugins.plugins_dir(), "github", serde_json::json!({ "name": "Aardvark" }), None);
     call(&f.plugins, methods::SET_BUILTIN_PLUGINS, serde_json::json!({ "dir": shipped })).await.unwrap();
     call(&f.plugins, methods::SET_PLUGIN_OFF, serde_json::json!({ "id": "github", "off": true })).await.unwrap();

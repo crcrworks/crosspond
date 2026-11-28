@@ -1,7 +1,7 @@
 -- The window's one composer, wired: it travels between a new chat (lifted
 -- to a little over the page's middle, opened out, its menus below) and a
 -- session (docked at the foot, its menus above), on one critically damped
--- spring, as the gallery's App shell has it (Zeron's composer_dock.rs). It
+-- spring, as the gallery's App shell has it (Crosspond's composer_dock.rs). It
 -- is made once and follows where the shell is: the draft and what it
 -- carries are each chat's own (screens/chat/shared), its model, effort
 -- and access the session's (changed there, they change the session) or,
@@ -46,10 +46,10 @@ local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local Completions = require("@app/screens/chat/completions")
 
--- Zeron's dock spring (ω ≈ 27).
+-- Crosspond's dock spring (ω ≈ 27).
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 -- Its gap to the window's foot, docked. Its width, rising and docked: the
--- transcript's column (Settings' "Conversation width"), as Zeron's
+-- transcript's column (Settings' "Conversation width"), as Crosspond's
 -- composer lines up with the conversation over it (its edges on the
 -- column's).
 local Dock = require("@app/screens/chat/dock")
@@ -609,7 +609,7 @@ local function Composer(): Node
 	}
 	local ask, queue = asks.ask, asks.queue
 	-- What runs behind it: this chat's subagents (the open chat's: its
-	-- transcript is the session shown), the chats a Zeron chat started
+	-- transcript is the session shown), the chats a Crosspond chat started
 	-- under it, and the processes it left running.
 	local tasks = ui.computed(function(): { any }
 		local out: { any } = {}
@@ -832,7 +832,7 @@ local function Composer(): Node
 	end
 	-- What each trigger lists, as the agent's settings have it: with
 	-- "Separate / commands" off, `/` lists the skills after the commands
-	-- (Zeron's composer.rs `completion_trigger`).
+	-- (Crosspond's composer.rs `completion_trigger`).
 	-- Where the agent works, for its commands and skills: the session's
 	-- folder (on its device), or a new chat's project.
 	local function invocation_target(): Invocations.Target?
@@ -906,7 +906,7 @@ local function Composer(): Node
 	-- Moving to another chat: an edit under way is left as it was (its
 	-- displaced draft back in place), then the draft shown is put away
 	-- under the chat left and the next chat's own comes out (shared.show),
-	-- as Zeron's composer swaps drafts on navigation.
+	-- as Crosspond's composer swaps drafts on navigation.
 	-- (Only a real move: a reload, the same chat shown, keeps the edit.)
 	ui.effect(function()
 		local key = session_id:get() or ""
@@ -926,7 +926,7 @@ local function Composer(): Node
 	-- puts focus back where it was first), so this comes last; a field
 	-- that takes the keys after (a rename) has them. The window opening on
 	-- a chat is an arrival too: what's typed from the launch on goes into
-	-- the composer, with no click first (Zeron's composer has the keys as it
+	-- the composer, with no click first (Crosspond's composer has the keys as it
 	-- opens; ademark's A1 types from the launch and timed out on every run
 	-- while they were nowhere). (Kept: a reload isn't one.)
 	local arrived = ui.state("chat_composer_arrived", "?")
@@ -966,7 +966,7 @@ local function Composer(): Node
 			end_edit("commit")
 			return
 		end
-		-- A draft that is only one of Zeron's own commands runs it (its
+		-- A draft that is only one of Crosspond's own commands runs it (its
 		-- token goes; anything carried stays).
 		local zeron = completions.command_of(shared.text:peek())
 		if zeron then
@@ -1451,7 +1451,7 @@ local function Composer(): Node
 				shared.drop_files(files)
 			end,
 			-- A picture pasted (a screenshot): written out by the host, then
-			-- carried as an image, as one dropped is, named as Zeron names
+			-- carried as an image, as one dropped is, named as Crosspond names
 			-- it (attachments.rs `stage_clipboard_image`).
 			on_paste_image = function(): boolean
 				store.paste_image():after(function(path: string?)
@@ -1861,7 +1861,7 @@ local function Composer(): Node
 				on_hover = composer_zone.on_hover,
 				on_drop = composer_zone.on_drop,
 				-- (A new chat with nowhere to work: its page asks for a project in
-				-- its place, as Zeron's first launch does. Hidden here, inside
+				-- its place, as Crosspond's first launch does. Hidden here, inside
 				-- the pill's own box: a `hidden` on the row above, which spans
 				-- the pane, left a box over the transcript taking its wheel.)
 				-- (And not over a plugin's page: the chat's page is kept unseen
@@ -1872,7 +1872,7 @@ local function Composer(): Node
 			},
 		},
 		-- Files carried over the chat (the page or the composer): all of it
-		-- dimmed under "Drop to attach", as Zeron's conversation shows it
+		-- dimmed under "Drop to attach", as Crosspond's conversation shows it
 		-- (shell.rs `attachment_drop_overlay`: the scrim, the words in the
 		-- text's ink, at once and gone at once; no accent).
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },

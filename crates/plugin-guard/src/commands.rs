@@ -416,16 +416,16 @@ impl GitRun {
 /// what the run does, or why it may not. See the module's notes.
 pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
     let mut run = GitRun { dir: cwd.map(Path::to_path_buf), ..GitRun::default() };
-    let refuse = |why: String| Err(format!("Zeron doesn't run git that way: {why}"));
+    let refuse = |why: String| Err(format!("Crosspond doesn't run git that way: {why}"));
     // A folder git is pointed at: inside the run's folder, when it has one.
     let check_dir = |flag: &str, dir: &str| -> Result<(), String> {
         match cwd {
             Some(cwd) if !inside(cwd, dir) => Err(format!(
-                "Zeron doesn't run git that way: {flag} {dir} is outside the run's folder ({})",
+                "Crosspond doesn't run git that way: {flag} {dir} is outside the run's folder ({})",
                 cwd.display()
             )),
             None if !Path::new(dir).is_absolute() => {
-                Err(format!("Zeron doesn't run git that way: {flag} {dir} needs a whole path, or the run a cwd"))
+                Err(format!("Crosspond doesn't run git that way: {flag} {dir} needs a whole path, or the run a cwd"))
             }
             _ => Ok(()),
         }
@@ -531,8 +531,8 @@ pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
         words.push(arg);
     }
     match command {
-        "bisect" if words.first() == Some(&"run") => Err("Zeron doesn't run git that way: git bisect run runs a program".into()),
-        "submodule" if words.contains(&"foreach") => Err("Zeron doesn't run git that way: git submodule foreach runs a program".into()),
+        "bisect" if words.first() == Some(&"run") => Err("Crosspond doesn't run git that way: git bisect run runs a program".into()),
+        "submodule" if words.contains(&"foreach") => Err("Crosspond doesn't run git that way: git submodule foreach runs a program".into()),
         "config" => {
             let all: Vec<&str> = rest.iter().map(String::as_str).collect();
             let reads = all.iter().any(|a| {
@@ -559,7 +559,7 @@ const GH_COMMANDS: &[&str] = &[
 
 /// gh's arguments, if a plugin may run them.
 pub fn gh_args(args: &[String]) -> Result<(), String> {
-    let refuse = |why: &str| Err(format!("Zeron doesn't run gh that way: {why}"));
+    let refuse = |why: &str| Err(format!("Crosspond doesn't run gh that way: {why}"));
     let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
     let Some(&command) = words.first() else {
         return Ok(()); // (`gh --version`.)

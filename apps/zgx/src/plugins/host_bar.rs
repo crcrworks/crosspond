@@ -10,7 +10,7 @@
 //!   changed without you choosing it here (an agent's `use_template`, an
 //!   update, a file written by hand), the account's signing keys (one added
 //!   on another device, this device's revoked), and the default interface
-//!   at launch because the template crashed Zeron (safe mode);
+//!   at launch because the template crashed Crosspond (safe mode);
 //!
 //! No menu bar where the system has none (Windows, Linux): zgx's drawn one
 //! (`app_menu_bar`) was a row of its own across the window's top, over the
@@ -118,21 +118,21 @@ impl Notice {
         Notice { title, body, tone: Tone::Warning, action: None, stays: true }
     }
 
-    /// Zeron opened with the default interface (safe mode): ⌥ (Alt) held, or
+    /// Crosspond opened with the default interface (safe mode): ⌥ (Alt) held, or
     /// the template crashed it twice as it opened.
     pub fn safe_at_launch(reason: preview::SafeReason) -> Self {
         let (body, tone, stays) = match reason {
             preview::SafeReason::Held => (
                 if cfg!(target_os = "macos") {
-                    "You held ⌥ as Zeron opened. Pick a template in Settings → Templates to use it again."
+                    "You held ⌥ as Crosspond opened. Pick a template in Settings → Templates to use it again."
                 } else {
-                    "You held Alt as Zeron opened. Pick a template in Settings → Templates to use it again."
+                    "You held Alt as Crosspond opened. Pick a template in Settings → Templates to use it again."
                 },
                 Tone::Neutral,
                 false,
             ),
             preview::SafeReason::Crashed => (
-                "Your template closed Zeron twice as it opened. Pick it again in Settings → Templates once it's fixed.",
+                "Your template closed Crosspond twice as it opened. Pick it again in Settings → Templates once it's fixed.",
                 Tone::Warning,
                 true,
             ),
@@ -144,7 +144,7 @@ impl Notice {
 thread_local! {
     static NOTICES: RefCell<Option<zgx::reactive::Signal<Vec<Shown>>>> = const { RefCell::new(None) };
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Whether Zeron shows Chinese now, as the toasts last read it.
+    /// Whether Crosspond shows Chinese now, as the toasts last read it.
     static CHINESE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether a preview shows: the scripts' popups stay in the window then,
     /// under the toasts (`compose`).
@@ -527,7 +527,7 @@ fn toasts(runtime: &zgx::reactive::Runtime, locale: zgx::reactive::Signal<zgx_sc
         },
     );
     component(move |_| {
-        modal("Zeron", shown)
+        modal("Crosspond", shown)
             .top_layer()
             .autofocus(false)
             .p(0.)
@@ -731,7 +731,7 @@ mod tests {
         assert!(!held.get(), "and go where they like once it's over");
     }
 
-    /// Its line follows the language Zeron shows; the rest of the host's
+    /// Its line follows the language Crosspond shows; the rest of the host's
     /// toasts are English (docs/i18n.md).
     #[test]
     fn the_preview_s_line_is_in_chinese_when_zeron_is() {

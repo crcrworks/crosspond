@@ -42,7 +42,7 @@ export type Props = {
 	settings: (() -> Node)?,
 }
 
--- The title bar's height (Zeron's): the pages start under it, the
+-- The title bar's height (Crosspond's): the pages start under it, the
 -- wallpaper runs under it to the window's top.
 local TITLE_H = 38
 -- The top bar over the cards: a tab on the bar's line, the window's gap over
@@ -62,7 +62,7 @@ local TITLE_RIGHT = 64
 local TITLE_ROW_PAD = 10
 -- How wide a session's files stand beside it: at least, and by default
 -- (room for the tree beside a file, ds/files_pane's 288 + 360).
--- The panel's least (Zeron's surface host's: screens/shell/fit) and its
+-- The panel's least (Crosspond's surface host's: screens/shell/fit) and its
 -- width until it's first split or dragged.
 local FILES_MIN, FILES_W = fit.RIGHT_PANE_MIN, 660
 -- The page and its panel are cards set into the window under the
@@ -241,7 +241,7 @@ return function(props: Props): Node
 	-- A new chat's wallpaper: your picture (Settings → Appearance), or what
 	-- a plugin draws in `#new-chat-background` while it's used as the
 	-- wallpaper (it replaces that box, and reads where the pointer is as
-	-- `pointer`); Zeron's effect over either.
+	-- `pointer`); Crosspond's effect over either.
 	table.insert(
 		pane,
 		ds.Wallpaper {
@@ -272,7 +272,7 @@ return function(props: Props): Node
 				if string.find(key, "^image:") and image then
 					return ds.wallpaper.Picture { src = image.path, w = image.w, h = image.h, x = image.x, y = image.y, zoom = image.zoom }
 				end
-				-- Where a plugin draws: nothing of Zeron's own.
+				-- Where a plugin draws: nothing of Crosspond's own.
 				return ui.div { id = "new-chat-background", absolute = true, left = 0, right = 0, top = 0, bottom = 0 }
 			end,
 			-- (A record, not two numbers: a plugin reading it follows it
@@ -324,7 +324,7 @@ return function(props: Props): Node
 	local chat_screen = boundary.load("@app/screens/chat")
 	if chat_screen and chat_screen.Composer then
 		-- (Not while a new chat has nowhere to work: its page asks for a
-		-- project instead, as Zeron's. The composer hides itself then: a
+		-- project instead, as Crosspond's. The composer hides itself then: a
 		-- `ui.show` round it would be a box over the whole pane, taking the
 		-- pointer and the wheel from the page, as boundary's pass explains.)
 		table.insert(pane, boundary.screen(boundary.named("shell.boundary.screen.composer"), "@app/screens/chat", function(c): Node
@@ -366,7 +366,7 @@ return function(props: Props): Node
 		return if c then c.title else ""
 	end)
 	local inset = (ui.theme.get("space.4") :: number?) or 16
-	-- (Collapsed, past the bar's controls by as much as Zeron's title
+	-- (Collapsed, past the bar's controls by as much as Crosspond's title
 	-- stands past its last control's glyph.)
 	-- Where a pane's title starts in its card: past the title bar's
 	-- controls when they stand over it (the sidebar collapsed, the pane at
@@ -641,7 +641,7 @@ return function(props: Props): Node
 	-- A session's files, beside it: its card growing in from the window's
 	-- edge as the toggle opens them, what's in it standing still at its own width as the card's edge
 	-- uncovers it (nothing re-lays out on the way).
-	-- Its docked tree's room while the window's fit shows Zeron's Files:
+	-- Its docked tree's room while the window's fit shows Crosspond's Files:
 	-- the tree's own width, so that as the tree goes to float over the file
 	-- the panel narrows by just that, and the file stays where it was.
 	local TREE = fit.TREE
@@ -651,7 +651,7 @@ return function(props: Props): Node
 	-- Whether a width was chosen (its edge dragged, or keyed) since it was
 	-- last opened or closed: until its toggle, it holds that width (another
 	-- chat's panel, a relaunch), the fit narrowing it only as it must. Its
-	-- toggle forgets it, as Zeron's does: it opens at its share again, and
+	-- toggle forgets it, as Crosspond's does: it opens at its share again, and
 	-- keeps to its share as the window is resized.
 	local chosen = ui.persist("shell_panel_width_chosen", false)
 	local from_x, from_w, resizing = 0, 0, false
@@ -686,7 +686,7 @@ return function(props: Props): Node
 	-- wide (none: the window's edge before the page; one: its gap before
 	-- the sidebar's card and the gap between cards after it; then the gap
 	-- before the panel's card and the window's edge after it): what the
-	-- chat's card and the panel split 50/50. Zeron's columns had no gaps;
+	-- chat's card and the panel split 50/50. Crosspond's columns had no gaps;
 	-- left in, they all came off the chat, its card 18 points short of the
 	-- panel at "half" each. (The leasts count them already: the chat's 300
 	-- and a split's floor are its column's, gaps and all, as Wing set them.)
@@ -710,7 +710,7 @@ return function(props: Props): Node
 		end
 	end)
 	-- Its part beside the tree as it stands. A window resize shares its
-	-- change between the chat and this equally, as Zeron's does, so a panel
+	-- change between the chat and this equally, as Crosspond's does, so a panel
 	-- at its share stays at half of the room (each keeping its least; a
 	-- column the fit hides or shows is shared out too). Its width dragged
 	-- since its toggle, it holds instead, moving only when it must:
@@ -753,7 +753,7 @@ return function(props: Props): Node
 		local toggled = (side > 0) ~= (was.side > 0) and vw == was.vw and floor == was.floor
 		if toggled and floor <= fit.CHAT_PANEL_MIN and not shell_view.expanded:peek() then
 			-- The sidebar folded or back: the chat and this split again, as
-			-- Zeron's `toggle_sidebar` re-split them (`resplit_panels`), a
+			-- Crosspond's `toggle_sidebar` re-split them (`resplit_panels`), a
 			-- width dragged forgotten as there. Below, it eases there.
 			if chosen:peek() then
 				chosen:set(false)
@@ -814,7 +814,7 @@ return function(props: Props): Node
 			right_w:set(r)
 		end
 	end)
-	-- Its share, as Zeron's: its tree's allowance and half of what the
+	-- Its share, as Crosspond's: its tree's allowance and half of what the
 	-- sidebar and the tree leave the chat and it. Beside a split, its least:
 	-- the room is the panes'. (Dragged wider there, it stays so until it
 	-- closes; the width chosen is kept for a chat alone.)
@@ -849,7 +849,7 @@ return function(props: Props): Node
 	-- (its edge dragged, then another chat's panel shown, or the fit hiding
 	-- it for room and bringing it back). Its toggle, opening or closing it,
 	-- forgets that width. (The sidebar folding or coming back splits them
-	-- again too, above, as Zeron's does: Gaël's call over Wing's earlier
+	-- again too, above, as Crosspond's does: Gaël's call over Wing's earlier
 	-- rule, where the chat took all the sidebar gave and the panel held.)
 	local split = { on = shown:peek(), open = props.files:peek(), owner = owner(true) }
 	ui.effect(function()
@@ -878,7 +878,7 @@ return function(props: Props): Node
 		end
 	end)
 	-- The sidebar's edge double-clicked (its width put back): the chat and
-	-- this split again, the width chosen forgotten, as Zeron's
+	-- this split again, the width chosen forgotten, as Crosspond's
 	-- `reset_panel_widths` (a seam's reset restores the whole layout).
 	local resets = shell_view.seam_reset:peek()
 	ui.effect(function()
@@ -957,7 +957,7 @@ return function(props: Props): Node
 	-- Its width is where it's going (`base`, which a window resize moves at
 	-- once) and, after a step (opened, closed, expanded, a column going or
 	-- coming beside it, a neighbour's share), what's left of that step
-	-- (`off`), easing to nothing on its own clock (Zeron's column motion,
+	-- (`off`), easing to nothing on its own clock (Crosspond's column motion,
 	-- ds/motion). So a step glides whatever the window does meanwhile, and
 	-- is over in its time; nothing lags the window's edge.
 	local base = open_w:peek()
@@ -1068,7 +1068,7 @@ return function(props: Props): Node
 			end
 			-- (Opening or closing, what's in it holds still under its edge. Between
 			-- two open widths (expanding, collapsing), it follows its edge, as
-			-- Zeron's `panel_content_tween` eases it: laid out at the far width
+			-- Crosspond's `panel_content_tween` eases it: laid out at the far width
 			-- from the first frame, a home centred in it jumped half the way at
 			-- once, and collapsing left the card empty beside it.)
 			if now.shown ~= was.shown then
@@ -1081,7 +1081,7 @@ return function(props: Props): Node
 			off:set(showing - to)
 			-- (Split again as the sidebar folds or comes back: on the sidebar's
 			-- own clock, its curve and its time for its column's travel, so the
-			-- chat between them only ever widens or narrows, as in Zeron, where
+			-- chat between them only ever widens or narrows, as in Crosspond, where
 			-- both rode one tween. On the panel's quicker curve, the chat
 			-- narrowed a little first as the sidebar folded, then widened.)
 			local params = if now.sidebar ~= was.sidebar and not opened
@@ -1268,7 +1268,7 @@ return function(props: Props): Node
 	-- for it, and the card clips what's its own, so this stands beside it.
 	-- (Pressed itself, so it keeps the pointer as it's dragged. Not while
 	-- expanded: it's as wide as it goes. While the panel moves a press there
-	-- does nothing, as Zeron's handle; the pointer stays its own all along,
+	-- does nothing, as Crosspond's handle; the pointer stays its own all along,
 	-- so a hand resting on it finds it lit once the panel lands.)
 	local panel_edge = ui.div {
 			absolute = true,

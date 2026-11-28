@@ -136,7 +136,7 @@ function M.pick(text: string, caret: number, item: Item, sources: Sources): (num
 	if not t then
 		return nil, nil, nil, nil
 	end
-	-- (An action, as Zeron's own `/model`: taken, its token goes.)
+	-- (An action, as Crosspond's own `/model`: taken, its token goes.)
 	if (item :: any).consume then
 		return t.from, t.to, "", ""
 	end

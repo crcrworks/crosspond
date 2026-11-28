@@ -7,11 +7,11 @@
 //! engine has checked it again. A change reloads the window's scripts,
 //! keeping their state.
 //!
-//! The window itself runs your active template (`live`): Zeron's own
+//! The window itself runs your active template (`live`): Crosspond's own
 //! interface with the template's files on top, in `<data>/templates/.live/`,
 //! rewritten as you switch or save and reloaded in place.
 //!
-//! What plugins reach of Zeron, besides the hooks and screens zgx gives
+//! What plugins reach of Crosspond, besides the hooks and screens zgx gives
 //! them (`grants::HOOKS`): read-only shared state the app keeps
 //! (`grants::SHARED_READ`, screens/plugins), the app's actions
 //! (`grants::ACTIONS`), and their own calls and actions, `plugin.<id>.*`:
@@ -91,7 +91,7 @@ const INBOX: usize = 256;
 const REQUESTS: usize = 32;
 /// The most a menu item's label says.
 const LABEL: usize = 60;
-/// Plugin ids that are Zeron's own.
+/// Plugin ids that are Crosspond's own.
 const RESERVED: &[&str] = &["templates", "zeron", "app"];
 /// How many of a template's files may fall back in a run before the whole
 /// template is set aside (it isn't converging: its root depends on them).
@@ -254,7 +254,7 @@ pub struct Bridge {
     /// its files' stamp and the approvals file's.
     trust: RefCell<Option<live::Judged>>,
     /// A template's files that failed (`<id>:<rel>`, by the file as it stood),
-    /// Zeron's showing in their place until they change.
+    /// Crosspond's showing in their place until they change.
     failed_files: RefCell<recovery::Failures>,
     /// Templates set aside whole (by id, as their files were), until edited.
     broken: RefCell<recovery::Failures>,
@@ -389,7 +389,7 @@ fn preload(b: &Rc<Bridge>) {
 }
 
 fn connect(b: &Rc<Bridge>, rpc: &Rpc) {
-    // Zeron's own plugins, shipped beside the app's scripts: the engine
+    // Crosspond's own plugins, shipped beside the app's scripts: the engine
     // scans them with yours (each connection: an engine started again
     // forgets).
     let builtin = builtin_dir();
@@ -400,7 +400,7 @@ fn connect(b: &Rc<Bridge>, rpc: &Rpc) {
                 async move { call("SetBuiltinPlugins", json!({ "dir": builtin })).await }
             });
             if let Err(error) = asked.await {
-                eprintln!("zeron-zgx: Zeron's own plugins weren't loaded: {error}");
+                eprintln!("zeron-zgx: Crosspond's own plugins weren't loaded: {error}");
             }
         });
     }
@@ -588,7 +588,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // What the app's VM (a template in preview, while it is one) may reach.
     host.guard(preview::guard);
     // Whether a template switch's first load runs (preview.rs `Switch`):
-    // Zeron's own app loads nothing then.
+    // Crosspond's own app loads nothing then.
     host.function(preview::SWITCHING, |_| Value::Bool(preview::switching()));
     let bridge = Rc::new(Bridge {
         host: host.clone(),
@@ -663,7 +663,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     *bridge.records_effect.borrow_mut() = Some(effect);
 
     // Every script error, blamed on a template or a plugin when it's
-    // theirs: that one makes way for Zeron's own (after this turn, never
+    // theirs: that one makes way for Crosspond's own (after this turn, never
     // reloading from inside the error's report).
     let weak = Rc::downgrade(&bridge);
     host.on_error(move |error| {
@@ -790,7 +790,7 @@ pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Sen
 
 /// Whether a look with nothing new to lay lays template `id` again, from a
 /// copy: a preview stands, what's laid is `id`'s with an app of its own (a
-/// switch from the preview lays it again after Zeron's own), and what was
+/// switch from the preview lays it again after Crosspond's own), and what was
 /// laid (`trust`) is approved now, so the switch would happen (a Keep).
 /// Unapproved, nothing lifts the preview: nothing to copy, look after look.
 fn lays_again(previewing: bool, overlay: &live::Overlay, trust: Option<&live::Judged>, id: &str) -> bool {
@@ -800,7 +800,7 @@ fn lays_again(previewing: bool, overlay: &live::Overlay, trust: Option<&live::Ju
         && trust.is_some_and(|j| j.id == id && (j.official || preview::kept(&j.id, &j.digest)))
 }
 
-/// Template `id` (its `failed` files Zeron's; Zeron's own alone if `whole`)
+/// Template `id` (its `failed` files Crosspond's; Crosspond's own alone if `whole`)
 /// laid in `.live` off this thread. What `.live` holds is unknown (`laid` a
 /// default, which no look takes for laid) from the start until it's Ok, then
 /// `then`, with its `overlay`: a lay-down that fails partway leaves part of it
@@ -849,10 +849,10 @@ pub(crate) async fn lay_down(
     }
 }
 
-/// The main window's app file: `.live/app.luau`, laid down now from Zeron's
+/// The main window's app file: `.live/app.luau`, laid down now from Crosspond's
 /// own and the active template (before the window's host is made, which
 /// fixes its file), or `ui/app.luau` where there's no templates folder.
-/// The `--zeron-template` launch flag makes Zeron's own the active one first.
+/// The `--zeron-template` launch flag makes Crosspond's own the active one first.
 pub fn prepare_live() -> PathBuf {
     let fallback = crate::ui_dir().join("app.luau");
     let Some(root) = templates_root() else { return fallback };
@@ -860,7 +860,7 @@ pub fn prepare_live() -> PathBuf {
     // look's copy a crash left (`live::snapshot`): gone.
     let _ = std::fs::remove_dir_all(root.join(".loaded"));
     live::clear_snapshots(&root);
-    // Safe mode (preview.rs): as Zeron last closed, ⌥ held now, or a
+    // Safe mode (preview.rs): as Crosspond last closed, ⌥ held now, or a
     // template that crashed the last two launches. `--zeron-template` is
     // the same, asked on the command line.
     preview::read_at_launch();
@@ -878,13 +878,13 @@ pub fn prepare_live() -> PathBuf {
     let id = live::active(&root);
     preview::launch_started(id != live::BUILTIN);
     preview::set_template_running(id != live::BUILTIN);
-    // Whether what runs has Zeron's powers, judged from what's laid
+    // Whether what runs has Crosspond's powers, judged from what's laid
     // (`live::Judged`), never the folder as it is now.
     let gate = |judged: Option<&live::Judged>| {
         let trusted = id == live::BUILTIN || judged.is_some_and(|j| j.id == id && (j.official || preview::kept(&j.id, &j.digest)));
         preview::set((!trusted).then(|| preview::Preview { name: template_name(&root, &id), id: id.clone() }));
     };
-    // `.live` as the last launch left it, from the same Zeron and template:
+    // `.live` as the last launch left it, from the same Crosspond and template:
     // it runs as it is (live::LaunchStamp), nothing read or written, judged
     // as it was laid. With no record of that, it's laid again.
     let stamp = live::LaunchStamp::now(&ui, &root, &id);
@@ -900,10 +900,10 @@ pub fn prepare_live() -> PathBuf {
         return root.join(live::LIVE).join("app.luau");
     }
     if let Err(error) = live::sync_zeron(&ui, &root) {
-        eprintln!("zeron-zgx: Zeron's own interface wasn't copied ({error}); running it from ui/");
+        eprintln!("zeron-zgx: Crosspond's own interface wasn't copied ({error}); running it from ui/");
         return fallback;
     }
-    zgx::profile::mark("Zeron's own interface copied");
+    zgx::profile::mark("Crosspond's own interface copied");
     // The template copied once, judged, and laid from that copy. (Its stamp
     // as it was before the copy, for the next launch: an edit after it is
     // laid then.)
@@ -915,7 +915,7 @@ pub fn prepare_live() -> PathBuf {
             Ok(copy) => Some(copy),
             Err(error) => {
                 gate(None);
-                eprintln!("zeron-zgx: the template wasn't copied ({error}); running Zeron's own from ui/");
+                eprintln!("zeron-zgx: the template wasn't copied ({error}); running Crosspond's own from ui/");
                 return fallback;
             }
         }
@@ -954,13 +954,13 @@ pub fn prepare_live() -> PathBuf {
             root.join(live::LIVE).join("app.luau")
         }
         Err(error) => {
-            eprintln!("zeron-zgx: the template wasn't laid down ({error}); running Zeron's own from ui/");
+            eprintln!("zeron-zgx: the template wasn't laid down ({error}); running Crosspond's own from ui/");
             fallback
         }
     }
 }
 
-/// The host's own menu item's action ("Use Zeron v3").
+/// The host's own menu item's action ("Use Crosspond v3").
 pub const USE_ZERON_TEMPLATE: &str = "zeron.use-zeron-template";
 /// The host's own "Keep <template>…": the keep sheet for the one in preview.
 pub const KEEP_TEMPLATE: &str = "zeron.keep-template";
@@ -1002,7 +1002,7 @@ pub(crate) fn spawn_on_bridge(work: impl std::future::Future<Output = ()> + 'sta
 
 static ZERON_TEMPLATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `--zeron-template`: Zeron's own as the main window opens.
+/// `--zeron-template`: Crosspond's own as the main window opens.
 pub fn ask_zeron_template() {
     ZERON_TEMPLATE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1045,14 +1045,14 @@ pub fn shortcuts_taken(list: Vec<crate::menu_bar::Dropped>) {
 
 /// What a plugin's row says of its commands shown without their shortcut
 /// (`lost`, at least one), naming another plugin by `name_of` its id: "Its
-/// ⌘J for “Open board” is already Zeron's (Toggle terminal), so it's in the
+/// ⌘J for “Open board” is already Crosspond's (Toggle terminal), so it's in the
 /// menu bar without one."
 pub(crate) fn shortcut_notice(lost: &[crate::menu_bar::Dropped], name_of: impl Fn(&str) -> String) -> String {
     use crate::menu_bar::Why;
     let first = &lost[0];
     let key = shortcut_words(&first.key);
     let mut words = match &first.why {
-        Why::Zerons(title) => format!("Its {key} for “{}” is already Zeron's ({title}), so it's in the menu bar without one.", first.title),
+        Why::Zerons(title) => format!("Its {key} for “{}” is already Crosspond's ({title}), so it's in the menu bar without one.", first.title),
         Why::Plugins(other) => format!("Its {key} for “{}” is already {}'s, so it's in the menu bar without one.", first.title, name_of(other)),
         Why::NoKey => format!("Its {key} for “{}” isn't a key a menu can show, so it's in the menu bar without one.", first.title),
         Why::NoModifier => format!("Its {key} for “{}” has no ⌘, ⌃ or ⌥, so it would take that key from everything you type in. It's in the menu bar without one.", first.title),
@@ -1079,7 +1079,7 @@ pub(crate) fn shortcut_words(key: &str) -> String {
     out
 }
 
-/// Zeron's design system lent to every plugin, those loaded later too: a
+/// Crosspond's design system lent to every plugin, those loaded later too: a
 /// plugin requires `@ds/…` into its own VM (zgx's `Capability::Package`),
 /// from the app running now, beside `entry` (the main window's from
 /// `.live`), so its components match whichever template is in use. It
@@ -1093,7 +1093,7 @@ pub fn lend_design_system(host: ScriptHost, entry: &Path) -> ScriptHost {
     with_catalog(host, &ui)
 }
 
-/// Zeron's words (ui/locales) loaded by the host itself (zgx's
+/// Crosspond's words (ui/locales) loaded by the host itself (zgx's
 /// `ScriptHost::i18n`), before any script runs: zgx runs plugins before the
 /// app, and keeps one catalog per host, so the design system lent to a
 /// plugin shows them in the language chosen from the first load, as the app
@@ -1109,7 +1109,7 @@ fn with_catalog(host: ScriptHost, ui: &Path) -> ScriptHost {
     host.i18n(locales, "en")
 }
 
-/// Zeron's own plugins, shipped beside the app's scripts (`ui/`).
+/// Crosspond's own plugins, shipped beside the app's scripts (`ui/`).
 pub fn builtin_dir() -> PathBuf {
     crate::ui_dir().parent().map(|p| p.join("plugins-builtin")).unwrap_or_default()
 }
@@ -1267,8 +1267,8 @@ pub fn set_view(handle: zgx::compose::ViewHandle) {
     }
 }
 
-/// "Use Zeron v3" (the host's own menu item, and Revert in its toast, which no
-/// template can take away): safe mode (preview.rs), so Zeron's own runs
+/// "Use Crosspond v3" (the host's own menu item, and Revert in its toast, which no
+/// template can take away): safe mode (preview.rs), so Crosspond's own runs
 /// whatever `.active` says until you pick a template on the Templates page,
 /// and the terminals templates started are closed. The window follows.
 pub fn use_zeron_template() {
@@ -1276,7 +1276,7 @@ pub fn use_zeron_template() {
     if let Some(root) = templates_root()
         && let Err(error) = live::set_active(&root, live::BUILTIN)
     {
-        eprintln!("zeron-zgx: Zeron's template wasn't chosen: {error}");
+        eprintln!("zeron-zgx: Crosspond's template wasn't chosen: {error}");
     }
     if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
         b.chose.set(true);
@@ -1289,7 +1289,7 @@ pub fn use_zeron_template() {
 /// notice): the name, as Settings → Plugins shows it, of the one plugin
 /// loading (`want`) that may set `sidebar.filter`; none (the shell's "A
 /// plugin") for none or several. Never the `by` a plugin writes in the
-/// filter, which could say it's Zeron or another plugin.
+/// filter, which could say it's Crosspond or another plugin.
 fn filter_by(want: &[Plugin], items: &[Item]) -> Value {
     let filter = Capability::Named("zeron.sidebar.filter".into());
     let mut allowed = want.iter().filter(|p| p.grants.contains(&filter));
@@ -1422,7 +1422,7 @@ impl Bridge {
     }
 
     /// Every module a plugin or the template stands in for now: where a
-    /// screen that fails falls back to Zeron's own (screens/plugins).
+    /// screen that fails falls back to Crosspond's own (screens/plugins).
     fn replaced(&self) -> Vec<Value> {
         let loaded = self.loaded.borrow();
         let mut out: Vec<Value> = self
@@ -1643,7 +1643,7 @@ impl Bridge {
 
     /// The template file or plugin `error` is on, if any, makes way. An
     /// error the window couldn't load past (`reload`'s) that isn't on one of
-    /// the template's files is on its whole: Zeron's own comes back.
+    /// the template's files is on its whole: Crosspond's own comes back.
     fn blame(&self, error: &str) {
         self.blame_as(error, false);
     }
@@ -1689,7 +1689,7 @@ impl Bridge {
         self.apply();
     }
 
-    /// The active template's file `rel` failed: Zeron's own shows in its
+    /// The active template's file `rel` failed: Crosspond's own shows in its
     /// place until the file changes.
     fn file_failed(&self, rel: &str, error: &str) {
         let Some(root) = self.templates_dir() else { return };
@@ -1708,13 +1708,13 @@ impl Bridge {
             self.template_broken(error);
             return;
         }
-        eprintln!("zeron-zgx: template {id}: {rel} failed, showing Zeron's own: {}", recovery::first_line(error));
+        eprintln!("zeron-zgx: template {id}: {rel} failed, showing Crosspond's own: {}", recovery::first_line(error));
         let what = if rel.ends_with(".luau") { templates::title(&templates::module_of(rel)) } else { rel.to_string() };
         self.request("template_failed", &what, Value::from(rel));
         self.look();
     }
 
-    /// The active template can't run: the window goes back to Zeron's own
+    /// The active template can't run: the window goes back to Crosspond's own
     /// whole, and the template shows as broken until it's edited.
     fn template_broken(&self, error: &str) {
         let Some(root) = self.templates_dir() else { return };
@@ -1725,13 +1725,13 @@ impl Bridge {
         if !self.broken.borrow_mut().fail(&id, &live::template_stamp(&root.join(&id)), error) {
             return;
         }
-        eprintln!("zeron-zgx: template {id} can't run, showing Zeron's own: {}", recovery::first_line(error));
+        eprintln!("zeron-zgx: template {id} can't run, showing Crosspond's own: {}", recovery::first_line(error));
         let name = template_name(&root, &id);
         self.request("template_broken", &name, Value::from(id.as_str()));
         self.look();
     }
 
-    /// The window's interface, brought up to date: Zeron's own as this build
+    /// The window's interface, brought up to date: Crosspond's own as this build
     /// has it, the active template on top (less what failed), and reloaded
     /// if anything in it changed.
     ///
@@ -1772,7 +1772,7 @@ impl Bridge {
     /// it's made from changed, and the window told.
     async fn looked(self: Rc<Self>, root: &Path, survey: live::Survey) {
         if let Err(error) = &survey.synced {
-            eprintln!("zeron-zgx: Zeron's own interface wasn't copied: {error}");
+            eprintln!("zeron-zgx: Crosspond's own interface wasn't copied: {error}");
             return;
         }
         let id = survey.id.clone();
@@ -1783,7 +1783,7 @@ impl Bridge {
         };
         let want = live::Laid { ui_stamp: survey.ui_stamp, id: id.clone(), template_stamp: survey.template_stamp, whole_failed, failed };
         let compose = *self.laid.borrow() != want;
-        // Only Zeron's own ui/ changed (a save while developing): the host
+        // Only Crosspond's own ui/ changed (a save while developing): the host
         // watches `.live`, so the files laid down reload it once, as any
         // save. A template switched, edited or set aside reloads here, its
         // failure to load blamed on the template (`blame_as`, loading).
@@ -1791,7 +1791,7 @@ impl Bridge {
             let l = self.laid.borrow();
             l.id != want.id || l.template_stamp != want.template_stamp || l.whole_failed != want.whole_failed || l.failed != want.failed
         };
-        // Whether it runs with Zeron's powers (preview.rs), known before the
+        // Whether it runs with Crosspond's powers (preview.rs), known before the
         // window reloads into it, so a preview's first line already runs
         // gated; judged from what's laid, never the folder as it is later.
         // With anything to lay, the template is copied once (`live::snapshot`,
@@ -1865,12 +1865,12 @@ impl Bridge {
                 Ok(n) => changed = n,
                 Err(error) => {
                     was_laid = false;
-                    eprintln!("zeron-zgx: the template wasn't laid over Zeron's own: {error}");
+                    eprintln!("zeron-zgx: the template wasn't laid over Crosspond's own: {error}");
                 }
             }
         } else if compose {
             was_laid = false;
-            eprintln!("zeron-zgx: the template wasn't laid over Zeron's own: it couldn't be copied");
+            eprintln!("zeron-zgx: the template wasn't laid over Crosspond's own: it couldn't be copied");
         }
         self.publish_templates();
         self.publish_page();
@@ -1901,12 +1901,12 @@ impl Bridge {
         }
     }
 
-    /// For a switch (`preview::Switch::finish`): Zeron's own laid in
+    /// For a switch (`preview::Switch::finish`): Crosspond's own laid in
     /// `.live`, or `want` again. Whether it was.
     async fn lay_for_switch(self: Rc<Self>, root: PathBuf, which: preview::Lay, want: live::Laid, copy: Option<PathBuf>, judged: Option<live::Judged>) -> bool {
         let next = which == preview::Lay::Next;
         let (id, failed, whole) = if next { (want.id.clone(), want.failed.clone(), want.whole_failed) } else { (live::BUILTIN.to_string(), BTreeSet::new(), false) };
-        // (Zeron's own in `.live`: what the next look finds isn't what it
+        // (Crosspond's own in `.live`: what the next look finds isn't what it
         // asks for, so it lays that down again. What comes next laid again
         // from the same copy as was judged.)
         let (then, source, judged) = if next {
@@ -1917,7 +1917,7 @@ impl Bridge {
         match lay_down(&root, id, source, failed, whole, then, judged, &self.laid, &self.trust, &self.overlay).await {
             Ok(_) => true,
             Err(error) => {
-                eprintln!("zeron-zgx: the template wasn't laid over Zeron's own: {error}");
+                eprintln!("zeron-zgx: the template wasn't laid over Crosspond's own: {error}");
                 false
             }
         }
@@ -1984,7 +1984,7 @@ impl Bridge {
                 fields.push(("error", Value::from(error.as_str())));
             }
             // The colours its preview is drawn in (looks.rs): none for one
-            // that changes none of Zeron's.
+            // that changes none of Crosspond's.
             let look = self.looks.look(&root, &t.id);
             if !look.is_null() {
                 fields.push(("look", json_value(&look)));
@@ -2050,7 +2050,7 @@ impl Bridge {
         // A plugin that failed here shows so, with why, whatever the engine
         // says of it; one placed where the template in use has nothing says
         // where it won't show, and one whose place zgx refused says why.
-        // What the window running now names (its template's, or Zeron's),
+        // What the window running now names (its template's, or Crosspond's),
         // as zgx reports it, and what each contribution does now.
         let (ids, classes, tree) = self.elements_report().map(|r| elements::from_report(&r)).unwrap_or_default();
         let contributions = self.host.contributions();
@@ -2063,7 +2063,7 @@ impl Bridge {
                 if let Some(why) = self.failed_plugins.borrow().why(i.id()) {
                     i.json["failed"] = Json::String(why.to_string());
                 }
-                // A shortcut it lost to Zeron's (or another plugin's).
+                // A shortcut it lost to Crosspond's (or another plugin's).
                 if let Some(lost) = SHORTCUTS_TAKEN.with(|t| t.borrow().get(i.id()).cloned())
                     && !lost.is_empty()
                 {
@@ -2276,7 +2276,7 @@ impl Bridge {
         let loaded = self.loaded.borrow().iter().any(|p| p.name == plugin && plugin != "templates");
         if !loaded {
             let name = self.item(&plugin).map(|i| i.name().to_string()).unwrap_or(plugin.clone());
-            answer_tool(id, false, Json::Null, format!("{name} isn't on in Zeron right now"));
+            answer_tool(id, false, Json::Null, format!("{name} isn't on in Crosspond right now"));
             return;
         }
         let mut fields = vec![
@@ -2435,7 +2435,7 @@ impl Bridge {
                     }
                     let reply = call("CallPluginService", params).await.map_err(|e| {
                         if e.contains("unknown method") {
-                            "old_engine: This device's Zeron is from before plugin services".to_string()
+                            "old_engine: This device's Crosspond is from before plugin services".to_string()
                         } else {
                             e
                         }
@@ -2476,7 +2476,7 @@ impl Bridge {
                     }
                     let reply = call("PluginAgents", params).await.map_err(|e| {
                         if e.contains("unknown method") {
-                            "old_engine: This device's Zeron is from before plugins could read usage".to_string()
+                            "old_engine: This device's Crosspond is from before plugins could read usage".to_string()
                         } else {
                             e
                         }
@@ -2485,7 +2485,7 @@ impl Bridge {
                         return Err(format!(
                             "{}: {}",
                             reply["reason"].as_str().unwrap_or("failed"),
-                            reply["message"].as_str().unwrap_or("Zeron didn't answer")
+                            reply["message"].as_str().unwrap_or("Crosspond didn't answer")
                         ));
                     }
                     let value = &reply["value"];
@@ -2634,7 +2634,7 @@ impl Bridge {
                     let asked = value_json(&asked);
                     let (method, mut params) = github::call(&asked, |p| item.as_ref().is_some_and(|i| i.may(p)))?;
                     // Asked for a session's pull request: on the device its
-                    // checkout lives on, as Zeron's own viewer asks.
+                    // checkout lives on, as Crosspond's own viewer asks.
                     let sessions = bridge
                         .as_ref()
                         .map(|b| value_json(&b.host.shared("sessions", Value::Nil).signal().with_untracked(Value::clone)))
@@ -2648,7 +2648,7 @@ impl Bridge {
                         object.insert("targetDeviceId".into(), json!(device));
                     }
                     // A project's repository and pull requests: on the device
-                    // its folder is on; the folder itself stays Zeron's.
+                    // its folder is on; the folder itself stays Crosspond's.
                     if let (Some(project), Some(object)) = (asked["project"].as_str(), params.as_object_mut()) {
                         if let Some(device) = device_of("projects", project) {
                             object.insert("targetDeviceId".into(), json!(device));
@@ -2811,7 +2811,7 @@ impl Bridge {
         });
     }
 
-    /// A web link a plugin opens ("links.open"): where Zeron opens links
+    /// A web link a plugin opens ("links.open"): where Crosspond opens links
     /// (Settings → Links' "Open links in": the panel's browser tab beside the
     /// session, or the default browser), `http:` and `https:` alone.
     fn open_url(&self, plugin: &str, url: &str) {
@@ -2891,7 +2891,7 @@ impl Bridge {
                 id: i.id().to_string(),
                 name: i.name().to_string(),
                 hash: i.hash().to_string(),
-                // Zeron's own, as the engine says (shipped in the app,
+                // Crosspond's own, as the engine says (shipped in the app,
                 // allowed as it ships, never edited).
                 builtin: i.json["builtin"].as_bool() == Some(true),
             })
@@ -3253,7 +3253,7 @@ impl Bridge {
         let region = surfaces::around(&found, 24., bounds.width, bounds.height)
             .ok_or("None of its nodes shows now, so there's nothing of it to picture")?;
         let (w, h, pixels) = surfaces::crop(image.pixels(), image.width(), image.height(), region, scale);
-        let dir = engine::data_dir().ok_or("Zeron's data folder isn't known")?.join("plugins").join(".snapshots");
+        let dir = engine::data_dir().ok_or("Crosspond's data folder isn't known")?.join("plugins").join(".snapshots");
         let path = dir.join(format!("{plugin}.png"));
         surfaces::save_png(&path, w, h, &pixels)?;
         Ok(json!({
@@ -3488,7 +3488,7 @@ impl Bridge {
                     // (A preview can't switch templates: preview.rs.)
                     allowed?;
                     template_call("UseTemplate", json!({ "id": text(&id) })).await?;
-                    // Chosen here, on Zeron's own Templates page (never a
+                    // Chosen here, on Crosspond's own Templates page (never a
                     // template's: screens/templates is never templated):
                     // out of safe mode, and no notice of the switch.
                     preview::leave_safe();
@@ -3501,7 +3501,7 @@ impl Bridge {
                 } }
             }
         });
-        // A new template by the name it's given: a copy of Zeron's own.
+        // A new template by the name it's given: a copy of Crosspond's own.
         host.async_action("templates.create", {
             let me = me.clone();
             move |name| {
@@ -3620,7 +3620,7 @@ impl Bridge {
                     let reply = template_call("UpdateTemplate", json!({ "id": text(&id) })).await?;
                     if let Some(b) = me.upgrade() {
                         // A new version with new code waits for you, as an
-                        // import does: in Zeron's own consent window.
+                        // import does: in Crosspond's own consent window.
                         if let Some(name) = reply["pending"].as_str() {
                             b.told.borrow_mut().insert(format!("template:{name}"));
                             template_consent::review(&b, name);
@@ -3978,13 +3978,13 @@ mod network_tests;
 
 #[cfg(test)]
 mod menu_tests {
-    /// "Use Zeron v3" is the host's own, in View, whatever the
+    /// "Use Crosspond v3" is the host's own, in View, whatever the
     /// scripts declare (none here, as when a template broke before any).
     #[test]
     fn the_host_s_menu_always_has_a_way_back_to_zeron_s_template() {
         let menus = format!("{:?}", crate::menu_bar::Bar::of(&[], &[], &[], None).menus);
         assert!(menus.contains("View"), "{menus}");
-        assert!(menus.contains("Use Zeron v3"), "{menus}");
+        assert!(menus.contains("Use Crosspond v3"), "{menus}");
         assert!(menus.contains(super::USE_ZERON_TEMPLATE), "{menus}");
     }
 
@@ -4008,7 +4008,7 @@ mod menu_tests {
         let shown = format!("{bar:?}");
         assert!(zgx_desktop::app_menu_bar(bar, |_| {}).is_ok(), "the platform takes the bar: {shown}");
         assert_eq!(shown.matches(super::USE_ZERON_TEMPLATE).count(), 1, "{shown}");
-        assert!(shown.contains("Use Zeron v3") && !shown.contains("Stay Here") && !shown.contains("Keep Me"), "{shown}");
+        assert!(shown.contains("Use Crosspond v3") && !shown.contains("Stay Here") && !shown.contains("Keep Me"), "{shown}");
         assert!(!shown.contains("zeron.anything") && shown.contains("New Chat"), "{shown}");
     }
 }

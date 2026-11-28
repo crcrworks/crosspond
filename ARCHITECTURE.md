@@ -1,4 +1,15 @@
-# Zeron — Architecture
+# Crosspond — Architecture
+
+Crosspond is a fork of [Zeron](https://github.com/zeronsh/zeron) (MIT). This document is
+upstream's specification of record, kept as the fork's too: what it says about the engine,
+the shell, the data model and the edge is what Crosspond does. The rebrand (issue #2)
+changed names a person sees — window titles, About, onboarding, template and theme display
+names, the bundle identifier `sh.crosspond.app` and the `crosspond://` scheme — and left the
+machine identity alone: `zeron-*` crates, `ZERON_*` variables, `~/.zeron`, wire and document
+ids, and `.zeron-plugin` / `.zeron-template` packages. What the edge and the account
+machinery mean for the MVP, and why they stay compiled and functional while local-only
+remains the default, is decided in [`docs/EDGE-AND-ACCOUNTS.md`](docs/EDGE-AND-ACCOUNTS.md)
+([ADR 0003](docs/adr/0003-keep-edge-and-accounts-optional.md)).
 
 Zeron is a local-first, multi-device controller for coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, fx, Pi, Antigravity, Muse Code). Everything device-side is written in **Rust**, with a **[zgx](https://zgx.zeron.sh)** desktop UI (native Rust host + hot-reloading Luau interface), native **iOS** and **Android** mobile clients sharing a Rust core, and a **TypeScript** Cloudflare Workers + Durable Objects edge for optional multi-device sync and Cloud sandboxes.
 
@@ -28,7 +39,7 @@ zgx UI (Rust + Luau) ─ localhost IPC ─ engine A ══ DeviceRoom DO relay �
 ### Headed / headless
 Packaged releases ship the ZGX app binary (`zeron`) alongside the engine helper (`zeron-engine`, built from `apps/zeron`):
 
-- **CLI dispatch (`crates/cli`):** `zeron` handles `--version`, `update`, `daemon`, and help directly, and delegates engine subcommands (`headless`, `login`, `logout`, `status`, `plugin`, `template`, etc.) to the bundled engine helper beside it (`zeron_cli::Engines::Helper`): `Zeron Engine` inside `Zeron.app/Contents/MacOS/` on macOS, `zeron-engine` beside `zeron` on Linux, and `beta/<version>/engine/zeron.exe` on Windows. The standalone `apps/zeron` `zeron` binary links the engine in-process (`Engines::InProcess`) for headless CLI usage and opens no window.
+- **CLI dispatch (`crates/cli`):** `zeron` handles `--version`, `update`, `daemon`, and help directly, and delegates engine subcommands (`headless`, `login`, `logout`, `status`, `plugin`, `template`, etc.) to the bundled engine helper beside it (`zeron_cli::Engines::Helper`): `Crosspond Engine` inside `Crosspond.app/Contents/MacOS/` on macOS (an install upgraded across the rebrand's `Zeron Engine` is started too), `zeron-engine` beside `zeron` on Linux, and `beta/<version>/engine/zeron.exe` on Windows. The standalone `apps/zeron` `zeron` binary links the engine in-process (`Engines::InProcess`) for headless CLI usage and opens no window.
 - **Windowed launch (`apps/zgx/src/engine/manager.rs`, `crates/launch`):** if an engine is already listening on the IPC port (`27654` / `~/.zeron` in release builds; `27871` / `~/.zeron-staging` in dev builds by default), `zeron` connects to it. Otherwise it spawns the background engine detached (own session/process group, no inherited pipes) so on macOS privacy permissions stay attributed to the app and no background-item approval is needed. Closing or quitting the app leaves the engine and all running sessions alive. The app reconnects if the connection drops, stops the engine only to switch runtime mode (sign-out, local↔synced switch), and after an app update the engine restarts into the new bundle once no run or terminal is live (`SupersededRestart`). The engine exits once idle if its app is moved to the Trash or uninstalled, and rotates its log to `.old` past 64 MB.
 - **Updates from another device are transactions** (`crates/update/src/transaction.rs`, `crates/engine/src/update_trial.rs`). The installed version changes in one step, only once a new version has proved it's ready: `app/current` on Linux, an atomic bundle swap on macOS, a rename on Windows. Until then every start runs the old version, which is how a new binary that exits, hangs, or loses power gets undone. The old version copies the SQLite stores, leaves a watchdog, and hands over; the new one holds back what it can't take back (resuming chats, queued messages) until it has committed. A failed trial restores the stores, and `UpdateStatus.update` says which happened under the id `ApplyUpdate` answered with. Only the SQLite stores roll back. Provider CLIs update under running chats where their installer keeps old files (`UpdatePlan::while_chats_run`), and wait otherwise.
 - **Desktop notifications** are the engine's (`desktop_notify.rs`, advertised as `desktop-notifications-v1`): finished runs, questions, failures, connection loss, and agent updates keep arriving with the app closed. Preferences come from the app's settings; "only in the background" uses window focus the app reports (`SetViewportFocus`), and clicking a banner opens the chat via `zeron://notification/…` (`apps/zgx/src/links.rs`). The app plays chimes using the same baselines.

@@ -287,7 +287,7 @@ return ui.component(function(props: Props): Node
 		end,
 		placement = { side = "bottom", align = "start", offset = 4 },
 		open_over = over_id,
-		-- As Zeron's menus open: a quick fade, no travel over the button.
+		-- As Crosspond's menus open: a quick fade, no travel over the button.
 		on_mount = function(el: Element)
 			anime.animate(el, { opacity = { 0, 1 }, duration = 120, ease = "out(3)" })
 		end,

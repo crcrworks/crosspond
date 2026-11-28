@@ -1,8 +1,8 @@
-//! Settings → About & updates (ui/screens/settings/about.luau): which Zeron
+//! Settings → About & updates (ui/screens/settings/about.luau): which Crosspond
 //! this is, and its updates.
 //!
-//! **The Zeron app** (this interface in Zeron.app's bundle: the beta) updates
-//! itself, as Zeron.app does (crates/update `desktop`, shared with the GPUI
+//! **The Crosspond app** (this interface in Crosspond.app's bundle: the beta) updates
+//! itself, as Crosspond.app does (crates/update `desktop`, shared with the GPUI
 //! app's `app_update.rs`): its own checker follows the release channel this
 //! Mac chose (`update-channel.json`), a found release downloads in the
 //! background, "Restart to update" installs it and relaunches, and one
@@ -43,7 +43,7 @@ use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc::Watch};
 
-/// This app's version: a beta build's own (`0.2.136-beta.1`), else Zeron's.
+/// This app's version: a beta build's own (`0.2.136-beta.1`), else Crosspond's.
 pub const APP_VERSION: &str = env!("ZERON_APP_VERSION");
 
 #[derive(Default)]
@@ -93,7 +93,7 @@ async fn on_tokio<T: Send + 'static>(work: impl std::future::Future<Output = T> 
     rx.recv().await
 }
 
-/// The app's download and install, as Zeron.app's (crates/ui app_update.rs).
+/// The app's download and install, as Crosspond.app's (crates/ui app_update.rs).
 #[derive(Debug, Clone, PartialEq)]
 enum Flow {
     Idle,

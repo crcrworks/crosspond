@@ -1,6 +1,6 @@
 //! What there is to update, on every device: each one's agents
 //! (`WatchHarnessUpdates`, as the shipping app's home island watches them,
-//! crates/ui/src/shell/harness_updates.rs) and, on another device, Zeron
+//! crates/ui/src/shell/harness_updates.rs) and, on another device, Crosspond
 //! itself (`UpdateStatus`; this Mac's is `about`'s: src/about.rs).
 //!
 //!   shared `updates`   { rows = { {
@@ -9,10 +9,10 @@
 //!       action? ("update" | "steps" | "cancel" | "retry" | "check"), active,
 //!   } } }
 //!   action  `updates.run`  { device, harness, action }   an agent's
-//!   action  `updates.apply_zeron`  { device }            another device's Zeron
+//!   action  `updates.apply_zeron`  { device }            another device's Crosspond
 //!
 //! A device gone quiet keeps its last rows, marked not `connected`: its
-//! actions wait for it. Zeron on another device updates from here when its
+//! actions wait for it. Crosspond on another device updates from here when its
 //! engine manages its own install (`ApplyUpdate`, a tarball's or the
 //! installer's, on Linux); elsewhere the app there does (no `action`). One that
 //! doesn't come back on a new version in time says so: a reconnect alone isn't
@@ -32,7 +32,7 @@ use zgx_script::{ScriptHost, Shared, Value};
 use crate::auth::text;
 use crate::engine::{self, rpc::{Rpc, Watch}};
 
-/// How long a Zeron being updated stays so without word from it: its engine
+/// How long a Crosspond being updated stays so without word from it: its engine
 /// restarts, and says its new version once it's back.
 const ZERON_UPDATE_PATIENCE: Duration = Duration::from_secs(180);
 /// How long one that said it took the update stays so while it says nothing
@@ -40,14 +40,14 @@ const ZERON_UPDATE_PATIENCE: Duration = Duration::from_secs(180);
 /// try the new version before it settles.
 const ZERON_TRIAL_PATIENCE: Duration = Duration::from_secs(30 * 60);
 const RETRY_MOST_SECS: u64 = 30;
-/// A Zeron asked to update that hasn't come back on a new version.
+/// A Crosspond asked to update that hasn't come back on a new version.
 const NOT_APPLIED: &str = "It didn't come back on the new version";
 /// One whose new version failed, when it doesn't say why.
 const WENT_BACK: &str = "The new version didn't start, so it went back";
 /// One that never got as far as the new version, when it doesn't say why.
 const DIDNT_UPDATE: &str = "It couldn't update";
 
-/// The latest update asked of a Zeron, as `UpdateStatus` reports it. (From
+/// The latest update asked of a Crosspond, as `UpdateStatus` reports it. (From
 /// an engine too old to report, nothing: its version is all there is to go by.)
 #[derive(Clone, PartialEq)]
 struct Report {
@@ -69,9 +69,9 @@ impl Report {
     }
 }
 
-/// Zeron on another device, as `UpdateStatus` says.
+/// Crosspond on another device, as `UpdateStatus` says.
 #[derive(Clone, Default, PartialEq)]
-struct Zeron {
+struct Crosspond {
     current: String,
     latest: Option<String>,
     available: bool,
@@ -94,12 +94,12 @@ struct Device {
     statuses: Vec<HarnessUpdateStatus>,
     /// Why an agent's update waits, in the engine's words, by harness.
     wait_reasons: BTreeMap<String, String>,
-    zeron: Option<Zeron>,
-    /// The version it was on as its Zeron was asked to update.
+    zeron: Option<Crosspond>,
+    /// The version it was on as its Crosspond was asked to update.
     updating_from: Option<String>,
-    /// The update its Zeron said it took, to hear how that one went.
+    /// The update its Crosspond said it took, to hear how that one went.
     update_id: Option<String>,
-    /// Why its Zeron didn't update.
+    /// Why its Crosspond didn't update.
     zeron_error: Option<String>,
     retries: u64,
     watches: Vec<Watch>,
@@ -262,7 +262,7 @@ impl Updates {
                 },
             ));
         }
-        // (This Mac's Zeron is the app's own: `about`.)
+        // (This Mac's Crosspond is the app's own: `about`.)
         if self.here.borrow().as_deref() != Some(id) {
             // (Its stream ends as its engine restarts to update: watched again
             // from then on, or the new version would never be heard.)
@@ -314,7 +314,7 @@ impl Updates {
 
     fn heard_zeron(&self, id: &str, item: &Json) {
         let usable = item["held"].is_null() && !item["switch"].as_bool().unwrap_or(false);
-        let zeron = Zeron {
+        let zeron = Crosspond {
             // (A beta's app, which isn't its engine: `currentVersion` is the engine's.)
             current: item["appVersion"].as_str().or(item["currentVersion"].as_str()).unwrap_or_default().to_owned(),
             latest: item["latestVersion"].as_str().map(Into::into),
@@ -364,7 +364,7 @@ impl Updates {
             Ok(answer) => answer,
             Err(error) => {
                 let error = error.to_string();
-                eprintln!("zeron-zgx: updates: Zeron on {device}: {error}");
+                eprintln!("zeron-zgx: updates: Crosspond on {device}: {error}");
                 if let Some(d) = self.devices.borrow_mut().get_mut(&device) {
                     d.updating_from = None;
                     d.update_id = None;
@@ -425,7 +425,7 @@ impl Updates {
         let mut order: Vec<(&String, &Device)> = devices.iter().collect();
         order.sort_by_key(|(id, d)| (Some(id.as_str()) != here.as_deref(), d.name.clone()));
         let mut rows = Vec::new();
-        // (This Mac's Zeron is the app's own, whatever its engine says.)
+        // (This Mac's Crosspond is the app's own, whatever its engine says.)
         for (id, d) in &order {
             if Some(id.as_str()) != here.as_deref() {
                 rows.extend(zeron_row(id, d));
@@ -440,7 +440,7 @@ impl Updates {
 }
 
 impl Device {
-    /// What's known now of the update its Zeron was asked for. An engine that
+    /// What's known now of the update its Crosspond was asked for. An engine that
     /// reports says how it went, as reconnecting doesn't; an older one is
     /// done once its version moves.
     fn settle(&mut self) {
@@ -498,7 +498,7 @@ fn method_of(action: &str) -> Option<&'static str> {
     })
 }
 
-/// Another device's Zeron with an update, or being updated.
+/// Another device's Crosspond with an update, or being updated.
 fn zeron_row(id: &str, d: &Device) -> Option<Value> {
     let zeron = d.zeron.as_ref()?;
     let updating = d.updating_from.is_some();
@@ -710,7 +710,7 @@ mod tests {
     fn another_device_s_zeron_shows_only_with_an_update_and_updates_on_linux() {
         let mut d = Device { name: "metal".into(), platform: "linux".into(), online: true, connected: true, ..Device::default() };
         assert!(zeron_row("m", &d).is_none());
-        d.zeron = Some(Zeron { current: "1".into(), latest: Some("2".into()), ..Zeron::default() });
+        d.zeron = Some(Crosspond { current: "1".into(), latest: Some("2".into()), ..Crosspond::default() });
         assert!(zeron_row("m", &d).is_none());
         d.zeron.as_mut().unwrap().available = true;
         let row = zeron_row("m", &d).unwrap();

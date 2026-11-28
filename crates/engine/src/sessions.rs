@@ -10,7 +10,7 @@
 //! - a `Steered` event splits the assistant entry at the exact boundary;
 //! - recovery (interrupt or a stale journal at boot) stamps the streaming entry `aborted`.
 //!
-//! Scope notes: sessions are keyed by chat id (one live run per chat). Zeron's pulse
+//! Scope notes: sessions are keyed by chat id (one live run per chat). Crosspond's pulse
 //! loop is ported as the 15s liveness heartbeat in `drive_run`; its stall watchdog is
 //! deliberately NOT ported (rejected in review — agents may legitimately wait on
 //! something for far longer than any timeout, and a live child IS the working signal).
@@ -208,7 +208,7 @@ struct RunHandle {
     binary: Option<String>,
     /// Launched without the provider's own subagents (Settings → Providers):
     /// a parked session whose setting has since flipped is replaced before
-    /// its next turn. The run's intent: the restriction rides Zeron's MCP
+    /// its next turn. The run's intent: the restriction rides Crosspond's MCP
     /// server, so with no IPC port served ([`Inner::zeron_mcp`] returns
     /// `None`) the provider keeps its subagents.
     side_chats_only: bool,
@@ -216,7 +216,7 @@ struct RunHandle {
     /// session whose setting has since flipped is replaced before its next
     /// turn.
     code_mode: bool,
-    /// Launched with only Zeron's MCP servers (Settings → Providers): its
+    /// Launched with only Crosspond's MCP servers (Settings → Providers): its
     /// MCP servers are fixed at launch, so a parked session whose setting
     /// has since flipped is replaced before its next turn.
     zeron_mcp_only: bool,
@@ -271,7 +271,7 @@ struct Inner {
     voice: crate::voice::VoiceManager,
     device_id: String,
     /// Per chat: the background processes its runtime runs (as it last
-    /// said), and the background commands its agent started with Zeron's
+    /// said), and the background commands its agent started with Crosspond's
     /// `run_command`, here or on another device. Its session row shows both.
     runtime_tasks: Mutex<HashMap<String, Vec<zeron_proto::BackgroundTask>>>,
     command_tasks: Mutex<HashMap<String, Vec<crate::commands::CommandTask>>>,
@@ -606,7 +606,7 @@ impl SessionsEngine {
             .clone()
     }
 
-    /// Which chat a request of the Zeron call its agent makes became
+    /// Which chat a request of the Crosspond call its agent makes became
     /// ([`AgentEvent::Handed`]), for the call's row to open. False with no
     /// turn to show it in.
     pub(crate) fn note_handed(&self, chat_id: &str, handed: AgentEvent) -> bool {
@@ -654,8 +654,8 @@ impl SessionsEngine {
     }
 
     /// Record the loopback IPC port this engine serves. Runs started after
-    /// this carry Zeron's MCP server (see [`Inner::zeron_mcp`]); until then —
-    /// or with 0 — agents get no Zeron tools rather than a dead server.
+    /// this carry Crosspond's MCP server (see [`Inner::zeron_mcp`]); until then —
+    /// or with 0 — agents get no Crosspond tools rather than a dead server.
     pub fn set_ipc_port(&self, port: u16) {
         self.inner
             .ipc_port
@@ -664,7 +664,7 @@ impl SessionsEngine {
     }
 
     /// Record that this engine serves no IPC port (it lost the bind): a run
-    /// revived on boot goes on at once without Zeron tools, rather than
+    /// revived on boot goes on at once without Crosspond tools, rather than
     /// waiting out [`Self::ipc_port_ready`]'s limit for a port never coming.
     pub fn set_no_ipc_port(&self) {
         self.inner
@@ -676,7 +676,7 @@ impl SessionsEngine {
     /// Until the IPC port is recorded (or none is said to be coming), or
     /// `limit` passes. Boot recovery revives cut-off turns while the engine is
     /// still being assembled, before it serves its port: dispatched then, a
-    /// revived run went out with no Zeron tools (its agent read them as gone,
+    /// revived run went out with no Crosspond tools (its agent read them as gone,
     /// and a parent woken by its children's reports couldn't answer them).
     async fn ipc_port_ready(&self, limit: std::time::Duration) {
         self.inner.ipc_port_ready(limit).await;
@@ -689,7 +689,7 @@ impl SessionsEngine {
         *lock(&self.inner.ipc_token_file) = Some(path);
     }
 
-    /// Serve Zeron's MCP tools to this engine's agents from the engine itself
+    /// Serve Crosspond's MCP tools to this engine's agents from the engine itself
     /// ([`zeron_mcp::http`]), over `service` (the engine's RPC, reached as
     /// each run's agent: [`zeron_rpc::agent_service`]). Runs started after
     /// this get a token for it rather than a `zeron mcp` process.
@@ -717,7 +717,7 @@ impl SessionsEngine {
     ) -> std::io::Result<()> {
         let factory: zeron_mcp::http::ToolsFactory = Arc::new(move |origin: &zeron_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
-            Arc::new(zeron_mcp::Tools::new(Arc::new(zeron_mcp::Zeron::with_client(
+            Arc::new(zeron_mcp::Tools::new(Arc::new(zeron_mcp::Crosspond::with_client(
                 zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
                 origin.clone(),
             ))))
@@ -1961,7 +1961,7 @@ impl SessionsEngine {
         true
     }
 
-    /// Whether a session parked between turns launched with "Only Zeron's
+    /// Whether a session parked between turns launched with "Only Crosspond's
     /// MCP servers" otherwise than a run would launch now (Settings →
     /// Providers). Same guards as [`Self::code_mode_changed`].
     fn zeron_mcp_only_changed(
@@ -2665,7 +2665,7 @@ impl SessionsEngine {
                     lock(&sessions.inner.revivals_starting).remove(&chat_id);
                     return;
                 };
-                // Its Zeron tools need the port the engine is about to serve.
+                // Its Crosspond tools need the port the engine is about to serve.
                 // (One serving none, its in-process transport alone, goes on
                 // without them after a moment, as any run of its does.)
                 sessions
@@ -3508,7 +3508,7 @@ impl Inner {
             .is_some_and(|handle| handle.continues_with_sent_message())
     }
 
-    /// Whether a run of `harness_id` gets only Zeron's MCP servers, its own
+    /// Whether a run of `harness_id` gets only Crosspond's MCP servers, its own
     /// hidden: the person's choice in Settings → Providers (off until then).
     pub(super) fn zeron_mcp_only(&self, harness_id: HarnessId) -> bool {
         self.registry.zeron_mcp_only(harness_id)
@@ -3567,7 +3567,7 @@ impl Inner {
         }
     }
 
-    /// Zeron's own MCP server for a run of `chat_id`, stamped with the
+    /// Crosspond's own MCP server for a run of `chat_id`, stamped with the
     /// originating chat + device so the agent's side chats link back here.
     /// None when the engine serves neither its MCP endpoint nor an IPC port.
     ///
@@ -3733,7 +3733,7 @@ impl Inner {
 
     /// Sidebar freshness: push a message-persist preview into the chat's workspace row.
     fn note_message(&self, chat_id: &str, text: &str) {
-        // (A wake is Zeron's, not a message anyone reads in a preview.)
+        // (A wake is Crosspond's, not a message anyone reads in a preview.)
         if text.is_empty() || zeron_proto::delegation::wake_notice(text).is_some() {
             return;
         }
@@ -4523,7 +4523,7 @@ fn answered_in(entries: &[SessionMessageEntry], user_id: &str) -> bool {
 /// its resume fails — and without it that session would get only the nudge.
 fn revival_prompt(original: &str) -> String {
     format!(
-        "Your previous turn was cut off before it finished (Zeron restarted). Continue \
+        "Your previous turn was cut off before it finished (Crosspond restarted). Continue \
          where you left off. Anything you already completed, such as edits, commands or \
          commits, is done: check before repeating it. The request is below for \
          reference; if it is not in your history yet, handle it now.\n\n\
@@ -5149,7 +5149,7 @@ async fn drive_run(
         }
     };
     // Launched with native subagents or Code Mode switched otherwise than now:
-    // its Zeron server and the CLI's flags are another runtime's.
+    // its Crosspond server and the CLI's flags are another runtime's.
     if let Some(reason) = warm.as_ref().and_then(|taken| {
         if taken.parked.side_chats_only != side_chats_only {
             Some("native subagents switched")
@@ -5177,7 +5177,7 @@ async fn drive_run(
     // A message that waited out a restart (an update's, on a Cloud machine it
     // woke) starts its run while the engine is still being assembled: the run
     // waits for the tools it's about to serve. Without them it went out with
-    // no Zeron tools and no MCP servers, and its session kept running so.
+    // no Crosspond tools and no MCP servers, and its session kept running so.
     if request.mcp.is_none() && inner.ipc_expected.load(std::sync::atomic::Ordering::Acquire) {
         tokio::select! {
             biased;
@@ -8769,7 +8769,7 @@ mod tests {
     }
 
     /// What a turn revived on boot waits on before it dispatches: the port its
-    /// Zeron tools dial. An engine serving none goes on at the limit.
+    /// Crosspond tools dial. An engine serving none goes on at the limit.
     #[tokio::test(start_paused = true)]
     async fn the_wait_for_the_port_gives_up_at_its_limit_wakes_as_it_is_recorded_and_is_over_after() {
         use std::time::Duration;

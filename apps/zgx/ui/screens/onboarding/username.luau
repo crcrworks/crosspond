@@ -1,10 +1,10 @@
 -- Right after sign-in, for an account with no username yet: choosing one.
 -- It's the card's address (zeron.sh/c/mara), so there's no card without
 -- one, and it's chosen once. The gallery's Claim your username
--- (demos/example_username) is the design; this asks Zeron for real.
+-- (demos/example_username) is the design; this asks Crosspond for real.
 --
 -- One field; under it the address it makes, then, a beat after the typing
--- stops, what Zeron says of it (free, taken, reserved) or what keeps it
+-- stops, what Crosspond says of it (free, taken, reserved) or what keeps it
 -- from being a username yet, said before anyone is asked. The way on opens
 -- only once it's free; it claims the name and goes on to the card. Gone
 -- wrong, the line under the title says so and the button offers another
@@ -31,14 +31,14 @@ export type Props = {
 	on_has_one: () -> (),
 }
 
--- How long the typing has to rest before Zeron is asked.
+-- How long the typing has to rest before Crosspond is asked.
 local REST = 400
 
 return function(props: Props): Node
 	local typed = ui.use_state("")
 	-- What the address line says: a problem (empty, invalid, start, short,
 	-- long), or "checking", "available", "taken", "reserved", "unknown"
-	-- (Zeron couldn't be asked).
+	-- (Crosspond couldn't be asked).
 	local check = ui.use_state("empty")
 	-- Claiming, and what the last claim ended in (an api word), if not a card.
 	local saving = ui.use_state(false)
@@ -209,7 +209,7 @@ return function(props: Props): Node
 		-- Back to the look, and no skipping (a username is the card;
 		-- skipping was at sign-in). Signed into the wrong account: Sign out
 		-- is on the look, one step back.
-		-- (Welcoming someone who already had Zeron, there's no look to go back to, and
+		-- (Welcoming someone who already had Crosspond, there's no look to go back to, and
 		-- they aren't kept from their chats: they can leave it for now.)
 		back = if state.welcome then nil else Onboarding.Back { on_click = props.on_back },
 		aside = if state.welcome
