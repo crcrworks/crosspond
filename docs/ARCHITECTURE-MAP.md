@@ -217,14 +217,14 @@ spaces (device+folder pairs, git checkout/repository identity), the chat index
 | State | Owner | Where |
 | --- | --- | --- |
 | transcript, commands, queue | the chat's host engine | session doc + `docs.sqlite3` snapshot |
-| live run status (working/idle/waiting), subagent count, background tasks | the host engine's sessions engine | `sessions` rows in the registry doc, heartbeat 15 s |
+| live run status (working/idle/waiting), subagent count, background tasks | the host engine's sessions engine | `sessions` rows in the registry doc, heartbeat `SESSION_HEARTBEAT_MS` = 25 s (`crates/proto/src/view.rs`), checked every 5 s |
 | chat index, spaces, devices, presence | each device for its own rows; LWW sets for rename/archive | registry doc |
-| run journal (every `AgentEvent`, resumable by `seq`) | the host | `{data_dir}/journals/<chatId>.jsonl` |
+| run journal (every `AgentEvent`, resumable by `seq`) | the host | `<store root>/journals/<chatId>.jsonl` — profile-scoped, i.e. `profiles/local/journals/` or `orgs/<org>/<user>/journals/` (`crates/engine/src/lib.rs:310`) |
 | full tool inputs/outputs | the host | run journal (never synced) |
 | processed-command ledger | the host | `docs.sqlite3` (`DocsStore::mark_processed`) |
 | harness session ids (for resume) | the host | session row / sessions engine (`HarnessSessionRef`, cwd-scoped) |
 | local drafts, UI settings, theme choice | each device | `ui-settings.json`, `theme-choice.json` |
-| delegated tasks (parent↔child) | the parent's host | `async-delegation.json` + `crates/engine/src/delegation.rs` |
+| delegated tasks (parent↔child) | the parent's host | `<store root>/delegated-tasks.json` + `crates/engine/src/delegation.rs` |
 
 Profile scoping (`crates/engine/src/profile.rs`): `WorkspaceScope` is fixed at
 startup — `Local` (no online transport ever, `profiles/local/`), `Synced` or

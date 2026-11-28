@@ -114,12 +114,15 @@ Overrides: `ZERON_DATA_DIR`, `ZERON_IPC_PORT` (engine/CLI),
 `ZERON_ZGX_ENGINE_DATA` / `ZERON_ZGX_ENGINE_PORT` / `ZERON_ZGX_ENGINE_BIN`
 (development shell, see `apps/zgx/src/engine/manager.rs`).
 
-Inside the data dir the pieces worth knowing: `ipc-token` (+ `ipc-token-agent`,
-the agent-scoped token), `device-id`, `docs.sqlite3` (doc snapshots + the
+Inside the data dir, device-scoped state sits at the top
+(`ipc-token` and `ipc-token-agent`, `device-id`, `repos.json`,
+`worktree-settings.json`, `harness-prefs.json`, `ui-settings.json`, `plugins/`,
+`templates/`, `model-catalogs/`, `adapters/`) and **workspace state is
+profile-scoped** under `profiles/local/` (local-only) or `orgs/<org>/<user>/`
+(signed in). A profile root holds `docs.sqlite3` (doc snapshots + the
 processed-command ledger), `journals/<chatId>.jsonl` (run journals),
-`profiles/local/` (local workspace: sessions, uploads), `orgs/<org>/<user>/`
-(synced workspace), `worktrees/` (managed git worktrees), `repos.json`,
-`harness-prefs.json`, `ui-settings.json`, `plugins/`, `templates/`.
+`delegated-tasks.json` and `uploads/`. Managed git worktrees live at
+`~/.zeron/worktrees/<repo>/<name>` (user-facing checkouts, not the data dir).
 
 ## 4. Build the desktop shell (`apps/zgx`)
 
