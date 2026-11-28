@@ -6,6 +6,7 @@
 pub mod agent;
 pub mod agent_messages;
 pub mod attachment_mentions;
+pub mod bot_mention;
 pub mod bot_thread;
 pub mod bot_turn;
 pub mod chat_mentions;

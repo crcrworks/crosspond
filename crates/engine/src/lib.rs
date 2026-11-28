@@ -36,6 +36,7 @@ pub fn build_id() -> &'static str {
     })
 }
 pub mod auth;
+pub mod bot_mentions;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
@@ -452,6 +453,17 @@ impl EngineCore {
         doc_host.set_bot_threads(bot_threads.clone());
         bot_threads::Supervisor {
             threads: bot_threads.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+            sessions: sessions.clone(),
+        }
+        .spawn();
+        // A mention's way back: a message that names a bot is handed to it, and
+        // its answer is posted into the conversation that named it, attributed.
+        let bot_mentions = bot_mentions::BotMentions::open(profile.store_root());
+        doc_host.set_bot_mentions(bot_mentions.clone());
+        bot_mentions::Supervisor {
+            mentions: bot_mentions.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
             sessions: sessions.clone(),

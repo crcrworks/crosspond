@@ -115,6 +115,14 @@ struct DocPartJson {
     /// Harness slugs of the same two providers, for their logos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from_harness: Option<String>,
+    /// A bot's answer to a mention (`kind: "botReply"`, additive): which bot
+    /// spoke, under which handle it was named, and what it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     to_harness: Option<String>,
     /// Tool output summary (additive — absent on old rows and old writers;
@@ -299,6 +307,21 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             to_harness: to_harness.clone(),
             ..Default::default()
         },
+        MessagePart::BotReply {
+            id,
+            bot_id,
+            bot_name,
+            handle,
+            text,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "botReply".into(),
+            bot_id: Some(bot_id.clone()),
+            bot_name: Some(bot_name.clone()),
+            bot_handle: Some(handle.clone()),
+            text: Some(text.clone()),
+            ..Default::default()
+        },
     })
 }
 
@@ -380,6 +403,13 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             to: p.to_provider.unwrap_or_default(),
             from_harness: p.from_harness,
             to_harness: p.to_harness,
+        },
+        "botReply" => MessagePart::BotReply {
+            id: p.id,
+            bot_id: p.bot_id.unwrap_or_default(),
+            bot_name: p.bot_name.unwrap_or_default(),
+            handle: p.bot_handle.unwrap_or_default(),
+            text: p.text.unwrap_or_default(),
         },
         _ => MessagePart::Text {
             id: p.id,

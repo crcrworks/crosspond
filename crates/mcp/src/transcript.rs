@@ -159,6 +159,20 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
                 }
             }
             MessagePart::Error { message, .. } => errors.push(message.clone()),
+            // A bot's answer, posted back into a conversation that named it by
+            // `@handle`: the agent reading this chat should see who spoke, so
+            // it is its own line rather than prose the person wrote.
+            MessagePart::BotReply {
+                bot_name,
+                handle,
+                text,
+                ..
+            } => {
+                if !text.trim().is_empty() {
+                    tools.push(format!("bot: {bot_name} (answered @{handle})"));
+                    text_parts.push(text.as_str());
+                }
+            }
             // The fork seam is a transcript marker, not agent content: an
             // orchestrator reads the copied history as ordinary turns.
             MessagePart::Fork { .. } | MessagePart::Switch { .. } => {}

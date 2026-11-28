@@ -229,6 +229,14 @@ pub mod methods {
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
+    /// `MentionBots {chatId, text}` → `{mentions, unresolved}`: hand a message
+    /// to every bot it names with `@handle`, from any conversation. Each named
+    /// bot gets one `[mention in …]` turn in its own conversation (or
+    /// `[mention]` when the message was typed there), and its reply is posted
+    /// back into `chatId` attributed to it. A handle that names no bot — or
+    /// more than one — is refused by name in `unresolved`, and nothing is
+    /// created for it: no bot, no chat, no turn.
+    pub const MENTION_BOTS: &str = "MentionBots";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -981,6 +989,9 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
+            // A mention: the person's words reach a bot from any conversation,
+            // and this one is the app's (a mention is a send, not a grant).
+            | methods::MENTION_BOTS
             // Commands on any of the person's devices (Crosspond MCP's
             // run_command & co.): full access only (the engine's agent gate).
             | methods::RUN_COMMAND
@@ -1226,7 +1237,7 @@ mod tests {
         // do, so it is this device's app alone (an agent token cannot reach it),
         // and it is not routed through the peer relay (the queue is a local
         // file, and the chat's host is the only device that can start a turn).
-        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS] {
+        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS, methods::MENTION_BOTS] {
             assert!(!agent_allowed(method), "{method}");
             assert!(!local_only(method), "{method}: a wake may come from a peer's app");
         }
