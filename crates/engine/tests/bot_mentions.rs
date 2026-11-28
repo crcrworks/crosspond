@@ -400,6 +400,43 @@ async fn a_mention_in_the_bots_own_conversation_needs_no_reply_row() {
     rig.core.shutdown().await;
 }
 
+/// A bot whose home is another device is named there: the answer says so
+/// rather than pretending the handle names nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_on_another_device_says_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.thread("thread", "a thread").await;
+    // The row says another device holds it (a synced bot from a peer).
+    let mut bot = rig
+        .core
+        .workspace
+        .bot("ada")
+        .expect("read the bot")
+        .expect("the bot");
+    bot.device_id = "another-device".into();
+    rig.core.workspace.upsert_bot(&bot).expect("move the bot's row");
+
+    let answer = rig
+        .mention("thread", "@ada can you look at this?")
+        .await
+        .expect("mentionBots");
+    assert!(answer["mentions"].as_array().unwrap().is_empty());
+    let unresolved = &answer["unresolved"][0];
+    assert_eq!(unresolved["reason"], "unavailable");
+    assert!(
+        unresolved["detail"].as_str().unwrap_or_default().contains("another device"),
+        "{unresolved}"
+    );
+    assert!(rig.ran().is_empty(), "nothing ran: {:?}", rig.ran());
+    assert!(
+        rig.core.doc_host.bot_turns().map(|t| t.pending().is_empty()).unwrap_or(false),
+        "no turn queued for a chat this engine does not host"
+    );
+    rig.core.shutdown().await;
+}
+
 /// An archived bot steps aside (ADR 0004): it is not mentionable, and the answer
 /// says its handle went nowhere rather than waking a bot with no identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

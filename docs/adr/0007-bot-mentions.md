@@ -40,9 +40,11 @@ Two facts from the tree decide the shape:
 
 2. **A name that resolves to nothing creates nothing.** `MentionBots` answers
    `{ mentions, unresolved }`. `unresolved` carries the handle as typed and why:
-   `unknown` (no bot has it), or `ambiguous` (more than one does, with the
-   candidates named). No bot, no chat and no turn is created for either — a typo
-   cannot leave a silent empty conversation behind, which is the acceptance
+   `unknown` (no bot has it), `ambiguous` (more than one does, with the
+   candidates named), or `unavailable` (the bot exists but cannot take this
+   message here, with the engine's words — another device runs it, or it has no
+   conversation yet). No bot, no chat and no turn is created for any of them: a
+   typo cannot leave a silent empty conversation behind, which is the acceptance
    condition. Ambiguity is refused rather than guessed: handing the same words
    to two bots of one name is the worst of both answers, and picking one by
    registry order would be the silent wrong one.
@@ -55,10 +57,12 @@ Two facts from the tree decide the shape:
    delivered exactly once across a restart, with no new machinery.
 
 4. **A bot is mentioned only where it runs.** A mention of a bot whose home is
-   another device is refused by name, as `WakeBot` and `SpawnBotThread` already
-   refuse one: the turn queue is device-local and the only engine that can start
-   a turn is the chat's host. An archived bot (ADR 0004's "steps aside") is not
-   mentionable either.
+   another device is resolved (`@ada` is the person's handle for that bot) and
+   then refused as `unavailable` with where it runs named, as `WakeBot` and
+   `SpawnBotThread` already refuse one: the turn queue is device-local and the
+   only engine that can start a turn is the chat's host. An archived bot (ADR
+   0004's "steps aside") is not mentionable at all — its handle resolves to
+   nothing, so it reads as `unknown`.
 
 5. **The answer comes back as a row of the naming conversation.** Before the turn
    is queued, `MentionBots` writes a row in `bot-mentions.json`

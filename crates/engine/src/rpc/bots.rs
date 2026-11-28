@@ -554,18 +554,16 @@ impl EngineRpc {
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such chat: {}", p.chat_id)))?;
         // The bots this device can hand a turn to: its own rows. A bot whose
-        // home is another device is named there, and a turn queued here would
-        // wait for a chat this engine does not host.
-        let bots: Vec<zeron_proto::bot_mention::MentionableBot> = self
-            .workspace
-            .read_bots()
-            .map_err(failed)?
-            .into_iter()
-            .filter(|bot| bot.device_id == self.doc_host.device_id())
+        // home is another device is resolved too — its handle is the person's,
+        // and "@ada runs on the build box" is a better answer than "no bot by
+        // that name" — and then refused by name when the turn would be queued.
+        let rows = self.workspace.read_bots().map_err(failed)?;
+        let bots: Vec<zeron_proto::bot_mention::MentionableBot> = rows
+            .iter()
             .map(|bot| zeron_proto::bot_mention::MentionableBot {
                 archived: bot.is_archived(),
-                id: bot.id,
-                name: bot.name,
+                id: bot.id.clone(),
+                name: bot.name.clone(),
             })
             .collect();
         let found = zeron_proto::bot_mention::resolve(&handles, &bots);
@@ -590,19 +588,24 @@ impl EngineRpc {
                 .bot(&mention.bot_id)
                 .map_err(failed)?
                 .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", mention.bot_id)))?;
+            if bot.device_id != self.doc_host.device_id() {
+                // The turn queue is this device's file: a turn queued for a
+                // chat another engine hosts would wait forever here.
+                unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                    &mention.typed,
+                    format!("{} runs on another device — mention it there", mention.name),
+                ));
+                continue;
+            }
             let Some(bot_chat_id) = bot.conversation_chat_id.clone() else {
                 // A mention needs a conversation to answer in; making one is
                 // `OpenBotConversation`'s job, and doing it silently here would
                 // be a bot appearing in the bot list as a side effect of a
                 // message. Refused, by name, like the other half.
-                unresolved.push(zeron_proto::bot_mention::Unresolved {
-                    typed: mention.typed.clone(),
-                    reason: zeron_proto::bot_mention::UnresolvedReason::Unknown,
-                    candidates: vec![format!(
-                        "{} has no conversation yet — open it first",
-                        mention.name
-                    )],
-                });
+                unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                    &mention.typed,
+                    format!("{} has no conversation yet — open it first", mention.name),
+                ));
                 continue;
             };
             // The label says where it was named; in the bot's own conversation

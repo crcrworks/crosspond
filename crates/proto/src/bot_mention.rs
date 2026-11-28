@@ -213,20 +213,28 @@ pub struct Mention {
     pub name: String,
 }
 
-/// A handle that named no single bot. Both kinds are refusals, and both name
-/// the handle so the person sees what went nowhere: nothing is created for
-/// either.
+/// A handle that did not reach a bot. Every kind is a refusal, and every kind
+/// names the handle so the person sees what went nowhere: nothing is created for
+/// any of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Unresolved {
     /// The handle as typed, without the `@`.
     pub typed: String,
     /// `unknown`: no bot has that handle. `ambiguous`: more than one does.
+    /// `unavailable`: the bot exists but cannot be handed this message here
+    /// (it runs on another device, or has no conversation yet), which `detail`
+    /// says in words.
     pub reason: UnresolvedReason,
     /// Who else it could have been, for `ambiguous` (names, in the registry's
     /// order).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<String>,
+    /// Why a bot that exists took nothing (`unavailable`): the engine's own
+    /// words, because whose device runs it and whether it has a conversation
+    /// are facts only the engine has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +242,7 @@ pub struct Unresolved {
 pub enum UnresolvedReason {
     Unknown,
     Ambiguous,
+    Unavailable,
 }
 
 impl Unresolved {
@@ -246,6 +255,21 @@ impl Unresolved {
                 self.typed,
                 self.candidates.join(", ")
             ),
+            UnresolvedReason::Unavailable => format!(
+                "@{}: {}",
+                self.typed,
+                self.detail.as_deref().unwrap_or("that bot cannot take this message here")
+            ),
+        }
+    }
+
+    /// The bot exists but nothing can be handed to it here, with the reason.
+    pub fn unavailable(typed: &str, detail: impl Into<String>) -> Self {
+        Self {
+            typed: typed.to_string(),
+            reason: UnresolvedReason::Unavailable,
+            candidates: Vec::new(),
+            detail: Some(detail.into()),
         }
     }
 }
@@ -293,11 +317,13 @@ pub fn resolve(handles: &[Handle], bots: &[MentionableBot]) -> Resolution {
                 typed: handle.typed.clone(),
                 reason: UnresolvedReason::Unknown,
                 candidates: Vec::new(),
+                detail: None,
             }),
             many => out.unresolved.push(Unresolved {
                 typed: handle.typed.clone(),
                 reason: UnresolvedReason::Ambiguous,
                 candidates: many.iter().map(|bot| bot.name.clone()).collect(),
+                detail: None,
             }),
         }
     }
@@ -366,6 +392,23 @@ mod tests {
         assert_eq!(found.mentions[0].bot_id, "b1");
         let found = resolve(&mentions_in("@pond look"), &bots);
         assert_eq!(found.mentions[0].bot_id, "b2");
+    }
+
+    #[test]
+    fn a_bot_that_exists_but_takes_nothing_says_why() {
+        let said = Unresolved::unavailable("ada", "bot ada runs on the build box — mention it there");
+        assert_eq!(said.reason, UnresolvedReason::Unavailable);
+        assert_eq!(
+            said.describe(),
+            "@ada: bot ada runs on the build box — mention it there"
+        );
+        let bare = Unresolved {
+            typed: "ada".into(),
+            reason: UnresolvedReason::Unavailable,
+            candidates: Vec::new(),
+            detail: None,
+        };
+        assert!(bare.describe().starts_with("@ada: "));
     }
 
     #[test]
