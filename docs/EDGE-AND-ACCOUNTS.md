@@ -75,6 +75,10 @@ what a user sees:
 - `.zeron-plugin` / `.zeron-template` package extensions and the plugin/template
   format the engine verifies.
 - Upstream URLs (`edge.zeron.sh`, GitHub releases, `zeron.sh` install script).
+- The accent preset the scripts persist: `crates/theme`'s `AccentPreset::Crosspond`
+  keeps the serialised value `"zeron"` (`ui.persist("accent")` in
+  `apps/zgx/ui/ds/look.luau` asks for `zeron.accents.zeron`), so an accent chosen
+  before the rebrand reads back as the same value.
 
 The user-facing names — window titles, About, onboarding copy, template and theme
 display names, bundle identifier `sh.crosspond.app`, the `crosspond://` link

@@ -277,7 +277,11 @@ pub struct ColorParseError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccentPreset {
+    /// Crosspond's own accent, serialised under the name it had as Zeron:
+    /// the app's scripts persist the accent as `"zeron"` (`ds/look.luau`), so
+    /// a value read anywhere is the same string as the one they wrote.
     #[default]
+    #[serde(rename = "zeron")]
     Crosspond,
     Orange,
     Amber,
@@ -764,6 +768,25 @@ mod tests {
             let json = serde_json::to_string(&color).unwrap();
             assert_eq!(serde_json::from_str::<Color>(&json).unwrap(), color);
         }
+    }
+
+    #[test]
+    fn the_default_accent_keeps_the_name_the_scripts_persist() {
+        // `apps/zgx/ui/ds/look.luau` keeps the accent as `ui.persist("accent")`
+        // with the value `"zeron"`, and asks for `zeron.accents.zeron`; the
+        // crate must not disagree with that when it writes one.
+        assert_eq!(
+            serde_json::to_string(&AccentPreset::Crosspond).unwrap(),
+            "\"zeron\""
+        );
+        assert_eq!(
+            serde_json::from_str::<AccentPreset>("\"zeron\"").unwrap(),
+            AccentPreset::Crosspond
+        );
+        assert_eq!(
+            serde_json::to_string(&AccentPreset::Orange).unwrap(),
+            "\"orange\""
+        );
     }
 
     #[test]

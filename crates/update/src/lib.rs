@@ -1542,7 +1542,10 @@ pub fn systemctl_query(unit: &str) -> std::process::Command {
 /// rebrand. An install that predates the rebrand keeps its job and plist under
 /// the old label, and the updater must restart that one or the update reports
 /// a failure and leaves the service on the old binary.
-#[cfg(target_os = "macos")]
+///
+/// Unconditional: it is two literals, and both readers below are in `cfg!()`
+/// branches, which keep their code on every target. A `#[cfg]` here would
+/// leave those uses uncompilable off macOS.
 const LAUNCHD_LABELS: &[&str] = &["sh.crosspond.app", "sh.zeron.app"];
 
 /// Restart the installed engine service (the same units `zeron daemon` and the
@@ -3008,7 +3011,8 @@ mod tests {
     }
 
     /// Cloud runs a system unit of its own; every other install a user one.
-    #[cfg(target_os = "macos")]
+    /// Both labels are tried, the current one first, on every target: the
+    /// list is read from `cfg!()` branches, so it must compile everywhere.
     #[test]
     fn the_launchd_labels_are_the_current_one_then_the_retired_one() {
         // A restart must reach a job left under the pre-rebrand label, so both

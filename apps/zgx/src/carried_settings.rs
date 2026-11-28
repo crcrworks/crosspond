@@ -21,7 +21,6 @@ const RETIRED_APP_IDS: &[&str] = &["zeron"];
 #[cfg(not(feature = "beta"))]
 const RETIRED_APP_IDS: &[&str] = &["zeron-zgx", "zeron"];
 
-
 const SIDEBAR: &str = "screens%2Fshell%2Fsidebar.luau%3A%3Ashell_sidebar_";
 const VIEW: &str = "screens%2Fshell%2Fview.luau%3A%3Ashell_";
 
@@ -81,8 +80,13 @@ fn carry_into(state: &Path, settings: &Json) {
 
 /// Before the main window's scripts first read them.
 pub fn carry(ui_settings: Option<&Path>, state: Option<&Path>) {
-    let (Some(from), Some(state)) = (ui_settings, state) else { return };
-    let Some(settings) = std::fs::read(from).ok().and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok()) else {
+    let (Some(from), Some(state)) = (ui_settings, state) else {
+        return;
+    };
+    let Some(settings) = std::fs::read(from)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok())
+    else {
         return;
     };
     carry_into(state, &settings);
@@ -104,8 +108,12 @@ pub fn carry_persisted(retired: impl Fn(&str) -> Option<PathBuf>, state: Option<
         return;
     }
     for app_id in RETIRED_APP_IDS {
-        let Some(from) = retired(app_id) else { continue };
-        let Some(from) = from.parent() else { continue };
+        let Some(from) = retired(app_id) else {
+            continue;
+        };
+        let Some(from) = from.parent() else {
+            continue;
+        };
         if from == folder {
             continue;
         }
@@ -119,10 +127,14 @@ pub fn carry_persisted(retired: impl Fn(&str) -> Option<PathBuf>, state: Option<
 
 /// Every file under `from` into `to` where `to` has none of that name.
 fn copy_missing(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else { return };
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(name) = path.file_name() else { continue };
+        let Some(name) = path.file_name() else {
+            continue;
+        };
         let dest = to.join(name);
         if path.is_dir() {
             if dest.is_dir() || !dest.exists() {
@@ -140,7 +152,8 @@ mod tests {
     use super::*;
 
     fn read(state: &Path, name: &str) -> Json {
-        serde_json::from_slice(&std::fs::read(state.join(format!("{SIDEBAR}{name}.json"))).unwrap()).unwrap()
+        serde_json::from_slice(&std::fs::read(state.join(format!("{SIDEBAR}{name}.json"))).unwrap())
+            .unwrap()
     }
 
     #[test]
@@ -192,8 +205,16 @@ mod tests {
             "\"orange\""
         );
         // Later launches: this app's own value stays, whatever the old folder says.
-        std::fs::write(state.with_file_name("look.luau").join("accent.json"), "\"blue\"").unwrap();
-        std::fs::write(old_state.with_file_name("look.luau").join("accent.json"), "\"pink\"").unwrap();
+        std::fs::write(
+            state.with_file_name("look.luau").join("accent.json"),
+            "\"blue\"",
+        )
+        .unwrap();
+        std::fs::write(
+            old_state.with_file_name("look.luau").join("accent.json"),
+            "\"pink\"",
+        )
+        .unwrap();
         carry_persisted(retired, Some(&state));
         assert_eq!(
             std::fs::read_to_string(state.with_file_name("look.luau").join("accent.json")).unwrap(),

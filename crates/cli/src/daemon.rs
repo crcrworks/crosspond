@@ -56,13 +56,12 @@ pub fn install(data_dir: &Path) -> anyhow::Result<()> {
         if let Ok(retired) = retired_launchd_plist_path()
             && retired.exists()
         {
-            let _ = run_quiet("launchctl", &["bootout", &retired_launchd_service_target()?]);
-            let _ = std::fs::remove_file(&retired);
-            println!(
-                "Moved {} to {}.",
-                retired.display(),
-                LAUNCHD_LABEL
+            let _ = run_quiet(
+                "launchctl",
+                &["bootout", &retired_launchd_service_target()?],
             );
+            let _ = std::fs::remove_file(&retired);
+            println!("Moved {} to {}.", retired.display(), LAUNCHD_LABEL);
         }
         std::fs::write(
             &plist,
@@ -115,7 +114,10 @@ pub fn uninstall() -> anyhow::Result<()> {
                 if let Ok(retired) = retired_launchd_plist_path()
                     && retired.exists()
                 {
-                    let _ = run_quiet("launchctl", &["bootout", &retired_launchd_service_target()?]);
+                    let _ = run_quiet(
+                        "launchctl",
+                        &["bootout", &retired_launchd_service_target()?],
+                    );
                     return match std::fs::remove_file(&retired) {
                         Ok(()) => {
                             println!("Removed {}.", retired.display());
@@ -159,7 +161,10 @@ pub fn start() -> anyhow::Result<()> {
             "launchctl",
             &["bootstrap", &launchd_domain()?, &plist.to_string_lossy()],
         );
-        run("launchctl", &["kickstart", &launchd_service_target_for(&plist)?])?;
+        run(
+            "launchctl",
+            &["kickstart", &launchd_service_target_for(&plist)?],
+        )?;
     } else if cfg!(target_os = "linux") {
         run("systemctl", &["--user", "start", SYSTEMD_UNIT])?;
     } else {
@@ -172,7 +177,10 @@ pub fn start() -> anyhow::Result<()> {
 pub fn stop() -> anyhow::Result<()> {
     if cfg!(target_os = "macos") {
         // bootout (not `kill`): with KeepAlive the job would otherwise respawn.
-        run("launchctl", &["bootout", &installed_launchd_service_target()?])?;
+        run(
+            "launchctl",
+            &["bootout", &installed_launchd_service_target()?],
+        )?;
     } else if cfg!(target_os = "linux") {
         run("systemctl", &["--user", "stop", SYSTEMD_UNIT])?;
     } else {

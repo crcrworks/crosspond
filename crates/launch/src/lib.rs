@@ -20,7 +20,12 @@ pub const ENGINE_SUBCOMMAND: &str = "engine";
 /// across the rebrand has its engine under the old name, and this app still
 /// starts it.
 #[cfg(target_os = "macos")]
-pub const ENGINE_EXECUTABLES: &[&str] = &["Crosspond Engine", "crosspond-engine", "Zeron Engine", "zeron-engine"];
+pub const ENGINE_EXECUTABLES: &[&str] = &[
+    "Crosspond Engine",
+    "crosspond-engine",
+    "Zeron Engine",
+    "zeron-engine",
+];
 #[cfg(windows)]
 pub const ENGINE_EXECUTABLES: &[&str] = &["crosspond-engine.exe", "zeron-engine.exe"];
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -310,7 +315,9 @@ mod tests {
     #[test]
     fn app_path_is_the_bundle_on_macos_layouts() {
         assert_eq!(
-            app_path(Path::new("/Applications/Crosspond.app/Contents/MacOS/zeron")),
+            app_path(Path::new(
+                "/Applications/Crosspond.app/Contents/MacOS/zeron"
+            )),
             PathBuf::from("/Applications/Crosspond.app")
         );
         assert_eq!(
@@ -333,7 +340,11 @@ mod tests {
             std::fs::write(&app, "").unwrap();
             let engine = dir.path().join(legacy);
             std::fs::write(&engine, "").unwrap();
-            assert_eq!(engine_executable(&app), Some(engine), "{legacy} beside the app");
+            assert_eq!(
+                engine_executable(&app),
+                Some(engine),
+                "{legacy} beside the app"
+            );
         }
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("zeron");
@@ -343,7 +354,11 @@ mod tests {
         std::fs::write(&engine, "").unwrap();
         let legacy = dir.path().join("Zeron Engine");
         std::fs::write(&legacy, "").unwrap();
-        assert_eq!(engine_executable(&app), Some(engine), "{current} beside the app");
+        assert_eq!(
+            engine_executable(&app),
+            Some(engine),
+            "{current} beside the app"
+        );
     }
 
     #[test]
