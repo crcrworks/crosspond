@@ -91,11 +91,11 @@ fn built_chat_keyed(turns: usize, rekey: Option<(usize, String)>) -> Value {
     let mut rows = Vec::new();
     let mut user = |rows: &mut Vec<Value>, id: &str, text: &str, at: &mut i64| {
         *at += 60_000;
-        rows.push(crate::chat::built_entry(&json!({ "id": id, "role": "user", "parts": [{ "id": format!("{id}p"), "kind": "text", "text": text }], "createdAt": *at }), "doc", None, Some("Opus")).unwrap());
+        rows.push(crate::chat::built_entry(&json!({ "id": id, "role": "user", "parts": [{ "id": format!("{id}p"), "kind": "text", "text": text }], "createdAt": *at }), "doc", None, Some("Opus"), None).unwrap());
     };
     let reply = |rows: &mut Vec<Value>, id: &str, parts: Vec<Json>, at: &mut i64| {
         *at += 60_000;
-        rows.push(crate::chat::built_entry(&json!({ "id": id, "role": "assistant", "status": "complete", "parts": parts, "createdAt": *at, "durationMs": 90_000 }), "doc", None, Some("Opus")).unwrap());
+        rows.push(crate::chat::built_entry(&json!({ "id": id, "role": "assistant", "status": "complete", "parts": parts, "createdAt": *at, "durationMs": 90_000 }), "doc", None, Some("Opus"), None).unwrap());
     };
     let thought = |id: &str| json!({ "id": id, "kind": "reasoning", "text": "Weighing which of the three fits the timing." });
     let work = |id: &str, n: usize| -> Vec<Json> {

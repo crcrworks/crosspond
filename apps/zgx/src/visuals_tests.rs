@@ -636,7 +636,7 @@ fn cost_together() {
 /// A reply as the chat bridge lays it out (`crate::chat::message`) drawn by
 /// ds/transcript, in ui/display_tools_fixture.luau, its visual already read.
 fn transcript_of(entry: serde_json::Value) -> TestApp {
-    let shown = crate::chat::message(&entry, None).expect("a reply shows");
+    let shown = crate::chat::message(&entry, None, None).expect("a reply shows");
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/display_tools_fixture.luau");
     let mut app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, path);

@@ -299,17 +299,21 @@ struct RowContext {
     doc: String,
     device: Option<String>,
     model: Option<String>,
+    /// The chat row's `botId`, when the chat *is* a bot's own conversation:
+    /// what lets a `[message from …]` turn there read as mail. It is the row's
+    /// field, not the entry's — a transcript entry carries no bot.
+    bot: Option<String>,
 }
 
 impl zgx_script::Unfold for FoldedEntry {
     fn unfold(&self) -> Value {
         let json = lz4_flex::block::decompress_size_prepended(&self.bytes).ok();
         let entry = json.and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok()).unwrap_or(Json::Null);
-        let RowContext { doc, device, model } = &*self.context;
+        let RowContext { doc, device, model, bot } = &*self.context;
         // (Opened as it comes into view, after Settings' compact transcript
         // may have been turned on: laid out compact as well, whichever shows.)
         COMPACT_ANYWAY.set(true);
-        let row = built_entry(&entry, doc, device.as_deref(), model.as_deref()).unwrap_or(Value::Nil);
+        let row = built_entry(&entry, doc, device.as_deref(), model.as_deref(), bot.as_deref()).unwrap_or(Value::Nil);
         COMPACT_ANYWAY.set(false);
         row
     }
@@ -555,7 +559,7 @@ pub(crate) fn reply_functions(host: &ScriptHost) {
 /// set aside), and what holds what was set aside, for as long as it's kept.
 #[cfg(test)]
 pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value>, Option<Rc<dyn std::any::Any>>) {
-    let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into) });
+    let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into), bot: None });
     let built = built_for(entry, &context, false);
     (built.row, built.aside.map(|aside| aside as Rc<dyn std::any::Any>))
 }
@@ -565,8 +569,8 @@ pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value
 /// `Built`. Built whole, a long settled reply's blocks are set aside there
 /// (`set_aside`).
 fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
-    let RowContext { doc, device, model } = &**context;
-    let row = built_entry(entry, doc, device.as_deref(), model.as_deref());
+    let RowContext { doc, device, model, bot } = &**context;
+    let row = built_entry(entry, doc, device.as_deref(), model.as_deref(), bot.as_deref());
     let subagents = row.as_ref().and_then(subagents_in);
     let (row, aside) = match row {
         Some(row) if !fold => {
@@ -675,10 +679,10 @@ fn names_subagent(entry: &Json) -> bool {
 }
 
 /// `entry`, as the worker folds it.
-fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>) -> FoldedOff {
+fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>, bot: Option<&str>) -> FoldedOff {
     // (Its row is built here only if what's wanted of it isn't plain from its parts.)
     let plain = plainly_has_row(entry) && !names_subagent(entry);
-    let row = (!plain).then(|| built_entry(entry, doc, device, model)).flatten();
+    let row = (!plain).then(|| built_entry(entry, doc, device, model, bot)).flatten();
     let subagents = row.as_ref().and_then(subagents_in).map_or(Vec::new(), |found| found.iter().filter_map(SubagentOff::of).collect());
     let bytes = (plain || row.is_some()).then(|| serde_json::to_vec(entry).ok()).flatten().map(|bytes| compressed(&bytes));
     FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), todo: latest_todo(std::iter::once(entry)).cloned() }
@@ -690,11 +694,12 @@ const FOLDED_AT_ONCE: usize = 64;
 /// A worker folding `entries`, newest first.
 fn folding(entries: Vec<(usize, String, Json)>, context: &RowContext) -> Folding {
     let (sender, results) = std::sync::mpsc::channel();
-    let (doc, device, model) = (context.doc.clone(), context.device.clone(), context.model.clone());
+    let (doc, device, model, bot) =
+        (context.doc.clone(), context.device.clone(), context.model.clone(), context.bot.clone());
     let spawned = std::thread::Builder::new().name("zeron-fold".into()).spawn(move || {
         let mut batch = Vec::with_capacity(FOLDED_AT_ONCE);
         for (at, id, entry) in entries {
-            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref()));
+            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref(), bot.as_deref()));
             if batch.len() == FOLDED_AT_ONCE {
                 // (The chat has gone, or a reset replaced them: nothing wants the rest.)
                 if sender.send(std::mem::take(&mut batch)).is_err() {
@@ -3037,7 +3042,9 @@ impl View {
             let mut prompt: Option<(String, f64)> = None;
             for (at, e) in entries.iter_mut().enumerate() {
                 if e.id.is_empty() {
-                    list.extend(e.json.as_ref().and_then(|json| message(json, context.model.as_deref())));
+                    list.extend(e.json.as_ref().and_then(|json| {
+                        message(json, context.model.as_deref(), context.bot.as_deref())
+                    }));
                     continue;
                 }
                 if let Some(json) = &e.json
@@ -4789,22 +4796,41 @@ fn build_context(open: &mut Open, chats: &Chats) -> Rc<RowContext> {
         open.built_model = Some(model.clone());
     }
     let device = chats.target(&chat);
+    // A chat that *is* a bot's own conversation says so on its row (`botId`),
+    // never on the entries: what lets mail read as mail there and not in the
+    // person's own chat.
+    let bot = bot_of_chat(&chat);
     match &open.row_context {
-        Some(context) if context.doc == open.id && context.device == device && context.model == model => context.clone(),
+        Some(context)
+            if context.doc == open.id
+                && context.device == device
+                && context.model == model
+                && context.bot == bot =>
+        {
+            context.clone()
+        }
         _ => {
-            let context = Rc::new(RowContext { doc: open.id.clone(), device, model });
+            let context = Rc::new(RowContext { doc: open.id.clone(), device, model, bot });
             open.row_context = Some(context.clone());
             context
         }
     }
 }
 
-/// An entry as its row reads it.
+/// The bot whose own conversation a chat row is (`botId`), when it is one: the
+/// reading that decides whether `[message from …]` there is mail.
+fn bot_of_chat(chat: &Json) -> Option<String> {
+    chat["botId"].as_str().filter(|bot| !bot.is_empty()).map(str::to_owned)
+}
+
+/// An entry as its row reads it. `bot` is the chat row's `botId`
+/// ([`RowContext::bot`]): the entry itself never names a bot.
 pub(crate) fn built_entry(
     entry: &Json,
     doc: &str,
     device: Option<&str>,
     model: Option<&str>,
+    bot: Option<&str>,
 ) -> Option<Value> {
     // (One still being written is built again with its next change.)
     let settled = entry["status"].as_str() != Some("streaming");
@@ -4820,8 +4846,8 @@ pub(crate) fn built_entry(
         }
     }
     let mut row = match with_host(entry, doc, device) {
-        Some(entry) => message_in(&entry, Some(doc), model),
-        None => message_in(entry, Some(doc), model),
+        Some(entry) => message_in(&entry, doc, bot, model),
+        None => message_in(entry, doc, bot, model),
     };
     if !settled && let Some(row) = &row {
         live_row_keep(entry, row, model);
@@ -5606,15 +5632,20 @@ fn wake_row(id: &str) -> Value {
     Value::record([("id", Value::from(id)), ("role", Value::from("wake")), ("text", Value::from(""))])
 }
 
-/// An entry as ds/transcript's message; nil for one it doesn't show.
-pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
-    message_in(entry, None, model)
+/// An entry as ds/transcript's message; nil for one it doesn't show. `bot` is
+/// the chat row's `botId`: `Some` only in a bot's own conversation.
+pub(crate) fn message(entry: &Json, model: Option<&str>, bot: Option<&str>) -> Option<Value> {
+    message_in(entry, "doc", bot, model)
 }
 
-/// [`message`], knowing the chat's doc id and device: what decides whether a
-/// `[message from …]` turn there is a bot's mail (a bot's conversation) or the
-/// person's own words that merely start alike.
-pub(crate) fn message_in(entry: &Json, doc: Option<&str>, model: Option<&str>) -> Option<Value> {
+/// [`message`], also given the chat's doc id (for the host lookup a visual's
+/// path needs).
+pub(crate) fn message_in(
+    entry: &Json,
+    doc: &str,
+    bot: Option<&str>,
+    model: Option<&str>,
+) -> Option<Value> {
     let id = entry["id"].as_str()?;
     match entry["role"].as_str()? {
         "user" => {
@@ -5645,22 +5676,14 @@ pub(crate) fn message_in(entry: &Json, doc: Option<&str>, model: Option<&str>) -
             // `[owed]`, a thread's result) is left as it is: there the label is
             // the only thing saying why the bot woke.
             //
-            // Only where a bot wrote: in the bot's own conversation (the chat
-            // carries `botId`), or a chat the app has no row for (a replica
-            // still arriving). The same words typed by the person in their own
-            // chat are exactly that — their first line is not machinery to hide,
-            // and their words are not a bot's.
+            // Only where a bot wrote: in the bot's own conversation, which is
+            // the *chat row's* `botId` (`RowContext::bot`) — an entry carries
+            // no bot. The same words typed by the person in their own chat are
+            // exactly that: their first line is not machinery to hide, and
+            // their words are not a bot's.
             let mut bot_sender = Value::Nil;
             let mut text = text;
-            let from_a_bot = entry["botId"].as_str().is_some_and(|bot| !bot.is_empty())
-                || match doc {
-                    // A chat whose row has not arrived yet (a synced replica
-                    // still landing): treat it as a bot's, so mail never shows
-                    // its machinery. `message` (no doc) assumes the person's.
-                    Some(doc) => CHATS.with(|chats| chats.chat(doc).is_none()),
-                    None => false,
-                };
-            if from_a_bot
+            if bot.is_some_and(|bot| !bot.is_empty())
                 && let Some((label, body)) = zeron_proto::TurnLabel::parse(&text)
                 && let Some(from) = match &label {
                     zeron_proto::TurnLabel::Message { from } => Some(from),
@@ -7675,7 +7698,12 @@ mod tests {
                   "call": { "kind": "mcp", "tool": "Agent: look", "server": "s" } },
             ],
         });
-        let context = Rc::new(super::RowContext { doc: "chat".into(), device: None, model: Some("Opus".into()) });
+        let context = Rc::new(super::RowContext {
+            doc: "chat".into(),
+            device: None,
+            model: Some("Opus".into()),
+            bot: None,
+        });
         let here = super::built_for(&entry, &context, true);
         let folding = super::folding(vec![(0, "e1".into(), entry.clone())], &context);
         let folded = folding.results.recv().unwrap().pop().unwrap();
@@ -7727,7 +7755,12 @@ mod tests {
                   "call": { "kind": "mcp", "tool": "Agent: look", "server": "s" } },
             ],
         });
-        let context = Rc::new(super::RowContext { doc: "chat".into(), device: None, model: Some("Opus".into()) });
+        let context = Rc::new(super::RowContext {
+            doc: "chat".into(),
+            device: None,
+            model: Some("Opus".into()),
+            bot: None,
+        });
         // (Built whole while compact shows: a folded row opens laid out
         // compact either way, `COMPACT_ANYWAY`.)
         super::COMPACT_SHOWN.set(true);
@@ -7793,8 +7826,8 @@ mod tests {
                 { "id": "w", "kind": "text", "text": "Done." },
             ],
         });
-        let row = super::built_entry(&entry, "doc", None, None).unwrap();
-        assert_eq!(row, super::message(&entry, None).unwrap());
+        let row = super::built_entry(&entry, "doc", None, None, None).unwrap();
+        assert_eq!(row, super::message(&entry, None, None).unwrap());
         let tools = row.field("tools").unwrap().list();
         let grouped = row.field("blocks").unwrap().list()[0].field("tools").unwrap().list();
         let (Value::Map(one), Value::Map(two)) = (&tools[1], &grouped[1]) else { panic!("records") };
@@ -8671,11 +8704,11 @@ mod tests {
             "[Image: source: /home/me/scratch/test.png]",
             "  [Image: source: /a.png, original 10x10, displayed at 10x10.]\n",
         ] {
-            assert!(message(&user(note), None).is_none(), "{note} showed");
+            assert!(message(&user(note), None, None).is_none(), "{note} showed");
         }
         // Words of its own around it, or a note-like line that isn't one, show.
-        assert!(message(&user("Look: [Image: original 10x10, displayed at 10x10.]"), None).is_some());
-        assert!(message(&user("[Image: the logo]"), None).is_some());
+        assert!(message(&user("Look: [Image: original 10x10, displayed at 10x10.]"), None, None).is_some());
+        assert!(message(&user("[Image: the logo]"), None, None).is_some());
         for typed in [
             "[Image: source: shot.png] why is button [x]",
             "[Image: original mockup attached]\nmatch it exactly [urgent]",
@@ -8683,7 +8716,7 @@ mod tests {
             "[Image: original 10x10, displayed at big]",
             "[Image: source: ]",
         ] {
-            assert!(message(&user(typed), None).is_some(), "{typed} hidden");
+            assert!(message(&user(typed), None, None).is_some(), "{typed} hidden");
         }
     }
 
@@ -8716,7 +8749,7 @@ mod tests {
     fn a_message_from_another_chat_says_who_over_its_words() {
         let id = "cd27c5c2-0000-4000-8000-000000000000";
         let said = |text: String| json!({ "id": "u", "role": "user", "parts": [{ "kind": "text", "id": "t", "text": text }] });
-        let m = message(&said(zeron_proto::agent_messages::agent_message("Layout pass (cd27c5c2)", id, "All done.")), None).unwrap();
+        let m = message(&said(zeron_proto::agent_messages::agent_message("Layout pass (cd27c5c2)", id, "All done.")), None, None).unwrap();
         let sender = m.field("sender").unwrap();
         let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
         assert!(is(sender.field("chat"), id));
@@ -8726,7 +8759,7 @@ mod tests {
         assert!(is(m.field("copy"), "All done."));
         // A person's that merely starts alike is theirs, as written.
         let typed = "[Message from Crosspond chat x]\n\nhi";
-        let m = message(&said(typed.to_owned()), None).unwrap();
+        let m = message(&said(typed.to_owned()), None, None).unwrap();
         assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)));
         assert!(is(m.field("text"), typed));
     }
@@ -8736,49 +8769,53 @@ mod tests {
     /// stays as it is — there it is the only thing saying why the bot woke.
     #[test]
     fn mail_from_another_bot_hides_its_label_and_names_the_sender() {
-        let said = |text: &str| json!({ "id": "u", "role": "user", "botId": "ada",
+        // The shape the engine writes: an entry names no bot; the *chat row*
+        // says whose conversation it is (`registry.rs`, `botId`).
+        let said = |text: &str| json!({ "id": "u", "role": "user",
             "parts": [{ "kind": "text", "id": "t", "text": text }] });
         let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
-        let m = message(
-            &said(&zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the pond test is red")),
-            None,
-        )
-        .unwrap();
+        let in_bot = |entry: &Json| message(entry, None, Some("ada"));
+        let in_persons = |entry: &Json| message(entry, None, None);
+        let m = in_bot(&said(&zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the pond test is red")))
+            .unwrap();
         let sender = m.field("sender").unwrap();
         assert!(is(sender.field("title"), "Ada"), "{sender:?}");
         assert!(is(m.field("text"), "the pond test is red"));
         assert!(is(m.field("copy"), "the pond test is red"), "the label is not copied as words");
-        let m = message(
-            &said(&zeron_proto::TurnLabel::Reply { from: "Bo".into() }.message("on it")),
-            None,
-        )
-        .unwrap();
+        let m = in_bot(&said(&zeron_proto::TurnLabel::Reply { from: "Bo".into() }.message("on it"))).unwrap();
         assert!(is(m.field("sender").and_then(|s| s.field("title")), "Bo"));
         assert!(is(m.field("text"), "on it"));
-        // A mention, an owed promise, a thread's result: no sender, and the
+        // A mention, an owed promise, an undelivered turn: no sender, and the
         // label stays (it is why the bot woke).
         for text in [
             zeron_proto::TurnLabel::Mention { chat: None }.message("look at this"),
             zeron_proto::TurnLabel::Owed.message("still unfixed"),
             zeron_proto::TurnLabel::Undelivered { to: "Ada".into() }.message("gone"),
         ] {
-            let m = message(&said(&text), None).unwrap();
+            let m = in_bot(&said(&text)).unwrap();
             assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{text}");
             assert!(is(m.field("text"), &text), "{text}");
         }
-        // The person's own words, in their own chat: a chat with no botId is
-        // theirs, so text that merely starts like mail keeps its first line and
-        // is nobody else's.
+        // The person's own words, in their own chat (no `botId` on the row):
+        // text that merely starts like mail keeps its first line and is nobody
+        // else's.
         let typed = zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("my own note");
-        let theirs = json!({ "id": "u", "role": "user",
-            "parts": [{ "kind": "text", "id": "t", "text": typed }] });
-        let m = message(&theirs, None).unwrap();
+        let m = in_persons(&said(&typed)).unwrap();
         assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{m:?}");
         assert!(is(m.field("text"), &typed), "{m:?}");
-        // The same in a chat whose row has not arrived yet is treated as a
-        // bot's: mail never shows its machinery, and a replica lands rowless.
-        let m = message_in(&theirs, Some("an-unknown-chat"), None).unwrap();
-        assert!(is(m.field("text"), "my own note"), "{m:?}");
+        // And through the row builder a real view uses: what decides is the
+        // *chat row* it is built with (`build_context` reads the row's `botId`),
+        // not anything on the entry.
+        assert_eq!(bot_of_chat(&json!({ "id": "ada-chat", "botId": "ada" })).as_deref(), Some("ada"));
+        assert_eq!(bot_of_chat(&json!({ "id": "mine" })), None);
+        let mail = zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the pond test is red");
+        let built = built_entry(&said(&mail), "ada-chat", None, None, Some("ada")).unwrap();
+        assert!(is(built.field("sender").and_then(|s| s.field("title")), "Ada"), "{built:?}");
+        assert!(is(built.field("text"), "the pond test is red"), "{built:?}");
+        let not_mail = built_entry(&said(&mail), "mine", None, None, bot_of_chat(&json!({ "id": "mine" })).as_deref())
+            .unwrap();
+        assert!(not_mail.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{not_mail:?}");
+        assert!(is(not_mail.field("text"), &mail), "{not_mail:?}");
     }
 
     /// Chats attached travel in a block after the words (carried.luau
@@ -8822,7 +8859,7 @@ mod tests {
         let text = "Why this one?\n\nSelected from this conversation:\n- GPT-5.5, Sep 8, 1:43 PM: Layout dominates.\n  Paint is second.\n- You: the first ask\n\nAttached images (local files — open them to view):\n- /tmp/shot.png";
         let entry = json!({ "id": "u", "role": "user", "createdAt": 1_788_900_000_000_i64,
             "parts": [{ "id": "t", "kind": "text", "text": text }] });
-        let shown = message(&entry, None).expect("a prompt shows");
+        let shown = message(&entry, None, None).expect("a prompt shows");
         assert!(matches!(shown.field("text"), Some(Value::Str(s)) if s.as_ref() == "Why this one?"));
         let Some(Value::List(chips)) = shown.field("attachments") else { panic!("no attachments") };
         let names: Vec<String> = chips
@@ -9005,15 +9042,15 @@ mod tests {
                 { "id": "p2", "kind": "text", "text": "Done." }] });
         let compact = |row: &Value| row.field("compact").is_some_and(|v| !matches!(v, Value::Nil));
         assert!(!COMPACT_SHOWN.get());
-        let row = built_entry(&reply, "doc", None, None).expect("a row");
+        let row = built_entry(&reply, "doc", None, None, None).expect("a row");
         assert!(!compact(&row), "no compact layout while it doesn't show");
         assert!(row.field("blocks").is_some());
         COMPACT_SHOWN.set(true);
-        let shown = built_entry(&reply, "doc", None, None).expect("a row");
+        let shown = built_entry(&reply, "doc", None, None, None).expect("a row");
         COMPACT_SHOWN.set(false);
         assert!(compact(&shown), "laid out compact while that shows");
         // Folded, it has it as it opens, either way.
-        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None });
+        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None, bot: None });
         let Built { row: Some(folded), .. } = built_for(&reply, &context, true) else { panic!("a folded row") };
         assert!(matches!(folded, Value::Folded(_)));
         assert!(folded.field("compact").is_some_and(|v| !matches!(v, Value::Nil)), "a folded row opens laid out compact too");
@@ -9026,9 +9063,9 @@ mod tests {
                 "parts": [{ "id": "r", "kind": "reasoning", "text": "" }] })
         };
         // Settled and empty: no row (no lane, no time over the next reply).
-        assert!(message(&reply("complete"), None).is_none());
+        assert!(message(&reply("complete"), None, None).is_none());
         // Still being written: its row holds the working line, and no time.
-        let live = message(&reply("streaming"), None).expect("a reply being written has a row");
+        let live = message(&reply("streaming"), None, None).expect("a reply being written has a row");
         assert!(live.field("at").is_none_or(|v| matches!(v, Value::Nil)));
     }
 
@@ -9197,7 +9234,7 @@ mod tests {
         for (entry, plain) in cases {
             assert_eq!(super::plainly_has_row(&entry), plain, "{entry}");
             if plain {
-                assert!(super::message(&entry, None).is_some(), "plainly a row, but none built: {entry}");
+                assert!(super::message(&entry, None, None).is_some(), "plainly a row, but none built: {entry}");
             }
         }
     }
@@ -9212,10 +9249,10 @@ mod tests {
         let reply = |part: Json| json!({ "id": "a", "role": "assistant", "status": "done", "parts": [part] });
         let named = reply(part(json!({ "subagentRef": "doc--sub--1", "subagentStatus": "done" })));
         assert!(super::names_subagent(&named));
-        assert!(super::subagents_in(&super::message(&named, None).unwrap()).is_some());
+        assert!(super::subagents_in(&super::message(&named, None, None).unwrap()).is_some());
         for unnamed in [reply(part(json!({}))), reply(part(json!({ "subagentRef": "" })))] {
             assert!(!super::names_subagent(&unnamed));
-            assert!(super::subagents_in(&super::message(&unnamed, None).unwrap()).is_none());
+            assert!(super::subagents_in(&super::message(&unnamed, None, None).unwrap()).is_none());
         }
     }
 
@@ -9235,7 +9272,7 @@ mod tests {
         assert_eq!(shown.list()[0].field("tools").unwrap().list().len(), 2);
         let running = reply(vec![mcp("s1", "mcp__zeron__show_image", false, false)]);
         assert!(blocks(&running).list().is_empty());
-        let message = message(&entry, None).unwrap();
+        let message = message(&entry, None, None).unwrap();
         assert_eq!(message.field("tools").unwrap().list().len(), 2, "the message's tools leave it out");
         // Failed: a quiet line with why, where it was.
         let failed = reply(vec![exec("x1"), mcp("s1", "show_image", true, true), exec("x2")]);
@@ -9282,7 +9319,7 @@ mod tests {
         assert_eq!(shown.list()[1].field("id"), Some(&Value::from("i1")));
         assert_eq!(shown.list()[1].field("images").unwrap().list().len(), 2);
         // A reply of a picture alone has a row.
-        assert!(message(&reply(vec![mcp("s1", false), image("i1", "a.png")]), None).is_some());
+        assert!(message(&reply(vec![mcp("s1", false), image("i1", "a.png")]), None, None).is_some());
         // Compact: the picture in the reply, not the work.
         let compact = compact_blocks(&entry).unwrap();
         assert_eq!(kinds(&compact), ["work", "images"]);
@@ -9850,7 +9887,7 @@ mod tests {
                 .collect()
         };
         let chats = Rc::new(Chats::default());
-        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: Some("Opus".into()) });
+        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: Some("Opus".into()), bot: None });
         let base = footprint_mb();
         println!("KEPT base {base:.1} MB");
         // One built as a view builds it and let go of with nothing kept: what a

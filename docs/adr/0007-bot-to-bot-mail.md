@@ -75,18 +75,21 @@ The pieces it needs already exist, and the question was only how to attach:
    thread gets neither, because it can do neither.
 
 8. **The app shows mail as mail, and nobody else's words as mail.** A user
-   entry in a chat that carries a `botId` (a bot's own conversation) that
-   parses as `[message from …]` or `[reply from …]` is drawn as a bubble with
-   the label hidden and the sender named over the words (the existing sender
-   line). Every other label is left in place: `[mention]`, `[owed]`,
+   entry that parses as `[message from …]` or `[reply from …]` is drawn as a
+   bubble with the label hidden and the sender named over the words (the
+   existing sender line) — but only in a chat whose **row** carries a `botId`
+   (a bot's own conversation). A transcript entry never names a bot
+   (`SessionMessageEntry` in `crates/doc/src/schema.rs` has no such field);
+   `botId` is the chat row's (`KIND_CHATS` in `crates/doc/src/registry.rs`).
+   The app therefore reads it where the engine writes it and carries it down
+   the row builder (`apps/zgx/src/chat.rs`'s `RowContext::bot`). That test is
+   what keeps the person's own text out of it: in their own chat, words typed
+   as `[message from Ada]` are exactly that, and their first line is not
+   machinery. Every other label is left in place: `[mention]`, `[owed]`,
    `[result for …]` and `[undelivered to …]` are the only thing saying why the
-   bot woke, and hiding them would hide the reason. The `botId` test is what
-   keeps the person's own text out of it: in their own chat, words typed as
-   `[message from Ada]` are exactly that, and their first line is not
-   machinery. A chat the app has no row for yet (a replica still arriving) is
-   treated as a bot's, so mail never shows its label while the row is in
-   flight. The engine writes nothing extra into the doc for this — the label
-   already carries the name, and the doc keeps only what was said.
+   bot woke, and hiding them would hide the reason. The engine writes nothing
+   extra into the doc for this — the label already carries the name, and the
+   doc keeps only what was said.
 
 ## Consequences
 

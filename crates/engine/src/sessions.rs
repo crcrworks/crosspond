@@ -3543,10 +3543,6 @@ impl Inner {
             })
     }
 
-    /// The bot whose own conversation `chat_id` is, if it is one: the bot must
-    /// exist, must not be archived, and must name this chat as its
-    /// conversation — the same reading [`crate::doc_host::DocHost::bot_prompt`]
-    /// uses, so the tools offered and the identity applied cannot disagree.
     /// How a run of `chat_id` is told to delegate (Settings → General).
     pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
         if !self.async_delegation.get().is_some_and(|setting| setting.enabled())
