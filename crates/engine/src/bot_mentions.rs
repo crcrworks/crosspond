@@ -7,12 +7,12 @@
 //! This module keeps the one row that says so — `bot-mentions.json`, beside
 //! `bot-turns.json` — and a supervisor that closes the loop:
 //!
-//! - [`BotMentions::record`] writes the row **before** the turn is queued, so a
-//!   reply is never posted into a conversation the engine has forgotten about,
-//!   and the row's id is the doc message id of the reply (idempotent: a retried
-//!   post writes the same entry once).
+//! - [`MentionBots`](crate::rpc) queues the turn and then writes the row, in the
+//!   same call, so there is no window in which the bot could answer before the
+//!   engine knows where the answer goes; the row carries the turn's id, which is
+//!   also the doc message id of the reply.
 //! - [`Supervisor`] watches the mentioned bot's conversation for the turn that
-//!   the mention started and, when it ends, writes the bot's words into the
+//!   the mention started and, when it ends, writes that turn's words into the
 //!   naming chat as an attributed `system` entry: `who is speaking` is recorded
 //!   in the entry, not implied by a bubble's shape, so the person can see that
 //!   this is Ada answering a message they sent somewhere else.
@@ -163,8 +163,8 @@ impl BotMentions {
         *lock(&self.inner.timing)
     }
 
-    /// Record a mention before its turn is queued: the reply has a place to go
-    /// from the moment the bot could answer.
+    /// Record a mention as its turn is queued: the reply has a place to go from
+    /// the moment the bot could answer.
     pub fn record(&self, new: NewMention) -> MentionRow {
         let row = MentionRow {
             id: format!("mention-{}", crate::new_id()),
@@ -366,7 +366,7 @@ impl Supervisor {
         reply: &str,
         now: DateTime<Utc>,
     ) {
-        let entry = reply_entry(row, reply, now.timestamp_millis());
+        let entry = reply_entry(row, reply, now.timestamp_millis(), self.doc_host.device_id());
         let handle = match self.doc_host.open(&row.mention_chat_id) {
             Ok(handle) => handle,
             Err(error) => {
@@ -393,7 +393,7 @@ impl Supervisor {
         // moves when an answer arrives in it.
         self.workspace.note_message(&mention_chat.id, reply);
         // Marked with the write it describes: a crash before this line posts
-        // the same entry again (it is idempotent by id), never a second one.
+        // the same entry again (the id check above skips it), never a second.
         self.mentions.mark_posted(&row.id);
     }
 }
@@ -406,12 +406,14 @@ impl Supervisor {
 /// A `system` entry because nobody in *this* conversation said these words: the
 /// text is the bot's, written in the bot's own conversation, and re-writing it
 /// as the person's bubble would make the transcript claim they said it. `id` is
-/// the mention row's, so a retried post writes one entry
-/// (`SessionDoc::push_message` is idempotent by id).
+/// the mention row's, and [`Supervisor::post`] checks the transcript for it
+/// before writing, so a retried post writes one entry
+/// (`SessionDoc::push_message` itself appends unconditionally).
 pub fn reply_entry(
     row: &MentionRow,
     reply: &str,
     created_at: i64,
+    device_id: &str,
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
         id: row.id.clone(),
@@ -424,7 +426,7 @@ pub fn reply_entry(
             text: reply.to_owned(),
         }],
         created_at,
-        device_id: String::new(),
+        device_id: device_id.to_owned(),
         status: Some(zeron_doc::MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
@@ -444,15 +446,26 @@ fn busy(session: &zeron_proto::Session, now: DateTime<Utc>) -> bool {
     )
 }
 
-/// The bot's own words after its turn on the mention: the assistant text entry
-/// the run wrote under the turn's message.
+/// The bot's own words for the turn that started at `at`: the assistant text it
+/// wrote before anything else was sent to that conversation.
+///
+/// The walk stops at the next person's row. A transcript is a sequence of turns,
+/// and the entries after this one belong to the next turn as soon as another
+/// message arrives — reading to the end of the chat would hand this mention the
+/// words of a *later* turn, which the person would then see attributed to the
+/// bot and to the handle they typed (the supervisor's busy check only covers a
+/// run that is live at the moment it looks, so a turn that ended in between
+/// would otherwise be taken for this one's answer).
 pub fn reply_after(
     entries: &[std::sync::Arc<zeron_doc::SessionMessageEntry>],
     at: usize,
 ) -> Option<String> {
     use zeron_doc::{MessagePart, MessageRole};
     let mut said = String::new();
-    for entry in entries[at + 1..].iter().filter(|e| e.role == MessageRole::Assistant) {
+    let after = entries[at + 1..]
+        .iter()
+        .take_while(|entry| entry.role != MessageRole::User);
+    for entry in after.filter(|e| e.role == MessageRole::Assistant) {
         let mut text: Vec<&str> = Vec::new();
         for part in &entry.parts {
             match part {
@@ -500,12 +513,14 @@ mod tests {
             created_at: Utc::now(),
             posted_at: None,
         };
-        let entry = reply_entry(&row, "the parser is fixed", 1_700_000_000_000);
+        let entry = reply_entry(&row, "the parser is fixed", 1_700_000_000_000, "here");
         assert_eq!(entry.id, "mention-1");
         // Nobody in the naming conversation said it: a system entry, not the
         // person's row.
         assert_eq!(entry.role, zeron_doc::MessageRole::System);
         assert_eq!(entry.created_at, 1_700_000_000_000);
+        // Stamped with the device that wrote it, like every other row.
+        assert_eq!(entry.device_id, "here");
         match &entry.parts[..] {
             [zeron_doc::MessagePart::BotReply {
                 bot_id,
@@ -534,8 +549,57 @@ mod tests {
         }
     }
 
+    fn entry(id: &str, role: zeron_doc::MessageRole, text: &str) -> std::sync::Arc<zeron_doc::SessionMessageEntry> {
+        std::sync::Arc::new(zeron_doc::SessionMessageEntry {
+            id: id.into(),
+            role,
+            parts: vec![zeron_doc::MessagePart::Text {
+                id: format!("{id}-text"),
+                text: text.into(),
+            }],
+            created_at: 0,
+            device_id: "here".into(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        })
+    }
+
     #[test]
-    fn a_mention_is_written_down_before_its_turn_is_queued() {
+    fn the_reply_is_the_turns_own_words_not_a_later_turns() {
+        use zeron_doc::MessageRole::{Assistant, User};
+        // A transcript with the mention's turn answered, then a later turn in
+        // the same conversation answered too.
+        let entries = vec![
+            entry("mention-turn", User, "[mention in the pond thread]"),
+            entry("a1", Assistant, "done: the mention's answer"),
+            entry("later", User, "another question"),
+            entry("a2", Assistant, "done: an answer to something else"),
+        ];
+        assert_eq!(
+            reply_after(&entries, 0).as_deref(),
+            Some("done: the mention's answer"),
+            "the walk stops at the next person's row"
+        );
+    }
+
+    #[test]
+    fn a_turn_still_running_has_no_reply_yet() {
+        use zeron_doc::MessageRole::{Assistant, User};
+        let entries = vec![
+            entry("mention-turn", User, "[mention in the pond thread]"),
+            entry("a1", Assistant, "thinking out loud"),
+            entry("later", User, "the next thing"),
+        ];
+        // (The words before the next message are this turn's, but a turn that
+        // said nothing yet has no reply to post.)
+        assert_eq!(reply_after(&entries, 0).as_deref(), Some("thinking out loud"));
+        let unanswered = vec![entry("mention-turn", User, "[mention]")];
+        assert_eq!(reply_after(&unanswered, 0), None);
+    }
+
+    #[test]
+    fn a_mention_is_written_down_as_its_turn_is_queued() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotMentions::open(dir.path());
         let row = store.record(new_mention());

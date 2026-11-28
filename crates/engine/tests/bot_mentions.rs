@@ -24,8 +24,9 @@ use zeron_proto::{
 };
 use zeron_rpc::methods;
 
-/// Records every prompt and answers `done: <the bot's name>`, so a reply can be
-/// traced back to the bot that wrote it.
+/// Records every prompt and answers `done: <the bot's name> looked at it`, or,
+/// for a turn handed a quoted message, `done: <name> read “<the message>”` — so a
+/// reply can be traced back to the bot *and* the turn that wrote it.
 struct Recorder {
     prompts: Arc<Mutex<Vec<String>>>,
 }
@@ -72,10 +73,21 @@ impl Harness for Recorder {
         } else {
             "Pond"
         };
+        // A turn handed a message (a mention, a thread's result) answers that
+        // message; a turn of the bot's own conversation answers the chat. The
+        // two differ so a reply can be traced to the turn it came from.
+        let quoted = request
+            .prompt
+            .split_once("<message>")
+            .and_then(|(_, rest)| rest.split_once("</message>"))
+            .map(|(message, _)| message.trim())
+            .filter(|message| !message.is_empty());
+        let said = match quoted {
+            Some(message) => format!("done: {who} read “{message}”"),
+            None => format!("done: {who} looked at it"),
+        };
         let events = vec![
-            Ok(AgentEvent::TextDelta {
-                text: format!("done: {who} looked at it"),
-            }),
+            Ok(AgentEvent::TextDelta { text: said }),
             Ok(AgentEvent::Done {
                 status: DoneStatus::Completed,
                 result: None,
@@ -277,7 +289,10 @@ async fn a_mention_in_a_thread_gets_its_answer_back_there() {
     let (bot_name, handle, text) = &replies[0];
     assert_eq!(bot_name, "Ada");
     assert_eq!(handle, "ada");
-    assert_eq!(text, "done: Ada looked at it");
+    assert_eq!(
+        text,
+        "done: Ada read “@ada the parser test is failing, can you look?”"
+    );
     // The reply is nobody's bubble in this chat: it is a `system` entry that
     // says who spoke.
     let entry = rig
@@ -299,6 +314,56 @@ async fn a_mention_in_a_thread_gets_its_answer_back_there() {
         .bot_mentions()
         .map(|m| m.pending().is_empty())
         .unwrap_or(false));
+    rig.core.shutdown().await;
+}
+
+/// A later turn in the bot's conversation is not this mention's answer: the
+/// reply posted into the naming chat is the words of the turn the mention
+/// started, and stops where that turn did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_turn_in_the_bots_conversation_is_not_the_mentions_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    rig.thread("pond", "the pond thread").await;
+    // The reply is collected a beat after both turns rather than the moment the
+    // mention's ends: this is the window the supervisor's tick opens, and the
+    // one in which a second turn in the bot's conversation can land.
+    rig.core
+        .doc_host
+        .bot_mentions()
+        .expect("the mention store")
+        .set_timing(MentionTiming {
+            tick: Duration::from_millis(800),
+        });
+
+    rig.mention("pond", "@ada the parser test is failing, can you look?")
+        .await
+        .expect("mentionBots");
+    rig.wait_for("the mention's turn ran", |rig| rig.ran_containing("<message>") == 1)
+        .await;
+    // Another turn in the bot's own conversation, after the mention's.
+    rig.rpc(
+        methods::WAKE_BOT,
+        json!({ "botId": "ada", "text": "now the other thing", "chatId": ada_chat }),
+    )
+    .await
+    .expect("wakeBot");
+    rig.wait_for("the later turn ran", |rig| rig.ran_containing("now the other thing") == 1)
+        .await;
+    rig.wait_for("the mention's answer came back", |rig| !rig.replies("pond").is_empty())
+        .await;
+    let replies = rig.replies("pond");
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    // The mention's answer, not the later turn's, which came after it in the
+    // same conversation.
+    assert_eq!(replies[0].0, "Ada");
+    assert_eq!(
+        replies[0].2, "done: Ada read “@ada the parser test is failing, can you look?”",
+        "the later turn's words were posted as this mention's answer"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rig.replies("pond").len(), 1, "later turns post nothing here");
     rig.core.shutdown().await;
 }
 

@@ -20,6 +20,7 @@ local ChatLinks = require("@app/screens/chat/chat_links")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
 local mentions = require("@ds/composer_mentions")
+local BotMention = require("@ds/bot_mention")
 local Draft = require("@ds/draft_text")
 local prefs = require("@app/screens/settings/prefs")
 local Invocations = require("@app/screens/chat/invocations")
@@ -70,50 +71,6 @@ local SECTIONS = {
 	{ id = "attachments", key = "chat.composer.mention_sections.attachments" },
 }
 
--- A name as a token's word (`@Long-chat`): the characters a token takes,
--- the rest a dash.
-local function word(name: string): string
-	local w = string.gsub(string.gsub(name, "[^%w%._:%-]+", "-"), "^%-+", "")
-	w = string.gsub(w, "%-+$", "")
-	return if w ~= "" then w else "item"
-end
-
--- Whether `draft` names the bot whose handle is `handle`: a `@token` at a
--- word's start whose letters, once `-`, `_` and case are set aside, are the
--- handle's. The engine's own reading (bot_mention.rs `matches`) is the
--- authority; this is the composer's, for what it offers and hands over.
-local function names(draft: string, handle: string): boolean
-	local flat = string.gsub(string.lower(handle), "[-_]", "")
-	if flat == "" then
-		return false
-	end
-	for token in string.gmatch(draft, "[^%s]+") do
-		local word = string.gsub(token, "^[%(%[{"']+", "")
-		local typed = string.match(word, "^@([%w%._:%-]+)")
-		if typed and string.gsub(string.lower(typed), "[-_]", "") == flat then
-			return true
-		end
-	end
-	return false
-end
-
--- The bots `draft` names that this device can hand the message to, as
--- `{ id, handle, label }`: each one whose home is here (the engine refuses a
--- mention of a bot another device holds) and whose handle the draft names.
---
--- Exported for the tests (`ui/tests/bot_mentions.test.luau`), and used by
--- `bind` for the page's send: the same reading as the engine's
--- (`bot_mention::mentions_in` + `matches`), kept beside the `@` list it filters.
-function M.mentionable(draft: string, bots: { any }): { any }
-	local out = {}
-	for _, b in bots do
-		if b.here and names(draft, b.handle) then
-			table.insert(out, { id = b.id, handle = b.handle, label = "@" .. b.handle })
-		end
-	end
-	return out
-end
-
 function M.bind(b: Bind): { [string]: any }
 	-- The bots a message can name (`sessions.bots`, from the engine's
 	-- `WatchBots`): each by the handle the engine derives from its name, so
@@ -121,20 +78,7 @@ function M.bind(b: Bind): { [string]: any }
 	-- device is listed too and says where, because the engine only hands a
 	-- mention to a bot whose home is here.
 	local function bots(): { any }
-		local out = {}
-		for _, b in sessions.bots() do
-			table.insert(out, {
-				section = "bots",
-				value = b.handle,
-				label = "@" .. b.handle,
-				-- (Who it is, and where it runs: the row's own name, then the
-				-- device when it is not this one.)
-				detail = if b.here then b.name else `{b.name} · {sessions.device_name(b.device)}`,
-				icon = "bot",
-				bot = b.id,
-			})
-		end
-		return out
+		return BotMention.section(sessions.bots:get(), sessions.device_name)
 	end
 	-- What `@` offers: the bots, then the files of where it works, searched as
 	-- the mention is typed. (`/` and `$` come from the catalog, below.)
@@ -157,7 +101,7 @@ function M.bind(b: Bind): { [string]: any }
 				local title = ChatLinks.title(c.title)
 				table.insert(out, {
 					section = "chats",
-					value = word(title),
+					value = BotMention.word(title),
 					label = title,
 					-- (When it last moved: "5m", "3d".)
 					side = if type(c.updated) == "number" then locale.ago_short(os.time() - c.updated) else nil,
@@ -193,7 +137,7 @@ function M.bind(b: Bind): { [string]: any }
 				local chip_name = Carried.mention_name(item) or name
 				table.insert(out, {
 					section = "attachments",
-					value = word(name),
+					value = BotMention.word(name),
 					label = name,
 					chip_label = chip_name,
 					-- (What it is: a picture, a file…)
@@ -339,10 +283,10 @@ function M.bind(b: Bind): { [string]: any }
 		-- `@` is a launcher with these sections (ds/composer_mentions).
 		sections = { ["@"] = sections },
 		-- The bots a draft names that this device can hand the message to
-		-- (for the page's send, `sessions.mention`): `M.mentionable`, over the
-		-- registry's bots.
+		-- (for the page's send, `sessions.mention`): `ds/bot_mention`'s
+		-- `mentionable`, over the registry's bots.
 		mentionable = function(draft: string): { any }
-			return M.mentionable(draft, sessions.bots())
+			return BotMention.mentionable(draft, sessions.bots:get())
 		end,
 		-- A command, skill or file picked: what its token stands for; one of
 		-- Crosspond's own runs (its token gone).

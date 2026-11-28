@@ -982,8 +982,12 @@ local function Composer(): Node
 		-- chat as `bot` rows. The message itself still goes where it was going
 		-- — the mention is the person's words, and the chat they are in sees
 		-- them; what the bot gets is its own copy, with `[mention in …]` over
-		-- it. A handle that named nothing is left in the draft, so the person
-		-- hears which name went nowhere instead of losing it.
+		-- it.
+		--
+		-- (Only a name that reaches a bot here is sent: `@nobody`, or a bot
+		-- another device runs, is not a name this device can resolve, and asking
+		-- would also put a file mention's `@src/main.rs` to the engine as a
+		-- bot's handle. The draft keeps the words either way.)
 		local reach: { any } = {}
 		local chat_now = session_id:peek()
 		if chat_now then

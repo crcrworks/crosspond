@@ -524,8 +524,8 @@ impl EngineRpc {
     /// typed it is the one who has to fix it.
     ///
     /// The reply's way back is a row of its own ([`crate::bot_mentions`]),
-    /// written before the turn is queued: the bot's answer is posted into
-    /// `chatId`, attributed to the bot.
+    /// written as the turn is queued: the bot's answer is posted into `chatId`,
+    /// attributed to the bot.
     pub(super) fn mention_bots(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]

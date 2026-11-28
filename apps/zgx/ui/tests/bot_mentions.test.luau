@@ -1,6 +1,6 @@
--- Which bots a message names: `M.completions.mentionable`, the composer's
--- half of the engine's `bot_mention` resolution (bot_mention.rs `mentions_in`
--- + `matches`). Run with `zgx test ui`.
+-- Which bots a message names: `ds/bot_mention`, the composer's half of the
+-- engine's `bot_mention` resolution (crates/proto/src/bot_mention.rs
+-- `mentions_in` + `matches`). Run with `zgx test ui`.
 --
 -- What the composer offers under `@` is what the send hands over, and what the
 -- send hands over is what the engine's `MentionBots` resolves — so this file
@@ -8,7 +8,7 @@
 -- separators and case set aside, a bot only where it runs, nothing for a
 -- handle that names no bot.
 
-local Completions = require("@app/screens/chat/completions")
+local BotMention = require("@ds/bot_mention")
 
 local ADA = { id = "ada", name = "Ada Lovelace", handle = "ada-lovelace", device = "here", here = true }
 local POND = { id = "pond", name = "Pond", handle = "pond", device = "here", here = true }
@@ -17,7 +17,7 @@ local BOTS = { ADA, POND, AWAY }
 
 local function handles(draft: string): { string }
 	local out = {}
-	for _, m in Completions.mentionable(draft, BOTS) do
+	for _, m in BotMention.mentionable(draft, BOTS) do
 		table.insert(out, m.handle)
 	end
 	return out
@@ -58,3 +58,4 @@ test("a name at a word's start, after punctuation, is a mention", function()
 	expect(handles("\"@pond\" look")).to_equal({ "pond" })
 	expect(handles("@pond\n@ada-lovelace")).to_equal({ "pond", "ada-lovelace" })
 end)
+

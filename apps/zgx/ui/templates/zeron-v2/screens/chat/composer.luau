@@ -967,10 +967,12 @@ local function Composer(): Node
 		-- The bots this draft names (`@ada`) that this device runs: the message
 		-- is handed to each of them here, and their answers come back into this
 		-- chat as `bot` rows. The message itself still goes where it was going.
+		--
+		-- (Only a name that reaches a bot here is sent: see the default
+		-- composer's note — a file's `@src/main.rs` is not a bot's handle.)
 		local chat_now = session_id:peek()
 		if chat_now then
-			local reach = completions.mentionable(shared.text:peek())
-			if #reach > 0 then
+			if #completions.mentionable(shared.text:peek()) > 0 then
 				local title = open() and open().title or nil
 				sessions.mention(chat_now, shared.text:peek(), title):after(function(answer: any)
 					local missed = type(answer) == "table" and answer.unresolved or {}

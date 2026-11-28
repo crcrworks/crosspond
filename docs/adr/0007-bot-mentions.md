@@ -64,21 +64,26 @@ Two facts from the tree decide the shape:
    0004's "steps aside") is not mentionable at all — its handle resolves to
    nothing, so it reads as `unknown`.
 
-5. **The answer comes back as a row of the naming conversation.** Before the turn
-   is queued, `MentionBots` writes a row in `bot-mentions.json`
-   (`crates/engine/src/bot_mentions.rs`): the bot, its name, the handle typed,
-   the two chats and the turn id. One supervisor watches each waiting row's bot
-   conversation and, when that conversation's turn on the mention ends, reads the
-   bot's words and writes them into the naming conversation.
+5. **The answer comes back as a row of the naming conversation.** `MentionBots`
+   queues the turn and records a row in `bot-mentions.json`
+   (`crates/engine/src/bot_mentions.rs`) in the same call, before it answers: the
+   bot, its name, the handle typed, the two chats and the turn id. One supervisor
+   watches each waiting row's bot conversation and, when that conversation's turn
+   on the mention ends, reads **that turn's** words — from the turn's own message
+   up to the next person's row, not to the end of the transcript — and writes
+   them into the naming conversation. Reading past the next message would hand a
+   mention the words of a later turn, which this change made visible as an
+   attributed answer.
 
 6. **Attribution is structural.** The reply is a `system` entry carrying exactly
    one `MessagePart::BotReply { bot_id, bot_name, handle, text }` — old readers
    drop the unknown kind, and this shell draws a `bot` row: "Ada, answering
    `@ada`" over the words, set like a reply rather than as the person's bubble.
    It is a system entry because nobody in *that* conversation said it; a bubble
-   would claim they did. The entry's id is the mention row's, so a retried post
-   writes one entry (`push_message` is idempotent by id), and the row is marked
-   posted in the same breath as the write.
+   would claim they did. The entry's id is the mention row's and the supervisor
+   checks the transcript for it before writing (`push_message` itself appends
+   unconditionally), so a retried post writes one entry; the row is marked posted
+   in the same breath as the write.
 
 7. **The message is not consumed.** The mention is the person's words: they go to
    the chat they were typed in *and* to each bot, the same as a delegation keeps

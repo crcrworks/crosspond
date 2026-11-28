@@ -131,12 +131,13 @@ A handle that names no bot — or names two — is answered in `unresolved` and
 creates nothing: no bot, no chat, no turn.
 
 The reply comes back to the conversation that named it: `bot-mentions.json`
-(`crates/engine/src/bot_mentions.rs`) records the mention before its turn is
-queued, and one supervisor reads the bot's words when that turn ends and writes
-them into the naming chat as a `system` row whose only part is a
-`MessagePart::BotReply` (which bot, which handle, the words). Attribution is in
-the message, so no reader has to infer who spoke from a bubble's shape; the row's
-id is the mention row's, so a retried post writes one entry.
+(`crates/engine/src/bot_mentions.rs`) records the mention as its turn is queued,
+and one supervisor reads **that turn's** words (up to the next person's row, never
+past it) when it ends and writes them into the naming chat as a `system` row whose
+only part is a `MessagePart::BotReply` (which bot, which handle, the words).
+Attribution is in the message, so no reader has to infer who spoke from a bubble's
+shape; the row's id is the mention row's, and the supervisor skips an id the
+transcript already has, so a retried post writes one entry.
 
 ## 3. Repository & Cargo workspaces
 
