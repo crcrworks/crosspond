@@ -1588,7 +1588,8 @@ fn agent_slug(input: &str, max: usize) -> String {
 /// name's: two custom servers of one name are two accounts of it. One
 /// account goes by the service's name (`linear`); several by it and each's
 /// account name (`linear_work`), or its place among them when it has none
-/// (`linear_2`). Never `zeron` (Crosspond's own server), never two alike.
+/// (`linear_2`). Never `zeron` (Crosspond's own server, whose id an install
+/// already has configured), never two alike.
 fn assign_agent_names(servers: &mut [McpServerView]) {
     const SERVICE_MAX: usize = 20;
     let service = |v: &McpServerView| {
@@ -2498,16 +2499,21 @@ mod tests {
     #[test]
     fn agent_names_are_never_zeron_alike_or_long() {
         let mut servers = [
-            view("zeron-1", "Crosspond", None, None),
+            // The reserved id is ours (`zeron`, the one an install already has
+            // configured), so a person's server of that name steps aside; one
+            // named Crosspond is an ordinary service name.
+            view("zeron-1", "Zeron", None, None),
+            view("crosspond-1", "Crosspond", None, None),
             view("a", "Sentry", Some("sentry"), Some("Work")),
             view("b", "Sentry", Some("sentry"), Some("work")),
             view("c", "Sentry", Some("sentry"), Some("an account name far longer than any tool name allows")),
         ];
         let names = named(&mut servers);
         assert_eq!(names[0].1, "zeron_mcp");
-        assert_eq!(names[1].1, "sentry_work");
-        assert_eq!(names[2].1, "sentry_work_2");
-        assert!(names[3].1.starts_with("sentry_an_account"));
+        assert_eq!(names[1].1, "crosspond");
+        assert_eq!(names[2].1, "sentry_work");
+        assert_eq!(names[3].1, "sentry_work_2");
+        assert!(names[4].1.starts_with("sentry_an_account"));
         assert!(names.iter().all(|(_, n)| n.len() <= MAX_AGENT_NAME_LEN && !n.is_empty()));
     }
 

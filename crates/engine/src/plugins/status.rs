@@ -86,6 +86,9 @@ pub enum Author {
     /// This device's own key (or a plugin being made here).
     You,
     /// One of Crosspond's own, shipped inside the app (`SetBuiltinPlugins`).
+    /// The wire id stays `zeron`: plugin status crosses devices, and a peer on
+    /// an earlier build names it so. (It is also what `BUILTIN_AUTHOR` is.)
+    #[serde(rename = "zeron")]
     Crosspond,
     Verified {
         #[serde(skip_serializing_if = "Option::is_none")]
