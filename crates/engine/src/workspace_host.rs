@@ -29,7 +29,7 @@ use tokio::sync::watch;
 
 use zeron_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
 use zeron_proto::projectless;
-use zeron_proto::{Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space};
+use zeron_proto::{Bot, Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space};
 use zeron_sync::{DocsStore, RegistryClient, RegistryTuning};
 
 use crate::doc_host::EdgeConfig;
@@ -221,6 +221,7 @@ struct WorkspaceHostInner {
     devices_tx: watch::Sender<Vec<Device>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
+    bots_tx: watch::Sender<Vec<Bot>>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
     room: Mutex<Option<Arc<RegistryClient>>>,
     /// [`WorkspaceHost::registry_synced`], published when it changes so
@@ -289,6 +290,7 @@ struct PublishedVersions {
     sessions: u64,
     devices: u64,
     spaces: u64,
+    bots: u64,
 }
 
 /// The registry replica a store holds: its whole snapshot plus the row
@@ -434,6 +436,7 @@ impl WorkspaceHost {
         let (devices_tx, _) = watch::channel(state.devices);
         let (sessions_tx, _) = watch::channel(state.sessions);
         let (spaces_tx, _) = watch::channel(state.spaces);
+        let (bots_tx, _) = watch::channel(state.bots);
         let preferences = doc.sidebar_preferences();
         let (sidebar_preferences_tx, _) = watch::channel(SidebarPreferencesState {
             revision: 0,
@@ -459,6 +462,7 @@ impl WorkspaceHost {
                 devices_tx,
                 sessions_tx,
                 spaces_tx,
+                bots_tx,
                 sidebar_preferences_tx,
                 room: Mutex::new(None),
                 registry_synced_tx: watch::Sender::new(edge_less),
@@ -840,6 +844,57 @@ impl WorkspaceHost {
 
     pub fn read_sessions(&self) -> Result<Vec<Session>, EngineError> {
         Ok(self.read(|doc| doc.read_sessions())?)
+    }
+
+    /// Every bot row this profile knows (the bot layer's index; its content is
+    /// plain files under each bot's home).
+    pub fn read_bots(&self) -> Result<Vec<Bot>, EngineError> {
+        Ok(self.read(|doc| doc.read_bots())?)
+    }
+
+    /// One bot row as currently known (overlay view).
+    pub fn bot(&self, bot_id: &str) -> Result<Option<Bot>, EngineError> {
+        Ok(self.read(|doc| doc.bot(bot_id))?)
+    }
+
+    pub fn watch_bots(&self) -> watch::Receiver<Vec<Bot>> {
+        self.inner.bots_tx.subscribe()
+    }
+
+    /// Create (or re-assert) a bot row. Idempotent by id; the caller owns the
+    /// home directory and the conversation.
+    pub fn upsert_bot(&self, bot: &Bot) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.upsert_bot(bot))?)
+    }
+
+    pub fn rename_bot(&self, bot_id: &str, name: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.rename_bot(bot_id, name))?)
+    }
+
+    pub fn set_bot_backend(
+        &self,
+        bot_id: &str,
+        binding: &zeron_proto::BotBinding,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_backend(bot_id, binding))?)
+    }
+
+    pub fn set_bot_conversation(&self, bot_id: &str, chat_id: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_conversation(bot_id, chat_id))?)
+    }
+
+    pub fn set_bot_home(&self, bot_id: &str, home: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_home(bot_id, home))?)
+    }
+
+    pub fn set_bot_archived(&self, bot_id: &str, archived: bool) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_archived(bot_id, archived))?)
+    }
+
+    /// Tombstone a bot row. Its home directory and conversation stay: a chat is
+    /// never deleted by deleting the bot that owned it.
+    pub fn delete_bot(&self, bot_id: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.delete_bot(bot_id))?)
     }
 
     /// How the person runs `harness` on Cloud (Settings → Providers, Cloud):
@@ -1225,6 +1280,22 @@ impl WorkspaceHost {
             None => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
+        // A bot may already name this chat as its conversation: `CreateBot`
+        // lands the row, a client makes the chat afterwards. The marker (and
+        // the bot's binding, unless the caller chose its own) is applied here,
+        // because nothing re-applies it later — without it the conversation
+        // would run as an ordinary chat with no identity, no `BOTS.md` and no
+        // `MEMORY.md`.
+        // The bot row is the source of truth for its conversation's backend, so
+        // the bot's binding wins over whatever the caller asked for — the same
+        // thing `CreateBot` and `SetBotBinding` do to a conversation that
+        // already exists.
+        let claimed_by = self.read(|doc| doc.bot_for_conversation(chat_id))?;
+        let config = match &claimed_by {
+            Some(bot) => Some(crate::bots::conversation_config(&bot.backend)),
+            None => config,
+        };
+        let bot_id = claimed_by.as_ref().map(|bot| bot.id.clone());
         self.mutate(|doc| {
             doc.upsert_chat(&Chat {
                 id: chat_id.to_string(),
@@ -1252,9 +1323,16 @@ impl WorkspaceHost {
                 child_kind: child_kind.filter(|_| parent.is_some()),
                 parent_chat_id: parent,
                 sleep: None,
+                bot_id: bot_id.clone(),
             })
         })?;
         Ok(())
+    }
+
+    /// Mark a chat as a bot's conversation (`botId` on the row). `false` when no
+    /// such row.
+    pub fn set_chat_bot(&self, chat_id: &str, bot_id: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_bot(chat_id, bot_id))?)
     }
 
     /// Whether `device_id` creates scratch folders for projectless chats: this
@@ -1674,6 +1752,7 @@ impl WorkspaceHostInner {
             devices: doc.kind_version(zeron_doc::KIND_DEVICES),
             spaces: doc.kind_version(zeron_doc::KIND_SPACES)
                 .wrapping_add(doc.kind_version(zeron_doc::KIND_REPOSITORY_LOOKS)),
+            bots: doc.kind_version(zeron_doc::KIND_BOTS),
         };
         let last = *published;
         let changed = |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
@@ -1681,6 +1760,7 @@ impl WorkspaceHostInner {
         let sessions = changed(|v| v.sessions).then(|| doc.read_sessions());
         let devices = (clock_tick || changed(|v| v.devices)).then(|| doc.read_devices());
         let spaces = changed(|v| v.spaces).then(|| doc.read_spaces());
+        let bots = changed(|v| v.bots).then(|| doc.read_bots());
         // Pins reconcile against the chats as they read now: just read, or
         // (unchanged) as last published.
         let reconciled = match &chats {
@@ -1749,6 +1829,14 @@ impl WorkspaceHostInner {
         }
         match spaces {
             Some(Ok(spaces)) => publish_if_changed(&self.spaces_tx, spaces),
+            Some(Err(err)) => {
+                failed = true;
+                tracing::warn!(error = %err, "registry read failed");
+            }
+            None => {}
+        }
+        match bots {
+            Some(Ok(bots)) => publish_if_changed(&self.bots_tx, bots),
             Some(Err(err)) => {
                 failed = true;
                 tracing::warn!(error = %err, "registry read failed");

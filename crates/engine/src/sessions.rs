@@ -5416,6 +5416,17 @@ async fn drive_run(
                     listener(&chat_id, &request.cwd);
                 }
                 let mut wire_request = request;
+                // A bot's turn starts as the bot: its identity, its own
+                // instructions (its main conversation only), its memory, and
+                // how to answer. The engine assembles this, not the driver (a
+                // backend translates protocol; it does not decide who the agent
+                // is), and never into the transcript — the doc keeps what was
+                // actually said.
+                if let Some(host) = inner.doc_host()
+                    && let Some(prompt) = host.bot_prompt(&chat_id)
+                {
+                    wire_request.prompt = format!("{prompt}\n---\n\n{}", wire_request.prompt);
+                }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
                         zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);

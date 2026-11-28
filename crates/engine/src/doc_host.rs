@@ -350,6 +350,9 @@ struct DocHostInner {
     /// Uploads store (engine assembly) — resolves `pending://` attachment
     /// refs and jails transfer reads to the uploads dir.
     uploads: OnceLock<crate::uploads::Uploads>,
+    /// Bots' home directories (engine assembly), read when a bot's turn is
+    /// assembled into its prompt.
+    bots: OnceLock<crate::bots::BotStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1395,6 +1398,7 @@ impl DocHost {
                 seed_waiting: Mutex::new(HashSet::new()),
                 drain_waiting: Mutex::new(HashSet::new()),
                 uploads: OnceLock::new(),
+                bots: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1728,6 +1732,44 @@ impl DocHost {
     /// Run commands carrying a [`zeron_proto::WorktreeSpec`].
     pub fn set_repos(&self, repos: crate::repos::Repos) {
         let _ = self.inner.repos.set(repos);
+    }
+
+    /// Wire the bots' home directories (engine assembly): a bot's turn reads
+    /// its `BOTS.md` / `MEMORY.md` from here as the run starts.
+    pub fn set_bots(&self, bots: crate::bots::BotStore) {
+        let _ = self.inner.bots.set(bots);
+    }
+
+    /// The prompt a bot's turn starts with, when this chat belongs to a bot:
+    /// identity, its own instructions (its main conversation only), its memory
+    /// and how to answer. `None` for every chat a person started, and for one
+    /// whose bot is archived (an archived bot steps aside; its conversation
+    /// keeps working, without it).
+    ///
+    /// Applied to the RUN, never to the transcript: the doc keeps what the
+    /// person (or the bot) actually said, exactly as a provider's own prompt
+    /// assembly stays out of it.
+    pub(crate) fn bot_prompt(&self, chat_id: &str) -> Option<String> {
+        let bots = self.inner.bots.get()?;
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        if bot.is_archived() {
+            return None;
+        }
+        let main_conversation = bot.conversation_chat_id.as_deref() == Some(chat_id);
+        let (prompt, problems) = bots.prompt_with_problems(&bot, main_conversation);
+        for path in problems {
+            // One unreadable home file costs its section, not the bot: the
+            // identity and the rest still go out, and this is the only trace
+            // of what the model did not see.
+            tracing::warn!(
+                bot = %bot.id,
+                path = %path.display(),
+                "bot home file unreadable; the prompt is missing that section"
+            );
+        }
+        Some(prompt)
     }
 
     pub fn set_project_action_runtime(

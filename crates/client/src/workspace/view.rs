@@ -1039,6 +1039,7 @@ mod tests {
                 session("work", "mini", SessionStatus::Working, None),
             ],
             spaces: Vec::new(),
+            bots: Vec::new(),
         };
         let derive = |state: &WorkspaceState| {
             super::derive(

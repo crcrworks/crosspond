@@ -588,6 +588,7 @@ pub(crate) fn seed(
             parent_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.delegated.then_some(ChildKind::Subagent),
             sleep: None,
+            bot_id: None,
         };
         doc.upsert_chat(&chat)?;
         if let Some(status) = demo.status {

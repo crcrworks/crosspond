@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, ToJson};
 use serde::{Deserialize, Serialize};
 
-use zeron_proto::{Chat, ChatConfig, Device, Session, SessionStatus, Space};
+use zeron_proto::{Bot, Chat, ChatConfig, Device, Session, SessionStatus, Space};
 
 use crate::schema::DocError;
 
@@ -50,6 +50,10 @@ pub struct WorkspaceState {
     pub spaces: Vec<Space>,
     pub chats: Vec<Chat>,
     pub sessions: Vec<Session>,
+    /// Persistent bots ([`zeron_proto::Bot`]); empty on a workspace that never
+    /// made one.
+    #[serde(default)]
+    pub bots: Vec<Bot>,
 }
 
 /// Result of a `delete_space` cascade — the chat ids removed alongside the
@@ -535,7 +539,53 @@ impl WorkspaceDoc {
             spaces: self.read_spaces()?,
             chats: self.read_chats()?,
             sessions: self.read_sessions()?,
+            bots: self.read_bots()?,
         })
+    }
+
+    // ── bots ────────────────────────────────────────────────────────────────
+
+    /// Upsert a bot row (the row only: `BOTS.md` / `MEMORY.md` live in its
+    /// home directory, which the row points at).
+    pub fn upsert_bot(&self, bot: &Bot) -> Result<(), DocError> {
+        let row = self.row("bots", &bot.id)?;
+        row.insert("id", bot.id.as_str())?;
+        row.insert("name", bot.name.as_str())?;
+        row.insert("deviceId", bot.device_id.as_str())?;
+        set_opt_str(&row, "home", bot.home.as_deref())?;
+        row.insert(
+            "backend",
+            LoroValue::from(serde_json::to_value(&bot.backend)?),
+        )?;
+        set_opt_str(
+            &row,
+            "conversationChatId",
+            bot.conversation_chat_id.as_deref(),
+        )?;
+        row.insert("createdAt", bot.created_at.timestamp_millis())?;
+        set_opt_ms(&row, "updatedAt", bot.updated_at)?;
+        set_opt_ms(&row, "archivedAt", bot.archived_at)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Remove a bot row (its home directory and conversation stay).
+    pub fn delete_bot(&self, bot_id: &str) -> Result<bool, DocError> {
+        let bots = self.doc.get_map("bots");
+        let existed = bots.get(bot_id).is_some();
+        bots.delete(bot_id)?;
+        self.doc.commit();
+        Ok(existed)
+    }
+
+    pub fn read_bots(&self) -> Result<Vec<Bot>, DocError> {
+        let mut bots: Vec<Bot> = self
+            .read_rows::<RawBot>("bots")?
+            .into_iter()
+            .map(Bot::from)
+            .collect();
+        bots.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(bots)
     }
 
     // ── meta ────────────────────────────────────────────────────────────────
@@ -772,6 +822,48 @@ pub(crate) struct RawChat {
     slept_at: Option<i64>,
     #[serde(default)]
     sleep_woke_at: Option<i64>,
+    /// The bot whose conversation this chat is, when it is one.
+    #[serde(default)]
+    bot_id: Option<String>,
+}
+
+/// A bot row as the registry stores it: the home directory is a path (the
+/// markdown itself is a file there), and the binding is its own object.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawBot {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
+    home: Option<String>,
+    backend: zeron_proto::BotBinding,
+    #[serde(default)]
+    conversation_chat_id: Option<String>,
+    #[serde(default)]
+    created_at: i64,
+    #[serde(default)]
+    updated_at: Option<i64>,
+    #[serde(default)]
+    archived_at: Option<i64>,
+}
+
+impl From<RawBot> for Bot {
+    fn from(raw: RawBot) -> Self {
+        Bot {
+            id: raw.id,
+            name: raw.name.unwrap_or_default(),
+            device_id: raw.device_id.unwrap_or_default(),
+            home: raw.home,
+            backend: raw.backend,
+            conversation_chat_id: raw.conversation_chat_id,
+            created_at: dt(raw.created_at),
+            updated_at: raw.updated_at.map(dt),
+            archived_at: raw.archived_at.map(dt),
+        }
+    }
 }
 
 /// Decode a chat row's `config` leniently: unknown enum values (a newer
@@ -820,6 +912,7 @@ impl From<RawChat> for Chat {
                 at: dt(raw.slept_at.unwrap_or(until)),
                 woke_at: raw.sleep_woke_at.map(dt),
             }),
+            bot_id: raw.bot_id,
         }
     }
 }
@@ -962,6 +1055,7 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             sleep: None,
+            bot_id: None,
         }
     }
 

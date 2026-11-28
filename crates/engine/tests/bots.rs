@@ -1,0 +1,633 @@
+//! Bots, end to end: the row, the home directory, the prompt its turns start
+//! with, and what survives a restart.
+//!
+//! These run against a real `EngineCore` (Loro/SQLite registry, doc host,
+//! sessions engine) over the in-memory IPC transport, so every assertion goes
+//! through the same code a client's call would.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::json;
+
+use zeron_engine::{EngineCore, HarnessRegistry};
+use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_proto::{
+    AgentEvent, BotBinding, ChatConfig, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
+    SandboxLevel, SteeringMode,
+};
+use zeron_rpc::{RpcService, methods};
+
+/// Records every prompt it is asked to run, and answers at once.
+struct Recorder {
+    prompts: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+}
+
+#[async_trait]
+impl Harness for Recorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![
+            Model {
+                default: true,
+                id: "mock-1".into(),
+                label: "Mock 1".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+                options: vec![],
+            },
+            Model {
+                default: false,
+                id: "mock-narrow".into(),
+                label: "Mock narrow".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal],
+                options: vec![],
+            },
+        ])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        self.requests.lock().unwrap().push(request);
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "noted".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("bot-session".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
+
+struct Rig {
+    core: EngineCore,
+    prompts: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+}
+
+impl Rig {
+    fn new(dir: &std::path::Path) -> Self {
+        Self::assemble(dir, None)
+    }
+
+    /// Assemble against `dir`; `previous` re-registers a recorder that already
+    /// collected prompts (a restart sees the same tree).
+    fn assemble(dir: &std::path::Path, previous: Option<&Rig>) -> Self {
+        let prompts = previous
+            .map(|rig| rig.prompts.clone())
+            .unwrap_or_default();
+        let requests = previous
+            .map(|rig| rig.requests.clone())
+            .unwrap_or_default();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(Recorder {
+            prompts: prompts.clone(),
+            requests: requests.clone(),
+        }));
+        let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
+            .expect("engine core assembles");
+        core.sessions.set_no_ipc_port();
+        Self {
+            core,
+            prompts,
+            requests,
+        }
+    }
+
+    async fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        zeron_rpc::memory_client(self.core.rpc_service())
+            .call(method, params)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    fn binding() -> serde_json::Value {
+        json!({ "harness": "mock", "model": "mock-1", "reasoning": "high" })
+    }
+
+    /// Create a bot with instructions and its conversation, in the order the
+    /// IPC docs describe: the bot (and the id of its conversation) first, the
+    /// chat row afterwards — so the chat has to pick up the marker itself.
+    async fn bot_with_instructions(&self, id: &str, instructions: &str) -> String {
+        let chat_id = format!("{id}-chat");
+        let bot = self
+            .rpc(
+                methods::CREATE_BOT,
+                json!({
+                    "botId": id,
+                    "name": "Ada",
+                    "backend": Self::binding(),
+                    "conversationChatId": chat_id,
+                }),
+            )
+            .await
+            .expect("createBot");
+        assert_eq!(bot["conversationChatId"], json!(chat_id));
+        self.rpc(
+            methods::SET_BOT_INSTRUCTIONS,
+            json!({ "botId": id, "text": instructions }),
+        )
+        .await
+        .expect("setBotInstructions");
+        // The conversation chat row: a client creates chats through Mutate;
+        // here the bot's own row is what marks it.
+        self.rpc(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "deviceId": self.core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+        self.core
+            .workspace
+            .rename_chat(&chat_id, "Ada")
+            .expect("pre-title so no title run starts");
+        // Nothing else runs here: a chat made after its bot must already be
+        // the bot's conversation, with the bot's binding, on its own.
+        let row = self.core.workspace.chat(&chat_id).unwrap().unwrap();
+        assert_eq!(row.bot_id.as_deref(), Some(id), "createChat marks the bot's chat");
+        assert_eq!(
+            row.config.as_ref().and_then(|config| config.model.as_deref()),
+            Some("mock-1"),
+            "createChat applies the bot's binding"
+        );
+        chat_id
+    }
+
+    async fn send(&self, chat_id: &str, text: &str) {
+        self.rpc(
+            methods::QUEUE_MESSAGE,
+            json!({ "chatId": chat_id, "text": text }),
+        )
+        .await
+        .expect("queueMessage");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let idle = self
+                .core
+                .sessions
+                .session_status(chat_id)
+                .is_some_and(|row| row.status == zeron_proto::SessionStatus::Idle);
+            let ran = self
+                .prompts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|prompt| prompt.ends_with(text));
+            if idle && ran {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the bot's turn never ran for {chat_id}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn last_prompt(&self) -> String {
+        self.prompts.lock().unwrap().last().cloned().unwrap_or_default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_replies_in_its_conversation_with_its_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig
+        .bot_with_instructions("ada", "Answer in one sentence, and always name the pond.")
+        .await;
+    rig.send(&chat, "what are you working on?").await;
+
+    let prompt = rig.last_prompt();
+    assert!(
+        prompt.starts_with("You are Ada, a Crosspond bot."),
+        "identity section missing: {prompt}"
+    );
+    assert!(prompt.contains("Answer in one sentence, and always name the pond."));
+    assert!(prompt.contains("## Memory"));
+    assert!(prompt.contains("private scratchpad"));
+    assert!(prompt.ends_with("what are you working on?"));
+
+    // The chat is the bot's conversation, and it runs the bot's binding.
+    let row = rig.core.workspace.chat(&chat).unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    let config = row.config.expect("the conversation has a config");
+    assert_eq!(config.harness, HarnessId::Mock);
+    assert_eq!(config.model.as_deref(), Some("mock-1"));
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_registry_home_files_and_conversation_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Rig::new(dir.path());
+    let chat = first.bot_with_instructions("ada", "Be terse.").await;
+    first.send(&chat, "first turn").await;
+
+    first.core.shutdown().await;
+    drop(first);
+
+    // A fresh engine over the same data dir: the row, the home, the
+    // conversation and its transcript are what the last process left.
+    let second = Rig::assemble(dir.path(), None);
+    // (`WatchBots` is a stream; ask the service directly so the test can read
+    // its first frame without waiting for a stream to end.)
+    let zeron_rpc::RpcReply::Stream(mut bots) = second
+        .core
+        .rpc_service()
+        .handle(methods::WATCH_BOTS, json!({}))
+        .await
+        .expect("watchBots")
+    else {
+        panic!("WatchBots is a stream");
+    };
+    let first = bots.next().await.expect("a first frame");
+    let first: Vec<serde_json::Value> = serde_json::from_value(first).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["id"], json!("ada"));
+
+    let listed = second.core.workspace.read_bots().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "ada");
+    assert_eq!(listed[0].name, "Ada");
+    assert_eq!(listed[0].conversation_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(listed[0].backend.harness, HarnessId::Mock);
+    let home = listed[0].home.clone().expect("the home is on the row");
+    let instructions = std::fs::read_to_string(std::path::Path::new(&home).join("BOTS.md")).unwrap();
+    assert_eq!(instructions, "Be terse.");
+
+    let reopened = second
+        .rpc(methods::OPEN_BOT_CONVERSATION, json!({ "botId": "ada" }))
+        .await
+        .unwrap();
+    assert_eq!(reopened["chatId"], json!(chat));
+    assert_eq!(reopened["created"], json!(false));
+
+    let entries = second
+        .core
+        .doc_host
+        .open(&chat)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    // (The assistant reply may still be waiting on the 120 ms doc fold; the
+    // user's message is written before its turn starts and must be there.)
+    assert!(
+        entries.iter().any(|entry| entry.role
+            == zeron_doc::MessageRole::User
+            && entry.parts.iter().any(|part| matches!(
+                part,
+                zeron_doc::MessagePart::Text { text, .. } if text == "first turn"
+            ))),
+        "the transcript survived: {entries:?}"
+    );
+
+    second.send(&chat, "second turn").await;
+    let prompts = second.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1, "one turn in the second process: {prompts:?}");
+    assert!(prompts.last().unwrap().contains("Be terse."));
+    drop(prompts);
+    second.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editing_memory_outside_the_engine_reaches_the_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+    rig.send(&chat, "remember the pond").await;
+    assert!(!rig.last_prompt().contains("the pond is at 51.5N"));
+
+    // Edited with any editor, not through the engine.
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    let memory = std::path::Path::new(bot.home.as_deref().unwrap()).join("MEMORY.md");
+    std::fs::write(&memory, "# Memory\n\nThe pond is at 51.5N.\n").unwrap();
+
+    rig.send(&chat, "where is the pond").await;
+    let prompt = rig.last_prompt();
+    assert!(
+        prompt.contains("The pond is at 51.5N."),
+        "the edited memory never reached the turn: {prompt}"
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backend_that_does_not_offer_a_model_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({ "botId": "ada", "name": "Ada", "backend": Rig::binding() }),
+    )
+    .await
+    .unwrap();
+
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_BINDING,
+            json!({
+                "botId": "ada",
+                "backend": { "harness": "mock", "model": "gpt-imaginary" },
+            }),
+        )
+        .await
+        .expect_err("an undeclared model is refused");
+    assert!(refused.contains("gpt-imaginary"), "{refused}");
+    assert!(refused.contains("does not offer"), "{refused}");
+
+    // An effort level the chosen model does not list is refused too, and the
+    // row keeps the binding it had (nothing was swapped or guessed).
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_BINDING,
+            json!({
+                "botId": "ada",
+                "backend": {
+                    "harness": "mock",
+                    "model": "mock-narrow",
+                    "reasoning": "high",
+                },
+            }),
+        )
+        .await
+        .expect_err("an undeclared effort level is refused");
+    assert!(refused.contains("High"), "{refused}");
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert_eq!(bot.backend.model.as_deref(), Some("mock-1"));
+    assert_eq!(bot.backend.reasoning, Some(ReasoningLevel::High));
+
+    // What the backend does declare is accepted.
+    let updated = rig
+        .rpc(
+            methods::SET_BOT_BINDING,
+            json!({
+                "botId": "ada",
+                "backend": {
+                    "harness": "mock",
+                    "model": "mock-narrow",
+                    "reasoning": "minimal",
+                },
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated["backend"]["model"], json!("mock-narrow"));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workers_prompt_keeps_the_knowledge_and_drops_the_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Never use bullet points.").await;
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    let home = std::path::Path::new(bot.home.as_deref().unwrap());
+    std::fs::write(home.join("MEMORY.md"), "# Memory\n\nThe repo lives in ~/dev/pond.\n").unwrap();
+
+    // A thread the bot spawned: a child chat carrying the bot's id.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "ada-worker",
+            "deviceId": rig.core.device_id,
+            "parentChatId": chat,
+            "childKind": "subagent",
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .unwrap();
+    rig.core
+        .workspace
+        .set_chat_bot("ada-worker", "ada")
+        .unwrap();
+    rig.core.workspace.rename_chat("ada-worker", "Worker").unwrap();
+
+    rig.send("ada-worker", "do the thing").await;
+    let prompt = rig.last_prompt();
+    assert!(prompt.contains("The repo lives in ~/dev/pond."), "{prompt}");
+    assert!(
+        !prompt.contains("Never use bullet points."),
+        "the bot's coordination rules leaked into a worker: {prompt}"
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_a_bot_gets_no_bot_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "plain",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .unwrap();
+    rig.core.workspace.rename_chat("plain", "Plain").unwrap();
+    rig.send("plain", "hello").await;
+    assert_eq!(rig.last_prompt(), "hello");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bot_surface_renames_archives_and_deletes_without_touching_the_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+    let before = rig.core.workspace.bot("ada").unwrap().unwrap();
+
+    let renamed = rig
+        .rpc(methods::RENAME_BOT, json!({ "botId": "ada", "name": "Ada Lovelace" }))
+        .await
+        .unwrap();
+    assert_eq!(renamed["name"], json!("Ada Lovelace"));
+
+    let archived = rig
+        .rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .await
+        .unwrap();
+    assert!(archived["archivedAt"].is_string());
+    assert!(rig.core.workspace.bot("ada").unwrap().unwrap().is_archived());
+
+    let deleted = rig
+        .rpc(methods::DELETE_BOT, json!({ "botId": "ada" }))
+        .await
+        .unwrap();
+    assert_eq!(deleted["deleted"], json!(true));
+    assert!(rig.core.workspace.bot("ada").unwrap().is_none());
+    assert!(rig.core.workspace.chat(&chat).unwrap().is_some());
+    assert!(std::path::Path::new(before.home.as_deref().unwrap()).exists());
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archived_bot_steps_aside_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
+
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .await
+        .unwrap();
+    rig.send(&chat, "while archived").await;
+    assert_eq!(
+        rig.last_prompt(),
+        "while archived",
+        "an archived bot takes no part in its conversation's turns"
+    );
+
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": false }))
+        .await
+        .unwrap();
+    rig.send(&chat, "after unarchiving").await;
+    let prompt = rig.last_prompt();
+    assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
+    assert!(prompt.contains("Always name the pond."));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_create_still_marks_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let first = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({ "botId": "ada", "name": "Ada", "backend": Rig::binding() }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["conversationChatId"], json!(null));
+
+    // The chat is made, then the create is retried naming it.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "ada-chat",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .unwrap();
+    let retried = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ada",
+                "name": "Ada",
+                "backend": Rig::binding(),
+                "conversationChatId": "ada-chat",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried["id"], json!("ada"));
+    // The bot's *own* record of its conversation is what makes its turns run as
+    // the bot: without it the chat reads as a thread the bot spawned
+    // (`MEMORY.md` but no `BOTS.md`) and a reopen mints a second chat.
+    assert_eq!(retried["conversationChatId"], json!("ada-chat"));
+    let row = rig.core.workspace.chat("ada-chat").unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        row.config.as_ref().and_then(|config| config.model.as_deref()),
+        Some("mock-1")
+    );
+    // A bot has one conversation: reopening names the same chat, not a new one.
+    let opened = rig
+        .rpc(methods::OPEN_BOT_CONVERSATION, json!({ "botId": "ada" }))
+        .await
+        .unwrap();
+    assert_eq!(opened["chatId"], json!("ada-chat"));
+    assert_eq!(opened["created"], json!(false));
+
+    // A retry naming a *different* chat is refused rather than splitting the
+    // bot across two conversations.
+    let refused = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ada",
+                "name": "Ada",
+                "backend": Rig::binding(),
+                "conversationChatId": "other-chat",
+            }),
+        )
+        .await;
+    assert!(
+        refused.as_ref().is_err_and(|error| error.contains("already has the conversation")),
+        "a second conversation is refused: {refused:?}"
+    );
+    rig.core.shutdown().await;
+}
+
+#[test]
+fn a_bot_binding_serializes_without_filling_in_what_was_not_chosen() {
+    let binding = BotBinding {
+        harness: HarnessId::Mock,
+        model: None,
+        reasoning: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&binding).unwrap(),
+        json!({ "harness": "mock" })
+    );
+    let config = ChatConfig {
+        harness: HarnessId::Mock,
+        model: None,
+        reasoning: None,
+        model_options: Default::default(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        access: Default::default(),
+        plan: false,
+    };
+    assert!(config.model.is_none());
+}
