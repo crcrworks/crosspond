@@ -1742,7 +1742,9 @@ impl DocHost {
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:
     /// identity, its own instructions (its main conversation only), its memory
-    /// and how to answer. `None` for every chat a person started.
+    /// and how to answer. `None` for every chat a person started, and for one
+    /// whose bot is archived (an archived bot steps aside; its conversation
+    /// keeps working, without it).
     ///
     /// Applied to the RUN, never to the transcript: the doc keeps what the
     /// person (or the bot) actually said, exactly as a provider's own prompt
@@ -1752,8 +1754,21 @@ impl DocHost {
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        if bot.is_archived() {
+            return None;
+        }
         let main_conversation = bot.conversation_chat_id.as_deref() == Some(chat_id);
-        Some(bots.prompt(&bot, main_conversation))
+        match bots.prompt(&bot, main_conversation) {
+            Ok(prompt) => Some(prompt),
+            Err(error) => {
+                // A home the engine cannot read (permissions, a symlink loop,
+                // a disk error) is not "a bot with no instructions": say so
+                // and run the turn without a bot identity rather than
+                // pretending it has none.
+                tracing::warn!(bot = %bot.id, error = %error, "bot prompt unreadable");
+                None
+            }
+        }
     }
 
     pub fn set_project_action_runtime(

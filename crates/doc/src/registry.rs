@@ -1471,6 +1471,16 @@ impl RegistryDoc {
         Ok(bots)
     }
 
+    /// The bot that names `chat_id` as its conversation, if one does — how a
+    /// chat created *after* its bot row finds out it is a bot's own (nothing
+    /// else re-applies that marker).
+    pub fn bot_for_conversation(&self, chat_id: &str) -> Result<Option<Bot>, DocError> {
+        Ok(self
+            .read_bots()?
+            .into_iter()
+            .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id)))
+    }
+
     /// LWW display name. `false` when no such row.
     pub fn rename_bot(&mut self, id: &str, name: &str) -> Result<bool, DocError> {
         if !self.row_exists(KIND_BOTS, id) {

@@ -405,9 +405,10 @@ pub struct Bot {
     pub name: String,
     /// The device that holds the home directory (and runs the bot's turns).
     pub device_id: String,
-    /// Absolute path of the bot's home directory on `device_id`, when the
-    /// engine has made one. `None` until the first turn (a bot can exist
-    /// before its home is created); the engine then uses
+    /// Absolute path of the bot's home directory on `device_id`. The engine
+    /// makes it when it creates the bot and records it here; `None` only on a
+    /// row whose home has not been made on this device yet (one written by
+    /// another device, or by a hand-made row), where the engine falls back to
     /// `{data_dir}/bots/{id}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
@@ -432,7 +433,9 @@ impl Bot {
         format!("bot:{}", self.id)
     }
 
-    /// Whether it is archived (nothing takes its turns until it is unarchived).
+    /// Whether it is archived: its row, home and conversation stay, but its
+    /// turns run without it (no identity, `BOTS.md` or `MEMORY.md`) until it
+    /// is unarchived.
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
     }

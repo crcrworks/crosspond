@@ -1,4 +1,4 @@
-# ADR 0003: The bot layer attaches to the engine (registry row + command plane), and reactivity is a wake into that plane
+# ADR 0004: The bot layer attaches to the engine (registry row + command plane), and reactivity is a wake into that plane
 
 - Status: Accepted (implemented for the bot entity; the wake scheduler is tracked separately)
 - Date: 2026-11-28
@@ -70,14 +70,35 @@ Two facts from the code constrain the answer (see
    rules. The prompt states this per conversation, and the data model keeps them
    separate so the rule is structural rather than a convention.
 
-5. **Native parity is enforced where a bot binds a backend.** `SetBotBinding` /
+5. **A bot's conversation is the bot's, on any creation order.** `CreateBot`
+   may name a chat that does not exist yet; `createChat` (and
+   `OpenBotConversation`) then apply the marker and the bot's binding, because
+   nothing re-applies them later. A chat that is the bot's conversation must
+   never run as an ordinary chat — that would silently drop the identity, the
+   instructions and the memory. A retried `CreateBot` (idempotent by id) still
+   finishes that repair.
+
+6. **Archiving a bot means it steps aside.** The row, the home directory and
+   the conversation all stay (a conversation is not deleted or frozen because
+   its bot was archived), but the bot's turns run without it: no identity, no
+   `BOTS.md`, no `MEMORY.md`. This is enforced where the prompt is assembled —
+   the one place every turn passes through — rather than in each caller that
+   could start a turn.
+
+7. **A bot id maps to exactly one home directory.** Ids are minted by clients,
+   so the id-to-directory mapping is total, path-safe and one-to-one: two bots
+   that shared a directory would read and write each other's `BOTS.md`. A home
+   file that exists but cannot be read is an error rather than an empty
+   section, so a bot never silently loses the instructions the person can see.
+
+8. **Native parity is enforced where a bot binds a backend.** `SetBotBinding` /
    `CreateBot` consult the backend's declared catalog and its reasoning ladder.
    A model the backend does not offer, or an effort level the chosen model does
    not list, is **refused by name**; a value the backend does not declare stays
    unknown (`BotBinding::model`/`reasoning` are `Option` and are omitted from
    the wire when unset). Nothing is filled in, and nothing is swapped.
 
-6. **Notification policy is not re-implemented.** A bot's turn ends as a normal
+9. **Notification policy is not re-implemented.** A bot's turn ends as a normal
    turn, so the engine's existing `desktop_notify` decides whether it rings.
 
 ## Consequences
@@ -96,6 +117,11 @@ Two facts from the code constrain the answer (see
 - Deleting a bot tombstones its row only: the home directory and the
   conversation stay, because a chat is not deleted by deleting the bot that
   owned it.
+- A bot's home is **device-local, like `repos.json`**: the row syncs, the files
+  do not. `SetBotInstructions` / `SetBotMemory` write the home of the engine
+  that received the call, so editing a bot whose `deviceId` is another machine
+  is not defined yet (the design draft's "the bot lives where its home is"
+  reading: the device holding the home is the one that can edit it).
 - Not in this change, deliberately: the wake scheduler (`wakeAt`/`[routine]`
   timers, retry while busy, missed-wake recording) and routine/memory-dream
   processing. This ADR records where they attach; issue #3 implements the

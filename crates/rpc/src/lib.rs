@@ -183,11 +183,15 @@ pub mod methods {
     /// markdown on the owning device, read and written by the `Bot*` calls.
     pub const WATCH_BOTS: &str = "WatchBots";
     /// `CreateBot {botId, name, backend, conversationChatId?}` → the bot row:
-    /// makes its home directory (`BOTS.md`, `MEMORY.md`) and, when named, marks
-    /// the conversation chat as its own. Idempotent by id.
+    /// makes its home directory (`BOTS.md`, `MEMORY.md`) and, when named, makes
+    /// that chat the bot's conversation — whether the chat exists already or is
+    /// created afterwards (`createChat` and `OpenBotConversation` both apply
+    /// the marker and the bot's binding). Idempotent by id.
     pub const CREATE_BOT: &str = "CreateBot";
     /// `RenameBot {botId, name}`, `SetBotArchived {botId, archived}`,
     /// `DeleteBot {botId}` (the row only — its home and conversation stay).
+    /// Archiving means the bot steps aside: its conversation keeps working, but
+    /// its turns run without the bot's identity, instructions or memory.
     pub const RENAME_BOT: &str = "RenameBot";
     pub const SET_BOT_ARCHIVED: &str = "SetBotArchived";
     pub const DELETE_BOT: &str = "DeleteBot";

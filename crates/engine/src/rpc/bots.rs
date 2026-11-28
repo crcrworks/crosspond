@@ -103,18 +103,10 @@ impl EngineRpc {
         Ok(())
     }
 
-    /// The chat config a bot's conversation runs with: the bot's binding, and
-    /// no other pinned choices.
-    pub(super) fn conversation_config(binding: &BotBinding) -> ChatConfig {
-        ChatConfig {
-            harness: binding.harness,
-            model: binding.model.clone(),
-            reasoning: binding.reasoning,
-            model_options: Default::default(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
-            access: Default::default(),
-            plan: false,
-        }
+    /// The chat config a bot's conversation runs with ([`conversation_config`]),
+    /// spelled here for the call sites in this module.
+    fn conversation_config(binding: &BotBinding) -> ChatConfig {
+        crate::bots::conversation_config(binding)
     }
 
     /// `WatchBots`: every bot row, current value first.
@@ -125,8 +117,11 @@ impl EngineRpc {
     /// `CreateBot {botId, name, backend, conversationChatId?}` → the row.
     ///
     /// Creates the home directory (`BOTS.md` + `MEMORY.md`), the row, and —
-    /// when the caller named one — its conversation chat, marked as the bot's.
-    /// Idempotent by `botId`: a retried create returns the existing row.
+    /// when the caller named one — marks that chat as the bot's conversation
+    /// (and points it at the bot's binding). The chat may not exist yet: a
+    /// client is free to `createChat` afterwards, and `createChat` then finds
+    /// the bot that names it. Idempotent by `botId`: a retried create returns
+    /// the existing row, still repairing a conversation named by the retry.
     pub(super) async fn create_bot(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -140,6 +135,12 @@ impl EngineRpc {
         }
         let p: Params = super::parse_params(params)?;
         if let Some(existing) = self.workspace.bot(&p.bot_id).map_err(failed)? {
+            // A retried create still finishes the job: the conversation the
+            // retry names gets its marker, whether or not it existed before.
+            match p.conversation_chat_id.as_deref() {
+                Some(chat_id) => self.attach_conversation(chat_id, &existing)?,
+                None => {}
+            }
             return RpcReply::value(&existing);
         }
         self.check_binding(&p.backend).await?;
@@ -165,10 +166,12 @@ impl EngineRpc {
 
     /// Make `chat_id` the bot's main conversation: a chat row carrying `botId`,
     /// configured with the bot's binding.
+    ///
+    /// A chat that does not exist yet is not an error and not a promise: the
+    /// bot row already names it, and `create_chat_hosted` applies the marker
+    /// (and the binding) when the client makes that chat.
     fn attach_conversation(&self, chat_id: &str, bot: &Bot) -> Result<(), RpcError> {
         if self.workspace.chat(chat_id).map_err(failed)?.is_none() {
-            // The caller (or a client) still creates the chat row; the bot row
-            // names it either way, and the marker lands when it does.
             return Ok(());
         }
         self.workspace.set_chat_bot(chat_id, &bot.id).map_err(failed)?;

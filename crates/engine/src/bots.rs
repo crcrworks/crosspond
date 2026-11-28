@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use zeron_proto::Bot;
+use zeron_proto::{Bot, BotBinding, ChatConfig};
 
 use crate::EngineError;
 
@@ -52,6 +52,24 @@ decisions, how things work here.
 - Never put progress, task ids or commit hashes here — those live in threads
   and git.
 ";
+
+/// The chat config a bot's conversation runs with: the bot's binding, and no
+/// other pinned choices.
+///
+/// One place, because two paths write it — `CreateBot` marking a conversation
+/// that already exists, and `create_chat_hosted` marking one a client makes
+/// after the bot's row — and the row must hold the same thing either way.
+pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
+    ChatConfig {
+        harness: binding.harness,
+        model: binding.model.clone(),
+        reasoning: binding.reasoning,
+        model_options: Default::default(),
+        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+        access: Default::default(),
+        plan: false,
+    }
+}
 
 /// The home directories of the bots this device runs.
 #[derive(Clone, Debug)]
@@ -129,11 +147,25 @@ impl BotStore {
     /// `main_conversation` distinguishes the bot's own conversation — where it
     /// is the one talking — from a thread it spawned, which inherits the
     /// knowledge but not the coordination rules.
-    pub fn prompt(&self, bot: &Bot, main_conversation: bool) -> String {
+    ///
+    /// An archived bot steps aside: it keeps its row, its home and its
+    /// conversation, but its turns run without it — no identity, no
+    /// instructions, no memory — until it is unarchived. Nothing else in the
+    /// engine can stop a turn that a person (or a thread) starts in that chat,
+    /// so this is where "archiving stops the bot" is enforced.
+    ///
+    /// A file that cannot be read (other than by being absent, which means
+    /// "nothing written yet") is an error, not a silently empty section: a bot
+    /// whose `BOTS.md` the person can see but the engine cannot read must not
+    /// look like a bot with no instructions.
+    pub fn prompt(&self, bot: &Bot, main_conversation: bool) -> Result<String, EngineError> {
+        if bot.is_archived() {
+            return Ok(String::new());
+        }
         let name = bot.name.trim();
         let name = if name.is_empty() { bot.id.as_str() } else { name };
         let home = self.home(&bot.id);
-        let memory = self.read_file(&bot.id, MEMORY_FILE).unwrap_or_default();
+        let memory = self.read_file(&bot.id, MEMORY_FILE)?;
         let mut out = String::new();
         out.push_str(&format!("You are {name}, a Crosspond bot.\n"));
         if main_conversation {
@@ -148,9 +180,7 @@ impl BotStore {
             );
         }
         if main_conversation {
-            let instructions = self
-                .read_file(&bot.id, INSTRUCTIONS_FILE)
-                .unwrap_or_default();
+            let instructions = self.read_file(&bot.id, INSTRUCTIONS_FILE)?;
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(
                     "\n## Your instructions\n\n{}\n",
@@ -177,7 +207,7 @@ impl BotStore {
             instructions_path = home.join(INSTRUCTIONS_FILE).display(),
             memory_path = home.join(MEMORY_FILE).display(),
         ));
-        out
+        Ok(out)
     }
 }
 
@@ -193,24 +223,32 @@ fn file_name(name: &str) -> Result<&'static str, EngineError> {
     }
 }
 
-/// A bot id as a directory name: ids are minted by clients, so keep the
-/// mapping total and harmless (no separators, no `.`/`..`).
+/// A bot id as a directory name: ids are minted by clients, so the mapping has
+/// to be total, harmless (no separators, no `.`/`..`) and one-to-one — two bots
+/// that share a directory would read and write each other's `BOTS.md`.
+///
+/// A plain `[a-z0-9_-]` character stands for itself; anything else (uppercase
+/// included, so `Ada` and `ada` stay two bots on a case-insensitive
+/// filesystem) is written `~<lowercase hex>~`. `~` is never passed through, so
+/// an escape can never be mistaken for literal text and the map is injective.
 fn sanitize(id: &str) -> String {
-    let cleaned: String = id
-        .chars()
-        .map(|c| {
-            // No dots: an id is a directory name, and `.`/`..` must not be one.
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    match cleaned.trim_matches(['.', '-', '_']) {
-        "" => "bot".to_string(),
-        other => other.to_string(),
+    if id.is_empty() {
+        // No id at all: one fallback home, and ids are never empty in practice.
+        return "bot".to_string();
     }
+    let mut out = String::with_capacity(id.len());
+    for c in id.chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_') {
+            out.push(c);
+        } else {
+            out.push('~');
+            for byte in (c as u32).to_be_bytes().iter().skip_while(|b| **b == 0) {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            out.push('~');
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -270,13 +308,13 @@ mod tests {
         store.write_file("ada", MEMORY_FILE, "the repo lives in ~/dev/pond").unwrap();
         let bot = bot("ada");
 
-        let main = store.prompt(&bot, true);
+        let main = store.prompt(&bot, true).unwrap();
         assert!(main.starts_with("You are Ada, a Crosspond bot."));
         assert!(main.contains("always answer in haiku"));
         assert!(main.contains("the repo lives in ~/dev/pond"));
         assert!(main.contains("private scratchpad"));
 
-        let worker = store.prompt(&bot, false);
+        let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("always answer in haiku"));
         assert!(worker.contains("the repo lives in ~/dev/pond"));
     }
@@ -288,7 +326,38 @@ mod tests {
         let escaped = store.home("../../etc");
         assert!(escaped.starts_with(store.root()));
         assert_eq!(escaped.parent(), Some(store.root()));
-        assert!(!escaped.to_string_lossy().contains(".."));
-        assert_eq!(store.home(".."), store.root().join("bot"));
+        let name = escaped.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(!name.contains(".."), "no traversal in the directory name: {name}");
+        assert!(!name.contains('/'), "no separators in the directory name: {name}");
+    }
+
+    #[test]
+    fn two_ids_never_share_a_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let ids = ["ada", "Ada", "a/b", "a:b", "a~2f~b", "a.b", "a-b", "a_b", "ada "];
+        let mut homes: Vec<_> = ids.iter().map(|id| store.home(id)).collect();
+        homes.sort();
+        homes.dedup();
+        assert_eq!(homes.len(), ids.len(), "every id gets its own directory");
+        for id in ids {
+            let home = store.home(id);
+            assert!(home.starts_with(store.root()), "{id} escaped");
+            assert!(!home.to_string_lossy().contains(".."), "{id} kept a dot");
+        }
+    }
+
+    #[test]
+    fn an_archived_bot_steps_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        store.write_file("ada", INSTRUCTIONS_FILE, "be terse").unwrap();
+        store.write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond").unwrap();
+        let mut bot = bot("ada");
+        assert!(!store.prompt(&bot, true).unwrap().is_empty());
+        bot.archived_at = Some(Utc::now());
+        assert_eq!(store.prompt(&bot, true).unwrap(), "");
+        assert_eq!(store.prompt(&bot, false).unwrap(), "");
     }
 }

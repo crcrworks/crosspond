@@ -1280,6 +1280,22 @@ impl WorkspaceHost {
             None => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
+        // A bot may already name this chat as its conversation: `CreateBot`
+        // lands the row, a client makes the chat afterwards. The marker (and
+        // the bot's binding, unless the caller chose its own) is applied here,
+        // because nothing re-applies it later — without it the conversation
+        // would run as an ordinary chat with no identity, no `BOTS.md` and no
+        // `MEMORY.md`.
+        // The bot row is the source of truth for its conversation's backend, so
+        // the bot's binding wins over whatever the caller asked for — the same
+        // thing `CreateBot` and `SetBotBinding` do to a conversation that
+        // already exists.
+        let claimed_by = self.read(|doc| doc.bot_for_conversation(chat_id))?;
+        let config = match &claimed_by {
+            Some(bot) => Some(crate::bots::conversation_config(&bot.backend)),
+            None => config,
+        };
+        let bot_id = claimed_by.as_ref().map(|bot| bot.id.clone());
         self.mutate(|doc| {
             doc.upsert_chat(&Chat {
                 id: chat_id.to_string(),
@@ -1307,7 +1323,7 @@ impl WorkspaceHost {
                 child_kind: child_kind.filter(|_| parent.is_some()),
                 parent_chat_id: parent,
                 sleep: None,
-                bot_id: None,
+                bot_id: bot_id.clone(),
             })
         })?;
         Ok(())

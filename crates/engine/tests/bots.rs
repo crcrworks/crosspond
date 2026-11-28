@@ -137,7 +137,9 @@ impl Rig {
         json!({ "harness": "mock", "model": "mock-1", "reasoning": "high" })
     }
 
-    /// Create a bot with instructions, its conversation, and a first message.
+    /// Create a bot with instructions and its conversation, in the order the
+    /// IPC docs describe: the bot (and the id of its conversation) first, the
+    /// chat row afterwards — so the chat has to pick up the marker itself.
     async fn bot_with_instructions(&self, id: &str, instructions: &str) -> String {
         let chat_id = format!("{id}-chat");
         let bot = self
@@ -176,12 +178,15 @@ impl Rig {
             .workspace
             .rename_chat(&chat_id, "Ada")
             .expect("pre-title so no title run starts");
-        // A chat created after the bot needs the marker and the binding.
-        let opened = self
-            .rpc(methods::OPEN_BOT_CONVERSATION, json!({ "botId": id }))
-            .await
-            .expect("openBotConversation");
-        assert_eq!(opened["chatId"], json!(chat_id));
+        // Nothing else runs here: a chat made after its bot must already be
+        // the bot's conversation, with the bot's binding, on its own.
+        let row = self.core.workspace.chat(&chat_id).unwrap().unwrap();
+        assert_eq!(row.bot_id.as_deref(), Some(id), "createChat marks the bot's chat");
+        assert_eq!(
+            row.config.as_ref().and_then(|config| config.model.as_deref()),
+            Some("mock-1"),
+            "createChat applies the bot's binding"
+        );
         chat_id
     }
 
@@ -499,6 +504,79 @@ async fn the_bot_surface_renames_archives_and_deletes_without_touching_the_home(
     assert!(rig.core.workspace.bot("ada").unwrap().is_none());
     assert!(rig.core.workspace.chat(&chat).unwrap().is_some());
     assert!(std::path::Path::new(before.home.as_deref().unwrap()).exists());
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archived_bot_steps_aside_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
+
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .await
+        .unwrap();
+    rig.send(&chat, "while archived").await;
+    assert_eq!(
+        rig.last_prompt(),
+        "while archived",
+        "an archived bot takes no part in its conversation's turns"
+    );
+
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": false }))
+        .await
+        .unwrap();
+    rig.send(&chat, "after unarchiving").await;
+    let prompt = rig.last_prompt();
+    assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
+    assert!(prompt.contains("Always name the pond."));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_create_still_marks_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let first = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({ "botId": "ada", "name": "Ada", "backend": Rig::binding() }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["conversationChatId"], json!(null));
+
+    // The chat is made, then the create is retried naming it.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "ada-chat",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .unwrap();
+    let retried = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ada",
+                "name": "Ada",
+                "backend": Rig::binding(),
+                "conversationChatId": "ada-chat",
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried["id"], json!("ada"));
+    let row = rig.core.workspace.chat("ada-chat").unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        row.config.as_ref().and_then(|config| config.model.as_deref()),
+        Some("mock-1")
+    );
     rig.core.shutdown().await;
 }
 
