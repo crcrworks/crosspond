@@ -49,6 +49,7 @@ fn origin(chat: &str) -> Origin {
         delegation: Default::default(),
         waits_on_background: true,
         bot_id: None,
+        ..Origin::default()
     }
 }
 

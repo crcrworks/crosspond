@@ -229,6 +229,26 @@ pub mod methods {
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
+    /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
+    /// name, whether it is archived, and the device its turns run on.
+    ///
+    /// An agent-visible read (an agent has to know who it can write to), so it
+    /// says only what a sender needs; the home paths and the backend binding
+    /// stay on the app's own `WatchBots`.
+    pub const LIST_BOTS: &str = "ListBots";
+    /// `MessageBot {bot | botId | name, text, reply?, fromChatId?}` →
+    /// `{turnId, botId, chatId}`: loose, natural-language mail from one bot to
+    /// another (ADR 0008).
+    ///
+    /// Asynchronous by construction: the message is written to the recipient's
+    /// turn queue and this answers at once — the sender never waits, and the
+    /// answer, when there is one, arrives later as a `[reply from …]` turn in
+    /// the sender's own conversation.
+    ///
+    /// Refused by name (never silently dropped): an unknown bot, an archived
+    /// one, a name that fits two bots, a bot whose turns run on another device,
+    /// and a sender that is not writing from a bot's own conversation.
+    pub const MESSAGE_BOT: &str = "MessageBot";
     /// `MentionBots {chatId, text}` → `{mentions, unresolved}`: hand a message
     /// to every bot it names with `@handle`, from any conversation. Each named
     /// bot gets one `[mention in …]` turn in its own conversation (or
@@ -989,6 +1009,11 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
+            // Mail between bots: who else is here, and writing to one. A sender
+            // can only be a bot's own conversation (the engine checks), and a
+            // message only queues a turn in the recipient's chat.
+            | methods::LIST_BOTS
+            | methods::MESSAGE_BOT
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is
             // in no allow-list, like `WakeBot`.)

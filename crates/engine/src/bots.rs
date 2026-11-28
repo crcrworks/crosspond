@@ -26,6 +26,30 @@ use zeron_proto::{Bot, BotBinding, ChatConfig};
 
 use crate::EngineError;
 
+/// How a bot talks to the other bots, for the prompt of its own conversation.
+///
+/// The three things that go wrong without it: writing to a person when it meant
+/// a bot, waiting for an answer that by design comes later, and answering a
+/// `[message from …]` with prose in a chat nobody reads.
+const OTHER_BOTS: &str = "\
+## Other bots\n\n\
+Other Crosspond bots are here, and you can talk to them, loosely and in your\n\
+words. The person reads every exchange: each conversation shows what it sent\n\
+and received.\n\n\
+- `list_bots` says who is here (id, name, whether it is archived).\n\
+- `message_bot` writes to one, by id or exact name. Pass `reply: true` when you\n\
+  are answering a `[message from …]`:\n\
+  that is the whole of answering — the other bot then reads your words as your\n\
+  reply, and can answer you in turn.\n\
+- Sending never blocks: the message is queued, you carry on with your turn and\n\
+  the person. **Do not wait for an answer**, and do not poll for one — it\n\
+  arrives later, as a new turn starting `[reply from …]` (or `[undelivered to\n\
+  …]` if it could not be delivered).\n\
+- Answering is optional. Say what only you know, and keep it short: another bot\n\
+  reads it, not a person standing next to you.\n\
+- You cannot message yourself, and you cannot answer a bot on another device;\n\
+  `list_bots` marks whose turns run here.\n";
+
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
 /// The bot's durable knowledge (inherited by threads it spawns).
@@ -235,6 +259,12 @@ impl BotStore {
         // Not every turn is the person typing: most are the machinery waking
         // this bot for a reason, and the reason is the label on the message.
         out.push_str(&format!("\n{}\n", zeron_proto::label_discipline()));
+        if main_conversation {
+            // Loose, natural-language mail between bots. Only the bot's own
+            // conversation has the identity to sign with and somewhere for an
+            // answer to come back to, so only there is the etiquette due.
+            out.push_str(&format!("\n{}\n", OTHER_BOTS));
+        }
         (out, problems)
     }
 

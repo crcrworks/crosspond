@@ -9,8 +9,9 @@
 //! that bot's — never one a caller picked.
 //!
 //! "The bot whose conversation is calling" is the engine's own reading, the
-//! same one a run's identity uses ([`crate::sessions`]'s `bot_of`): the chat
-//! must *be* `bot.conversation_chat_id`, not merely carry the bot's id. A child
+//! same one a run's identity uses ([`crate::sessions`]'s
+//! `bot_of_conversation`): the chat must *be* `bot.conversation_chat_id`, not
+//! merely carry the bot's id. A child
 //! thread carries it too (that is how it gets the bot's identity and memory),
 //! and a child starting a grandchild would be a different model from the one
 //! this feature is — so a child chat, a side chat and an archived bot's chat
@@ -226,7 +227,8 @@ impl EngineRpc {
     /// The bot whose **own conversation** `chat_id` is, for an agent caller.
     ///
     /// The same reading a run's identity applies
-    /// (`crate::sessions::Sessions::bot_of`): the chat must name the bot *and*
+    /// (`crate::sessions::Sessions::bot_of_conversation`): the chat must name
+    /// the bot *and*
     /// be that bot's `conversation_chat_id`. A child thread carries the bot's id
     /// so it can run as the bot, but it is not the conversation this feature
     /// hands work out of — and it is not the place a result comes back to. So a

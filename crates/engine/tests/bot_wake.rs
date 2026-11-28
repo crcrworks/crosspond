@@ -347,6 +347,7 @@ async fn a_restart_mid_delivery_does_not_deliver_twice() {
             chat_id: chat_id.clone(),
             label: zeron_proto::TurnLabel::Owed,
             body: "the pond is still unfixed".into(),
+            reply_to: None,
         });
         turn_id = turn.id.clone();
         rig.core
@@ -515,5 +516,211 @@ async fn a_wake_that_cannot_land_is_refused_by_name() {
     );
     assert!(archived.contains("archived"), "{archived}");
     assert!(rig.queued().await.is_empty(), "a refused wake queues nothing");
+    rig.core.shutdown().await;
+}
+
+// ---- bot-to-bot mail (issue #5) -------------------------------------------
+
+/// The engine's `service()` for `caller` as an agent sees it: what a run's own
+/// MCP server reaches, pinned to its chat.
+fn as_agent(core: &EngineCore, chat: &str) -> std::sync::Arc<dyn zeron_rpc::RpcService> {
+    zeron_rpc::agent_service(core.rpc_service(), chat.to_string())
+}
+
+/// Two bots, each with its conversation.
+async fn two_bots(rig: &Rig) -> (String, String) {
+    let ada = rig.bot("ada").await;
+    let bo = rig.bot("bo").await;
+    rig.core
+        .workspace
+        .rename_bot("bo", "Bo")
+        .expect("name the second bot");
+    (ada, bo)
+}
+
+/// One bot writes to another, from inside its own turn: the message lands as a
+/// labelled turn in the recipient's conversation, and the send answers at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_writes_to_another_bot_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_chat, bo_chat) = two_bots(&rig).await;
+    let sent = zeron_rpc::with_caller(
+        zeron_rpc::Caller::Agent { chat: Some(ada_chat.clone()) },
+        as_agent(&rig.core, &ada_chat).handle(
+            methods::MESSAGE_BOT,
+            json!({ "name": "Bo", "text": "the pond test is red" }),
+        ),
+    )
+    .await
+    .expect("messageBot");
+    let zeron_rpc::RpcReply::Value(sent) = sent else {
+        panic!("a stream");
+    };
+    assert_eq!(sent["botId"], "bo");
+    assert_eq!(sent["chatId"], bo_chat.as_str());
+
+    // Bo is woken with it, labelled as mail from Ada.
+    rig.wait_for("Bo was woken", |rig| !rig.ran().is_empty()).await;
+    let prompt = rig.ran().last().cloned().unwrap();
+    assert!(prompt.contains("[message from Ada]"), "{prompt}");
+    assert!(prompt.ends_with("the pond test is red"), "{prompt}");
+    // And the message is in Bo's transcript, under the queue's own id.
+    let entries = rig.entries(&bo_chat);
+    let turn_id = sent["turnId"].as_str().unwrap();
+    assert!(
+        entries.iter().any(|entry| entry.id == turn_id),
+        "{:?}",
+        entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+    );
+
+    // Bo answers: the reply comes back to Ada as her own turn.
+    zeron_rpc::with_caller(
+        zeron_rpc::Caller::Agent { chat: Some(bo_chat.clone()) },
+        as_agent(&rig.core, &bo_chat).handle(
+            methods::MESSAGE_BOT,
+            json!({ "bot": "ada", "text": "on it", "reply": true }),
+        ),
+    )
+    .await
+    .expect("the reply");
+    rig.wait_for("Ada heard back", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[reply from Bo]"))
+    })
+    .await;
+    let reply = rig.ran().last().cloned().unwrap();
+    assert!(reply.contains("You are Ada"), "the reply runs as Ada: {reply}");
+    assert!(reply.contains("[reply from Bo]"), "{reply}");
+    assert!(reply.ends_with("on it"), "{reply}");
+    rig.core.shutdown().await;
+}
+
+/// A bot whose message cannot land hears why, as a turn of its own — never a
+/// silent drop. (Here: the recipient's conversation is archived between the
+/// send and the delivery.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_cannot_land_comes_back_as_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let rig = Rig::new(dir.path());
+        let (ada_chat, bo_chat) = two_bots(&rig).await;
+        // Nothing may start a turn while the message is written (the engine is
+        // on its way down): the queue takes it and the delivery decides its fate.
+        rig.core.doc_host.hold_work();
+        zeron_rpc::with_caller(
+            zeron_rpc::Caller::Agent { chat: Some(ada_chat.clone()) },
+            as_agent(&rig.core, &ada_chat).handle(
+                methods::MESSAGE_BOT,
+                json!({ "bot": "bo", "text": "the pond test is red" }),
+            ),
+        )
+        .await
+        .expect("messageBot");
+        // The person put Bo's conversation away, so Bo's turn can never run.
+        rig.core
+            .workspace
+            .set_chat_archived(&bo_chat, true)
+            .expect("archive the chat");
+        rig.core.shutdown().await;
+    }
+
+    let rig = Rig::assemble(dir.path(), false);
+    rig.wait_for("Ada is told", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[undelivered to Bo]"))
+    })
+    .await;
+    let prompt = rig.ran().last().cloned().unwrap();
+    assert!(prompt.contains("[undelivered to Bo]"), "{prompt}");
+    assert!(prompt.contains("archived"), "it says why: {prompt}");
+    // The sender is the one told, once, and nothing is left owed.
+    assert!(
+        !rig.ran().iter().any(|prompt| prompt.contains("the pond test is red")),
+        "the message itself never ran anywhere: {:?}",
+        rig.ran()
+    );
+    rig.core.shutdown().await;
+}
+
+/// What mail refuses, by name: an unknown bot, an archived one, a name two bots
+/// share, a sender that is not a bot's own conversation, and a bot writing to
+/// itself. Nothing is queued by any of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_that_cannot_be_addressed_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_chat, _bo_chat) = two_bots(&rig).await;
+    rig.create_chat("plain").await;
+    // A second bot with Bo's name: the name is no longer an address.
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({
+            "botId": "bo-two", "name": "Bo",
+            "backend": { "harness": "mock", "model": "mock-1" },
+            "conversationChatId": "bo-two-chat",
+        }),
+    )
+    .await
+    .expect("createBot");
+    rig.create_chat("bo-two-chat").await;
+
+    let refused = |result: Result<zeron_rpc::RpcReply, zeron_rpc::RpcError>| match result {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("expected a refusal"),
+    };
+    async fn send(rig: &Rig, chat: &str, params: serde_json::Value) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
+        as_agent(&rig.core, chat).handle(methods::MESSAGE_BOT, params).await
+    }
+    let unknown = refused(send(&rig, &ada_chat, json!({ "bot": "nobody", "text": "hi" })).await);
+    assert!(unknown.contains("no such bot"), "{unknown}");
+    let ambiguous = refused(send(&rig, &ada_chat, json!({ "name": "Bo", "text": "hi" })).await);
+    assert!(ambiguous.contains("names 2 bots"), "{ambiguous}");
+    let not_a_bot = refused(send(&rig, "plain", json!({ "bot": "bo", "text": "hi" })).await);
+    assert!(not_a_bot.contains("not a bot's own conversation"), "{not_a_bot}");
+    let itself = refused(send(&rig, &ada_chat, json!({ "bot": "ada", "text": "hi" })).await);
+    assert!(itself.contains("cannot message itself"), "{itself}");
+
+    // The listing names both, and marks what can be reached from here.
+    let listed = rig.rpc(methods::LIST_BOTS, json!({})).await.expect("listBots");
+    let bots = listed["bots"].as_array().unwrap();
+    assert_eq!(bots.len(), 3, "{listed}");
+    assert_eq!(bots[0]["name"], "Ada", "ordered by name: {listed}");
+    assert!(bots.iter().all(|bot| bot["local"] == true), "{listed}");
+
+    // Archived: refused, and nothing was queued by any of the above.
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "bo", "archived": true }))
+        .await
+        .expect("archive");
+    let archived = refused(send(&rig, &ada_chat, json!({ "bot": "bo", "text": "hi" })).await);
+    assert!(archived.contains("archived"), "{archived}");
+    assert!(rig.queued().await.is_empty(), "a refused message queues nothing");
+    rig.core.shutdown().await;
+}
+
+/// The etiquette is in the bot's prompt, and only in the conversation that has
+/// the identity to act on it (a thread it spawned has not).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_prompt_teaches_mail_only_where_it_can_be_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ = rig.bot("ada").await;
+    rig.rpc(methods::WAKE_BOT, json!({ "botId": "ada", "text": "hello" }))
+        .await
+        .expect("wake");
+    rig.wait_for("the turn ran", |rig| !rig.ran().is_empty()).await;
+    let prompt = rig.ran().last().cloned().unwrap();
+    assert!(prompt.contains("## Other bots"), "{prompt}");
+    assert!(prompt.contains("message_bot"), "{prompt}");
+    assert!(prompt.contains("Do not wait for an answer") || prompt.contains("Do not wait"), "{prompt}");
+    // What it names, a bot can reach: `reply: true` on `message_bot`, which is
+    // the whole of answering. A tool or parameter a bot cannot call — a turn
+    // queue verb an agent token is refused (`WakeBot`, `ListBotTurns`), or a
+    // `message_bot` argument the tool does not have — must not be taught.
+    assert!(prompt.contains("reply: true"), "{prompt}");
+    for unreachable in ["replyToTurnId", "list_bot_turns", "WakeBot", "ListBotTurns"] {
+        assert!(
+            !prompt.contains(unreachable),
+            "the prompt teaches {unreachable}, which a bot cannot call: {prompt}"
+        );
+    }
     rig.core.shutdown().await;
 }

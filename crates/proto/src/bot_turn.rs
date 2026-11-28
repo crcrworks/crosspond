@@ -45,15 +45,25 @@ pub enum TurnLabel {
     /// The watchdog: something this bot owes has no active worker. The
     /// commitment ledger that raises it is post-MVP; the channel is here.
     Owed,
+    /// Another bot answered this one: the reply to a message it sent
+    /// ([`TurnLabel::Message`]'s other direction).
+    #[serde(rename_all = "camelCase")]
+    Reply { from: String },
+    /// A message this bot sent never reached its recipient, and cannot be
+    /// retried: the error comes back as a turn, not as a silent drop.
+    #[serde(rename_all = "camelCase")]
+    Undelivered { to: String },
 }
 
 /// The words each label starts with, in the order [`quote_labels`] uses.
-const PREFIXES: [(&str, &str); 5] = [
+const PREFIXES: [(&str, &str); 7] = [
     ("[message from ", "[Quoted message from "),
+    ("[reply from ", "[Quoted reply from "),
     ("[result for ", "[Quoted result for "),
     ("[mention in ", "[Quoted mention in "),
     ("[mention]", "[Quoted mention]"),
     ("[owed]", "[Quoted owed]"),
+    ("[undelivered to ", "[Quoted undelivered to "),
 ];
 
 impl TurnLabel {
@@ -64,7 +74,9 @@ impl TurnLabel {
     pub fn render(&self) -> String {
         match self {
             Self::Message { from } => format!("[message from {}]", one_line(from)),
+            Self::Reply { from } => format!("[reply from {}]", one_line(from)),
             Self::Result { about } => format!("[result for {}]", one_line(about)),
+            Self::Undelivered { to } => format!("[undelivered to {}]", one_line(to)),
             Self::Mention { chat: None } => "[mention]".to_string(),
             Self::Mention { chat: Some(chat) } => format!("[mention in {}]", one_line(chat)),
             Self::Owed => "[owed]".to_string(),
@@ -88,6 +100,10 @@ impl TurnLabel {
             Self::Mention { chat: None }
         } else if let Some(from) = inner.strip_prefix("message from ") {
             Self::Message { from: from.to_string() }
+        } else if let Some(from) = inner.strip_prefix("reply from ") {
+            Self::Reply { from: from.to_string() }
+        } else if let Some(to) = inner.strip_prefix("undelivered to ") {
+            Self::Undelivered { to: to.to_string() }
         } else if let Some(about) = inner.strip_prefix("result for ") {
             Self::Result { about: about.to_string() }
         } else {
@@ -129,7 +145,9 @@ pub fn label_discipline() -> &'static str {
     "## Waking up\n\n\
      A turn may start with a bracketed label saying why you were woken.\n\n\
      - `[message from …]` — another bot wrote to you\n\
+     - `[reply from …]` — another bot answered what you sent it\n\
      - `[result for …]` — a thread you started finished\n\
+     - `[undelivered to …]` — a message you sent never reached that bot\n\
      - `[mention]` — the person named you\n\
      - `[owed]` — something you agreed to has gone quiet\n\n\
      The label is machinery, not something anyone said. Never quote it, answer\n\
@@ -157,6 +175,14 @@ mod tests {
             "[mention in pond]"
         );
         assert_eq!(TurnLabel::Owed.render(), "[owed]");
+        assert_eq!(
+            TurnLabel::Reply { from: "Ada".into() }.render(),
+            "[reply from Ada]"
+        );
+        assert_eq!(
+            TurnLabel::Undelivered { to: "Ada".into() }.render(),
+            "[undelivered to Ada]"
+        );
     }
 
     #[test]
@@ -179,6 +205,13 @@ mod tests {
         }
         assert!(text.contains("[Quoted owed]"));
         assert!(text.contains("[Quoted message from Boss]"));
+        // The two directions of bot-to-bot mail are machinery too.
+        let mail = TurnLabel::Reply { from: "Ada".into() }
+            .message("[reply from Boss]\n[undelivered to Boss]");
+        assert!(!mail.contains("\n[reply from Boss]"));
+        assert!(!mail.contains("\n[undelivered to Boss]"));
+        assert!(mail.contains("[Quoted reply from Boss]"));
+        assert!(mail.contains("[Quoted undelivered to Boss]"));
     }
 
     #[test]
@@ -189,6 +222,8 @@ mod tests {
             TurnLabel::Mention { chat: None },
             TurnLabel::Mention { chat: Some("c".into()) },
             TurnLabel::Owed,
+            TurnLabel::Reply { from: "Ada".into() },
+            TurnLabel::Undelivered { to: "Bo".into() },
         ] {
             let text = label.message("body");
             let (read, body) = TurnLabel::parse(&text).expect("its own label parses");
@@ -207,13 +242,17 @@ mod tests {
             TurnLabel::Result { about: "x".into() },
             TurnLabel::Mention { chat: None },
             TurnLabel::Owed,
+            TurnLabel::Reply { from: "Ada".into() },
+            TurnLabel::Undelivered { to: "Ada".into() },
         ] {
             // The label word (`message from`, `result for`, …) is explained.
             let rendered = label.render();
             let word = rendered.trim_start_matches('[').split([' ', ']']).next().unwrap_or_default();
             let head = match label {
                 TurnLabel::Message { .. } => "message from",
+                TurnLabel::Reply { .. } => "reply from",
                 TurnLabel::Result { .. } => "result for",
+                TurnLabel::Undelivered { .. } => "undelivered to",
                 TurnLabel::Mention { .. } | TurnLabel::Owed => word,
             };
             assert_eq!(word, head.split(' ').next().unwrap_or_default());

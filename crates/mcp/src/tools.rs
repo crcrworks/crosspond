@@ -10,10 +10,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeron_doc::{SessionCommandPayload, TranscriptWindow};
+use zeron_rpc::methods;
 use zeron_proto::{
     AccessMode, Chat, ChatConfig, HarnessId, ReasoningLevel, RunRequest, SandboxLevel, Session, SessionStatus,
     Space, UserInputAnswer,
@@ -235,6 +236,26 @@ fn catalog() -> Vec<ToolDef> {
             })),
         },
         ToolDef {
+            name: LIST_BOTS,
+            description: LIST_BOTS_DESCRIPTION,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: MESSAGE_BOT,
+            description: MESSAGE_BOT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot to write to: its id, a unique id prefix, or its exact name." },
+                    "botId": { "type": "string", "description": "The bot's id, when `bot` is not used." },
+                    "name": { "type": "string", "description": "The bot's exact name, when neither id is known (refused if two bots share it; see list_bots)." },
+                    "text": { "type": "string", "description": "What to say, in your own words." },
+                    "reply": { "type": "boolean", "default": false, "description": "Set when this answers a `[message from …]` you were woken with: the other bot reads it as your reply, and its answer can come back to you." }
+                },
+                "required": ["text"]
+            }),
+        },
+        ToolDef {
             name: "archive_chat",
             description: "Archive a chat (hide it from the active sidebar list); pass archived=false to restore. Use it to tidy up chats you created.",
             input_schema: chat_key_schema(json!({
@@ -353,6 +374,40 @@ const SHOW_IMAGE: &str = "show_image";
 /// Says what the CALLING chat's agent waits on after its turn; offered like
 /// `show_visual`.
 const WAIT_ON_BACKGROUND: &str = "wait_on_background";
+
+/// Who else is here, and writing to one: offered only to a bot's own
+/// conversation (`ZERON_BOT_ID` set), the one place with an identity to sign
+/// with and somewhere for an answer to come back to.
+const LIST_BOTS: &str = "list_bots";
+const MESSAGE_BOT: &str = "message_bot";
+
+const LIST_BOTS_DESCRIPTION: &str = "\
+The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
+archived bot takes no turns), and whether its turns run on this device (mail reaches only those). \
+The person reads every bot-to-bot exchange.";
+
+const MESSAGE_BOT_DESCRIPTION: &str = "\
+Write to another bot, loosely and in your own words: a question, a finding, a heads-up. The person \
+reads it (it shows in both conversations), and the bot is woken with it as a `[message from …]` \
+turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
+of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
+with your own turn; never poll or wait for the reply. Answering a `[message from …]` you were given: \
+pass `reply: true` so the other bot reads it as your reply. Keep it short: the recipient is a bot, and what the person needs to know \
+belongs in your own answer to them.";
+
+#[derive(Deserialize)]
+struct MessageBotArgs {
+    #[serde(default)]
+    bot: Option<String>,
+    #[serde(default)]
+    bot_id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    text: String,
+    /// This is the answer to a `[message from …]` that woke it.
+    #[serde(default)]
+    reply: bool,
+}
 
 const WAIT_ON_BACKGROUND_DESCRIPTION: &str = "\
 Say that you'll wait on background work you started, so this chat reads as waiting (not finished) \
@@ -915,6 +970,7 @@ impl Tools {
         tools
             .into_iter()
             .filter(|tool| match tool.name {
+                LIST_BOTS | MESSAGE_BOT => self.zeron.origin().bot_id.is_some(),
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
                 // A thread reports back to a bot: only a bot's own
@@ -960,6 +1016,8 @@ impl Tools {
             "interrupt_chat" => self.interrupt_chat(parse(args)?).await,
             "respond_to_input" => self.respond_to_input(parse(args)?).await,
             "archive_chat" => self.archive_chat(parse(args)?).await,
+            LIST_BOTS => self.list_bots().await,
+            MESSAGE_BOT => self.message_bot(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
@@ -1741,6 +1799,74 @@ impl Tools {
         Ok(json!({ "chatId": chat.id, "title": chat.title, "archived": archived }))
     }
 
+    /// The other bots here, as a sender needs them: an address and whether it
+    /// can be reached from this device.
+    async fn list_bots(&self) -> anyhow::Result<Value> {
+        let listed = self
+            .zeron
+            .call_rpc(methods::LIST_BOTS, json!({}))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to list bots: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        let me = self.zeron.origin().bot_id.clone();
+        let mut bots = listed["bots"].as_array().cloned().unwrap_or_default();
+        bots.retain(|bot| bot["id"].as_str() != me.as_deref());
+        Ok(json!({ "bots": bots }))
+    }
+
+    /// Write to another bot. The engine signs it with the calling chat's bot
+    /// (`ZERON_BOT_ID`), so nothing here says who is writing; what it refuses
+    /// comes back as this tool's error, which the sender reads inside its own
+    /// turn.
+    async fn message_bot(&self, args: MessageBotArgs) -> anyhow::Result<Value> {
+        let origin = self.zeron.origin();
+        let me = origin
+            .bot_id
+            .clone()
+            .context("message_bot only works from a bot's own conversation")?;
+        anyhow::ensure!(!args.text.trim().is_empty(), "a bot message needs text");
+        let mut params = json!({
+            "text": args.text,
+            "fromChatId": origin.chat_id.clone().unwrap_or_default(),
+        });
+        if let Some(bot) = args.bot.as_deref().filter(|b| !b.trim().is_empty()) {
+            params["bot"] = json!(bot);
+        }
+        if let Some(bot_id) = args.bot_id.as_deref().filter(|b| !b.trim().is_empty()) {
+            params["botId"] = json!(bot_id);
+        }
+        if let Some(name) = args.name.as_deref().filter(|n| !n.trim().is_empty()) {
+            params["name"] = json!(name);
+        }
+        if args.bot.is_none() && args.bot_id.is_none() && args.name.is_none() {
+            anyhow::bail!("name the bot to write to (list_bots shows them)");
+        }
+        if args.reply {
+            params["reply"] = json!(true);
+        }
+        let sent = self
+            .zeron
+            .call_rpc(methods::MESSAGE_BOT, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to message bots: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "botId": sent["botId"],
+            "chatId": sent["chatId"],
+            "delivered": "queued",
+            "note": "Queued. It goes to that bot's next turn; its answer, if it writes one, comes back to you later as a turn starting `[reply from …]`. Don't wait for it.",
+            "me": me,
+        }))
+    }
+
     async fn show_visual(&self, args: ShowVisualArgs) -> anyhow::Result<Value> {
         let chat_id = self
             .zeron
@@ -2312,6 +2438,20 @@ mod tests {
                 methods::NOTE_HANDED => {
                     self.handed.lock().unwrap().push(params.clone());
                     RpcReply::Value(json!({ "ok": true }))
+                }
+                methods::LIST_BOTS => RpcReply::Value(json!({ "bots": [
+                    { "id": "ada", "name": "Ada", "archived": false, "deviceId": "dev-local", "local": true },
+                    { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
+                    { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
+                ]})),
+                methods::MESSAGE_BOT => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "turnId": "bot-turn-1",
+                        // As the engine resolves it: an id, whatever the call named.
+                        "botId": if params["name"] == "Bo" { "bo" } else { "ada" },
+                        "chatId": "bo-chat",
+                    }))
                 }
                 methods::UPDATE_DELEGATED_TASK => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
@@ -3244,6 +3384,65 @@ mod tests {
 
     fn tools_from(world: &Arc<World>, chat: &str) -> Tools {
         tools(world.clone(), origin(chat))
+    }
+
+    /// Bot mail: offered only in a bot's own conversation, addressed by id or
+    /// exact name, and never folded into the sender's own message to the person.
+    #[tokio::test]
+    async fn a_bot_writes_to_bots_and_only_from_its_own_conversation() {
+        let world = Arc::new(World::default());
+        let plain = tools_from(&world, "chat-alpha-1");
+        assert!(!plain.has(LIST_BOTS) && !plain.has(MESSAGE_BOT), "a chat is nobody's bot");
+        let refused = plain.call(MESSAGE_BOT, json!({ "bot": "bo", "text": "hi" })).await;
+        assert!(refused.is_err(), "not offered, not callable either");
+
+        let ada = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("ada-chat".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        assert!(ada.has(LIST_BOTS) && ada.has(MESSAGE_BOT));
+        // The list leaves the sender out, and says who is archived.
+        let listed = ada.call(LIST_BOTS, json!({})).await.unwrap();
+        let ids: Vec<&str> = listed["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bot| bot["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["bo", "cy"], "{listed}");
+        assert_eq!(listed["bots"][1]["archived"], true, "{listed}");
+
+        let sent = ada
+            .call(MESSAGE_BOT, json!({ "name": "Bo", "text": "the pond test is red" }))
+            .await
+            .unwrap();
+        assert_eq!(sent["botId"], "bo", "the resolved bot, not the name asked with: {sent}");
+        assert_eq!(sent["delivered"], "queued", "{sent}");
+        assert!(sent["note"].as_str().unwrap().contains("Don't wait"), "{sent}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            // Signed by the conversation the server runs in, whatever is asked.
+            assert_eq!(method, methods::MESSAGE_BOT);
+            assert_eq!(params["fromChatId"], "ada-chat");
+            assert_eq!(params["name"], "Bo");
+            assert_eq!(params["text"], "the pond test is red");
+        }
+        // An answer says so, so the other bot reads it as a reply.
+        ada.call(
+            MESSAGE_BOT,
+            json!({ "bot": "bo", "text": "on it", "reply": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(world.writes.lock().unwrap().last().unwrap().1["reply"], true);
+        // A recipient is named, and text is not empty.
+        assert!(ada.call(MESSAGE_BOT, json!({ "text": "hi" })).await.is_err());
+        assert!(ada.call(MESSAGE_BOT, json!({ "bot": "bo", "text": "  " })).await.is_err());
     }
 
     #[tokio::test]

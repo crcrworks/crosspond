@@ -251,8 +251,8 @@ fn removing_last_attachment_to_skinny_avoids_transcript_repaint_storm() {
                 "parts": [{ "id": format!("a{i}x"), "kind": "text", "text": text }],
                 "createdAt": 1_762_000_000_500_i64 + i as i64 * 1000
             });
-            rows.push(crate::chat::built_entry(&user_entry, "doc", None, Some("Opus")).unwrap());
-            rows.push(crate::chat::built_entry(&asst_entry, "doc", None, Some("Opus")).unwrap());
+            rows.push(crate::chat::built_entry(&user_entry, "doc", None, Some("Opus"), None).unwrap());
+            rows.push(crate::chat::built_entry(&asst_entry, "doc", None, Some("Opus"), None).unwrap());
         }
         app.host
             .shared("chat.messages", Value::Nil)

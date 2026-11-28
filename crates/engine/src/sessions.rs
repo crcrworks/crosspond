@@ -3500,6 +3500,18 @@ impl Inner {
         lock(&self.doc_host).clone()
     }
 
+    /// The bot whose own conversation `chat_id` is, when it is one: the
+    /// identity behind `message_bot` and `create_thread`, given to the run's
+    /// MCP server. Read from the chat's own `botId` and then the bot's row, so
+    /// a chat that carries no bot, or whose bot is archived, is nobody's — and
+    /// the conversation has to be the bot's *own*, not a thread it spawned.
+    fn bot_of_conversation(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        (!bot.is_archived() && bot.conversation_chat_id.as_deref() == Some(chat_id)).then_some(bot)
+    }
+
     /// A message the user already sent follows the turn that is ending
     /// (see [`crate::doc_host::ChatDocHandle::continues_with_sent_message`]).
     fn continues_with_sent_message(&self, chat_id: &str) -> bool {
@@ -3529,18 +3541,6 @@ impl Inner {
                         .flatten()
                         .is_some_and(|chat| chat.parent_chat_id.is_some())
             })
-    }
-
-    /// The bot whose own conversation `chat_id` is, if it is one: the bot must
-    /// exist, must not be archived, and must name this chat as its
-    /// conversation — the same reading [`crate::doc_host::DocHost::bot_prompt`]
-    /// uses, so the tools offered and the identity applied cannot disagree.
-    fn bot_of(&self, chat_id: &str) -> Option<String> {
-        let workspace = self.workspace()?;
-        let chat = workspace.chat(chat_id).ok().flatten()?;
-        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
-        (!bot.is_archived() && bot.conversation_chat_id.as_deref() == Some(chat_id))
-            .then_some(bot.id)
     }
 
     /// How a run of `chat_id` is told to delegate (Settings → General).
@@ -3635,13 +3635,16 @@ impl Inner {
                 value.to_owned(),
             );
         }
-        // A bot's conversation is where its own threads report back: only there
-        // is `create_thread` offered (ADR 0006).
-        let bot_id = self.bot_of(chat_id);
-        if let Some(bot_id) = bot_id.as_deref() {
+        // A bot's conversation is where its own threads report back, and where
+        // it writes to the other bots: only there is `create_thread` offered
+        // (ADR 0006) and `message_bot` (ADR 0008). A thread the bot spawned
+        // carries no bot of its own, so it sends as nobody rather than in the
+        // bot's name.
+        let bot = self.bot_of_conversation(chat_id);
+        if let Some(bot) = bot.as_ref() {
             env.insert(
                 zeron_proto::McpServer::BOT_ID_ENV.to_owned(),
-                bot_id.to_owned(),
+                bot.id.clone(),
             );
         }
         let endpoint = lock(&self.mcp_endpoint).clone();
@@ -3652,7 +3655,7 @@ impl Inner {
                 side_chats_only,
                 waits_on_background: waits,
                 delegation,
-                bot_id,
+                bot_id: bot.as_ref().map(|bot| bot.id.clone()),
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {

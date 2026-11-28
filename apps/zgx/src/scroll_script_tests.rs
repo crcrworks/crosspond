@@ -36,7 +36,7 @@ fn markdown(i: usize) -> String {
 }
 
 fn built(entry: &Json) -> Value {
-    crate::chat::built_entry(entry, "doc", None, Some("Opus")).expect("a row")
+    crate::chat::built_entry(entry, "doc", None, Some("Opus"), None).expect("a row")
 }
 
 #[test]

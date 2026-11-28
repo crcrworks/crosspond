@@ -85,6 +85,19 @@ pub struct Turn {
     /// chat's transcript before deciding what became of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at: Option<DateTime<Utc>>,
+    /// Who sent this and where to answer: a bot-to-bot message's receipt. Only
+    /// the sender's own conversation can take the answer, so the row names it
+    /// rather than trusting whatever is in the queue when a delivery fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyTo>,
+}
+
+/// The conversation an answer (or an "undelivered") goes back to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyTo {
+    pub bot_id: String,
+    pub chat_id: String,
 }
 
 /// A turn asked for: the queue supplies its id and timestamps.
@@ -94,6 +107,23 @@ pub struct NewTurn {
     pub chat_id: String,
     pub label: TurnLabel,
     pub body: String,
+    /// Set for bot-to-bot mail: the sender's conversation, and the name the
+    /// recipient answers as.
+    pub reply_to: Option<ReplyTo>,
+}
+
+impl NewTurn {
+    /// A turn with nobody to answer to (a mention, a thread's result, the
+    /// watchdog).
+    pub fn plain(bot_id: impl Into<String>, chat_id: impl Into<String>, label: TurnLabel, body: impl Into<String>) -> Self {
+        Self {
+            bot_id: bot_id.into(),
+            chat_id: chat_id.into(),
+            label,
+            body: body.into(),
+            reply_to: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -182,6 +212,7 @@ impl BotTurns {
             body: new.body,
             created_at: Utc::now(),
             claimed_at: None,
+            reply_to: new.reply_to,
         };
         self.update(|state| {
             state.turns.push(turn.clone());
@@ -350,6 +381,7 @@ impl Supervisor {
                 tracing::warn!(turn = %turn.id, chat = %turn.chat_id,
                     "bot turn dropped: its chat is gone");
                 self.turns.settle(&turn.id);
+                self.undeliverable(&turn, "its conversation is gone");
                 return Handed::Gone;
             }
             Err(error) => {
@@ -364,6 +396,7 @@ impl Supervisor {
             tracing::info!(turn = %turn.id, chat = %turn.chat_id,
                 "bot turn dropped: its chat is archived");
             self.turns.settle(&turn.id);
+            self.undeliverable(&turn, "that bot's conversation is archived");
             return Handed::Gone;
         }
         if chat.device_id != self.doc_host.device_id() {
@@ -374,6 +407,7 @@ impl Supervisor {
             tracing::warn!(turn = %turn.id, chat = %turn.chat_id, device = %chat.device_id,
                 "bot turn dropped: its chat runs on another device now");
             self.turns.settle(&turn.id);
+            self.undeliverable(&turn, "that bot runs on another device now");
             return Handed::Gone;
         }
         let claimed = self.turns.claim(&turn.id);
@@ -402,6 +436,50 @@ impl Supervisor {
             }
         }
     }
+    /// A message that can never be delivered comes back as a turn in its
+    /// sender's own conversation. The tool surface answers into the sender's
+    /// turn already; this covers the case it cannot — the message was accepted
+    /// and its recipient went away between then and the delivery — because a
+    /// silent drop is the one thing this queue exists to prevent.
+    fn undeliverable(&self, turn: &Turn, why: &str) {
+        let Some(reply_to) = turn.reply_to.as_ref() else {
+            return;
+        };
+        // Only a message owes the sender an answer; an answer nobody heard is
+        // news the sender already has (it never got a reply).
+        if !matches!(turn.label, TurnLabel::Message { .. }) {
+            return;
+        }
+        let reachable = self
+            .workspace
+            .chat(&reply_to.chat_id)
+            .ok()
+            .flatten()
+            .is_some_and(|chat| !chat.archived && chat.device_id == self.doc_host.device_id());
+        if !reachable {
+            tracing::info!(turn = %turn.id, from = %reply_to.bot_id,
+                "a bot message could not be delivered, and its sender has no conversation here to answer in");
+            return;
+        }
+        // The label names the bot this was meant for, as the person would: its
+        // name now (a rename since the send is not news worth keeping).
+        let to = self
+            .workspace
+            .bot(&turn.bot_id)
+            .ok()
+            .flatten()
+            .map(|bot| {
+                let name = bot.name.trim();
+                if name.is_empty() { bot.id.clone() } else { name.to_string() }
+            })
+            .unwrap_or_else(|| turn.bot_id.clone());
+        self.turns.enqueue(NewTurn::plain(
+            reply_to.bot_id.clone(),
+            reply_to.chat_id.clone(),
+            TurnLabel::Undelivered { to },
+            why,
+        ));
+    }
 }
 
 enum Handed {
@@ -428,6 +506,7 @@ mod tests {
             chat_id: chat.into(),
             label: TurnLabel::Owed,
             body: "the pond is still unfixed".into(),
+            reply_to: None,
         }
     }
 
