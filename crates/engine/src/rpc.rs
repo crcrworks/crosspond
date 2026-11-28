@@ -4806,6 +4806,8 @@ impl RpcService for EngineRpc {
             methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),
             methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),
+            methods::WAKE_BOT => self.wake_bot(params),
+            methods::LIST_BOT_TURNS => self.list_bot_turns(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),

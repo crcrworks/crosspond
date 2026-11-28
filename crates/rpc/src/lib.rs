@@ -206,6 +206,17 @@ pub mod methods {
     /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
     /// persistent conversation, made on first open.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
+    /// `WakeBot {botId, text, chatId?, label?}` → `{turnId, chatId}`: write a
+    /// turn down for the bot's chat and let the queue deliver it. Durable
+    /// before it answers (an engine that stops right after still delivers it),
+    /// delivered exactly once, and deferred rather than dropped while the chat
+    /// is busy. `label` says why the bot is woken (`message`/`result`/`mention`/
+    /// `owed`); without one it reads `[mention]`.
+    pub const WAKE_BOT: &str = "WakeBot";
+    /// `ListBotTurns {botId?}` → `{turns}`: the turns still waiting, oldest
+    /// first — what the queue owes a bot (a restart, a busy chat, an engine
+    /// that was down when the turn was written).
+    pub const LIST_BOT_TURNS: &str = "ListBotTurns";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -1187,6 +1198,18 @@ mod tests {
                 )),
                 other => Err(RpcError::UnknownMethod(other.into())),
             }
+        }
+    }
+
+    #[test]
+    fn a_bot_turn_is_written_by_the_app_not_by_an_agent() {
+        // A wake is a turn in a bot's conversation: it grants the bot work to
+        // do, so it is this device's app alone (an agent token cannot reach it),
+        // and it is not routed through the peer relay (the queue is a local
+        // file, and the chat's host is the only device that can start a turn).
+        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS] {
+            assert!(!agent_allowed(method), "{method}");
+            assert!(!local_only(method), "{method}: a wake may come from a peer's app");
         }
     }
 
