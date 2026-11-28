@@ -115,6 +115,9 @@ struct Sessions {
     watching: Cell<bool>,
     heard: Cell<bool>,
     here: RefCell<Option<String>>,
+    /// The bots (`WatchBots`): who a message can name with `@handle`, and
+    /// which of them this device runs.
+    bots: RefCell<Json>,
     chats: RefCell<Json>,
     spaces: RefCell<Json>,
     devices: RefCell<Json>,
@@ -136,6 +139,7 @@ struct Sessions {
     listening: RefCell<Vec<lists::Listening>>,
     /// Where each chat's entry, and each live state, is in its list.
     chats_at: RefCell<lists::Index>,
+    bots_at: RefCell<lists::Index>,
     live_at: RefCell<lists::Index>,
     devices_at: RefCell<lists::Index>,
     /// The live states read (parsed) once a change, and when each turns.
@@ -821,7 +825,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         engine::get().on_connect(move |rpc| {
             let Some(s) = weak.upgrade() else { return };
             let mut listening = Vec::new();
-            for (method, slot) in [("WatchChats", Slot::Chats), ("WatchDevices", Slot::Devices), ("WatchSessions", Slot::Live)] {
+            for (method, slot) in [
+                ("WatchChats", Slot::Chats),
+                ("WatchDevices", Slot::Devices),
+                ("WatchSessions", Slot::Live),
+                ("WatchBots", Slot::Bots),
+            ] {
                 let heard = Rc::downgrade(&s);
                 listening.push(lists::listen(rpc, method, move |frame| {
                     if let Some(s) = heard.upgrade() {
@@ -863,6 +872,23 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             } else {
                 a.create(args).await.map_err(String::from)
             }
+        }
+    });
+    // `@`'s bots: a message that names one reaches it (the engine's
+    // `MentionBots`), and its answer is posted into the chat it was named in.
+    // The answer is `{ mentions, unresolved }`, unresolved being the handles
+    // that went nowhere, each with why — the chat says them, because the
+    // person who typed one is the one who has to fix it.
+    let a = s.clone();
+    host.async_action("sessions.mention", move |args| {
+        let a = a.clone();
+        async move {
+            let params = json!({
+                "chatId": args.field("chat").map(text).unwrap_or_default(),
+                "text": args.field("text").map(text).unwrap_or_default(),
+                "title": args.field("title").map(text).filter(|t| !t.trim().is_empty()),
+            });
+            a.mention(params).await.map_err(String::from)
         }
     });
     let a = s.clone();
@@ -1016,6 +1042,7 @@ enum Slot {
     Spaces,
     Devices,
     Live,
+    Bots,
     Places,
     Connectivity,
 }
@@ -1041,6 +1068,10 @@ impl Sessions {
                     self.layout.borrow_mut().take();
                 }
                 self.chats_moved(&touched);
+            }
+            Slot::Bots => {
+                frame.apply_to_list(&mut self.bots.borrow_mut(), &mut self.bots_at.borrow_mut());
+                // (A bot made, renamed or archived changes what `@` offers.)
             }
             Slot::Devices | Slot::Live => {
                 if matches!(slot, Slot::Devices) {
@@ -1095,6 +1126,12 @@ impl Sessions {
                     self.look_again();
                     return;
                 }
+            }
+            Slot::Bots => {
+                if !replace_changed(&self.bots, item) {
+                    return;
+                }
+                self.bots_at.borrow_mut().forget();
             }
             Slot::Connectivity => {
                 if !replace_changed(&self.connectivity, item) {
@@ -1380,6 +1417,7 @@ impl Sessions {
             })
             .collect();
         let (chats, children, archived) = self.chat_lists(now, &known_spaces);
+        let bots = self.bots_value();
         let places = self.expected.borrow();
         let ids = |list: &[String]| Value::List(list.iter().map(|id| Value::from(id.as_str())).collect());
         let sections: Vec<Value> = places
@@ -1399,6 +1437,7 @@ impl Sessions {
             ("here", here.as_deref().map_or(Value::Nil, Value::from)),
             ("devices", devices),
             ("projects", Value::List(projects.into())),
+            ("bots", bots),
             ("chats", chats),
             ("children", children),
             ("archived", archived),
@@ -1411,6 +1450,41 @@ impl Sessions {
         ]);
         self.show_live(now);
         value
+    }
+
+    /// The bots a message may name with `@handle`: each with the handle the
+    /// engine derives from its name (`zeron_proto::bot_mention::handle_of`),
+    /// its name, and which device runs it. An archived bot is left out — the
+    /// engine refuses a mention of one, so offering it here would be a list of
+    /// things that do not work.
+    fn bots_value(&self) -> Value {
+        let here = self.here.borrow().clone();
+        let bots = self.bots.borrow();
+        let rows: Vec<Value> = bots
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["archivedAt"].is_null())
+            .map(|b| {
+                let id = b["id"].as_str().unwrap_or_default().to_owned();
+                let name = b["name"].as_str().unwrap_or_default().to_owned();
+                let device = b["deviceId"].as_str().unwrap_or_default().to_owned();
+                Value::record([
+                    ("id", Value::from(id.as_str())),
+                    ("name", Value::from(name.as_str())),
+                    ("handle", Value::from(zeron_proto::bot_mention::handle_of(&name, &id).as_str())),
+                    // (Where it runs: a mention is only handed over on the
+                    // device that holds the bot, so the composer says so.)
+                    ("device", Value::from(device.as_str())),
+                    ("here", Value::Bool(here.as_deref() == Some(device.as_str()))),
+                    (
+                        "conversation",
+                        b["conversationChatId"].as_str().map_or(Value::Nil, Value::from),
+                    ),
+                ])
+            })
+            .collect();
+        Value::List(rows.into())
     }
 
     /// The scripts' `chats`, `children` and `archived` at `now`: built whole
@@ -1597,6 +1671,44 @@ impl Sessions {
     /// chat: `ForkSideChat`, made on the source's device, the copy up to its
     /// last finished reply), under `parent` (the source by default): the new
     /// chat's id, or the engine's words for why not.
+    /// A message named bots (`MentionBots`): who it reached, and what went
+    /// nowhere. The turns are the engine's from here; the chat's transcript
+    /// grows the answers as they come back. The answer is the engine's own
+    /// JSON (`{mentions, unresolved}`), read by the page as a table.
+    async fn mention(&self, params: Json) -> Result<Value, String> {
+        let answer = engine::get().call("MentionBots", params).await?;
+        let reached: Vec<Value> = answer["mentions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                Value::record([
+                    ("id", Value::from(m["botId"].as_str().unwrap_or_default())),
+                    ("name", Value::from(m["name"].as_str().unwrap_or_default())),
+                    ("handle", Value::from(m["typed"].as_str().unwrap_or_default())),
+                ])
+            })
+            .collect();
+        let unresolved: Vec<Value> = answer["unresolved"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|u| {
+                let typed = u["typed"].as_str().unwrap_or_default();
+                let reason = u["reason"].as_str().unwrap_or_default();
+                Value::record([
+                    ("handle", Value::from(typed)),
+                    ("reason", Value::from(reason)),
+                    ("candidates", Value::from(u["candidates"].as_array().map_or(0, |c| c.len()) as f64)),
+                ])
+            })
+            .collect();
+        Ok(Value::record([
+            ("reached", Value::List(reached.into())),
+            ("unresolved", Value::List(unresolved.into())),
+        ]))
+    }
+
     async fn fork(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
         let source = field("source").ok_or("Start a conversation before creating a side chat.")?;

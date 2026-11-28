@@ -977,6 +977,38 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
+		-- The bots this draft names (`@ada`) that this device runs: the message
+		-- is handed to each of them here, and their answers come back into this
+		-- chat as `bot` rows. The message itself still goes where it was going
+		-- — the mention is the person's words, and the chat they are in sees
+		-- them; what the bot gets is its own copy, with `[mention in …]` over
+		-- it. A handle that named nothing is left in the draft, so the person
+		-- hears which name went nowhere instead of losing it.
+		local reach: { any } = {}
+		local chat_now = session_id:peek()
+		if chat_now then
+			reach = completions.mentionable(shared.text:peek())
+			if #reach > 0 then
+				local title = open() and open().title or nil
+				sessions.mention(chat_now, shared.text:peek(), title):after(function(answer: any)
+					local missed = type(answer) == "table" and answer.unresolved or {}
+					if #missed == 0 then
+						return
+					end
+					-- (Named by the handle the person typed: that is what has to
+					-- be fixed.)
+					local words: { string } = {}
+					for _, u in missed do
+						table.insert(words, "@" .. (u.handle or ""))
+					end
+					own_notice:set {
+						tone = "warning",
+						text = ui.t("chat.composer.no_such_bot", { names = table.concat(words, ", ") }):get(),
+						dismissable = true,
+					}
+				end, function() end)
+			end
+		end
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments

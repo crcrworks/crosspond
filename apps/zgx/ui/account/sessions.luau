@@ -122,9 +122,15 @@ export type Project = { id: string, name: string, device: string, path: string, 
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
+-- A bot a message can name (`@handle`): its handle is derived from its name
+-- by the engine, so listing it here is what the send resolves against.
+export type Bot = { id: string, name: string, handle: string, device: string, here: boolean, conversation: string? }
 export type Now = {
 	state: string,
 	here: string?,
+	-- The bots this profile knows, newest last; an archived one is left out
+	-- (the engine refuses a mention of one).
+	bots: { Bot },
 	devices: { Device },
 	projects: { Project },
 	chats: { Chat },
@@ -142,6 +148,7 @@ export type Now = {
 
 M.now = ui.shared("sessions", {
 	state = "loading",
+	bots = {},
 	devices = {},
 	projects = {},
 	chats = {},
@@ -156,6 +163,9 @@ M.now = ui.shared("sessions", {
 -- not `now:get().projects`, where the part is all that's used.
 M.projects = ui.computed(function(): { Project }
 	return M.now:get().projects
+end)
+M.bots = ui.computed(function(): { Bot }
+	return M.now:get().bots or {}
 end)
 M.devices = ui.computed(function(): { Device }
 	return M.now:get().devices
@@ -184,8 +194,25 @@ function M.create(req: { [string]: any }): any
 	return ui.call("sessions.create", req)
 end
 
+-- A message that names bots (`@handle`): `{ reached, unresolved }`, the
+-- handles that went nowhere each with why. The bots' turns are the engine's
+-- from here; their answers arrive in the chat as `bot` rows.
+function M.mention(chat: string, text: string, title: string?): any
+	return ui.call("sessions.mention", { chat = chat, text = text, title = title })
+end
+
 function M.fork(source: string, parent: string?, id: string?): any
 	return ui.call("sessions.fork", { source = source, parent = parent, id = id })
+end
+
+-- How a device is called (`""` when it isn't known here).
+function M.device_name(id: string?): string
+	for _, d in M.now:get().devices or {} do
+		if d.id == id then
+			return d.name or ""
+		end
+	end
+	return ""
 end
 
 function M.children(id: string?): { Child }

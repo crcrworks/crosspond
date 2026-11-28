@@ -1679,6 +1679,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("toProvider", &doc_part.to_provider),
         ("fromHarness", &doc_part.from_harness),
         ("toHarness", &doc_part.to_harness),
+        ("botId", &doc_part.bot_id),
+        ("botName", &doc_part.bot_name),
+        ("botHandle", &doc_part.bot_handle),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;

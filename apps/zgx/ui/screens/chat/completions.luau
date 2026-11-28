@@ -61,9 +61,10 @@ export type Bind = {
 	chat: (() -> string?)?,
 }
 
--- `@`'s sections, in their order: the chat's files, other chats, what the
--- draft carries.
+-- `@`'s sections, in their order: the bots a message can name, the chat's
+-- files, other chats, what the draft carries.
 local SECTIONS = {
+	{ id = "bots", key = "chat.composer.mention_sections.bots" },
 	{ id = "files", key = "chat.composer.mention_sections.files" },
 	{ id = "chats", key = "chat.composer.mention_sections.chats" },
 	{ id = "attachments", key = "chat.composer.mention_sections.attachments" },
@@ -77,9 +78,49 @@ local function word(name: string): string
 	return if w ~= "" then w else "item"
 end
 
+-- Whether `draft` names the bot whose handle is `handle`: a `@token` at a
+-- word's start whose letters, once `-`, `_` and case are set aside, are the
+-- handle's. The engine's own reading (bot_mention.rs `matches`) is the
+-- authority; this is the composer's, for what it offers and hands over.
+local function names(draft: string, handle: string): boolean
+	local flat = string.gsub(string.lower(handle), "[-_]", "")
+	if flat == "" then
+		return false
+	end
+	for token in string.gmatch(draft, "[^%s]+") do
+		local word = string.gsub(token, "^[%(%[{"']+", "")
+		local typed = string.match(word, "^@([%w%._:%-]+)")
+		if typed and string.gsub(string.lower(typed), "[-_]", "") == flat then
+			return true
+		end
+	end
+	return false
+end
+
 function M.bind(b: Bind): { [string]: any }
-	-- What `@` offers: the files of where it works, searched as the mention is
-	-- typed. (`/` and `$` come from the catalog, below.)
+	-- The bots a message can name (`sessions.bots`, from the engine's
+	-- `WatchBots`): each by the handle the engine derives from its name, so
+	-- what the list offers is what the send resolves against. A bot on another
+	-- device is listed too and says where, because the engine only hands a
+	-- mention to a bot whose home is here.
+	local function bots(): { any }
+		local out = {}
+		for _, b in sessions.bots() do
+			table.insert(out, {
+				section = "bots",
+				value = b.handle,
+				label = "@" .. b.handle,
+				-- (Who it is, and where it runs: the row's own name, then the
+				-- device when it is not this one.)
+				detail = if b.here then b.name else `{b.name} · {sessions.device_name(b.device)}`,
+				icon = "bot",
+				bot = b.id,
+			})
+		end
+		return out
+	end
+	-- What `@` offers: the bots, then the files of where it works, searched as
+	-- the mention is typed. (`/` and `$` come from the catalog, below.)
 	local sources = ui.state(`{b.key}_mentions`, { ["/"] = {}, ["$"] = {} } :: any)
 	local function invocation_key(): string?
 		return Invocations.key(b.agent(), b.target())
@@ -162,8 +203,12 @@ function M.bind(b: Bind): { [string]: any }
 	end)
 	local lists = ui.computed(function(): any
 		local given = table.clone(sources:get())
-		-- `@`: the files found, then the other chats, then what's carried.
+		-- `@`: the bots, the files found, then the other chats, then what's
+		-- carried.
 		local at = {}
+		for _, b in bots() do
+			table.insert(at, b)
+		end
 		for _, f in given["@"] or {} do
 			local item = table.clone(f)
 			item.section = "files"
@@ -274,8 +319,32 @@ function M.bind(b: Bind): { [string]: any }
 	end
 	return {
 		lists = lists,
+		-- The bots a draft reaches, for the page's send.
 		-- `@` is a launcher with these sections (ds/composer_mentions).
 		sections = { ["@"] = sections },
+		-- The bots a draft names that this device can hand the message to,
+		-- for the page's send (`sessions.mention`). A bot whose home is
+		-- another device is not here: the engine would refuse it, and the
+		-- composer knowing its own list is the better half of that. The
+		-- handles are returned as the bots' own (`@ada`), so the page can say
+		-- which ones went through.
+		mentionable = function(draft: string): { any }
+			local out = {}
+			for _, b in bots() do
+				if b.bot then
+					local reachable = false
+					for _, home in sessions.bots() do
+						if home.id == b.bot then
+							reachable = home.here == true
+						end
+					end
+					if reachable and names(draft, b.value) then
+						table.insert(out, { id = b.bot, handle = b.value, label = b.label })
+					end
+				end
+			end
+			return out
+		end,
 		-- A command, skill or file picked: what its token stands for; one of
 		-- Crosspond's own runs (its token gone).
 		on_mention = function(item: any, trigger: string, token: string)
