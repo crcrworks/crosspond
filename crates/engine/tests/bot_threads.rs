@@ -502,20 +502,64 @@ async fn a_bots_own_run_can_start_a_thread_through_the_agent_guard() {
     .await;
     let _ = child;
 
-    // Reading is pinned to the caller the same way: a plain chat's agent sees
-    // nothing, and cannot name another bot's threads into view.
+    // Reading is pinned to the caller the same way: the bot reads its own,
+    // and a chat that is not the bot's conversation reads nothing however it
+    // asks — `botId` included.
     let listed = rig
         .as_agent(&chat_id, methods::LIST_BOT_THREADS, json!({}))
         .await
         .expect("a bot reads its own threads");
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+    rig.create_chat("plain").await;
     let other = rig
-        .as_agent("someone-else", methods::LIST_BOT_THREADS, json!({ "botId": "ada" }))
+        .as_agent("plain", methods::LIST_BOT_THREADS, json!({ "botId": "ada" }))
         .await
-        .expect("a read is refused nothing: it is simply scoped");
-    assert!(
-        other["threads"].as_array().unwrap().is_empty(),
-        "another chat's read names another conversation: {other}"
+        .expect_err("a plain chat names no bot's threads into view");
+    assert!(other.contains("isn't a bot's conversation"), "{other}");
+    rig.core.shutdown().await;
+}
+
+/// One level deep, and the engine says so: a child thread carries its bot's id
+/// (that is how it runs as the bot), so "the bot's conversation" is not "any
+/// chat with this `botId`". A child starting a grandchild is refused by name by
+/// both methods, instead of silently working as a second execution model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_thread_starts_no_grandchild() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    rig.core.doc_host.hold_work();
+    let spawned = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "the first thread" }),
+        )
+        .await
+        .expect("the bot starts one");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    // The child is the bot's as far as its run is concerned…
+    assert_eq!(
+        rig.core.workspace.chat(&child).unwrap().unwrap().bot_id.as_deref(),
+        Some("ada")
+    );
+
+    // …but it is not the conversation work is handed out of.
+    let refused = rig
+        .as_agent(&child, methods::SPAWN_BOT_THREAD, json!({ "brief": "grandchild" }))
+        .await
+        .expect_err("a child starts nothing");
+    assert!(refused.contains("is not ada's conversation"), "{refused}");
+    assert!(refused.contains("child thread cannot start one"), "{refused}");
+    let listed = rig
+        .as_agent(&child, methods::LIST_BOT_THREADS, json!({}))
+        .await
+        .expect_err("a child reads nothing");
+    assert!(listed.contains("is not ada's conversation"), "{listed}");
+
+    assert_eq!(
+        rig.threads(&chat_id).await.len(),
+        1,
+        "a refused spawn writes no row — the bot still has exactly its one"
     );
     rig.core.shutdown().await;
 }

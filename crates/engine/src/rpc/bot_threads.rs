@@ -1,13 +1,20 @@
 //! A bot's child threads on the IPC: `SpawnBotThread` and `ListBotThreads`.
 //!
-//! A bot starts a thread **as itself**. The agent token reaches both methods
-//! (they are in [`zeron_rpc::agent_allowed`], because `create_thread` has to be
-//! callable from the run that is the bot), and what makes that safe is the
-//! engine's agent gate: for an agent caller the `botId` is overwritten with the
-//! bot whose conversation is calling, so an agent can never start a thread as
-//! another bot, and the child's binding is that bot's — never one a caller
-//! picked. A bot whose conversation this is not is refused by name; an archived
-//! bot is refused by name.
+//! A bot starts a thread **as itself**, from its own conversation. The agent
+//! token reaches both methods (they are in [`zeron_rpc::agent_allowed`],
+//! because `create_thread` has to be callable from the run that is the bot),
+//! and what makes that safe is the engine's gate here: for an agent caller the
+//! `botId` is overwritten with the bot whose conversation is calling, so an
+//! agent can never start a thread as another bot, and the child's binding is
+//! that bot's — never one a caller picked.
+//!
+//! "The bot whose conversation is calling" is the engine's own reading, the
+//! same one a run's identity uses ([`crate::sessions`]'s `bot_of`): the chat
+//! must *be* `bot.conversation_chat_id`, not merely carry the bot's id. A child
+//! thread carries it too (that is how it gets the bot's identity and memory),
+//! and a child starting a grandchild would be a different model from the one
+//! this feature is — so a child chat, a side chat and an archived bot's chat
+//! are all refused by name, in both methods.
 //!
 //! That division is ADR 0006 §4's: the *engine* writes the row, sends the brief
 //! and closes the loop with a `[result for …]` turn (the model only asks), and
@@ -54,17 +61,8 @@ impl EngineRpc {
         // in, never as another bot (the token names the chat; this is the
         // engine's own reading of it, not something the caller asserts). The
         // app names the bot itself, as it does for every other bot call.
-        if let zeron_rpc::Caller::Agent { chat: Some(calling) } = zeron_rpc::caller() {
-            let bot = self
-                .workspace
-                .chat(&calling)
-                .map_err(failed)?
-                .and_then(|chat| chat.bot_id)
-                .ok_or_else(|| {
-                    RpcError::Failed(
-                        "Threads belong to a bot: this chat isn't a bot's conversation".into(),
-                    )
-                })?;
+        if let Some(calling) = calling_chat() {
+            let bot = self.bot_conversation(&calling)?;
             p.bot_id = Some(bot);
             p.parent_chat_id = Some(calling);
         }
@@ -208,8 +206,10 @@ impl EngineRpc {
         // An agent reads the threads of the conversation it is running in:
         // what it asked by `botId` or `chatId` is replaced by its own chat, so
         // it can see no other bot's work and gets no empty answer for asking
-        // about itself in a form this engine does not take.
-        if let zeron_rpc::Caller::Agent { chat: Some(calling) } = zeron_rpc::caller() {
+        // about itself in a form this engine does not take. A chat that is not
+        // the bot's own conversation reads nothing, and is told why.
+        if let Some(calling) = calling_chat() {
+            self.bot_conversation(&calling)?;
             p.chat_id = Some(calling);
             p.bot_id = None;
         }
@@ -219,6 +219,53 @@ impl EngineRpc {
             (None, None) => Vec::new(),
         };
         RpcReply::value(&serde_json::json!({ "threads": listed }))
+    }
+}
+
+impl EngineRpc {
+    /// The bot whose **own conversation** `chat_id` is, for an agent caller.
+    ///
+    /// The same reading a run's identity applies
+    /// (`crate::sessions::Sessions::bot_of`): the chat must name the bot *and*
+    /// be that bot's `conversation_chat_id`. A child thread carries the bot's id
+    /// so it can run as the bot, but it is not the conversation this feature
+    /// hands work out of — and it is not the place a result comes back to. So a
+    /// child (or a side chat, or a chat of an archived bot) is refused by name
+    /// rather than quietly treated as the bot talking.
+    fn bot_conversation(&self, chat_id: &str) -> Result<String, RpcError> {
+        let chat = self.workspace.chat(chat_id).map_err(failed)?;
+        let Some(chat) = chat else {
+            return Err(RpcError::Failed(format!("no such chat: {chat_id}")));
+        };
+        let bot = match chat.bot_id.as_deref() {
+            Some(bot_id) => self.workspace.bot(bot_id).map_err(failed)?,
+            None => None,
+        };
+        match bot {
+            Some(bot) if bot.is_archived() => Err(RpcError::Failed(format!(
+                "bot {} is archived: it starts no threads",
+                bot.id
+            ))),
+            Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => Ok(bot.id),
+            Some(bot) => Err(RpcError::Failed(format!(
+                "chat {chat_id} is not {}'s conversation: a thread starts work from the bot's \
+                 own conversation, and a child thread cannot start one",
+                bot.id
+            ))),
+            None => Err(RpcError::Failed(format!(
+                "Threads belong to a bot: chat {chat_id} isn't a bot's conversation"
+            ))),
+        }
+    }
+}
+
+/// The chat an agent caller is running in, if the caller is one.
+fn calling_chat() -> Option<String> {
+    match zeron_rpc::caller() {
+        zeron_rpc::Caller::Agent { chat } => chat,
+        // The app and a peer device name the bot themselves, as they do for
+        // every other bot call: the gate here is about an agent's own run.
+        zeron_rpc::Caller::Local | zeron_rpc::Caller::Peer { .. } => None,
     }
 }
 

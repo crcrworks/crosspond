@@ -98,7 +98,7 @@ fn device_schema() -> Value {
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
 /// the brief discipline the engine states in the bot's prompt.
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. A few threads per turn, a few open at once; more is refused and says why.";
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![

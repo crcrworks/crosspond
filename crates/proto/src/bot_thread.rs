@@ -135,9 +135,11 @@ impl BotThread {
 
 /// How a bot's thread starts, as the engine's own call says it (`SpawnBotThread`).
 ///
-/// This is the engine-side shape, not a tool's: an agent's token cannot reach
-/// it (a child cannot spawn its own children, and a bot's own agent does not
-/// decide how the bot's conversation is woken — the engine does).
+/// This is the engine-side shape, not a tool's: the engine writes the row, and
+/// an agent asking through a tool can only ask **as its own bot** (the engine
+/// takes the bot from the calling conversation, and that conversation must be
+/// the bot's own — a child thread cannot start its own children). How the
+/// bot's conversation is woken stays the engine's decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewBotThread {
     pub bot_id: String,

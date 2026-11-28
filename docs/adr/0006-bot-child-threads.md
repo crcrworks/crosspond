@@ -73,14 +73,21 @@ delivery, the same busy-deferral and the same exactly-once story as
    Both methods **are** on the agent token's allow-list
    (`zeron_rpc::agent_allowed`): a bot's run has to be able to start its own
    thread, so the tool cannot work without them. What makes that safe is the
-   engine's agent gate (`crates/engine/src/rpc/agent_gate.rs`), not the
-   allow-list: for `Caller::Agent` the `botId` (and the conversation the result
-   goes to) is **overwritten with the bot whose conversation is calling**, and a
-   chat that is not a bot's conversation is refused by name. The tool therefore
-   sends no `botId` at all, and a caller cannot start a thread as another bot,
-   read another bot's threads, or pick a wider binding — the child's config comes
-   from the bot row. Listing is scoped the same way: an agent's
-   `ListBotThreads` reads its own conversation's threads whatever it named.
+   engine's own gate in the methods, not the allow-list: for `Caller::Agent` the
+   `botId` (and the conversation the result goes to) is **overwritten with the
+   bot whose conversation is calling**, and a chat that is not a bot's
+   conversation is refused by name. The tool therefore sends no `botId` at all,
+   and a caller cannot start a thread as another bot, read another bot's
+   threads, or pick a wider binding — the child's config comes from the bot row.
+   Listing is scoped the same way: an agent's `ListBotThreads` reads its own
+   conversation's threads whatever it named.
+
+   "The bot's conversation" is read the way a run's identity reads it
+   (`bot.conversationChatId == callingChat`), not as "carries this `botId`":
+   a child thread *does* carry it, which is how it runs as the bot, and that
+   must not make it a second place work is handed out of. So a child chat is
+   refused by name — the feature is one level deep, deliberately, and both
+   methods say so rather than the boundary resting on an unstated reading.
 
    So the brief discipline can be a prompt (below) rather than a parser: the
    caller cannot widen anything by what it writes, and what it can start is
