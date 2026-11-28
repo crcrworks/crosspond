@@ -56,6 +56,18 @@ impl Default for Timing {
 /// The longest a send waits between tries (the chat's own turn end also rouses
 /// this supervisor, so this only bounds a pathological case).
 const MAX_RETRY: Duration = Duration::from_secs(10);
+/// Whether a claimed send may still be on its way: within [`CLAIM_GRACE`] of
+/// the claim. Older, and the claim is a crash's — the message never landed.
+fn claim_is_live(sent_at: Option<chrono::DateTime<Utc>>, now: chrono::DateTime<Utc>) -> bool {
+    let Some(sent_at) = sent_at else {
+        return false;
+    };
+    now.signed_duration_since(sent_at)
+        .to_std()
+        .map(|age| age < CLAIM_GRACE)
+        .unwrap_or(true) // a claim from the future (a clock that stepped): keep it
+}
+
 /// How long a claimed send is given before it is taken as lost: boot recovery
 /// drains a queued message in milliseconds, so this only bounds a crash's row.
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
@@ -404,11 +416,7 @@ impl Supervisor {
         // Claimed and unconfirmed: boot recovery may still be draining it. A
         // fresh claim (this process's own send, moments ago) waits for that;
         // an old one is a crash's, and is sent again.
-        let age = Utc::now()
-            .signed_duration_since(thread.sent_at.unwrap_or(thread.created_at))
-            .to_std()
-            .unwrap_or_default();
-        age < CLAIM_GRACE
+        claim_is_live(thread.sent_at, Utc::now())
     }
 
     /// Start the child's turn with the brief. A chat with a turn in flight is
@@ -741,6 +749,20 @@ mod tests {
             status_of(&thread, Some(&idle), now),
             Some(BotThreadStatus::Cancelled)
         );
+    }
+
+    #[test]
+    fn a_claimed_send_is_believed_only_while_it_could_still_be_landing() {
+        let now = Utc::now();
+        // Never claimed: it has not been sent.
+        assert!(!claim_is_live(None, now));
+        // Claimed a moment ago: boot recovery may still be draining it.
+        assert!(claim_is_live(Some(now - chrono::Duration::milliseconds(200)), now));
+        // Claimed longer ago than the grace: a crash's claim, sent again.
+        assert!(!claim_is_live(
+            Some(now - CLAIM_GRACE - chrono::Duration::seconds(1)),
+            now
+        ));
     }
 
     #[test]
