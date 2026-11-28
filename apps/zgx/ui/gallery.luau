@@ -210,7 +210,7 @@ local GROUPS: { Group } = {
 						gap = "$space.6",
 						block(
 							"STYLES",
-							ds.Text { "Welcome to Zeron", style = "display" },
+							ds.Text { "Welcome to Crosspond", style = "display" },
 							ds.Text { "Choose a look", style = "title" },
 							ds.Text { "Heading", style = "heading" },
 							ds.Text { "Body copy sits at thirteen points, in Geist.", style = "body" },
@@ -515,7 +515,7 @@ local GROUPS: { Group } = {
 				id = "sidebar",
 				title = "App shell",
 				fill = true,
-				about = "The window as Zeron's: its title bar, its sidebar (grouped, sorted, your sections, dragged), a new chat over its wallpaper, a session's page, the composer travelling between them.",
+				about = "The window as Crosspond's: its title bar, its sidebar (grouped, sorted, your sections, dragged), a new chat over its wallpaper, a session's page, the composer travelling between them.",
 				demo = function()
 					local compact = ui.persist("demo_sidebar_compact", true)
 					local collapsed = ui.state("demo_sidebar_collapsed", false)
@@ -526,7 +526,7 @@ local GROUPS: { Group } = {
 					local projects: { SidebarTypes.Project } = {
 						{
 							id = "zeron",
-							name = "Zeron",
+							name = "Crosspond",
 							src = "assets/favicons/zeron.png",
 							hue = "violet",
 							sessions = {
@@ -660,7 +660,7 @@ local GROUPS: { Group } = {
 					-- A window: its title bar (the window's buttons, and the
 					-- sidebar's toggle beside them, where it stays at any width),
 					-- the sidebar, the open session.
-					-- The title bar's height (Zeron's).
+					-- The title bar's height (Crosspond's).
 					local TITLE_H = 38
 					-- What the page shows behind it: a picture, as ds.Wallpaper draws
 					-- one (a card scene's sky standing in for your own), its effect.
@@ -671,7 +671,7 @@ local GROUPS: { Group } = {
 					-- The title bar's files toggle (lit while they'd show).
 					local demo_files = ui.state("demo_sidebar_files", false)
 					-- The sidebar's width (dragged at its edge), and what collapsing
-					-- leaves: a rail of icons, or nothing (as Zeron's today).
+					-- leaves: a rail of icons, or nothing (as Crosspond's today).
 					local side_w = ui.persist("demo_sidebar_width", 256)
 					local side_mode = ui.persist("demo_sidebar_mode", "rail")
 					-- Its view options (its "…"), shared by it and its rail.
@@ -713,7 +713,7 @@ local GROUPS: { Group } = {
 					if effect:peek() == "blur" then
 						effect:set("none")
 					end
-					-- Faded as Zeron fades its wallpaper: from the top, full, to
+					-- Faded as Crosspond fades its wallpaper: from the top, full, to
 					-- nothing at the bottom, across its whole height.
 					local faded = ui.persist("demo_sidebar_faded", true)
 					-- How strongly an effect draws over the picture, and (ASCII) how
@@ -759,7 +759,7 @@ local GROUPS: { Group } = {
 					local px = ui.state("demo_sidebar_px", 0.5)
 					local py = ui.state("demo_sidebar_py", 0.5)
 					local page_ref = ui.ref()
-					-- How the composer travels: Zeron's critically damped dock
+					-- How the composer travels: Crosspond's critically damped dock
 					-- spring (ω ≈ 27, between its 0.42 s and 0.47 s).
 					local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 					local dock_ref = ui.ref()
@@ -774,7 +774,7 @@ local GROUPS: { Group } = {
 						return ds.Composer {
 							value = draft,
 							placeholder = placeholder,
-							-- A new chat's opens out, as the app's (and Zeron's) does.
+							-- A new chat's opens out, as the app's (and Crosspond's) does.
 							expanded = below,
 							menus_below = below,
 							project = project,
@@ -802,7 +802,7 @@ local GROUPS: { Group } = {
 							end,
 						}
 					end
-					-- (The art is a new chat's canvas, as Zeron's: a session's page
+					-- (The art is a new chat's canvas, as Crosspond's: a session's page
 					-- has none.)
 					local function new_chat(): boolean
 						return chosen:get() == nil
@@ -899,7 +899,7 @@ local GROUPS: { Group } = {
 								},
 							}
 						end, { absolute = true, left = 0, right = 0, top = 0, bottom = 0 }),
-						-- The composer: one, travelling between the pages as Zeron's
+						-- The composer: one, travelling between the pages as Crosspond's
 						-- does (crates/ui/src/composer_dock.rs): docked at a session's
 						-- foot, lifted to a little over the middle of a new chat, its
 						-- width easing between the two, on one critically damped
@@ -1052,7 +1052,7 @@ local GROUPS: { Group } = {
 								ds.TitleBar {
 									collapsed = collapsed,
 									lights = true,
-									-- As Zeron's: only over a new chat's art.
+									-- As Crosspond's: only over a new chat's art.
 									island = function(): boolean
 										return collapsed:get() and new_chat() and wallpaper:get() ~= "none"
 									end,
@@ -1625,7 +1625,7 @@ local GROUPS: { Group } = {
 			{
 				id = "marks",
 				title = "Marks",
-				about = "The agents Zeron runs, each on its tile.",
+				about = "The agents Crosspond runs, each on its tile.",
 				demo = function()
 					return block(
 						"MARKS",
@@ -1936,7 +1936,7 @@ local function header(): Node
 			function()
 				return PAGES[page_of(router.route:get().name)].title
 			end,
-			-- As Zeron's title bar: body size, medium.
+			-- As Crosspond's title bar: body size, medium.
 			style = "body",
 			weight = "$font.weight.medium",
 			grow = 1,

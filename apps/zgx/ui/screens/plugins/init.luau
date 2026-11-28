@@ -1,6 +1,6 @@
 --!strict
 -- Plugins in the main window: the Plugins page in Settings, and what
--- plugins are shown of Zeron and may ask of it. Required once, as the
+-- plugins are shown of Crosspond and may ask of it. Required once, as the
 -- main window starts (app.luau). The host (src/plugins) loads the plugins
 -- and your templates and keeps them to what they were allowed; this side
 -- is the app's:
@@ -27,7 +27,7 @@
 -- - **What plugins ask**, through the host's actions (zeron.open,
 --   zeron.compose.insert, a plugin's toast), arriving here as requests in
 --   `plugins.request`: done in order, each once.
--- - **When a template or plugin fails**, Zeron's own takes its place: never
+-- - **When a template or plugin fails**, Crosspond's own takes its place: never
 --   a placeholder. The host hears every script error and drops whichever
 --   template or plugin it's on (src/plugins/recovery.rs); a screen that
 --   fails to load or build inside the shell's boundary shows nothing for
@@ -118,7 +118,7 @@ ui.effect(function()
 		put(out.page_session, id)
 	end
 end)
--- You, as far as Zeron knows you yet: the account's, then Settings'
+-- You, as far as Crosspond knows you yet: the account's, then Settings'
 -- profile and username once they've loaded.
 ui.effect(function()
 	local user: any = auth.user:get()
@@ -363,7 +363,7 @@ local function run(r: any)
 		end
 	elseif r.kind == "link" and type(r.value) == "string" then
 		-- A plugin's link (the host checked "links.open" and that it's a web
-		-- link): where Zeron opens links, never back into a plugin's tab (the
+		-- link): where Crosspond opens links, never back into a plugin's tab (the
 		-- GitHub viewer's Open on GitHub is a pull request's link too).
 		local url = r.value
 		require("@app/screens/shell/plugin_links").unclaimed(function()
@@ -415,7 +415,7 @@ end)
 
 -- A screen that failed while a template or a plugin stands in for it:
 -- nothing in its place for this moment (never the "didn't load" one), and
--- the host told, which puts Zeron's own back.
+-- the host told, which puts Crosspond's own back.
 boundary.on_fail(function(module: string, why: string): Node?
 	-- Ours when a plugin's copy failed (only theirs live in `.loaded`), or
 	-- when the error names a file a plugin or the template stands in for,

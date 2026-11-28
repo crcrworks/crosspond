@@ -212,7 +212,7 @@ function M.chip_preview(data: ChipData?): Node
 end
 
 -- Builds a chip spec from a completion item picked from `@`, `/`, or `$`.
--- Returns nil for built-in Zeron commands (`item.zeron` / `item.consume`)
+-- Returns nil for built-in Crosspond commands (`item.zeron` / `item.consume`)
 -- which execute directly rather than becoming chips.
 function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 	if type(item) ~= "table" or item.zeron or item.consume then

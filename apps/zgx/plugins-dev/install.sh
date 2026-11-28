@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copies example plugins into a Zeron data dir's plugins folder and signs
+# Copies example plugins into a Crosspond data dir's plugins folder and signs
 # them as that engine's account (`zeron plugin sign`), for a scratch engine:
 #
 #   ./install.sh <data-dir> <port> [plugin ...]     (default: every one here)

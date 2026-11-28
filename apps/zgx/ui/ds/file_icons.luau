@@ -1,8 +1,8 @@
--- A file's icon, as Zeron draws it (crates/ui/src/file_icons.rs): the
+-- A file's icon, as Crosspond draws it (crates/ui/src/file_icons.rs): the
 -- Symbols set, in its own colours. Its exact name first (`Cargo.toml`,
 -- `.gitignore`), then its longest compound extension (`d.ts` before `ts`),
 -- then the generic file; a folder by its name (`src`, `assets`), else the
--- plain folder. Dark lifts the set's darker accents, as Zeron does: each
+-- plain folder. Dark lifts the set's darker accents, as Crosspond does: each
 -- icon is drawn twice, and the theme says which shows.
 --
 -- `FileIcon { name = "init.luau", size = 16 }`, `FileIcon { name = "src",

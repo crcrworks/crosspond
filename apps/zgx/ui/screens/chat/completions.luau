@@ -1,17 +1,17 @@
 -- What a chat's composer offers as `@`, `/` and `$` are typed, for whichever
 -- composer shows that chat (the chat page's, a side chat's): the files of where
--- it works, the agent's commands and skills, then Zeron's own.
+-- it works, the agent's commands and skills, then Crosspond's own.
 --
 --   local c = Completions.bind { key, text, agent, target, files, in_chat, run }
 --   ds.Composer { mentions = c.lists, on_mention = c.on_mention,
 --     mention_enabled = c.enabled, mention_empty = c.empty }
---   c.command_of(draft)   the Zeron command a whole draft is, if any
+--   c.command_of(draft)   the Crosspond command a whole draft is, if any
 --
 -- `key` names what it keeps (so a reload reads nothing again), `text` is the
 -- draft, `agent` the harness its model runs on, `target` where its commands and
 -- skills are read (`{ chat, device }`, or a new chat's `{ space, device }`),
 -- `files` where `@` searches, `in_chat` whether the chat is made yet, and `run`
--- runs one of Zeron's commands.
+-- runs one of Crosspond's commands.
 
 local files = require("@app/screens/files/api")
 local sessions = require("@account/sessions")
@@ -31,7 +31,7 @@ local M = {}
 -- The agent a composer's `/` and `$` ask: its chosen model's, as the catalog
 -- shown lists it; else the chat's own (`session.agent`), for a chat whose
 -- model the catalog doesn't name (none chosen, so the agent's default; or
--- one on another device). Without it such a chat listed Zeron's commands
+-- one on another device). Without it such a chat listed Crosspond's commands
 -- alone.
 function M.agent_of(chosen: string?, session: any): string?
 	if chosen then
@@ -85,7 +85,7 @@ function M.bind(b: Bind): { [string]: any }
 		return Invocations.key(b.agent(), b.target())
 	end
 	-- `@`'s other chats: each by its title, its project under it, when it
-	-- last moved at its end; picked, Zeron's chat mention.
+	-- last moved at its end; picked, Crosspond's chat mention.
 	local function chats(): { any }
 		local here = if b.chat then b.chat() else nil
 		local now = sessions.now:get()
@@ -182,7 +182,7 @@ function M.bind(b: Bind): { [string]: any }
 		local catalog = Invocations.catalog(invocation_key())
 		given["/"] = Invocations.items(catalog, "command")
 		given["$"] = Invocations.items(catalog, "skill")
-		-- No agent to ask: Zeron's own alone. Its list still coming: nil.
+		-- No agent to ask: Crosspond's own alone. Its list still coming: nil.
 		if b.agent() == nil then
 			given["/"] = {}
 		elseif given["/"] == nil then
@@ -198,7 +198,7 @@ function M.bind(b: Bind): { [string]: any }
 				table.insert(slash, skill)
 			end
 		end
-		-- Then Zeron's own (named clear of the agent's).
+		-- Then Crosspond's own (named clear of the agent's).
 		for _, row in ZeronCommands.rows(taken, b.in_chat()) do
 			table.insert(slash, row)
 		end
@@ -258,7 +258,7 @@ function M.bind(b: Bind): { [string]: any }
 						detail = folder,
 						file = not f.dir,
 						dir = f.dir,
-						-- Sent as Zeron's file mention (screens/chat/shared).
+						-- Sent as Crosspond's file mention (screens/chat/shared).
 						link = require("@app/screens/chat/shared").file_link(f.path, f.dir),
 					})
 				end
@@ -277,7 +277,7 @@ function M.bind(b: Bind): { [string]: any }
 		-- `@` is a launcher with these sections (ds/composer_mentions).
 		sections = { ["@"] = sections },
 		-- A command, skill or file picked: what its token stands for; one of
-		-- Zeron's own runs (its token gone).
+		-- Crosspond's own runs (its token gone).
 		on_mention = function(item: any, trigger: string, token: string)
 			if item.zeron then
 				b.run(item.zeron)
@@ -304,7 +304,7 @@ function M.bind(b: Bind): { [string]: any }
 				return nil
 			end,
 		}) :: any,
-		-- A draft that is only one of Zeron's own commands (its token goes;
+		-- A draft that is only one of Crosspond's own commands (its token goes;
 		-- anything carried stays).
 		command_of = function(draft: string): string?
 			return ZeronCommands.of_text(draft, (lists:peek() or {})["/"] or {})

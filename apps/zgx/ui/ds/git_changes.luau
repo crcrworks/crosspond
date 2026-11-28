@@ -1,5 +1,5 @@
 -- The changed files of a commit or a pull request as one list, drawn for
--- the worst case: a thousand files, a diff of thousands of lines. Zeron's
+-- the worst case: a thousand files, a diff of thousands of lines. Crosspond's
 -- own Changes panel is a single virtualized list at line granularity
 -- (changes.rs: every file header, hunk header and line a row of its own;
 -- a folded file keeps no body rows), and this does the same with

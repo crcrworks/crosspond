@@ -6,7 +6,7 @@
 //!   type) on a consent window;
 //! - `ZGX_INSPECT_SOCKET` serves devtools on the main window.
 //!
-//! An agent (or anything else) launching Zeron sets its environment, so a
+//! An agent (or anything else) launching Crosspond sets its environment, so a
 //! shipped build reads none of them. Every read goes through `switch`
 //! (a test holds the source to it).
 

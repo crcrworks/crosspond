@@ -1,9 +1,9 @@
 //! What a plugin may do in zgx, from what it was allowed: a manifest's
-//! permissions mapped onto zgx's capabilities, and what Zeron shows plugins
+//! permissions mapped onto zgx's capabilities, and what Crosspond shows plugins
 //! of itself, named once.
 //!
 //! Plugins place their nodes by selector, anywhere (`elements` names what's
-//! there); what they read of Zeron comes as records the host keeps for each
+//! there); what they read of Crosspond comes as records the host keeps for each
 //! plugin, holding only what it was allowed (`records`). Every plugin is also
 //! granted `plugin:<id>`, which opens its own calls, messages, records and
 //! actions (`plugin.<id>.*`) to it alone: zgx's host actions don't know which
@@ -111,7 +111,7 @@ pub fn replaceable(module: &str) -> bool {
 /// May a plugin allowed "ui.change" be given `target`? Only an element's
 /// selector, as zgx reads one: a target naming a module or everything (`*`)
 /// is never given (zgx's `OverrideElement` doesn't reach modules anyway); nor
-/// Zeron's plugin placeholders (`.plugin-…`: a plugin's tabs, pages and the
+/// Crosspond's plugin placeholders (`.plugin-…`: a plugin's tabs, pages and the
 /// Unverified badge, each plugin's own through "panel.tabs" and
 /// "pages.add" alone). The engine refuses such a manifest too
 /// (`change_target_problem`); this holds whatever it lists.
@@ -231,25 +231,25 @@ pub fn capabilities(id: &str, permissions: &[String], change: &[String], replace
                     .map(|m| Capability::OverrideModule(m.clone())),
             ),
             // Read through records (`records`), but these two follow what
-            // Zeron keeps window-wide too.
+            // Crosspond keeps window-wide too.
             "profile.read" => out.push(named("zeron.profile")),
             "sessions.read" => out.push(named("zeron.sessions")),
             // Records only: what's read is the host's to give.
             "messages.read" | "account.email" | "files.read" => {}
-            // Zeron's GitHub, lent by proxy: the host checks it on each ask
+            // Crosspond's GitHub, lent by proxy: the host checks it on each ask
             // (`github`), and no token reaches the plugin.
             "github" | "github.write" => {}
-            // Links go where Zeron opens links; the host checks each.
+            // Links go where Crosspond opens links; the host checks each.
             "links.open" => {}
             // The programs its manifest names: the host checks each run
             // (`commands`).
             "commands" => {}
-            // Banners go through Zeron's own, under its Settings.
+            // Banners go through Crosspond's own, under its Settings.
             "notifications" => {}
             // The agents' usage, accounts and models: the engine checks each
             // ask against what this device allowed (`plugin.<id>.agents`).
             "usage.read" | "accounts.read" | "accounts.switch" | "accounts.pin" | "models.read" | "models.set" | "messages.send" => {}
-            // Its own tabs and pages: Zeron draws a placeholder of each,
+            // Its own tabs and pages: Crosspond draws a placeholder of each,
             // which only this plugin may fill (replace).
             "panel.tabs" => out.push(Capability::OverrideElement(tab_selector(id))),
             "pages.add" => out.push(Capability::OverrideElement(page_selector(id))),
@@ -265,7 +265,7 @@ pub fn capabilities(id: &str, permissions: &[String], change: &[String], replace
             "web" => out.push(Capability::Web),
             "windows" => out.push(Capability::Windows),
             "scene3d" => out.push(Capability::Scene3d),
-            // The engine's: tools reach agents through Zeron's MCP server,
+            // The engine's: tools reach agents through Crosspond's MCP server,
             // a native server runs beside agents.
             "tools" | "native" => {}
             _ => {}

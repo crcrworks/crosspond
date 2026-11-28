@@ -2562,7 +2562,7 @@ return ui.component(function(props: Props): Node
 		return out
 	end)
 
-	-- The caret's row: Zeron's faint wash while editing; none in a viewer,
+	-- The caret's row: Crosspond's faint wash while editing; none in a viewer,
 	-- but for a line gone to (washed in the accent, then fading).
 	local function row_color(): string
 		local f = flash:get()

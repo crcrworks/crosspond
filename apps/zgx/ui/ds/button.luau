@@ -1,4 +1,4 @@
--- Buttons, as Zeron's are: 8-point corners (6 small) unless `shape =
+-- Buttons, as Crosspond's are: 8-point corners (6 small) unless `shape =
 -- "pill"`. `Button { "Continue", on_click = … }` is the primary; `tone`
 -- picks its weight (`danger` for a confirm that can't be taken back),
 -- `size` its height (`xs`, a header's or a bar's, the panel controls' 24). An icon goes beside the text as a

@@ -1,4 +1,4 @@
--- A ```mermaid fence drawn as its diagram, as Zeron's transcript draws it
+-- A ```mermaid fence drawn as its diagram, as Crosspond's transcript draws it
 -- (crates/ui markdown/render.rs `render_code_block`, transcript.rs
 -- `diagram_media`): the host draws it (src/mermaid.rs, `mermaid.render`,
 -- the shipping app's renderer in its style) in the theme's colours, off the

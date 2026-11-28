@@ -1,4 +1,4 @@
-//! The example plugins (plugins-dev/) in Zeron's real shell, headless: the
+//! The example plugins (plugins-dev/) in Crosspond's real shell, headless: the
 //! shell fixture (ui/shell_fixture.luau, sessions made up, no engine) with
 //! each example loaded from its folder as the bridge loads a snapshot,
 //! granted what its manifest asks, and its records made from the shell's
@@ -15,7 +15,7 @@ fn example(id: &str) -> Item {
     from(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins-dev").join(id), id)
 }
 
-/// A plugin of Zeron's own (plugins-builtin/).
+/// A plugin of Crosspond's own (plugins-builtin/).
 pub(super) fn builtin(id: &str) -> Item {
     from(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins-builtin").join(id), id)
 }
@@ -1023,7 +1023,7 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
     let calls: Heard = Heard::default();
     let asked = calls.clone();
     let app = TestApp::new(move |runtime| {
-        // (Zeron's design system lent as the app lends it, from ui/.)
+        // (Crosspond's design system lent as the app lends it, from ui/.)
         let host = super::lend_design_system(ScriptHost::new(runtime, &entry), &entry);
         host.shared("zgx.window.size", zgx_script::window_size_value(600., 1200.));
         {
@@ -1125,7 +1125,7 @@ fn github_s_viewer_shows_the_pull_request_s_header_and_description() {
     assert!(at("1 of 3 passed · Tests failed") < at("Selectors by class."), "{tree}");
     // One line, its outcome the glyph's: no words of their own to open it.
     assert!(!tree.contains("\"See what failed\""), "{tree}");
-    // Folded to a line; a click shows each, as Zeron's viewer says them.
+    // Folded to a line; a click shows each, as Crosspond's viewer says them.
     assert!(!tree.contains("\"Tests\""));
     app.click("#github-pr-checks >> role:button \"Checks: 1 of 3 passed, Tests failed\"");
     app.frames(5);
@@ -1828,7 +1828,7 @@ fn github_s_board_lists_a_project_s_pull_requests_by_filter_and_opens_one() {
     app.frames(10);
     assert!(app.tree().contains("\"Review me\""), "{}", app.tree());
     assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "review-requested:@me"])), "{:?}", runs(&asked));
-    // A row: the pull request in the page's own panel (Zeron's right pane),
+    // A row: the pull request in the page's own panel (Crosspond's right pane),
     // as a tab.
     app.click("#github-board-filters >> role:tab \"Authored\"");
     app.frames(10);
@@ -2050,7 +2050,7 @@ fn wallpaper_gpu_memory() {
 }
 
 /// Parallax scenes (plugins-builtin/parallax-scenes): used as the wallpaper
-/// (its page's Zeron row), its scene stands in a new chat's background
+/// (its page's Crosspond row), its scene stands in a new chat's background
 /// place, under the effect, as its settings say; let go, it's gone.
 #[test]
 fn parallax_scenes_draws_a_new_chat_s_background_as_its_settings_say() {
@@ -2059,7 +2059,7 @@ fn parallax_scenes_draws_a_new_chat_s_background_as_its_settings_say() {
     assert_eq!(app.error(), None, "the shell with Parallax scenes failed");
     // On, and replacing the place (as the host lists it).
     let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(items[0].json["snapshot"].as_str().unwrap()).join("zeron-plugin.json")).unwrap()).unwrap();
-    // Its settings page: a scene and how far it moves, as Zeron checks them.
+    // Its settings page: a scene and how far it moves, as Crosspond checks them.
     let declared = super::settings::declared("parallax-scenes", &manifest, true);
     assert_eq!(declared.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), ["wallpaper", "scene", "parallax"]);
     app.host.shared("plugins", zgx_script::Value::Nil).set(json_value(&json!({
@@ -2097,7 +2097,7 @@ fn greeter_reads_its_settings_and_hears_each_change() {
     let mut book = settings::Book::new(Some(dir.clone()));
     let snapshot = PathBuf::from(items[0].json["snapshot"].as_str().unwrap());
     book.sync(&[settings::On { id: "settings-demo".into(), name: "Greeter".into(), hash: "h1".into(), builtin: false }], |_| settings::manifest_in(&snapshot));
-    // Not one of Zeron's own: its permission row is left out.
+    // Not one of Crosspond's own: its permission row is left out.
     assert!(!book.list().to_string().contains("screen-recording"), "{}", book.list());
     let own = app.host.shared("plugin.settings-demo.settings", zgx_script::Value::Nil);
     let publish = |book: &settings::Book| own.set(json_value(&serde_json::Value::Object(book.values("settings-demo"))));
@@ -2421,7 +2421,7 @@ fn a_plugin_s_own_words_follow_the_language_chosen_and_fall_back_to_its_english(
     // Chinese, chosen: its own words in Chinese, at once.
     choose_language(&mut app, "zh-Hans");
     assert_eq!(app.text("session-words"), "正在处理");
-    // A language it lacks (Zeron has it too: English's parent rules): its
+    // A language it lacks (Crosspond has it too: English's parent rules): its
     // English.
     choose_language(&mut app, "en");
     assert_eq!(app.text("session-words"), "Working");
@@ -2442,7 +2442,7 @@ fn a_plugin_without_locales_says_what_it_did_in_any_language() {
 #[test]
 fn the_design_system_lent_to_a_plugin_has_zeron_s_words_from_the_first_load() {
     // A plugin loads before the app's script: the lent design system finds
-    // Zeron's catalog loaded (lend_design_system's script), and follows
+    // Crosspond's catalog loaded (lend_design_system's script), and follows
     // the language chosen.
     let dir = std::env::temp_dir().join(format!("zgx-lent-ds-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2471,7 +2471,7 @@ ui.contribute { target = "#page-title", after = ui.text { id = "lent-words", loc
     app.frames(30);
     assert_eq!(app.text("lent-words"), "Working", "{}", app.tree());
     choose_language(&mut app, "zh-Hans");
-    assert_ne!(app.text("lent-words"), "Working", "Zeron's words follow the language in a plugin too");
+    assert_ne!(app.text("lent-words"), "Working", "Crosspond's words follow the language in a plugin too");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2640,7 +2640,7 @@ fn perf_resize_pane() {
     }
 }
 
-// -- Zeron's Git plugin (plugins-builtin/git) ---------------------------------
+// -- Crosspond's Git plugin (plugins-builtin/git) ---------------------------------
 
 /// A checkout as the device's Git service answers for it: its status, what
 /// changed in each scope, a file's diff, its history and branches. `fail`
@@ -3060,7 +3060,7 @@ fn git_s_history_draws_the_graph_and_opens_a_commit() {
     assert!(missing.is_empty(), "{missing:?}: {tree}");
     // Git alone: no pull request, no picture.
     assert!(!app.tree().contains("Open pull request") && !app.tree().contains("on GitHub"), "{}", app.tree());
-    // A commit clicked: a tab of its own (Zeron's commit tab), titled by
+    // A commit clicked: a tab of its own (Crosspond's commit tab), titled by
     // its subject, known by its id; the list stays as it was.
     app.click("role:button \"Merge main into feature/graph\"");
     app.frames(5);
@@ -3352,7 +3352,7 @@ fn history_of(app: &mut TestApp) {
 
 #[test]
 fn history_s_refs_keep_to_their_room_and_fold_the_rest() {
-    // The merge carries five refs (Zeron's rule: 45% of the commit's room,
+    // The merge carries five refs (Crosspond's rule: 45% of the commit's room,
     // the subject never under 80, each badge at most 112, the rest "+N").
     let refs = ["HEAD -> zeron/create-readme-update-pr", "origin/zeron/create-readme-update-pr", "tag: v1.0.0-release-candidate", "origin/main", "release/9"];
     // (The branch and its own remote are one badge; release/9 is a local
@@ -3398,7 +3398,7 @@ fn history_s_refs_keep_to_their_room_and_fold_the_rest() {
 #[test]
 fn history_s_graph_goes_compact_when_narrow_and_back_with_room() {
     // Two lanes (the merge's): 30 wide at their 12; compact, one rail, 18
-    // (Zeron's rule: compact once the subject would get under 160 beside
+    // (Crosspond's rule: compact once the subject would get under 160 beside
     // the columns, back only once it has 184).
     let (mut app, _heard, _) = git_tab(git_world(), None);
     history_of(&mut app);
@@ -3433,7 +3433,7 @@ fn history_s_graph_goes_compact_when_narrow_and_back_with_room() {
 fn history_lights_the_path_under_the_pointer_and_quiets_the_rest() {
     // The merge (1) and "Draw the lanes" (2) are one path, the branch's
     // first parents; "Fix the build" (4) came in by the merge, a path of its
-    // own (Zeron's graph focus).
+    // own (Crosspond's graph focus).
     let (mut app, _heard, _) = git_tab(git_world(), None);
     history_of(&mut app);
     app.frames(10);
@@ -4081,7 +4081,7 @@ end)
     assert_eq!(toasts.iter().filter(|t| t.contains("usage.threshold")).count(), 1, "{toasts:?}");
     assert!(toasts.iter().any(|t| t.contains("usage.threshold 5")), "{toasts:?}");
     assert!(!toasts.iter().any(|t| t.contains("never")), "{toasts:?}");
-    // What Zeron says of it (a listener failing, a loop stopped): its row says so.
+    // What Crosspond says of it (a listener failing, a loop stopped): its row says so.
     tell(&mut app, "watcher", "zeron:plugin.notice", json!({ "listener": "@notice", "data": { "notice": "Its usage.changed listener failed (3 times in a row): boom" } }));
     let problems = said(&heard, "plugin.watcher.problem");
     assert!(problems.iter().any(|p| p.contains("Its usage.changed listener failed (3 times in a row)")), "{problems:?}");
@@ -4148,9 +4148,9 @@ end)
     assert_eq!(app.error(), None);
 }
 
-/// Every copy of the SDK in this repository (Zeron's own plugins, the
+/// Every copy of the SDK in this repository (Crosspond's own plugins, the
 /// examples) is the canonical one (plugins-sdk/zeron.luau), byte for byte: a
-/// copy is signed into each plugin and Zeron's own ship as they lie, so a
+/// copy is signed into each plugin and Crosspond's own ship as they lie, so a
 /// stale one goes out without the helpers the guide documents. Fix with
 /// `for f in apps/zgx/plugins-{builtin,dev}/*/zeron.luau; do cp apps/zgx/plugins-sdk/zeron.luau "$f"; done`.
 #[test]

@@ -1,7 +1,7 @@
 -- How an agent's mark is drawn (ds/agent_mark draws it; kept apart, with
 -- no requires, for tests to read):
 --
--- - an agent Zeron drives itself: its bundled brand mark (ds.Mark);
+-- - an agent Crosspond drives itself: its bundled brand mark (ds.Mark);
 -- - an agent from the ACP registry: the registry's own icon for it (the
 --   entry's `icon`, fetched by the engine from the registry's CDN and kept
 --   on the device), in one ink: the theme's text colour, on a quiet tile, or

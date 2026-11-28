@@ -1,9 +1,9 @@
 --!strict
--- GitHub: your pull requests in Zeron, as a plugin built only from what any
+-- GitHub: your pull requests in Crosspond, as a plugin built only from what any
 -- plugin can use. GitHub is asked through its CLI as you're signed in to it
 -- on this Mac (`zeron.run`, "commands": ["gh"]), what it says kept in the
 -- plugin's own database (`zeron.db`).
--- Everything it draws is Zeron's design system, lent to plugins (`@ds`), so
+-- Everything it draws is Crosspond's design system, lent to plugins (`@ds`), so
 -- it follows the template in use.
 --
 -- Step 1: each session's pull request beside its title in the sidebar, the
@@ -60,7 +60,7 @@ zeron.place {
 }
 
 -- The same pull request in the session's hover card, a row under its
--- branch (Zeron's card), where the badge's state and title are said: the
+-- branch (Crosspond's card), where the badge's state and title are said: the
 -- badge has no tooltip of its own.
 zeron.place {
 	at = ".session-card-end",

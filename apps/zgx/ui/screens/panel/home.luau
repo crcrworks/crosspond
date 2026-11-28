@@ -294,7 +294,7 @@ local function info(sid: string): Node
 				label = branch,
 				tooltip = branch,
 				-- Plugins' part of the row (the Git plugin's +N −M), after its
-				-- name: a slot no plugin can offer, under Zeron's own name, given
+				-- name: a slot no plugin can offer, under Crosspond's own name, given
 				-- the branch.
 				trail = ui.row {
 					id = "panel-home-branch-slot",

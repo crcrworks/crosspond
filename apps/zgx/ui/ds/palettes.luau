@@ -1,13 +1,13 @@
 -- The palettes a window can wear, and the one mapping from a palette to
 -- zgx's tokens (`tokens(p)`): every theme is a few colours it's grown from,
--- in the window's glass as Zeron's are: the window and its frosted tint
+-- in the window's glass as Crosspond's are: the window and its frosted tint
 -- from its background, menus and the composer from its chrome and card,
 -- every hairline and wash from its text's own ink, its accent and tones,
 -- its code's and Markdown's colours, diffs, git, statuses, and a visual's
 -- chart colours from its terminal's ANSI ones, and the terminal's own
 -- colours (`terminal.*`: its text, cursor, selection and sixteen ANSI
 -- colours, which zgx gives the terminal over the user's Ghostty ones).
--- Zeron's own (zeron-dark, zeron-light) are the design system's themes
+-- Crosspond's own (zeron-dark, zeron-light) are the design system's themes
 -- (themes/*.json) and change nothing but the terminal's.
 --
 -- Each palette stays legible: an ink that reads too faint on the palette's
@@ -16,16 +16,16 @@
 -- colours at 4.5:1, 3:1 for the two that are the background's own shade),
 -- and `tokens` says what it moved.
 --
--- The themes themselves are the host's (src/themes.rs): Zeron's built in,
+-- The themes themselves are the host's (src/themes.rs): Crosspond's built in,
 -- each template's own and your imported ones, and the one chosen for each
 -- scheme. A scheme with none chosen wears the running template's own
--- (its theme.luau), else Zeron's.
+-- (its theme.luau), else Crosspond's.
 --
 --   palettes.library()       the host's list ({ state, list, entries, chosen })
 --   palettes.find(id)        one theme's palette by its id (nil if none)
 --   palettes.slots(own)      what each scheme wears now: the theme chosen for
 --                            it, else `own`'s (a template's theme.luau:
---                            `{ name?, dark?, light? }`), else nil (Zeron's)
+--                            `{ name?, dark?, light? }`), else nil (Crosspond's)
 --   palettes.wear(slots)     those palettes worn as the window's two themes
 --   palettes.scheme          their names ({ dark, light }), which never change
 --   palettes.tokens(p)       the token overrides that make a window wear `p`,
@@ -48,7 +48,7 @@ export type Palette = {
 	warning: string,
 	success: string,
 	-- comment, keyword, string, number, type, function, property,
-	-- variable, punctuation, tag, attribute, invalid (Zeron's order).
+	-- variable, punctuation, tag, attribute, invalid (Crosspond's order).
 	syntax: { string },
 	-- The theme it's listed under (src/themes.rs).
 	entry: string?,
@@ -63,7 +63,7 @@ export type Palette = {
 
 -- A theme's palettes, one per scheme it has (a template's theme.luau).
 export type Family = { name: string?, dark: Palette?, light: Palette? }
--- What each scheme wears: a palette, or nil for Zeron's.
+-- What each scheme wears: a palette, or nil for Crosspond's.
 export type Slots = { dark: Palette?, light: Palette? }
 
 -- An ink `tokens` moved to keep it legible: its role, the source's colour,
@@ -305,7 +305,7 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 	local tint = a(bg, pick(0.8, 0.72))
 	local out: { [string]: any } = {
 		-- The window: opaque where it has no glass, its frosted tint where
-		-- it does (Zeron's own strength), and its surfaces over that glass.
+		-- it does (Crosspond's own strength), and its surfaces over that glass.
 		["zeron.window"] = bg,
 		background = tint,
 		["glass.tint"] = tint,
@@ -330,7 +330,7 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 		-- The accent, and what follows it (written against `accent`, so an
 		-- accent chosen in Settings carries them: the focus ring, a
 		-- switch's fill, a search's wash, the caret, the editor's selection
-		-- are Zeron's own, written so already).
+		-- are Crosspond's own, written so already).
 		accent = fill.accent,
 		["accent.hover"] = M.mix(fill.accent, pick(WHITE, BLACK), pick(0.12, 0.1)),
 		["accent.text"] = M.on(fill.accent),
@@ -355,8 +355,8 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 		["zeron.composer.tint"] = pick(a(shell, 0.35), a(card, 0.55)),
 		["zeron.composer.solid"] = pick(M.mix(card, raised, 0.18), card),
 		["zeron.composer.edge"] = a(text, pick(0.09, 0.12)),
-		-- The frosted surfaces, each by Zeron's own recipe from this palette
-		-- rather than Zeron's greys (zeron-dark/light.json have them written
+		-- The frosted surfaces, each by Crosspond's own recipe from this palette
+		-- rather than Crosspond's greys (zeron-dark/light.json have them written
 		-- out): the island the overlay's glass, the panel its background at
 		-- 0.4, a field dark a settings select's wash (light the input's), the
 		-- sidebar, tabs and cards a wash of the ink.
@@ -458,13 +458,13 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 end
 
 -- The names of the window's two themes: one for each scheme, each over
--- Zeron's own of its scheme (its glass, type and shape kept), worn whatever
+-- Crosspond's own of its scheme (its glass, type and shape kept), worn whatever
 -- palette is in them, so a change of theme restyles in place.
 M.scheme = { dark = "theme-dark", light = "theme-light" }
 
 -- What each scheme wears now: the theme chosen for it, if it's there and of
 -- its scheme; else `own`'s palette for it (the running template's theme);
--- else nil, Zeron's. (Read tracked: it follows the host's list.)
+-- else nil, Crosspond's. (Read tracked: it follows the host's list.)
 function M.slots(own: Family?): Slots
 	local chosen = M.library():get().chosen or {}
 	local out: { [string]: Palette? } = {}
@@ -497,9 +497,9 @@ end
 -- What each of the window's themes was last registered with.
 local worn: { [string]: string } = {}
 
--- `slots` worn (nil: Zeron's in both): each scheme's theme registered again
+-- `slots` worn (nil: Crosspond's in both): each scheme's theme registered again
 -- where its palette changed. Their names (`palettes.scheme`). A scheme
--- wearing Zeron's own takes its terminal's colours from Zeron's palette
+-- wearing Crosspond's own takes its terminal's colours from Crosspond's palette
 -- (the host's list) once that's there; with no slots (a plugin, lent the
 -- design system) nothing is looked up.
 function M.wear(slots: Slots?): { dark: string, light: string }
@@ -511,7 +511,7 @@ function M.wear(slots: Slots?): { dark: string, light: string }
 		local said = signature(p)
 		if worn[kind] ~= said then
 			worn[kind] = said
-			-- (No tokens at all for Zeron's: an empty table isn't an object.)
+			-- (No tokens at all for Crosspond's: an empty table isn't an object.)
 			local tokens = nil
 			if p then
 				local own = table.clone(p)

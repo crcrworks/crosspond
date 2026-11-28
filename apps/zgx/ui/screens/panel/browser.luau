@@ -1,4 +1,4 @@
--- A browser tab: a web page beside the chat, as Zeron's right panel has it
+-- A browser tab: a web page beside the chat, as Crosspond's right panel has it
 -- (crates/ui/src/browser: the address bar, back and forward, reload, open
 -- in the default browser), and the way a page's parts become attachments:
 -- annotation mode (the bar's cursor, ⌘⇧I) runs a picker in the page

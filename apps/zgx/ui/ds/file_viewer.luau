@@ -1,4 +1,4 @@
--- A file, open: Zeron's preview (crates/ui/src/files/preview.rs), and a step
+-- A file, open: Crosspond's preview (crates/ui/src/files/preview.rs), and a step
 -- past it. It lives in a sidebar, usually: a pane 360 to 520 points wide
 -- beside the chat. So its header is made for that, and more room only brings
 -- controls back out.
@@ -92,7 +92,7 @@ export type Props = {
 	doc: State<Doc?> | () -> Doc?,
 	-- The project's name, leading the trail.
 	root: string?,
-	-- How big a file opens here (Zeron's 8 MB), for "too big"'s words.
+	-- How big a file opens here (Crosspond's 8 MB), for "too big"'s words.
 	limit: number?,
 	on_crumb: ((folder: string) -> ())?,
 	on_reveal: ((path: string) -> ())?,

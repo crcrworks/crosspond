@@ -1,4 +1,4 @@
--- The accent Zeron is drawn in: the theme's own, or one of Zeron's presets
+-- The accent Crosspond is drawn in: the theme's own, or one of Crosspond's presets
 -- (crates/theme AccentPreset), each the theme's (`zeron.accents`, lighter
 -- on dark, deeper on light, as AccentPreset::color has them). One setting
 -- for the whole app, kept across launches, as the material is
@@ -13,19 +13,19 @@ export type Accent = { value: string, label: string, preset: boolean? }
 
 -- An accent, its name read as a string in the locale shown (`a.label`,
 -- through its message as it's asked for: read in a function, it follows).
--- Zeron's own is its name in every language.
+-- Crosspond's own is its name in every language.
 local function accent(value: string, preset: boolean?): Accent
 	return setmetatable({ value = value, preset = preset }, {
 		__index = function(_, field: string): string?
 			if field == "label" then
-				return if value == "zeron" then "Zeron" else locale.s(`ds.look.accent.{value}`)
+				return if value == "zeron" then "Crosspond" else locale.s(`ds.look.accent.{value}`)
 			end
 			return nil
 		end,
 	}) :: any
 end
 
--- In Zeron's order: the theme's own, then the presets.
+-- In Crosspond's order: the theme's own, then the presets.
 M.ACCENTS = {
 	accent("default"),
 	accent("zeron", true),

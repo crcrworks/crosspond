@@ -1,6 +1,6 @@
--- Notes tool: two tools agents can call through Zeron's own MCP server
+-- Notes tool: two tools agents can call through Crosspond's own MCP server
 -- ("tools"; each is listed in the manifest). They run here, in this
--- plugin's sandbox, while Zeron is open on this Mac. `open_chat` says
+-- plugin's sandbox, while Crosspond is open on this Mac. `open_chat` says
 -- which chat you're looking at, by its title ("sessions.read": without it
 -- the session is only an id).
 

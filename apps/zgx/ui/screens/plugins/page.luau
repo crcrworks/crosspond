@@ -360,7 +360,7 @@ local Control = ui.component(function(props: { now: State<any>, on: string? }): 
 				}
 				else ui.div {},
 		}),
-		-- (Zeron's own are turned off, never removed: their button is there,
+		-- (Crosspond's own are turned off, never removed: their button is there,
 		-- off, so every row's controls line up.)
 		ds.IconButton {
 			icon = "trash-bin-minimalistic",
@@ -446,7 +446,7 @@ local function row(p: state.Item, _i: number, now: State<any>): Node
 		end,
 		-- (Its icon from its device: the listing carries it.)
 		lead = words.tile(p, 32),
-		-- (Zeron's own: what it's allowed, wrapped on a line of its own.)
+		-- (Crosspond's own: what it's allowed, wrapped on a line of its own.)
 		-- (Someone else's: a newer version found where it came from.)
 		detail = function(): string?
 			local it = now:get()
@@ -455,7 +455,7 @@ local function row(p: state.Item, _i: number, now: State<any>): Node
 		detail_action = UpdateLink { now = now },
 		truncate = true,
 		-- Its version, centred on the row beside its controls; before it,
-		-- Unverified for one whose maker Zeron can't vouch for.
+		-- Unverified for one whose maker Crosspond can't vouch for.
 		control = ui.row {
 			gap = "$space.3",
 			items = "center",

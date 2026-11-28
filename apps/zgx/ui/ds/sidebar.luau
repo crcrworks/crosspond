@@ -1,8 +1,8 @@
--- Zeron's sidebar: what you're working on, and what needs you. New chat
+-- Crosspond's sidebar: what you're working on, and what needs you. New chat
 -- and search at the top; pinned sessions; each project's sessions under it;
 -- you at the foot.
 --
--- Two densities, as Zeron's: compact (a line a session: its glyph, its
+-- Two densities, as Crosspond's: compact (a line a session: its glyph, its
 -- title, its time) and regular (a second line under the title: its agent,
 -- device and branch). Collapsed, it slides away whole; its rail, if the app
 -- shows one (`island = true`), floats at the window's bottom left.
@@ -78,7 +78,7 @@ export type Session = {
 	-- Regular's second line: where it runs and on what.
 	device: string?,
 	branch: string?,
-	-- Subagents and side chats working under it (Zeron's "● N" pill beside
+	-- Subagents and side chats working under it (Crosspond's "● N" pill beside
 	-- its corner).
 	subagents: number?,
 	-- Its pull request: a badge beside its corner.
@@ -107,13 +107,13 @@ export type PullRequest = { number: number, state: ("open" | "merged" | "closed"
 export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
 -- You: your name, and an id your avatar is drawn from.
 export type User = { id: string?, name: string, avatar: string? }
--- How its sessions are grouped (Zeron's Organize), as a key: its levels
+-- How its sessions are grouped (Crosspond's Organize), as a key: its levels
 -- in order, outermost first ("project", "device", "project>device",
 -- "device>project"), or "none", one list (ds/session_row `levels`). The
 -- view's own state holds the levels as a list (`{ "project", "device" }`;
 -- an old single choice, "project", reads as its one level).
 export type Organize = string
--- Which of a session's details show (Zeron's Show): its branch and where it
+-- Which of a session's details show (Crosspond's Show): its branch and where it
 -- runs (regular's second line), its pull request, its harness (the agent's
 -- mark leading the row), its project's icon (beside its title, where the
 -- group isn't its project already).
@@ -123,10 +123,10 @@ export type Details = {
 	harness: State<boolean>,
 	project_icon: State<boolean>,
 	location: State<boolean>,
-	-- The Archived shelf at the list's end (Zeron's "Show archived"), where
+	-- The Archived shelf at the list's end (Crosspond's "Show archived"), where
 	-- the caller has one.
 	archived: State<boolean>?,
-	-- A project filter over the list (Zeron's), where the caller has one.
+	-- A project filter over the list (Crosspond's), where the caller has one.
 	project_filter: State<boolean>?,
 	-- The empty projects' fold at the end of the projects (those it says
 	-- are `empty`): listed there, or (off) not at all. On unless the caller
@@ -137,7 +137,7 @@ export type Details = {
 	-- shows a glyph), each leaving as it settles. On unless the caller says.
 	keep_active: State<boolean>?,
 }
--- How grouped sessions are ordered (Zeron's Sort): the most recently
+-- How grouped sessions are ordered (Crosspond's Sort): the most recently
 -- updated first, or the most recently made. (Pinned and sections keep the
 -- order they were put in.)
 export type Sort = "updated" | "created"
@@ -252,13 +252,13 @@ export type Props = {
 	-- one's, for its row to show (its `project`).
 	known: Live<{ Project }>?,
 	on_unarchive: ((id: string) -> ())?,
-	-- A session renamed in its row (Zeron's inline rename): which one is
+	-- A session renamed in its row (Crosspond's inline rename): which one is
 	-- being renamed (a double click on its row starts it; the caller may
 	-- too), and the name it's given (trimmed, changed, not empty).
 	renaming_session: State<string?>?,
 	on_rename: ((id: string, title: string) -> ())?,
 	-- A session's card, its row rested on (its id and the row's box in the
-	-- window, to stand beside); nil, put away. (Zeron's hover card: the
+	-- window, to stand beside); nil, put away. (Crosspond's hover card: the
 	-- caller draws it, over the window, ds.SessionCard.)
 	on_card: ((card: { id: string, x: number, y: number, w: number, h: number }?) -> ())?,
 	-- The sessions shown are a narrowed few (a filter is on): your sections
@@ -285,10 +285,10 @@ export type Props = {
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
 }
 
--- Widths: Zeron's default, the inset either side, and the leading slot (a
+-- Widths: Crosspond's default, the inset either side, and the leading slot (a
 -- compact row's height); collapsed, the slot and its insets.
 local WIDE, PAD, SLOT = 256, 8, 30
--- How far it resizes (Zeron's: 242 to 400, 256 by default).
+-- How far it resizes (Crosspond's: 242 to 400, 256 by default).
 local MIN_W, MAX_W = 242, 400
 -- A regular session row: two lines (the title's 17, a gap, the detail's 14)
 -- inside a compact row's top and bottom inset.
@@ -311,7 +311,7 @@ local FLY_ROOM = 400
 -- How everything moves: one ease.
 local SLIDE = { duration = 260, ease = "out(3)" }
 local FADE = { duration = 160 }
--- Rows moving aside for a dragged one, and closing up after it (Zeron's
+-- Rows moving aside for a dragged one, and closing up after it (Crosspond's
 -- TAB_SLIDE: 150 ms, easing out).
 local DRAG_SLIDE = { duration = 150, ease = "out(3)" }
 -- How many of a group's sessions show before "Show N more" (the session
@@ -411,7 +411,7 @@ return ui.component(function(props: Props): Node
 	-- Its width is where it's going (`base`, which its edge dragged or the
 	-- window resized moves at once) and, after a step (folding, coming
 	-- back, a neighbour narrowing or freeing it), what's left of the step
-	-- (`step`), easing to nothing on its own clock (Zeron's column motion,
+	-- (`step`), easing to nothing on its own clock (Crosspond's column motion,
 	-- ds/motion): it glides whatever the window does meanwhile, and is over
 	-- in its time.
 	local base = shown_w:peek()
@@ -1174,7 +1174,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- a pick closes it (`on_pick`).
 	-- (`list`: the sidebar's list it stands in, "pinned", a section's id or a
 	-- group's key, and `index`, where in it: draggable there.)
-	-- A group's tree, as Zeron's transcript draws its tools (transcript.rs,
+	-- A group's tree, as Crosspond's transcript draws its tools (transcript.rs,
 	-- `activity_rail`): a hairline trunk down from under the group's tile
 	-- (`trunk`: how far in), and at each session a rounded elbow off it
 	-- toward the row, which starts a little past the elbow's end. `last`:
@@ -1197,7 +1197,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	local function on_tree(body: Node, now_tree: () -> Tree?): Node
 		return SessionRow.on_tree(body, now_tree, lead_at, list_gap())
 	end
-	-- A session's card (Zeron's hover card, shell/session_hover_card.rs):
+	-- A session's card (Crosspond's hover card, shell/session_hover_card.rs):
 	-- the pointer resting on a row 550 ms, the caller shows its card beside
 	-- it (`on_card`, told the row's box; nil, none); within 400 ms of one
 	-- going, the next shows at once. A press, a scroll or a rename puts it
@@ -1451,7 +1451,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				else function(e: PointerEvent)
 					-- (A press puts its card away, the next waiting its rest.)
 					card_hide(true)
-					-- (Once the click is over, as Zeron's starts on the second
+					-- (Once the click is over, as Crosspond's starts on the second
 					-- click: nothing of the press left to take focus back.)
 					-- (⇧ held, it's picked out, however many clicks.)
 					if e.clicks == 2 and not e.shift and props.on_rename then
@@ -2278,7 +2278,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end,
 		} :: any
 	end
-	-- How many of the Archived shelf show (Zeron's: 10, then 25 more a time).
+	-- How many of the Archived shelf show (Crosspond's: 10, then 25 more a time).
 	local SHELF_FIRST, SHELF_MORE = 10, 25
 	local shelf_shown = ui.use_state(SHELF_FIRST)
 	local groups_open = opened["::groups"]
@@ -3625,7 +3625,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				fold_set(group_fold(g.key), not open:peek())
 			end,
 		}
-		-- A project's: its menu on a right click (Zeron's Rename…, Remove…).
+		-- A project's: its menu on a right click (Crosspond's Rename…, Remove…).
 		local project, menu = g.project, props.project_menu
 		if project and menu then
 			header = ContextMenu {
@@ -4762,7 +4762,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		}
 	end
 
-	-- Its view options, as Zeron's: a "…" at its top right, on the title
+	-- Its view options, as Crosspond's: a "…" at its top right, on the title
 	-- bar's line (centred where its controls are), opening how it groups and
 	-- what its sessions show. A grouping or a sort is a choice (the menu
 	-- closes on it); what shows, toggles (it stays open, for several); then
@@ -5131,7 +5131,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		end,
 	}, "menu"))
 
-	-- Dragging near the list's top or bottom scrolls it, as Zeron's does:
+	-- Dragging near the list's top or bottom scrolls it, as Crosspond's does:
 	-- within 48 of an edge, faster the nearer, up to 12 every 16 ms. Where
 	-- a held session would land is worked out again as its list moves under
 	-- it.
@@ -5223,7 +5223,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		w_full = true,
 		grow = 1,
 		min_h = 0,
-		-- None at all yet: said so, faintly, at the list's head (Zeron's);
+		-- None at all yet: said so, faintly, at the list's head (Crosspond's);
 		-- under projects, their groups (each with its new chat) say it.
 		ui.show(function(): boolean
 			local ix = index:get()
@@ -5341,7 +5341,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				bottom = 5,
 				overflow = "hidden",
 				rounded = "$zeron.inset.radius",
-				-- (Frosted, its own wash over the window's glass, Zeron's
+				-- (Frosted, its own wash over the window's glass, Crosspond's
 				-- sidebar tone; opaque, the page's card's fill.)
 				bg = material.pick("$zeron.sidebar.tint", "$zeron.sidebar.solid"),
 				ui.column(body),
@@ -5363,7 +5363,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			else ui.div {},
 		-- Its view options, at its top right: on the title bar's line when one
 		-- lies over it (`TitleBar.middle`: halfway down it under its top inset,
-		-- Zeron's 38 and 4, or the window's own buttons' line), else at its
+		-- Crosspond's 38 and 4, or the window's own buttons' line), else at its
 		-- own inset. Where it stands
 		-- open, whatever its width as it folds or comes back: its edge clips
 		-- it there, as it clips the rest, so it never slides under the title

@@ -1,9 +1,9 @@
--- Account rotate's service: run by Zeron's engine on each device that
+-- Account rotate's service: run by Crosspond's engine on each device that
 -- allowed it, with no window open. When the active Claude Code account
 -- drops below 10% remaining in any of its windows (its session, its week),
 -- it switches to the next saved account that has more left. The switch
 -- waits for that provider's running chats to finish (`when_idle`), so a
--- turn is never cut off; Zeron paces switches, so this can't spin.
+-- turn is never cut off; Crosspond paces switches, so this can't spin.
 
 local zeron = require("./zeron")("account-rotate")
 
@@ -19,7 +19,7 @@ local function least_left(row: any): number
 	return least
 end
 
--- The next saved account (after the active one, in Zeron's order) with
+-- The next saved account (after the active one, in Crosspond's order) with
 -- more than BELOW left, or nil.
 local function next_account(): (string?, string?)
 	local accounts = zeron.accounts({ provider = PROVIDER }):await()

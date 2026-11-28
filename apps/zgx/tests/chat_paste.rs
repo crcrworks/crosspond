@@ -1,4 +1,4 @@
-//! A paste into the composer, as Zeron's takes one (crates/ui composer.rs
+//! A paste into the composer, as Crosspond's takes one (crates/ui composer.rs
 //! `paste`): text goes in; a picture on the clipboard (a screenshot) becomes
 //! an image the message carries, the host writing it out (src/pasted.rs,
 //! stubbed by the chat fixture as `store.paste_image`). The page is the

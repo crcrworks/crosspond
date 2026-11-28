@@ -607,7 +607,7 @@ return function(zeron: any)
 		}
 	end
 
-	-- A commit in a tab of its own, as Zeron's commit diff tab: titled by
+	-- A commit in a tab of its own, as Crosspond's commit diff tab: titled by
 	-- its subject (its short id with none), the one already open for it
 	-- brought forward (`data.key`: the panel finds it by its id, not its
 	-- title, which two commits may share).

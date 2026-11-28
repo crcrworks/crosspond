@@ -49,13 +49,13 @@ local graph = require("./graph")
 -- dot's radius, a line's weight, and the most lanes drawn (production's
 -- graph: crates/ui history.rs, 12 / 3 / 1.5).
 local ROW, LANE, DOT, STROKE, MAX_LANES = 30, 12, 3, 1.5, 8
--- A path pointed at (Zeron's graph focus, history.rs): its lines drawn
+-- A path pointed at (Crosspond's graph focus, history.rs): its lines drawn
 -- this much wider and its dots this much bigger; every other line and dot
 -- faded to this much of itself, every other row's words to this much; the
 -- pointer finds a dot this near its centre and a line this near itself.
 local FOCUS_STROKE, NODE_GROW, DIM, ROW_DIM = 2.25, 0.75, 0.24, 0.6
 local NODE_HIT, LINE_HIT = 8.5, 5.5
--- The graph's room (Zeron's): a third of the list at most (0.34); never
+-- The graph's room (Crosspond's): a third of the list at most (0.34); never
 -- under 48; compact once the subject would get under 160, back at 184.
 local GRAPH_SHARE, COMPACT_W, COMPACT_ENTER, COMPACT_EXIT = 0.34, 48, 160, 184
 
@@ -63,7 +63,7 @@ local GRAPH_SHARE, COMPACT_W, COMPACT_ENTER, COMPACT_EXIT = 0.34, 48, 160, 184
 -- its colour's number (a first-parent run of lanes, graph.luau), and how
 -- whether the pointer is on it; `graph`/`row` say what the pointer is
 -- on (a line of the graph, else its row's own path), each by who said it.
--- How the graph stands at the list's width (Zeron's graph geometry):
+-- How the graph stands at the list's width (Crosspond's graph geometry):
 -- its lanes' spacing (12 at most, less as the list narrows), or, past
 -- that, compact: one rail, every dot on it (`rail`: joined row to row,
 -- when every branch is shown).
@@ -412,12 +412,12 @@ return function(zeron: any, Repo: any, words: any)
 	end
 
 	-- A commit's row: a line, as the sidebar's rows are.
-	-- A row's refs (Zeron's rule, history.rs): as many as fit their room,
+	-- A row's refs (Crosspond's rule, history.rs): as many as fit their room,
 	-- 45% of the commit's (never so much its subject falls under 80), each
 	-- at most 112 wide with its label fading at its end; those that don't
 	-- fit folded into "+N", its tooltip naming them after a rest. Each ref's
 	-- width is measured once, as drawn (a hidden copy, the first time its
-	-- name is seen), and kept for every row; until then, Zeron's estimate.
+	-- name is seen), and kept for every row; until then, Crosspond's estimate.
 	local REF_RATIO, SUBJECT_MIN, REF_MAX, REF_GAP = 0.45, 80, 112, 5
 	local ref_widths: { [string]: number } = {}
 	local ref_widths_seen = ui.state("git.ref_widths_seen", 0)
@@ -509,7 +509,7 @@ return function(zeron: any, Repo: any, words: any)
 		local c = props.c
 		local focus = props.focus
 		-- The commit's room as laid out, and what other plugins put after
-		-- its refs: the refs' room worked from them (Zeron's ref area).
+		-- its refs: the refs' room worked from them (Crosspond's ref area).
 		local main_w = ui.use_state(0)
 		local end_w = ui.use_state(0)
 		local function room(): number
@@ -537,7 +537,7 @@ return function(zeron: any, Repo: any, words: any)
 			pr = "$space.3",
 			gap = "$space.2",
 			items = "center",
-			-- (On the lit path: a faint wash, as Zeron's; the list row's own
+			-- (On the lit path: a faint wash, as Crosspond's; the list row's own
 			-- hover wash over it.)
 			ui.div {
 				absolute = true,
@@ -623,7 +623,7 @@ return function(zeron: any, Repo: any, words: any)
 			h = ROW,
 			label = subject,
 			on_click = props.on_open,
-			-- (Its own path lit as the pointer comes, Zeron's row hover.)
+			-- (Its own path lit as the pointer comes, Crosspond's row hover.)
 			on_hover = function(inside: boolean)
 				focus.row(c.sha, if inside and props.row then props.row.color else nil)
 			end,
@@ -921,7 +921,7 @@ return function(zeron: any, Repo: any, words: any)
 		local all = model.history_all
 		local seen = ui.use_state(0)
 		local width = ui.use_state(0)
-		-- The graph at the list's width (Zeron's responsive graph): its lanes
+		-- The graph at the list's width (Crosspond's responsive graph): its lanes
 		-- at their 12 while the graph takes at most a third of the list and
 		-- leaves the subject its 80 beside the columns after it; past that,
 		-- closer; past where the subject would keep 160 (or the lanes 4
@@ -932,7 +932,7 @@ return function(zeron: any, Repo: any, words: any)
 		local branching = ui.use_state(false)
 		local branch_from = ui.use_state("")
 		local branch_name = ui.use_state("")
-		-- The graph's hover (Zeron's): the path lit, kept through its fade out;
+		-- The graph's hover (Crosspond's): the path lit, kept through its fade out;
 		-- whether the pointer is on one; how far it's lit. What the graph's
 		-- lines say wins over what a row says; each said by who's under the
 		-- pointer, so one leaving never clears another that came.
@@ -1091,7 +1091,7 @@ return function(zeron: any, Repo: any, words: any)
 			end
 			return nil
 		end
-		-- A commit opened as a tab of its own (Zeron's commit diff tab):
+		-- A commit opened as a tab of its own (Crosspond's commit diff tab):
 		-- the one open already brought forward; closed, gone.
 		local panel = props.panel
 		local function open_commit(sha: string)

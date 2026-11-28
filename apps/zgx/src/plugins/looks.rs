@@ -3,14 +3,14 @@
 //! the files that colour the window, as the live overlay lays them:
 //!
 //! - its `ds/themes/zeron-{light,dark}.json`, where it has its own (a whole
-//!   file over Zeron's: what the window loads for that appearance);
+//!   file over Crosspond's: what the window loads for that appearance);
 //! - its `theme.luau`, a palette for an appearance worn over that theme
 //!   (ds/palettes): the template's own theme, worn where you haven't chosen
 //!   one (src/themes.rs).
 //!
-//! An appearance with neither is Zeron's. A template that changes none shows
-//! Zeron's own (no look); one that changes one appearance shows that one
-//! alone. Zeron's own look is its own theme files (`.zeron`).
+//! An appearance with neither is Crosspond's. A template that changes none shows
+//! Crosspond's own (no look); one that changes one appearance shows that one
+//! alone. Crosspond's own look is its own theme files (`.zeron`).
 //!
 //! Files are read through the host, once per change: each is cached by its
 //! stamp (size and time written), so the page's list, published often,
@@ -63,8 +63,8 @@ impl Cache {
         self.read(&templates.join(id).join(THEME_FILE), zeron_theme::luau_data::parse).1
     }
 
-    /// Template `id`'s look (Zeron's own for `live::BUILTIN`), or Null when
-    /// it changes no colour of Zeron's.
+    /// Template `id`'s look (Crosspond's own for `live::BUILTIN`), or Null when
+    /// it changes no colour of Crosspond's.
     pub fn look(&self, templates: &Path, id: &str) -> Json {
         let zeron = templates.join(live::ZERON);
         let own = id == live::BUILTIN;
@@ -78,7 +78,7 @@ impl Cache {
             let mut entry = Map::new();
             let (stamp, theme) = self.read(&dir.join(&rel), json5_theme);
             stamps.push(stamp);
-            // A template's copy of Zeron's file as it is changes nothing.
+            // A template's copy of Crosspond's file as it is changes nothing.
             let changed = own || {
                 let (_, zeron_theme) = self.read(&zeron.join(&rel), json5_theme);
                 theme != zeron_theme
@@ -129,15 +129,15 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    const DARK: &str = "{\n\t// Zeron dark.\n\t\"name\": \"zeron-dark\", \"type\": \"dark\", \"extends\": \"zgx-dark\",\n\t\"tokens\": { \"accent\": \"#9277b0\", \"zeron\": { \"window\": \"#0e0e10\" }, },\n}";
+    const DARK: &str = "{\n\t// Crosspond dark.\n\t\"name\": \"zeron-dark\", \"type\": \"dark\", \"extends\": \"zgx-dark\",\n\t\"tokens\": { \"accent\": \"#9277b0\", \"zeron\": { \"window\": \"#0e0e10\" }, },\n}";
     const LIGHT: &str = "{ \"name\": \"zeron-light\", \"type\": \"light\", \"extends\": \"zgx-light\", \"tokens\": { \"accent\": \"#7a55c4\" } }";
 
-    /// A templates folder with Zeron's own themes.
+    /// A templates folder with Crosspond's own themes.
     fn setup(name: &str) -> PathBuf {
         let t = dir(name).join("templates");
         write(&t, ".zeron/ds/themes/zeron-dark.json", DARK);
         write(&t, ".zeron/ds/themes/zeron-light.json", LIGHT);
-        write(&t, ".zeron/theme.luau", "-- Zeron's own.\nreturn nil\n");
+        write(&t, ".zeron/theme.luau", "-- Crosspond's own.\nreturn nil\n");
         t
     }
 
@@ -161,12 +161,12 @@ mod tests {
         write(&t, "pink/ds/themes/zeron-light.json", &LIGHT.replace("#7a55c4", "#d6247a"));
         let pink = cache.look(&t, "pink");
         assert_eq!((pink["dark"]["theme"]["tokens"]["accent"].as_str(), pink["light"]["theme"]["tokens"]["accent"].as_str()), (Some("#ff3e9a"), Some("#d6247a")));
-        // Only dark: the light one is Zeron's, and left out.
+        // Only dark: the light one is Crosspond's, and left out.
         write(&t, "night/zeron-template.json", "{}");
         write(&t, "night/ds/themes/zeron-dark.json", &DARK.replace("#9277b0", "#22ccaa"));
         let night = cache.look(&t, "night");
         assert!(night["dark"].is_object() && night.get("light").is_none());
-        // None: a copy of Zeron's files changes nothing.
+        // None: a copy of Crosspond's files changes nothing.
         write(&t, "copy/zeron-template.json", "{}");
         write(&t, "copy/ds/themes/zeron-dark.json", DARK);
         write(&t, "copy/screens/x.luau", "-- a screen");
@@ -220,7 +220,7 @@ mod tests {
                 e["theme"]["tokens"]["accent"].as_str().or(e["palette"]["accent"].as_str()).map(|a| format!("{s} {a}"))
             };
             let said: Vec<String> = SCHEMES.iter().filter_map(|s| accent(s)).collect();
-            println!("{}: {}", i.id, if look.is_null() { "Zeron's own".to_string() } else { said.join(", ") });
+            println!("{}: {}", i.id, if look.is_null() { "Crosspond's own".to_string() } else { said.join(", ") });
         }
     }
 }

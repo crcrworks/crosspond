@@ -1,4 +1,4 @@
--- A project's file or folder as Zeron mentions it in a prompt
+-- A project's file or folder as Crosspond mentions it in a prompt
 -- (crates/proto file_mentions.rs `local_file_link`): `[name](zeron-file:path)`,
 -- the name's brackets escaped, the path's other characters encoded, a
 -- folder's ending in `/`. The engine rewrites it for the agent as a plain
@@ -44,7 +44,7 @@ function M.path_of(link: string): string?
 end
 
 -- A link's target as a file of the project at `root` (its absolute
--- folder), as Zeron opens a transcript's links (crates/ui
+-- folder), as Crosspond opens a transcript's links (crates/ui
 -- workspace_links.rs `resolve_workspace_file_link`): a `zeron-file:`
 -- mention; a relative path (its file name with a `.`); an absolute one
 -- (`file://` too), inside `root` or not (`outside`, its whole path); each

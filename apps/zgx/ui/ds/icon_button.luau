@@ -11,7 +11,7 @@
 -- `danger` (quiet, turning to the danger's wash and ink under the pointer:
 -- a delete among other actions) or `bar` (the secondary ink, held under the
 -- pointer and pressed, the wash alone coming: a title bar's controls, as
--- Zeron's, whose glyphs never brighten).
+-- Crosspond's, whose glyphs never brighten).
 -- `lit` (a boolean, state or function) holds it lit while what it opens
 -- is open. `tooltip_side` moves the tooltip off whatever it would cover
 -- (`"bottom"` in a bar at the top of something). Children, if given, take

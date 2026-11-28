@@ -146,11 +146,11 @@ do
 		open_lane(session, lane)
 	end
 	-- s2's child chats, as the host lists them: a subagent and a side chat a
-	-- Zeron chat started (through Zeron's tools: `child_kind`), working and
+	-- Crosspond chat started (through Crosspond's tools: `child_kind`), working and
 	-- at rest, and a side chat the person started.
 	ui.command {
 		id = "child_chats",
-		title = "s2 has child chats: two a Zeron chat started, one the person did",
+		title = "s2 has child chats: two a Crosspond chat started, one the person did",
 		run = function()
 			local now = table.clone(sessions.now:peek() :: any)
 			local children = table.clone(now.children or {})
@@ -822,7 +822,7 @@ invocations_stub.read = function(harness: string, target: any): any
 		rows = {
 			{ kind = "command", name = "review", label = "/review", detail = "Review the diff · <branch>", link = "[/review](zeron-invoke:7b226b696e64223a22636f6d6d616e64222c226e616d65223a22726576696577227d)" },
 			{ kind = "command", name = "compact", label = "/compact", detail = "Summarize the conversation", link = "[/compact](zeron-invoke:7b7d)" },
-			-- (The agent's own `/new`: Zeron's is `/zeron:new` beside it.)
+			-- (The agent's own `/new`: Crosspond's is `/zeron:new` beside it.)
 			{ kind = "command", name = "new", label = "/new", detail = "The agent's new", link = "[/new](zeron-invoke:7b7d)" },
 			{ kind = "skill", name = "code-review", label = "Code Review", detail = "Careful review — /s/code-review/SKILL.md", link = "[$code-review](zeron-invoke:7b7d)" },
 		},
@@ -1555,7 +1555,7 @@ Beta.5 is almost out. Here's where everything stands:
 | **Beta.5** | Windows and both Linux builds passed. macOS has been building, signing and notarizing for about 40 minutes; notarization usually takes the longest. It publishes right after. |
 | **Memory** | Two of the three fixes are merged in zgx (#1960, #1981); #1945 merges after its checks. Together they bring memory after heavy use to about **264 MB** (was 315, and beta.1 was 271). The memory chat is now chasing the remaining ~50 MB stuck in partly used memory pages. |
 | **Streaming** | ff4bff4f's three zgx PRs are open and in CI: append-only text, styled text that follows state, and the fade-in drawn as one piece. Next is the GPU-run fade-in under the glass, worked out with the render chat. Your staging app's build is at 5.9% (from 7.1%), with about 4–4.5% as the next target. |
-| **Scrolling** | Waiting on zgx CI: accessibility updates (#1931), zgx's built-in scroll bar (#1961), and the "scrolling stopped" timer (#1975). The Zeron side of each is ready on branches. The working-rings fix is merged. |
+| **Scrolling** | Waiting on zgx CI: accessibility updates (#1931), zgx's built-in scroll bar (#1961), and the "scrolling stopped" timer (#1975). The Crosspond side of each is ready on branches. The working-rings fix is merged. |
 | **The scroll-skip / overlapping-rows bug** | Not reproduced, and no cause yet. Tests are in place. If it happens again, send a screenshot and the chat name before navigating away. |
 ]]
 	-- `status_table`: a reply whose table has a 38-character label beside
@@ -2007,7 +2007,7 @@ panel_stub.open_file = function(session: any, path: string)
 	note(`open_file:{if type(session) == "table" then session.id else session}:{path}`)
 end
 -- The app taking web links (ds/links, as the shell sets it for "Open links
--- in Zeron"): each link opened is noted, nothing else happens.
+-- in Crosspond"): each link opened is noted, nothing else happens.
 ui.command {
 	id = "set_opener",
 	title = "Take web links",
@@ -2021,7 +2021,7 @@ ui.command {
 }
 -- "Open links in" as the shell has it (`test_open_links`: "zeron" or
 -- "external"), the panel's browser tab noting what it's sent (`panel:`); a
--- chat's Zeron link and Reveal in Finder noted as asked (ds/links' menus).
+-- chat's Crosspond link and Reveal in Finder noted as asked (ds/links' menus).
 local open_links = ui.state("test_open_links", "zeron")
 ui.command {
 	id = "set_links",

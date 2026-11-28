@@ -17,7 +17,7 @@
 //!     children = { [parent id] = { { id, parent, title, device, status?,
 //!                 updated, created, harness?, agent?, child_kind? } } } (its
 //!                 side chats, newest first; `child_kind` "subagent" or
-//!                 "side" for one a Zeron chat started, none for the person's),
+//!                 "side" for one a Crosspond chat started, none for the person's),
 //!     places = { pinned = { id }, sections = { { id, name, sessions = { id },
 //!                collapsed } } },
 //!     archived = { chat, … } (as `chats`, the most recently moved first),
@@ -671,7 +671,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("agent", harness.and_then(crate::agents::glyph).map_or(Value::Nil, |g| Value::from(g.as_str()))),
         // An agent from the ACP registry: its icon, as listed.
         ("agent_icon", with.agent_icon.as_deref().map_or(Value::Nil, Value::from)),
-        // Started by a Zeron chat through Zeron's tools ("subagent" or
+        // Started by a Crosspond chat through Crosspond's tools ("subagent" or
         // "side"); none for a side chat the person started.
         ("child_kind", opt(c["childKind"].as_str())),
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
@@ -941,7 +941,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
         } }
     });
-    // A session's Zeron conversation link (production's links.rs): its id
+    // A session's Crosspond conversation link (production's links.rs): its id
     // and its workspace's locator, the same hash, so either app opens it.
     host.async_action("sessions.link", move |id| {
         let id = text(&id);
@@ -1330,7 +1330,7 @@ impl Sessions {
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));
                 }
-                // The Zeron it runs, as it last said (Settings → Devices).
+                // The Crosspond it runs, as it last said (Settings → Devices).
                 if let Some(version) = d["version"].as_str().filter(|v| !v.is_empty()) {
                     fields.push(("version", Value::from(version)));
                 }
@@ -1710,7 +1710,7 @@ fn removal_refused(error: &str) -> Outcome {
 
 /// An engine error as an outcome: offline, or failed.
 /// Why a project's picture wasn't set, as a word the dialog says plainly:
-/// `outdated` (this Mac's Zeron predates project icons and refused the
+/// `outdated` (this Mac's Crosspond predates project icons and refused the
 /// request), `gone` (the project was removed meanwhile), `invalid` (the
 /// picture was refused), `offline`, else `failed`.
 fn icon_fail(error: &str) -> Outcome {
@@ -2174,7 +2174,7 @@ pub(crate) async fn current_locator() -> Option<String> {
     workspace_locator(scope, info["deviceId"].as_str(), crate::auth::signed_in())
 }
 
-/// A Zeron conversation link (crates/notify, the shipping app's).
+/// A Crosspond conversation link (crates/notify, the shipping app's).
 use zeron_notify::links::conversation_link;
 
 pub(crate) fn new_id() -> String {
@@ -2535,7 +2535,7 @@ mod tests {
         assert_eq!(kids[0].field("title").map(crate::auth::text).as_deref(), Some("New side chat"));
         assert_eq!(kids[1].field("status").map(crate::auth::text).as_deref(), Some("working"));
         assert_eq!(kids[1].field("parent").map(crate::auth::text).as_deref(), Some("p"));
-        // Started by a Zeron chat, which kind; the person's, none.
+        // Started by a Crosspond chat, which kind; the person's, none.
         assert_eq!(kids[1].field("child_kind").map(crate::auth::text).as_deref(), Some("subagent"));
         assert!(kids[0].field("child_kind").is_none_or(|k| matches!(k, zgx_script::Value::Nil)));
         let p = chat(&v, "p");

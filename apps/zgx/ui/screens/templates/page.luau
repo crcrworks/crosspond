@@ -1,8 +1,8 @@
 --!strict
--- Settings → Templates: the whole interfaces Zeron can run in, laid out as
+-- Settings → Templates: the whole interfaces Crosspond can run in, laid out as
 -- Settings → Plugins is (screens/plugins/page), both through
 -- ds.Settings.Catalog: the same search, tabs, card of rows and empty states.
--- Its tabs are what's installed (Zeron's own, built in, first; yours; and
+-- Its tabs are what's installed (Crosspond's own, built in, first; yours; and
 -- others', imported, each by who signed it) and what's yours. Every row's
 -- preview is drawn from its template's colours (src/plugins/looks.rs): a
 -- swatch of each appearance it changes, or the default's.
@@ -12,19 +12,19 @@
 -- link (a .zeron-template's, or a GitHub repository or release with one)
 -- or a file, the dialog open and its Install spinning until it's done.
 -- Someone else's waits, named above the rows, until you allow it in
--- Zeron's consent window (its own window: nothing here can allow it). One
+-- Crosspond's consent window (its own window: nothing here can allow it). One
 -- from a package is checked where it came from for a newer version as the
 -- page opens (the engine checks every few hours too); a row with one says
--- so and has Update. One whose maker Zeron can't vouch for says
+-- so and has Update. One whose maker Crosspond can't vouch for says
 -- Unverified beside its version, and where it came from under its name.
 --
 -- Each row is its template's as the list changes: its colours' preview, its
 -- name and version, who made it and how it stands (in use, broken with why,
--- made for an earlier Zeron), Use (or "In use") and a ⋯ menu of its folder,
--- Duplicate and Delete. Zeron's own can't be deleted. What's at a row's end
+-- made for an earlier Crosspond), Use (or "In use") and a ⋯ menu of its folder,
+-- Duplicate and Delete. Crosspond's own can't be deleted. What's at a row's end
 -- swaps only when the template's use does.
 --
--- Agents make and change templates (Zeron's MCP tools), so the page says to
+-- Agents make and change templates (Crosspond's MCP tools), so the page says to
 -- ask one. A template's colours are only its suggestion: the theme you
 -- choose on the Themes page (screens/themes) is worn over any template.
 
@@ -53,7 +53,7 @@ local install_busy = ui.state("templates_install_busy", false)
 local updating = ui.state("templates_updating", nil :: string?)
 local checked_at = ui.state("templates_checked_at", 0)
 
--- Its maker can't be vouched for: someone else's, signed by a key Zeron
+-- Its maker can't be vouched for: someone else's, signed by a key Crosspond
 -- doesn't know (as a plugin's: words.unverified).
 local function unverified(t: any): boolean
 	return not t.builtin and t.imported ~= nil and words.unverified(t.imported)
@@ -174,7 +174,7 @@ local function export_file(id: string, name: string)
 end
 
 -- Install: a link or a .zeron-template file. Yours installs; someone
--- else's opens Zeron's consent window (the host's), and waits above the
+-- else's opens Crosspond's consent window (the host's), and waits above the
 -- rows. The dialog closes once it's done; failing, it stays, to try again.
 local function install(from: { path: string?, url: string? })
 	local p: any = state.import(from)
@@ -367,7 +367,7 @@ local function controls(t: state.Template, now: State<any>): Node
 					end)
 				end),
 			},
-			-- (Not Zeron's own: it's everyone's already.)
+			-- (Not Crosspond's own: it's everyone's already.)
 			if t.builtin
 				then nil
 				else Menu.Row {
@@ -410,7 +410,7 @@ local function controls(t: state.Template, now: State<any>): Node
 	return ui.row {
 		gap = "$space.2",
 		items = "center",
-		-- Unverified, before its version, for one whose maker Zeron can't
+		-- Unverified, before its version, for one whose maker Crosspond can't
 		-- vouch for.
 		ui.show(function(): boolean
 			return unverified(now:get())
@@ -479,7 +479,7 @@ local function row(t: state.Template, _i: number, now: State<any>): Node
 	}
 end
 
--- What Yours says with nothing in it (Installed always holds Zeron's own).
+-- What Yours says with nothing in it (Installed always holds Crosspond's own).
 local function none(_tab: string): Node
 	return ds.EmptyState {
 		icon = "gallery",
@@ -597,7 +597,7 @@ function M.View(): Node
 			},
 		},
 		-- (No New for now: templates of yours arrive by an agent or as a
-		-- copy of Zeron's. Install brings in someone else's, as Plugins'.)
+		-- copy of Crosspond's. Install brings in someone else's, as Plugins'.)
 		import = {
 			label = ui.t("templates.page.install_more"),
 			on_click = function()

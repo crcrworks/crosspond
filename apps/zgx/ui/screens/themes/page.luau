@@ -1,10 +1,10 @@
 --!strict
--- Settings → Themes: every theme Zeron can wear, laid out as Plugins and
+-- Settings → Themes: every theme Crosspond can wear, laid out as Plugins and
 -- Templates are (ds.Settings.Catalog): the same search, tabs, card of rows
 -- and empty states. A theme is only colours, so it's worn with whichever
 -- template runs, and it needs no allowing: it's data (src/themes.rs).
 --
--- Its tabs: all of them; Zeron's built in; those templates bring (a
+-- Its tabs: all of them; Crosspond's built in; those templates bring (a
 -- template's own colours, worn where you haven't chosen a theme); and
 -- yours, imported from VS Code (a theme's .json, or an extension's folder,
 -- by Import theme or dropped on the page).
@@ -330,7 +330,7 @@ local function row(e: state.Entry, _i: number, now: State<any>): Node
 	}
 end
 
--- What a tab with nothing in it says (All and Built in always hold Zeron's).
+-- What a tab with nothing in it says (All and Built in always hold Crosspond's).
 local function none(which: string): Node
 	if which == "templates" then
 		return ds.EmptyState {

@@ -1,5 +1,5 @@
 -- Setup's first screen for someone signed out: the way to an account, or on
--- without one. A welcome opens it (Welcome to Zeron, two lines at display
+-- without one. A welcome opens it (Welcome to Crosspond, two lines at display
 -- size), three lines say what an account gives (crates/ui/src/onboarding.rs
 -- render_sync, each promise cut to a line), and the footer is setup's: I
 -- already have an account at the left; Skip for now, then the pill that

@@ -1,11 +1,11 @@
 --!strict
 -- Pull requests: a page of the GitHub plugin's own, in the sidebar
--- ("pages.add"), as Zeron's pull request board (crates/ui/src/
--- pull_requests.rs), drawn from Zeron's design system as it is lent to
+-- ("pages.add"), as Crosspond's pull request board (crates/ui/src/
+-- pull_requests.rs), drawn from Crosspond's design system as it is lent to
 -- plugins (`@ds`): a project's repository on GitHub, its open pull
 -- requests under three filters (Authored, Reviewing, All), searched as you
 -- type, newest updates first, a page at a time; a row opens the pull
--- request in the page's own panel (Zeron's right pane: resized, expanded,
+-- request in the page's own panel (Crosspond's right pane: resized, expanded,
 -- tabbed as a chat's), the viewer drawing it (viewer.luau). GitHub is asked
 -- through gh on this Mac (pulls.luau).
 --
@@ -57,13 +57,13 @@ local FILTER_KEYS = { "authored", "reviewing", "all" }
 -- The plugin's words (the SDK's `s`), set as the board is made.
 local T: any = nil
 
--- What the board says when a filter has nothing (Zeron's words).
+-- What the board says when a filter has nothing (Crosspond's words).
 local function empty_words(filter: string): { string }
 	return { T.s(`board.empty.{filter}_title`), T.s(`board.empty.{filter}_body`) }
 end
 
 -- A kept first page younger than this is shown as is; an older one is
--- shown and asked again behind it (Zeron's five minutes: GitHub's rate
+-- shown and asked again behind it (Crosspond's five minutes: GitHub's rate
 -- limits are tight).
 local FRESH_SECONDS = 5 * 60
 
@@ -181,7 +181,7 @@ end
 local Row = function(props: { item: Item, chosen: () -> boolean, on_click: () -> () }): Node
 	local item = props.item
 	-- (The design system's list row, ds/list_row: the one way a list's
-	-- rows answer the pointer, here as in Zeron's own lists.)
+	-- rows answer the pointer, here as in Crosspond's own lists.)
 	return ListRow {
 		class = "github-board-row",
 		label = `#{item.number} {item.title}`,

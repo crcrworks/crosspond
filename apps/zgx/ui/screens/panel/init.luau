@@ -1,4 +1,4 @@
--- The session page's right panel: tabs, as Zeron's right panel has them
+-- The session page's right panel: tabs, as Crosspond's right panel has them
 -- (crates/ui/src/shell.rs `render_right_tab_strip`, surface_chrome.rs),
 -- each tab a file viewer (the tree and the file, screens/files) or a
 -- terminal (screens/panel/terminal). Opening it shows its empty page,
@@ -308,7 +308,7 @@ local function toggle_kind(kind: state.Kind): boolean
 	return true
 end
 
--- The panel open on a tab of `kind` in front (never closing it): Zeron's
+-- The panel open on a tab of `kind` in front (never closing it): Crosspond's
 -- `/files` and `/terminal` (the shipping app's add_files_surface,
 -- add_terminal_surface). Whether it acted.
 local function show_kind(kind: state.Kind): boolean
@@ -446,7 +446,7 @@ function M.close_focused_tab(): boolean
 	return M.close_active_tab()
 end
 
--- The strip where Zeron's is: in the window's top row over the panel (its
+-- The strip where Crosspond's is: in the window's top row over the panel (its
 -- title strip, 38 with 4 of top pad: crates/ui/src/theme.rs
 -- TITLEBAR_HEIGHT, TITLEBAR_TOP_PAD), its tabs centred in what's under the
 -- pad, level with the title bar's controls; 8 in from the panel's start,
@@ -526,7 +526,7 @@ function M.open_file(session: any, path: string, project: any?, at: any?)
 	end
 end
 
--- A web link (a chat's, with "Open links in Zeron" on) in `session`'s
+-- A web link (a chat's, with "Open links in Crosspond" on) in `session`'s
 -- panel: the browser tab already showing it, else a new one; nil opens an
 -- empty browser tab. The panel opens for the session showing (or, with
 -- `page`, a plugin page's own panel). Whether a tab took it (a session or a
@@ -1302,7 +1302,7 @@ M.Panel = ui.component(function(props: Props): Node
 					gap = "$zeron.space.hair",
 					animate = motion.tab_slide(),
 				}),
-				-- (Only with a tab open, as Zeron's: the empty page is what it
+				-- (Only with a tab open, as Crosspond's: the empty page is what it
 				-- opens. Here, after the last tab, while they all fit; pinned at
 				-- the strip's end, outside the scroll, once they don't.)
 				ui.show(function(): boolean

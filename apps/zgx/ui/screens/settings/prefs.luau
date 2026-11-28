@@ -38,7 +38,7 @@ M.dictation_input = ui.persist("settings_dictation_input", "system")
 -- The speech model dictation uses, by id ("" for the default, the first).
 M.dictation_model = ui.persist("settings_dictation_model", "")
 -- How long the model stays ready after a dictation, in seconds: 0 released
--- at once, -1 while Zeron is open.
+-- at once, -1 while Crosspond is open.
 M.dictation_keep = ui.persist("settings_dictation_keep", 300)
 M.escape_stops = ui.persist("settings_escape_stops", false)
 -- Whether closing a panel's last tab closes the panel too (off: it stays
@@ -109,7 +109,7 @@ function M.chimes(kind: string): boolean
 	return M.sounds:peek() and one ~= nil and one:peek()
 end
 
--- Each agent's completion in the composer (Zeron's Settings → Providers,
+-- Each agent's completion in the composer (Crosspond's Settings → Providers,
 -- settings/completion.rs): "Use $ for skills" (`$` opens the skills; off,
 -- it's ordinary text) and "Separate / commands" (skills kept out of the `/`
 -- menu; off, `/` lists them with the commands). Each its agent's default
@@ -159,7 +159,7 @@ function M.SEND_WITH(): { { value: string, label: string } }
 end
 function M.OPEN_LINKS(): { { value: string, label: string } }
 	return {
-		{ value = "zeron", label = "Zeron" },
+		{ value = "zeron", label = "Crosspond" },
 		{ value = "external", label = ui.t("settings.prefs.default_browser"):get() },
 	}
 end

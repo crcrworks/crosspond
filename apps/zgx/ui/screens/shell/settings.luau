@@ -118,17 +118,17 @@ function M.add(page: Page)
 end
 
 -- The list's width (the sidebar's least), and the title bar's strip over
--- the window (Zeron's: the window's buttons sit in it).
+-- the window (Crosspond's: the window's buttons sit in it).
 local TITLE_H = 38
 -- The group the pages that come and go list ahead of.
-local EXTRAS_BEFORE = "Zeron"
+local EXTRAS_BEFORE = "Crosspond"
 
 -- Archived: sessions put away (screens/settings/archived), last.
 M.add {
 	id = "archived",
 	title = "Archived",
 	icon = "archive-minimalistic",
-	-- (Under a heading of its own, last: Zeron keeps it in its last run of
+	-- (Under a heading of its own, last: Crosspond keeps it in its last run of
 	-- pages, apart from the account's and the organization's.)
 	group = "Workspace",
 	view = function(): Node
@@ -338,7 +338,7 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					end
 					local last: string? = nil
 					-- Those that come and go (plugins' pages), under their own
-					-- headings: ahead of the "Zeron" group (About and updates
+					-- headings: ahead of the "Crosspond" group (About and updates
 					-- stay last), or at the end where there's none.
 					local extras_in = false
 					local function add_extras()

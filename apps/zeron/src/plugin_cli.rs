@@ -1,6 +1,6 @@
 //! `zeron plugin …`: make, sign, check and list plugins through the running
-//! Zeron (the same local connection `zeron mcp` uses). `zeron template …`
-//! does the same for templates (whole replacements of Zeron's interface).
+//! Crosspond (the same local connection `zeron mcp` uses). `zeron template …`
+//! does the same for templates (whole replacements of Crosspond's interface).
 
 use serde_json::{Value, json};
 use zeron_cli::{PluginCommand, TemplateCommand};
@@ -15,7 +15,7 @@ pub(crate) async fn connect(
     zeron_rpc::connect_ipc(ipc_port, Some(data_dir))
         .await
         .map_err(|_| {
-            anyhow::anyhow!("Zeron isn't running here. Open it, or start it with `zeron headless`.")
+            anyhow::anyhow!("Crosspond isn't running here. Open it, or start it with `zeron headless`.")
         })
 }
 
@@ -36,7 +36,7 @@ pub async fn run_template(
     data_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
     use zeron_engine::plugins::{TEMPLATES_DIR, templates};
-    // The escape hatch: putting Zeron's own back needs no running Zeron and
+    // The escape hatch: putting Crosspond's own back needs no running Crosspond and
     // nothing set up; the app picks up `.active` when it next starts.
     let client = match connect(ipc_port, data_dir).await {
         Ok(client) => client,
@@ -44,7 +44,7 @@ pub async fn run_template(
         {
             templates::use_template(&data_dir.join(TEMPLATES_DIR), templates::ZERON, None)
                 .map_err(anyhow::Error::msg)?;
-            println!("Using Zeron's own interface.");
+            println!("Using Crosspond's own interface.");
             return Ok(());
         }
         Err(error) => return Err(error),
@@ -60,7 +60,7 @@ pub async fn run_template(
         TemplateCommand::Use { id } => {
             let reply = call(&client, methods::USE_TEMPLATE, json!({ "id": id })).await?;
             match str_of(&reply, "active") {
-                templates::ZERON => println!("Using Zeron's own interface."),
+                templates::ZERON => println!("Using Crosspond's own interface."),
                 active => println!("Using {active}."),
             }
         }
@@ -84,7 +84,7 @@ pub async fn run_template(
             let files = reply["files"].as_u64().unwrap_or(0);
             let inherits = reply["inherits"].as_u64().unwrap_or(0);
             println!(
-                "{}{}: {files} file{}, {inherits} inherited from Zeron.",
+                "{}{}: {files} file{}, {inherits} inherited from Crosspond.",
                 str_of(&reply, "id"),
                 if reply["active"] == true {
                     " (in use)"
@@ -99,14 +99,14 @@ pub async fn run_template(
             if let Some(errors) = reply["file_errors"].as_object() {
                 for (rel, error) in errors {
                     println!(
-                        "Error in {rel} (Zeron's own shows instead): {}",
+                        "Error in {rel} (Crosspond's own shows instead): {}",
                         error.as_str().unwrap_or("")
                     );
                 }
             }
             for rel in reply["out_of_date"].as_array().cloned().unwrap_or_default() {
                 println!(
-                    "Out of date: {} (Zeron's own has changed since it was copied)",
+                    "Out of date: {} (Crosspond's own has changed since it was copied)",
                     rel.as_str().unwrap_or("")
                 );
             }
@@ -115,7 +115,7 @@ pub async fn run_template(
             let reply = call(&client, methods::DELETE_TEMPLATE, json!({ "id": id })).await?;
             println!("Deleted {}.", str_of(&reply, "deleted"));
             if str_of(&reply, "active") == templates::ZERON {
-                println!("Using Zeron's own interface.");
+                println!("Using Crosspond's own interface.");
             }
         }
     }
@@ -303,7 +303,7 @@ fn plain(error: zeron_rpc::RpcError) -> String {
     match error {
         zeron_rpc::RpcError::Failed(message) => message,
         zeron_rpc::RpcError::UnknownMethod(_) => {
-            "This Zeron is too old for plugins. Update it first.".into()
+            "This Crosspond is too old for plugins. Update it first.".into()
         }
         other => other.to_string(),
     }

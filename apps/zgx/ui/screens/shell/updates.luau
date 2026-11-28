@@ -1,7 +1,7 @@
 -- What there is to update, wherever: on the top bar, beside the panel toggle,
 -- a button that only shows when there's something, wearing the marks of what's
 -- waiting (three at most) and the download glyph; pressed, the list, by device,
--- each with what it can do. Zeron itself is in it, this Mac's (`about`) and any
+-- each with what it can do. Crosspond itself is in it, this Mac's (`about`) and any
 -- other device's (src/updates.rs), and so is every agent on every device.
 --
 --   Updates.Button {}    the button and its panel
@@ -50,7 +50,7 @@ local DIALOG_GONE_MS = 150
 local agents = ui.shared("updates", { rows = {} })
 local about = ui.shared("about", { app_version = "", available = false })
 
--- A restart to update asked for, kept across it: this Mac's Zeron should come
+-- A restart to update asked for, kept across it: this Mac's Crosspond should come
 -- back on another version, and if it doesn't, it says so rather than offering
 -- the same update as though nothing had happened.
 local restarted_from = ui.persist("shell_update_restarted_from", nil :: string?)
@@ -110,7 +110,7 @@ local function skip(list: { any })
 	}
 end
 
--- This Mac's Zeron, as About & updates has it: nothing unless it can update
+-- This Mac's Crosspond, as About & updates has it: nothing unless it can update
 -- itself and a release is there for it.
 local function zeron_here(): any?
 	local a: any = about:get()
@@ -166,7 +166,7 @@ local function zeron_here(): any?
 	return row
 end
 
--- Everything there is to say: this Mac's Zeron, others', then the agents.
+-- Everything there is to say: this Mac's Crosspond, others', then the agents.
 local rows = ui.computed(function(): { any }
 	local out: { any } = {}
 	local passed = skipped:get()
@@ -191,7 +191,7 @@ local function shown(): boolean
 	return #rows:get() > 0
 end
 
--- What the stack shows: each thing once (Zeron on three devices is one Zeron),
+-- What the stack shows: each thing once (Crosspond on three devices is one Crosspond),
 -- three at most.
 local marks = ui.computed(function(): { any }
 	local out: { any } = {}
@@ -264,10 +264,10 @@ local function mark_of(r: any, size: number, bare: boolean?): Node
 end
 
 local function name_of(r: any): string
-	return if r.kind == "zeron" then "Zeron" else r.name or ""
+	return if r.kind == "zeron" then "Crosspond" else r.name or ""
 end
 
--- Running chats on its device: updating its Zeron restarts its engine, which
+-- Running chats on its device: updating its Crosspond restarts its engine, which
 -- stops them, and they carry on after. (One waiting on background work counts:
 -- the restart ends that work too.)
 local function running_on(device: string, here: boolean): number
@@ -539,7 +539,7 @@ local function plan(list: { any }): any
 end
 
 -- Everything it can do, in the order that strands nothing: agents, other
--- devices' Zeron, then this Mac's, which ends by asking to restart.
+-- devices' Crosspond, then this Mac's, which ends by asking to restart.
 local function update_all()
 	local p = plan(rows:peek())
 	local function close() end

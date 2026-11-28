@@ -1447,7 +1447,7 @@ return ui.component(function(props: Props): Node
 							}
 							else nil,
 						-- Out of reach: Wi-Fi off, in the warning's ink (a glyph,
-						-- not the word, as Zeron's device menu shows it).
+						-- not the word, as Crosspond's device menu shows it).
 						if item.warn
 							then ui.div { self = "center", shrink = 0, color = "$warning", Icon { name = "wifi-off", size = 12 } }
 							else nil,

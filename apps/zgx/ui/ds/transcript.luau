@@ -1,5 +1,5 @@
 -- A conversation: what a person sent and what the agent did and said, as
--- Zeron's transcript shows it (crates/ui/src/transcript.rs), virtualized so
+-- Crosspond's transcript shows it (crates/ui/src/transcript.rs), virtualized so
 -- a chat of thousands of turns costs what the few in view cost.
 --
 -- Each message is a row of a `ui.list`, measured as it mounts and keyed by
@@ -67,7 +67,7 @@ export type Message = {
 	id: string,
 	-- A person's, a reply, or the seam where the chat moved to another
 	-- agent (`[mark] From → [mark] To` over the prompt that moved it).
-	-- ("wake": Zeron's, not a person's: its subagents came to something, and
+	-- ("wake": Crosspond's, not a person's: its subagents came to something, and
 	-- the agent goes on. Nothing of it shows but the working line while its
 	-- turn starts, as a native subagent's return shows nothing.)
 	role: "user" | "assistant" | "switch" | "wake",
@@ -82,7 +82,7 @@ export type Message = {
 	-- A reply's model, for naming who said a selection.
 	model: string?,
 	tools: { Tool }?,
-	-- Its parts in order, as Zeron lays a reply out: its text, and between
+	-- Its parts in order, as Crosspond lays a reply out: its text, and between
 	-- the text each run of tools as a group of its own (keyed by its first
 	-- part), open while it is the tail of a reply being written. Given,
 	-- they are what shows (`text` and `tools` then only say what it holds).
@@ -168,7 +168,7 @@ export type Props = {
 	fade_lead: number?,
 	-- What floats over its foot (a composer, docked), in points: the
 	-- conversation runs under it, its end held clear of it, fading out as
-	-- it passes behind (Zeron's band, from the composer's top to the
+	-- it passes behind (Crosspond's band, from the composer's top to the
 	-- window's foot), and the way back to the latest stands over it.
 	foot: (() -> number)?,
 	-- Settled/destination foot height when the docked composer animates: list-
@@ -309,9 +309,9 @@ local WORD, ACTION, CLEAR, MARGIN, FOOT = 26, 32, 6, 8, 46
 local WATCH = 200
 
 -- The room left under the conversation's last row, over what floats at its
--- foot: Zeron's (transcript.rs, the fade band and 8).
+-- foot: Crosspond's (transcript.rs, the fade band and 8).
 local TAIL = 32
--- Zeron's gaps over a message (transcript.rs `top_gap_for`): a turn's, and
+-- Crosspond's gaps over a message (transcript.rs `top_gap_for`): a turn's, and
 -- a prompt's under the switch seam over it.
 local TURN_GAP = 16
 local SEAM_GAP = 6
@@ -325,7 +325,7 @@ local function trace(what: string, ...: any)
 	end
 end
 
--- The lane under a message, as Zeron's (transcript.rs, the hover strip):
+-- The lane under a message, as Crosspond's (transcript.rs, the hover strip):
 -- always there, so nothing moves as it shows; under the pointer, the
 -- message's time and Copy, then what plugins add (`chat.message.actions`).
 -- A person's sits under their bubble's right edge, a reply's on its text's
@@ -358,7 +358,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 		if stop then
 			stop()
 		end
-		-- (Zeron clears it after 1.2 s.)
+		-- (Crosspond clears it after 1.2 s.)
 		stop = ui.after(1200, function()
 			stop = nil
 			set_copied(false)
@@ -367,7 +367,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 	return ui.row {
 		w_full = true,
 		h = LANE,
-		pt = ui.raw(LANE_TOP, "Zeron's 8 over the lane's 24-point line"),
+		pt = ui.raw(LANE_TOP, "Crosspond's 8 over the lane's 24-point line"),
 		items = "center",
 		justify = if mine then "end" else "start",
 		selectable = false,
@@ -388,7 +388,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 					end,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
-					opacity = ui.raw(0.55, "Zeron's timestamp: the muted ink at 55%"),
+					opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
 				},
 				ui.show(
 					function(): boolean
@@ -426,10 +426,10 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 end
 
 -- Where the chat moved to another agent: `[mark] From → [mark] To`, muted,
--- on the right over the prompt that moved it (Zeron's `switch_marker`).
+-- on the right over the prompt that moved it (Crosspond's `switch_marker`).
 local function switch_side(name: string?, mark: Mark.Name?): Node
 	return ui.row {
-		gap = ui.raw(5, "Zeron's caption mark-to-name gap"),
+		gap = ui.raw(5, "Crosspond's caption mark-to-name gap"),
 		items = "center",
 		min_w = 0,
 		if mark then ui.div { aria_hidden = true, Mark { name = mark, size = 14, bare = true } } else nil,
@@ -444,7 +444,7 @@ local function seam(m: Message): Node
 		w_full = true,
 		justify = "end",
 		ui.row {
-			gap = ui.raw(6, "Zeron's caption gap"),
+			gap = ui.raw(6, "Crosspond's caption gap"),
 			items = "center",
 			min_w = 0,
 			text_size = "$font.size.md",
@@ -453,7 +453,7 @@ local function seam(m: Message): Node
 			switch_side(m.from, m.from_mark),
 			ui.div {
 				aria_hidden = true,
-				opacity = ui.raw(0.7, "Zeron's caption arrow, fainter than its names"),
+				opacity = ui.raw(0.7, "Crosspond's caption arrow, fainter than its names"),
 				Icon { name = "arrow-right", size = 12 },
 			},
 			switch_side(m.to, m.to_mark),
@@ -544,7 +544,7 @@ local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat):
 end
 
 -- A message another chat sent: `Message from [mark] Chat`, muted, on the right
--- over its bubble (Zeron's `render_agent_sender`). The chat's title as it is
+-- over its bubble (Crosspond's `render_agent_sender`). The chat's title as it is
 -- now, and a click opens it in the panel; one that isn't listed reads as it
 -- did when sent.
 local function sender_line(m: Message, props: Props): Node
@@ -560,7 +560,7 @@ local function sender_line(m: Message, props: Props): Node
 		local c = now()
 		local mark = if c then c.mark else nil
 		local line: { [any]: any } = {
-			gap = ui.raw(6, "Zeron's caption gap"),
+			gap = ui.raw(6, "Crosspond's caption gap"),
 			items = "center",
 			min_w = 0,
 			max_w = "80%",
@@ -569,7 +569,7 @@ local function sender_line(m: Message, props: Props): Node
 			selectable = false,
 			ui.text { locale.t("ds.transcript.message_from"), shrink = 0 },
 			ui.row {
-				gap = ui.raw(5, "Zeron's caption mark-to-name gap"),
+				gap = ui.raw(5, "Crosspond's caption mark-to-name gap"),
 				items = "center",
 				min_w = 0,
 				ui.div {
@@ -608,14 +608,14 @@ local function sender_line(m: Message, props: Props): Node
 			return ui.row { w_full = true, justify = "end", ui.button(line) }
 		end
 		return ui.row { w_full = true, justify = "end", ui.row(line) }
-	end, { w_full = true, pb = ui.raw(6, "Zeron's USER_CAPTION_GAP") })
+	end, { w_full = true, pb = ui.raw(6, "Crosspond's USER_CAPTION_GAP") })
 end
 
 -- A reply's row: its tools, its text, and while it waits for either, that it
 -- is working.
 -- Where a turn's working words start: from its message's id, so the word
 -- shown is the same however often the line is made (a reload, a row
--- scrolled back), as Zeron seeds it per chat (transcript.rs
+-- scrolled back), as Crosspond seeds it per chat (transcript.rs
 -- `flavour_seed`).
 local function seed_of(id: string): number
 	local n = 0
@@ -627,7 +627,7 @@ end
 
 -- Under a person's newest prompt while its reply hasn't begun, in that
 -- reply's place: "Sending…" while it is on its way, then the turn's working
--- word and clock, as Zeron's working trailer (transcript.rs); not
+-- word and clock, as Crosspond's working trailer (transcript.rs); not
 -- delivered, a line to send it again. The reply's own row takes over once
 -- it comes.
 local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?): Node
@@ -1436,7 +1436,7 @@ end
 -- at its end follows again.
 local PAST_END = 1e9
 -- A send's glide: how long the prompt takes from the composer to the view's
--- top (Zeron's send, about this), and how far clear of the end the list
+-- top (Crosspond's send, about this), and how far clear of the end the list
 -- steps first, so it doesn't follow the new rows to the end at once.
 local GLIDE_MS = 380
 local GLIDE_CLEAR = 1
@@ -1450,7 +1450,7 @@ local function to_end(list: Ref, offset: State<number>, rows: number)
 	offset:set(PAST_END)
 end
 -- The prompts sent from this window (kept across a reload): only a turn
--- sent here holds the runway under its prompt, as Zeron reserves the view
+-- sent here holds the runway under its prompt, as Crosspond reserves the view
 -- for a turn sent locally (transcript.rs `OwnTurnAnchor`); a conversation
 -- opened as it stands shows its end.
 local SENT = ui.state("transcript_sent_here", {} :: { [string]: boolean })
@@ -2203,7 +2203,7 @@ local function Transcript(props: Props): Node
 	-- the width changes the list holds that message's top still (its rows
 	-- above the view measured again without moving it), but a tall reply's
 	-- lines above the block rewrap inside it: the view moves by however far
-	-- the block moved in its message, so the block stays put, as Zeron's
+	-- the block moved in its message, so the block stays put, as Crosspond's
 	-- rows (each a block) do.
 	local reading: { row: string, block: Ref, within: number, view: number? }? = nil
 	local last_w: number? = nil
@@ -2620,7 +2620,7 @@ local function Transcript(props: Props): Node
 		ui.on_cleanup(function()
 			rows[m.id] = nil
 		end)
-		-- Zeron's gaps: a message opens 16 under the lane of the one before;
+		-- Crosspond's gaps: a message opens 16 under the lane of the one before;
 		-- a prompt sits 6 under the switch seam over it.
 		local function pt(): number
 			-- (A wake takes no room of its own: the reply after it goes on
@@ -2679,7 +2679,7 @@ local function Transcript(props: Props): Node
 			items = "start",
 			px = if props.side then ui.raw(props.side, "a little wider than the composer") else "$space.5",
 			pt = function(): number
-				return ui.raw(pt(), "Zeron's gaps over a message (transcript.rs top_gap_for)")
+				return ui.raw(pt(), "Crosspond's gaps over a message (transcript.rs top_gap_for)")
 			end,
 			-- The air at the conversation's end, on its last row: on the list
 			-- itself it would clip every row short of the list's foot.
@@ -2704,7 +2704,7 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				max_w = measure,
 				min_w = 0,
-				-- Anywhere on a message shows its lane (Zeron's entry hover).
+				-- Anywhere on a message shows its lane (Crosspond's entry hover).
 				on_hover = if m.role == "switch"
 					then nil
 					else function(inside: boolean)
@@ -2880,7 +2880,7 @@ local function Transcript(props: Props): Node
 			-- would fade at its edges with the rows.)
 			w_full = true,
 			h_full = true,
-			-- (Zeron's 24 under the title bar; at the foot, the band the
+			-- (Crosspond's 24 under the title bar; at the foot, the band the
 			-- composer covers, or 24.)
 			fade = function(): { number }
 				return { 24, math.max(24, foot_target()) + (props.fade_lead or 0) }
@@ -3022,7 +3022,7 @@ local function Transcript(props: Props): Node
 			left = 0,
 			right = 0,
 			bottom = foot,
-			pb = ui.raw(6, "Zeron's: the pill floats six above the composer"),
+			pb = ui.raw(6, "Crosspond's: the pill floats six above the composer"),
 			justify = "center",
 			pointer_events = "none",
 			-- (The composer's pill beside it: half its width and the gap between

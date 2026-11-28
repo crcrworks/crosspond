@@ -1,4 +1,4 @@
-//! A plugin's GitHub, lent by proxy ("github"): Zeron's own sign-in does the
+//! A plugin's GitHub, lent by proxy ("github"): Crosspond's own sign-in does the
 //! asking, through the engine's GitHub calls (which resolve on the device
 //! where a session's checkout lives), and the plugin hears only what comes
 //! back. No token ever reaches a plugin's scripts, so none can be kept or
@@ -377,7 +377,7 @@ pub fn call(asked: &Json, may: impl Fn(&str) -> bool) -> Result<(&'static str, J
     if asked["refresh"].as_bool() == Some(true) {
         params["refresh"] = json!(true);
     }
-    // The diff at the revisions the plugin shows (Zeron's viewer asks so),
+    // The diff at the revisions the plugin shows (Crosspond's viewer asks so),
     // when both are commit ids.
     let oid = |v: &Json| v.as_str().filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string);
     if method == "GetChangeRequestDiff"

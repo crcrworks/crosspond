@@ -96,13 +96,13 @@ const ENGINE_METHODS: &[&str] = &[
     "SetNativeSubagents",
     "GetCodeMode",
     "SetCodeMode",
-    // Which agents run with only Zeron's MCP servers (their own hidden).
+    // Which agents run with only Crosspond's MCP servers (their own hidden).
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
     // Whether this device's agents delegate in the background.
     "GetAsyncDelegation",
     "SetAsyncDelegation",
-    // "Keep Zeron running after you quit" (src/quit_prompt.rs).
+    // "Keep Crosspond running after you quit" (src/quit_prompt.rs).
     "GetBackgroundSettings",
     "SetBackgroundSettings",
     // Whether this window has the keys: banners set to "only when in the

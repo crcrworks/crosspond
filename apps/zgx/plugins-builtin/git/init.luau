@@ -1,9 +1,9 @@
 --!strict
--- Git: a chat's changes and history, by Zeron, built only from what any
+-- Git: a chat's changes and history, by Crosspond, built only from what any
 -- plugin can use. Every piece of git work is done by the plugin's service
 -- (service.luau) on the device the chat's checkout is on, with that
 -- device's own `git` ("commands": ["git"]): this Mac, or a devbox of yours.
--- Everything it draws is Zeron's design system, lent to plugins (`@ds`).
+-- Everything it draws is Crosspond's design system, lent to plugins (`@ds`).
 --
 --   - Two tabs in a chat's panel, one each: Changes (the work tree, the
 --     branch or the last turn; stage, discard, commit, push) and History
@@ -52,7 +52,7 @@ zeron.place {
 			return ui.div {}
 		end
 		-- The home's letters (`panel_key`: `{ key, n }`, bumped as a letter
-		-- no row of Zeron's own is pressed while it shows): C and H are
+		-- no row of Crosspond's own is pressed while it shows): C and H are
 		-- Git's. A press is a new `n`; the one there as the rows appear was
 		-- pressed before them.
 		local key = zeron.live("panel_key")

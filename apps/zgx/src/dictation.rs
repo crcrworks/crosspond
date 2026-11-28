@@ -41,7 +41,7 @@ enum Access {
     Refused(String),
 }
 const REFUSED: &str =
-    "Allow Zeron microphone access in System Settings → Privacy & Security → Microphone.";
+    "Allow Crosspond microphone access in System Settings → Privacy & Security → Microphone.";
 
 /// Asks the system on first use (macOS's own prompt), never twice at once.
 fn access() -> Access {
@@ -60,7 +60,7 @@ fn access() -> Access {
             unsafe { zeron_request_microphone_then(answered, context) };
             return Access::Asked(answer);
         }
-        -2 => return Access::Refused("Microphone access requires a packaged Zeron app.".into()),
+        -2 => return Access::Refused("Microphone access requires a packaged Crosspond app.".into()),
         _ => return Access::Refused(REFUSED.into()),
     }
     Access::Granted
@@ -224,7 +224,7 @@ impl Service {
         let models_dir = self
             .models
             .as_ref()
-            .ok_or("Zeron's data folder isn't known")?;
+            .ok_or("Crosspond's data folder isn't known")?;
         let id = match args["model"].as_str().filter(|id| !id.is_empty()) {
             Some(id) => {
                 zeron_voice::models()
@@ -248,7 +248,7 @@ impl Service {
         let models = self
             .models
             .as_ref()
-            .ok_or("Zeron's data folder isn't known")?;
+            .ok_or("Crosspond's data folder isn't known")?;
         let list: Vec<Json> = zeron_voice::models()
             .into_iter()
             .map(|m| {
@@ -554,7 +554,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     Json::Null
                 }
                 // How long the model stays ready (seconds; 0: released at
-                // once; -1: while Zeron is open).
+                // once; -1: while Crosspond is open).
                 Some("keep") => {
                     let seconds = args["seconds"].as_i64().unwrap_or(300);
                     zeron_voice::keep_ready(u64::try_from(seconds).ok().map(Duration::from_secs));

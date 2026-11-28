@@ -20,7 +20,7 @@
 -- submenu and ← back out, Enter or Space to choose, Escape to close one
 -- level, Tab to close them all. The pointer: a submenu opens as its row is
 -- reached and stays open while the pointer heads for it, across the rows
--- in its way (Zeron's hover intent: crates/ui/src/popover/hover_intent.rs).
+-- in its way (Crosspond's hover intent: crates/ui/src/popover/hover_intent.rs).
 
 local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
@@ -78,7 +78,7 @@ export type Props = {
 -- (its height, padding and corner) is the menus' (`Menu.look`).
 local WIDTH = "$zeron.menu.width"
 -- How long the pointer may take crossing other rows to an open submenu
--- before the row it rests on takes over (Zeron's grace, renewed while it
+-- before the row it rests on takes over (Crosspond's grace, renewed while it
 -- keeps moving toward it), and how far the pointer must move to count as
 -- heading somewhere.
 local GRACE, NUDGE = 300, 2
