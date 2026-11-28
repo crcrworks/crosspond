@@ -159,9 +159,9 @@ use zgx_desktop::{
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
-/// Where `ui.persist` keeps its files: the Zeron app's (the beta), apart from
-/// development builds', which are staging's.
-const APP_ID: &str = if cfg!(feature = "beta") { "zeron" } else { "zeron-zgx" };
+/// Where `ui.persist` keeps its files: the Crosspond app's (the beta), apart
+/// from development builds', which are staging's.
+const APP_ID: &str = if cfg!(feature = "beta") { "crosspond" } else { "crosspond-zgx" };
 
 /// Setup's window, in points: room for a step and its footer, no more.
 const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
@@ -349,11 +349,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for font in fonts() {
         application = application.font(font?);
     }
-    // The Zeron app's links (`zeron://`: a clicked banner, a chat's link),
-    // delivered to the app as Zeron.app's are (src/links.rs).
+    // The Crosspond app's links (`crosspond://`: a clicked banner, a chat's
+    // link), delivered to the app as its bundle's are (src/links.rs).
     if cfg!(feature = "beta") {
         application = application
-            .application_id("sh.zeron.app")?
+            .application_id("sh.crosspond.app")?
             .on_application_event(|event, _| {
                 if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
                     for url in urls {
@@ -1263,7 +1263,7 @@ fn run_menu_command(host: &ScriptHost, id: &str) {
 
 fn intro_window() -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Crosspond".into(),
         transparent: true,
         decorations: false,
         resizable: false,
@@ -1291,7 +1291,7 @@ fn zeron_glass() -> Glass {
 /// blur, which the theme's `background` tints (the shipping app's glass).
 fn zeron_window(width: f64, height: f64) -> WindowOptions {
     WindowOptions {
-        title: "Zeron".into(),
+        title: "Crosspond".into(),
         width,
         height,
         decorations: cfg!(target_os = "macos"),
