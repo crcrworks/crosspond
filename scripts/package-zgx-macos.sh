@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Zeron.app, stable or beta: the zgx interface (apps/zgx, built with its
-# `beta` feature, which makes it the Zeron app) as the Zeron app itself —
+# Crosspond.app, stable or beta: the zgx interface (apps/zgx, built with its
+# `beta` feature, which makes it the Crosspond app) as the Crosspond app itself —
 # the same bundle id, name, signing,
-# entitlements and `zeron://` scheme as the old app's Zeron.app — with
+# entitlements and `crosspond://` scheme as the old app's Zeron.app — with
 # the engine it's given inside, built from the same commit, so a tester keeps
-# Zeron.app's data and device:
+# Crosspond.app's data and device (the same ~/.zeron, so an install keeps its chats):
 #
-#   target/package-zgx/Zeron.app
+#   target/package-zgx/Crosspond.app
 #     Contents/MacOS/zeron           the zgx interface and `zeron`'s command
 #                                    line (crates/cli; the engine's commands
 #                                    run in the helper beside it)
-#     Contents/MacOS/Zeron Engine    the engine, signed here
+#     Contents/MacOS/Crosspond Engine    the engine, signed here
 #     Contents/Resources/ui, plugins-builtin, zeron.icns, licenses
 #   target/package-zgx/zeron-<version>-macos-<arch>.dmg
 #   target/package-zgx/zeron-<version>-macos-<arch>-app.tar.gz  (the updater's)
@@ -19,8 +19,8 @@
 #   ZGX_VERSION         the workspace version (a stable release, release.yml)
 #                       or `<workspace version>-beta.<n>` (a beta of the next
 #                       release, zgx-beta.yml)
-#   ZGX_ENGINE          the engine: a built binary, a Zeron.app, its app tarball, or
-#                       its `Zeron Engine` binary; built with LUAU_CXXFLAGS=-DNDEBUG
+#   ZGX_ENGINE          the engine: a built binary, a Crosspond.app, its app tarball, or
+#                       its `Crosspond Engine` binary; built with LUAU_CXXFLAGS=-DNDEBUG
 #                       (checked), which a stable release from before that isn't
 #   ZGX_BIN             the interface, built already (with --features beta and
 #                       ZERON_BETA_VERSION=<ZGX_VERSION>); otherwise built here
@@ -47,24 +47,24 @@ NUMBER="${BASH_REMATCH[3]}"
 [[ "$CORE" == "$WORKSPACE" ]] || die "ZGX_VERSION $VERSION isn't the workspace's $WORKSPACE or a beta of it"
 ARCH="$(uname -m)"
 OUT_DIR="$ROOT/target/package-zgx"
-APP="$OUT_DIR/Zeron.app"
+APP="$OUT_DIR/Crosspond.app"
 DMG="$OUT_DIR/zeron-$VERSION-macos-$ARCH.dmg"
 APP_TARBALL="$OUT_DIR/zeron-$VERSION-macos-$ARCH-app.tar.gz"
-ENTITLEMENTS="$ROOT/dist/macos/Zeron.entitlements"
+ENTITLEMENTS="$ROOT/dist/macos/Crosspond.entitlements"
 read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"
 mkdir -p "$OUT_DIR"
 
 # The engine: the binary given, or the one in a bundle or tarball.
 ENGINE_SRC="${ZGX_ENGINE:-}"
-[[ -n "$ENGINE_SRC" ]] || die "ZGX_ENGINE: a built engine, a Zeron.app, its app tarball or its Zeron Engine"
+[[ -n "$ENGINE_SRC" ]] || die "ZGX_ENGINE: a built engine, a Crosspond.app, its app tarball or its Crosspond Engine"
 ENGINE_BIN="$ENGINE_SRC"
 if [[ "$ENGINE_SRC" == *.tar.gz ]]; then
   UNPACK="$OUT_DIR/.stable"
   rm -rf "$UNPACK" && mkdir -p "$UNPACK"
   tar -xzf "$ENGINE_SRC" -C "$UNPACK"
-  ENGINE_SRC="$UNPACK/Zeron.app"
+  ENGINE_SRC="$UNPACK/Crosspond.app"
 fi
-[[ -d "$ENGINE_SRC" ]] && ENGINE_BIN="$ENGINE_SRC/Contents/MacOS/Zeron Engine"
+[[ -d "$ENGINE_SRC" ]] && ENGINE_BIN="$ENGINE_SRC/Contents/MacOS/Crosspond Engine"
 [[ -x "$ENGINE_BIN" ]] || die "no engine at $ENGINE_BIN"
 ENGINE_VERSION="$("$ENGINE_BIN" --version | sed -n 's/^zeron-engine //p')"
 [[ "$ENGINE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || die "$ENGINE_BIN didn't say its version"
@@ -112,8 +112,8 @@ done
 rm -rf "$APP" "$DMG" "$APP_TARBALL"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "$ZGX_BIN" "$APP/Contents/MacOS/zeron"
-install -m 755 "$ENGINE_BIN" "$APP/Contents/MacOS/Zeron Engine"
-# Zeron.app's Info.plist, as the old app's, with this one's versions: the
+install -m 755 "$ENGINE_BIN" "$APP/Contents/MacOS/Crosspond Engine"
+# Crosspond.app's Info.plist, with this one's versions: the
 # short version stays numeric (a beta's is the next release's), the engine
 # its own (crates/update `bundle_engine_version`), and zgx's floor macOS 13
 # (Ghostty's).
@@ -137,7 +137,7 @@ plutil -replace LSMinimumSystemVersion -string "13.0" "$PLIST"
 plutil -convert xml1 "$PLIST"
 plutil -lint "$PLIST" >/dev/null
 
-# The scripts and Zeron's own plugins (read where they lie: templates and
+# The scripts and Crosspond's own plugins (read where they lie: templates and
 # plugins live in the data dir). Not zgx's generated types or the tests.
 rsync -a --exclude '.zgx/' --exclude '/tests/' --exclude '.lock' --exclude '.DS_Store' \
   "$ROOT/apps/zgx/ui/" "$APP/Contents/Resources/ui/"
@@ -154,16 +154,16 @@ cp "$ROOT/assets/fonts/licenses/"* "$ROOT/apps/zgx/fonts/"*-OFL.txt "$APP/Conten
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/LICENSE" "$APP/Contents/Resources/licenses/"
 cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-models.txt"
 
-# Zeron's icon.
+# Crosspond's icon.
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
 
 # Signed inside out: the engine (its identifier), then the bundle that seals
 # it. Hardened runtime and a secure timestamp are notarization's requirements.
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Zeron Engine"
+  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier sh.crosspond.app.engine "$APP/Contents/MacOS/Crosspond Engine"
   codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
 else
-  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.zeron.app.engine "$APP/Contents/MacOS/Zeron Engine"
+  codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier sh.crosspond.app.engine "$APP/Contents/MacOS/Crosspond Engine"
   codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
@@ -184,10 +184,10 @@ if $NOTARIZE; then
   xcrun stapler staple "$APP"
 fi
 
-# The updater's artifact (crates/update `stage_mac_app` unpacks Zeron.app).
-tar -czf "$APP_TARBALL" -C "$OUT_DIR" Zeron.app
+# The updater's artifact (crates/update `stage_mac_app` unpacks Crosspond.app).
+tar -czf "$APP_TARBALL" -C "$OUT_DIR" Crosspond.app
 echo "packaged: $APP_TARBALL"
-echo "size: $(du -sh "$APP" | cut -f1) ($(du -sk "$APP" | cut -f1) KB) · interface $(du -h "$APP/Contents/MacOS/zeron" | cut -f1) · engine $(du -h "$APP/Contents/MacOS/Zeron Engine" | cut -f1)"
+echo "size: $(du -sh "$APP" | cut -f1) ($(du -sk "$APP" | cut -f1) KB) · interface $(du -h "$APP/Contents/MacOS/zeron" | cut -f1) · engine $(du -h "$APP/Contents/MacOS/Crosspond Engine" | cut -f1)"
 
 if [[ "${ZGX_DMG:-1}" == "0" ]]; then
   exit 0
@@ -201,7 +201,7 @@ BG_TIFF="$OUT_DIR/dmg-background.tiff"
 tiffutil -cathidpicheck "$ROOT/dist/macos/dmg-background.png" \
   "$ROOT/dist/macos/dmg-background@2x.png" -out "$BG_TIFF" >/dev/null 2>&1
 
-VOLUME="Zeron${NUMBER:+ Beta}" APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" python3 - <<'PY'
+VOLUME="Crosspond${NUMBER:+ Beta}" APP="$APP" DMG="$DMG" BG_TIFF="$BG_TIFF" python3 - <<'PY'
 import os
 import dmgbuild
 
@@ -225,7 +225,7 @@ dmgbuild.build_dmg(
         "window_rect": ((200, 120), (660, 400)),
         "icon_size": 104,
         "text_size": 12,
-        "icon_locations": {"Zeron.app": (165, 195), "Applications": (495, 195)},
+        "icon_locations": {"Crosspond.app": (165, 195), "Applications": (495, 195)},
     },
 )
 PY
