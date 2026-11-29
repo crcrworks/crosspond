@@ -1,4 +1,4 @@
-# ADR 0015: A bot's conversation owns the right sidebar
+# ADR 0016: A bot's conversation owns the right sidebar
 
 - Status: Accepted
 - Date: 2026-11-29

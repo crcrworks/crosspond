@@ -952,10 +952,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let params = json!({ "op": "renameChat", "chatId": id, "title": title.trim() });
         async move { a.mutate(params).await.map_err(String::from) }
     });
-    // A bot's child threads (`ListBotThreads`): what its conversation shows
-    // above the composer while they run, and what its archive lists
-    // afterwards. Read on demand (a chat opened, its turn moving), never
-    // polled: the engine's rows settle as the children do.
+    // A bot's child threads (`ListBotThreads`): what its conversation's
+    // composer counts and lists as running rows (the native subagents tray,
+    // ADR 0015), and what its archive lists afterwards. Read on demand (a
+    // chat opened, its turn moving), never polled: the engine's rows settle
+    // as the children do.
     host.async_action("sessions.bot_threads", move |args| {
         async move {
             let chat = args.field("chat").map(text).unwrap_or_default();

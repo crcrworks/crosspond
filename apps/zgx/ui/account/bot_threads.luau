@@ -1,7 +1,8 @@
 -- A conversation's bot child threads, as the engine has them
 -- (`ListBotThreads`: crates/engine/src/rpc/bot_threads.rs, ADR 0006), kept
--- here for the chat that shows them: its strip above the composer, and its
--- archive in the right sidebar.
+-- here for what shows them: the composer's native subagents tray (a thread's
+-- child chat is a running row while its thread is open, screens/chat/lanes)
+-- and the right sidebar's archive (ADR 0016).
 --
 --   bot_threads.of(chat)             a chat's threads, oldest first (a read)
 --   bot_threads.follow(chat, stamp)  read them once now, and again whenever
@@ -9,13 +10,14 @@
 --                                    its children move) changes: the engine
 --                                    has no stream for threads, and a timer
 --                                    would be the polling this UI doesn't do
---   bot_threads.active(chat)         the ones still open (queued, running,
---                                    or asking), oldest first: what the strip
---                                    shows, since a settled one's result is
---                                    in the chat
---   bot_threads.open_newest_first(c)  the same, newest first: the pane's
---                                    Running list (ADR 0015)
---   bot_threads.settled(chat)        the rest, newest first: the archive's
+--   bot_threads.all(chat)            every thread, newest first: the
+--                                    archive's list, settled or not
+--   bot_threads.is_open(t)           a thread whose turn has not settled it
+--                                    (queued, running, or asking): its child
+--                                    chat is one of the tray's open rows
+--   bot_threads.open_newest_first(c)  the open ones (is_open), newest first:
+--                                    the pane's Running list (ADR 0016), in
+--                                    the archive's order
 --
 -- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
 -- harness?, model?, created, updated, settled, result? }` (`chat`: the child
@@ -65,19 +67,9 @@ function M.of(chat: string?): { Thread }
 	return threads:get()[chat] or {}
 end
 
-function M.active(chat: string?): { Thread }
-	local out = {}
-	for _, t in M.of(chat) do
-		if M.is_open(t) then
-			table.insert(out, t)
-		end
-	end
-	return out
-end
-
--- The open ones, newest first: the pane's Running list (ADR 0015). The
+-- The open ones, newest first: the pane's Running list (ADR 0016). The
 -- store keeps creation-ascending, as a read returns them, so this reverses
--- it, as `all` and `settled` do.
+-- it, as `all` does.
 function M.open_newest_first(chat: string?): { Thread }
 	local out = {}
 	for _, t in M.of(chat) do
@@ -93,17 +85,6 @@ function M.all(chat: string?): { Thread }
 	local out = {}
 	for _, t in M.of(chat) do
 		table.insert(out, 1, t)
-	end
-	return out
-end
-
--- The settled ones, newest first: what came back most recently at the top.
-function M.settled(chat: string?): { Thread }
-	local out = {}
-	for _, t in M.of(chat) do
-		if not M.is_open(t) then
-			table.insert(out, 1, t)
-		end
 	end
 	return out
 end
@@ -134,7 +115,7 @@ function M.follow(chat: string?, stamp: string)
 	end
 	asked[chat] = stamp
 	-- (A host without the action — a fixture's, a test's — reads nothing:
-	-- the strip and the archive stay empty rather than the page failing.)
+	-- the tray and the archive stay empty rather than the page failing.)
 	local ok, promise = pcall(ui.call, "sessions.bot_threads", { chat = chat })
 	if not ok then
 		return

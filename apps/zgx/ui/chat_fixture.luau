@@ -155,15 +155,26 @@ do
 		note(`open_lane:{session}:{lane.kind}:{lane.id}`)
 		open_lane(session, lane)
 	end
-	-- s2's bot's child threads (`ListBotThreads`), beyond any chat row: one
-	-- running with a short brief, one asking, and one long settled — the
-	-- strip shows the open two, the right sidebar's archive all three.
+	-- s2's bot's child threads (`ListBotThreads`): one running with a short
+	-- brief, one asking, and one long settled. The engine makes each as an
+	-- ordinary child chat of the conversation with the bot's id and
+	-- `child_kind` "subagent" (crates/engine/src/rpc/bot_threads.rs), so the
+	-- open two are rows of the composer's Subagents tray as well — the one
+	-- display now — and the right sidebar's archive lists all three.
 	ui.command {
 		id = "bot_threads",
 		title = "s2's bot started threads: two open, one settled",
 		run = function()
 			local bot_threads = require("@account/bot_threads")
 			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k10", parent = "s2", title = "Check the release notes", device = "mac", status = "input", bot = "ada", child_kind = "subagent", updated = at - 60, created = at - 600 },
+				{ id = "k9", parent = "s2", title = "Audit the parser's fuzz targets", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+			}
+			now.children = children
+			sessions.now:set(now)
 			bot_threads.seed("s2", {
 				{
 					id = "bt1",
@@ -206,6 +217,79 @@ do
 					created = at - 7200,
 					updated = at - 7000,
 					settled = at - 7000,
+				},
+			})
+		end,
+	}
+	-- Ada's own conversation (z1) with a thread it handed out: the thread's
+	-- child chat, as the engine's spawn leaves it (a child of the
+	-- conversation, `child_kind` "subagent", the bot's id), and its row, so
+	-- the archive lists it too. A bot's threads show in its own conversation
+	-- as the Subagents tray does in any other (ADR 0015).
+	ui.command {
+		id = "bot_threads_bot",
+		title = "Ada's conversation started a thread",
+		run = function()
+			local bot_threads = require("@account/bot_threads")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.z1 = {
+				{ id = "k12", parent = "z1", title = "Audit the parser's fuzz targets", device = "mac", status = "working", bot = "Ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+			}
+			now.children = children
+			sessions.now:set(now)
+			bot_threads.seed("z1", {
+				{
+					id = "bt4",
+					bot = "Ada",
+					chat = "k12",
+					parent = "z1",
+					turn = "t1",
+					title = "Audit the parser's fuzz targets",
+					brief = "Add a fuzz target for the parser and report what it finds in a day's run.",
+					device = "mac",
+					status = "running",
+					created = at - 900,
+					updated = at - 30,
+					settled = 0,
+				},
+			})
+		end,
+	}
+	-- Ada's own conversation (z1) with a thread the supervisor has not sent the
+	-- brief of yet: the child chat exists as the engine's spawn leaves it but
+	-- its row carries no status (`SpawnBotThread` has answered and the
+	-- supervisor's next look has not come, crates/engine/src/bot_threads.rs),
+	-- and the thread's own row says `queued`. The tray lists it while the
+	-- thread is open, though no session row says it works (ADR 0015).
+	ui.command {
+		id = "bot_threads_queued",
+		title = "Ada's conversation started a thread that is queued",
+		run = function()
+			local bot_threads = require("@account/bot_threads")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.z1 = {
+				{ id = "k13", parent = "z1", title = "Sweep the flaky tests", device = "mac", bot = "Ada", child_kind = "subagent", updated = at, created = at },
+			}
+			now.children = children
+			sessions.now:set(now)
+			bot_threads.seed("z1", {
+				{
+					id = "bt5",
+					bot = "Ada",
+					chat = "k13",
+					parent = "z1",
+					turn = "t2",
+					title = "Sweep the flaky tests",
+					brief = "Run the long suite twice and list the tests that fail once.",
+					device = "mac",
+					status = "queued",
+					created = at,
+					updated = at,
+					settled = 0,
 				},
 			})
 		end,

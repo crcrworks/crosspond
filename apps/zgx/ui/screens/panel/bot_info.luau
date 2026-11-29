@@ -1,6 +1,6 @@
 --!strict
 -- The right sidebar in a bot's context: the bot's own information surface
--- (ADR 0015, issue #38). A bot's conversation, and the child threads it
+-- (ADR 0016, issue #38). A bot's conversation, and the child threads it
 -- started, show this instead of the panel's home: who the bot is, what its
 -- threads are doing right now, its automations, a way into the archive of
 -- every thread, and — behind the gear at its top right — the bot's own

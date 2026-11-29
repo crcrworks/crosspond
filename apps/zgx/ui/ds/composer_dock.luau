@@ -156,6 +156,10 @@ export type Props = {
 	live: (() -> boolean)?,
 	on_dismiss_todos: (() -> ())?,
 	tasks: State<{ Task }>?,
+	-- What the tasks that are agents are called in this chat: "subagents" by
+	-- default, and "threads" in a bot's own conversation, where the work it
+	-- hands out is Crosspond's threads (ADR 0015).
+	tasks_word: (() -> string)?,
 	on_stop_task: ((id: string) -> ())?,
 	on_stop_all: (() -> ())?,
 	-- A subagent's row opens it (a tab of the panel). Its row is a plain
@@ -2148,7 +2152,20 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					input = status.StatusIcon { kind = "input", size = size },
 				})
 			end
-			local name_key = if agents then "ds.composer_dock.subagents" else "ds.composer_dock.running"
+			-- (A bot's conversation calls the same rows its threads: the tab's
+			-- words are the caller's, its glyph and rows unchanged.)
+			local function threads(): boolean
+				return agents and props.tasks_word ~= nil and (props.tasks_word :: () -> string)() == "threads"
+			end
+			-- (Read at each draw: a bot's conversation calls its rows threads
+			-- the moment it opens, and the tab says so without being made
+			-- again.)
+			local function name_key(): string
+				if not agents then
+					return "ds.composer_dock.running"
+				end
+				return if threads() then "ds.composer_dock.threads" else "ds.composer_dock.subagents"
+			end
 			table.insert(tabs, {
 				id = id,
 				-- (One of them asking for you: that, until it's answered.)
@@ -2156,7 +2173,7 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 				pill_glyph = mark(14, false),
 				-- (Nothing running, the tab held open: what finished.)
 				title = function(): string
-					return if #running() > 0 or agents then name_key else "ds.composer_dock.finished"
+					return if #running() > 0 or agents then name_key() else "ds.composer_dock.finished"
 				end,
 				count = function()
 					local n = #running()

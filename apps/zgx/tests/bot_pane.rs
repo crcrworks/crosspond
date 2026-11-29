@@ -1,4 +1,4 @@
-//! The right sidebar in a bot's context (ADR 0015, issue #38): a bot's
+//! The right sidebar in a bot's context (ADR 0016, issue #38): a bot's
 //! conversation shows the bot's own surface — who it is, its running
 //! threads, its automations, the way into its archive, and (behind the gear)
 //! its settings — where an ordinary conversation keeps the panel's home.

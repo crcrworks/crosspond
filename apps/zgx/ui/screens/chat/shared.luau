@@ -160,12 +160,6 @@ M.focus = ui.state("chat_focus", 0)
 -- don't invalidate the entire transcript viewport on every animation frame).
 M.dock_h = ui.state("chat_dock_h", 52)
 M.dock_target = ui.state("chat_dock_target", 52)
--- The height the open conversation's strip of child threads took as it laid
--- out (none open: 0), and whether its chips are opened: the page keeps the
--- transcript clear of the strip by the first (screens/chat/session), and the
--- strip itself is drawn in the composer's block (screens/chat/composer).
-M.child_strip_h = ui.state("chat_child_strip_h", 0)
-M.child_strip_folds = ui.state("chat_child_strip_folds", false)
 -- The chips made so far, for each its own id: kept with the cargo (which
 -- a reload keeps), so a chip made after a reload never takes one's id.
 local made = ui.shared("chat.composer.chips_made", 0)
