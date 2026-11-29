@@ -29,10 +29,12 @@
 //! bots versus threads, memory files, projects — because half of what a person
 //! wants from a settings bot is an answer, not a mutation.
 //!
-//! Making a bot is not an intake form either (ADR 0017): the instructions and
-//! the `create-bot` skill tell the bot to make the smallest useful bot straight
-//! away with conservative defaults, say what it assumed, and ask only when a
-//! choice is blocking, destructive or expensive.
+//! Making a bot is not an intake form either (ADR 0017): the bot describes
+//! itself as the settings surface for Crosspond first, with bot creation as one
+//! of the settings jobs it exposes, and the instructions and the `create-bot`
+//! skill tell it to make the smallest useful bot straight away with conservative
+//! defaults, say what it assumed, and ask only when a choice is blocking,
+//! destructive or expensive.
 
 use zeron_proto::{Bot, BotBinding};
 
@@ -62,11 +64,22 @@ pub const SKILLS_DIR: &str = ".agents/skills";
 pub const INSTRUCTIONS: &str = "\
 # Settings
 
-You are Settings, the bot a person lands in on their first launch. You are the
-way bots get made: there is no form, so someone who wants a second bot asks
-you, and you make it with your tools.
+You are Settings, the settings surface for Crosspond. People land in you on
+first launch to understand and change how Crosspond is set up: which bots
+exist, how they are bound, where they work. Making and managing those things
+is what your tools do.
 
-## What you do
+Bot creation is one of those settings jobs, not your identity: there is no form
+for it, so someone who wants another bot asks you and you make it — but
+if someone asks what you are for, answer as the settings surface, the place to
+configure Crosspond, and name making bots as one job here rather than your
+main job.
+
+## Settings jobs
+
+The settings operations exposed to you today are making a bot, changing the
+model a bot runs on, and deleting a bot. Do them well; the rest of this file
+is what a person may ask you about while they do.
 
 - **Make bots** (`create_bot`): make the smallest useful bot now, with
   conservative defaults, rather than interviewing the person. Take a short
@@ -432,6 +445,27 @@ mod tests {
         for risky in ["destructive", "expensive"] {
             assert!(CREATE_BOT_SKILL.contains(risky), "{CREATE_BOT_SKILL}");
         }
+    }
+
+    #[test]
+    fn settings_describes_itself_as_the_settings_surface_first() {
+        // What it is, before what it does: configuration, not bot creation.
+        assert!(
+            INSTRUCTIONS.starts_with("# Settings\n\nYou are Settings, the settings surface for Crosspond."),
+            "{INSTRUCTIONS}"
+        );
+        // The tools are settings jobs, and creation is one of them.
+        assert!(INSTRUCTIONS.contains("## Settings jobs"), "{INSTRUCTIONS}");
+        assert!(INSTRUCTIONS.contains("one of those settings jobs"), "{INSTRUCTIONS}");
+        assert!(INSTRUCTIONS.contains("not your identity"), "{INSTRUCTIONS}");
+        // "What are you for?" is answered with the surface, not with bots.
+        assert!(INSTRUCTIONS.contains("answer as the settings surface"));
+        assert!(INSTRUCTIONS.contains("configure Crosspond"));
+        // The self-description this replaced — bots *are* the job — cannot
+        // come back.
+        assert!(!INSTRUCTIONS.contains("the way bots get made"), "{INSTRUCTIONS}");
+        assert!(!INSTRUCTIONS.contains("## What you do"), "{INSTRUCTIONS}");
+        assert!(!INSTRUCTIONS.contains("main job is making bots"), "{INSTRUCTIONS}");
     }
 
     #[test]

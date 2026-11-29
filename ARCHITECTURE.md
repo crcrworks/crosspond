@@ -288,7 +288,10 @@ reach for every bot; the app's own caller keeps `SetBotBinding` (the composer's
 model picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers `create_bot`,
 `configure_bot_model` and `delete_bot` in that conversation alone.
 
-Making one is not an intake form (ADR 0017). `INSTRUCTIONS` and the
+Making one is not an intake form (ADR 0017). Settings describes itself as the
+settings surface for Crosspond first — the place to understand and change how
+it is set up — and bot creation is one settings job it exposes, not its
+identity. `INSTRUCTIONS` and the
 `create-bot` skill tell Settings to make the smallest useful bot now with
 conservative defaults — a short plain name taken from the purpose, the request
 written as the new bot's instructions, a harness this installation already has

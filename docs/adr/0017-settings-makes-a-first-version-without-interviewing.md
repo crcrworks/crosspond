@@ -26,9 +26,25 @@ destructive or expensive choices without a word, no duplicate bots — does not
 depend on asking about ordinary preferences. It can be kept while the ordinary
 details are defaulted.
 
+There was a second problem in the same constant: it introduced Settings as
+*"You are Settings, the bot a person lands in on their first launch. You are
+the way bots get made"*, with a `## What you do` list of creation, binding and
+deletion. That says the bot's identity is making bots. It is not: Settings is
+Crosspond's settings surface, and those tools are the settings operations it
+exposes today. A self-description that answers "what are you for?" with bot
+creation misleads the person in the first conversation they have with it.
+
 ## Decision
 
-1. **Default to the smallest useful bot now.** `INSTRUCTIONS` and
+1. **The settings surface comes first in its self-description.**
+   `INSTRUCTIONS` opens by saying Settings is the settings surface for
+   Crosspond — the place to understand and change how it is set up — and that
+   bot creation is one of those settings jobs, not its identity. Asked what it
+   is for, it answers as the settings surface and names making bots as one job
+   here rather than its main job. The three tool sections sit under `##
+   Settings jobs`, the operations exposed today.
+
+2. **Default to the smallest useful bot now.** `INSTRUCTIONS` and
    `CREATE_BOT_SKILL` tell Settings to make a bot straight away with
    conservative defaults, and to state those assumptions in one or two lines
    after it exists:
@@ -41,7 +57,7 @@ details are defaulted.
      person named one or the work clearly calls for it;
    - **projects**: none unless the work clearly belongs in a repository.
 
-2. **Ask only when it matters.** A missing ordinary detail is not a reason to
+3. **Ask only when it matters.** A missing ordinary detail is not a reason to
    stop. Settings asks when a choice is blocking, destructive or expensive, or
    when a guess would make the bot wrong in a way the person has to undo —
    which of two repositories, a delete, an expensive model nobody asked for.
@@ -49,13 +65,15 @@ details are defaulted.
    a harness does not declare, never delete without the person's word in the
    conversation, and never create a second bot to fix the first.
 
-3. **The unit tests pin the policy.** `settings_bot`'s tests assert that the
+4. **The unit tests pin the policy.** `settings_bot`'s tests assert that the
    first policy's wording (`Ask first`, `If a detail is missing, ask`,
-   `never invent a name`) is gone from both constants, that the default-first
-   guidance and each default are present, that asking survives only in its
-   bounded form, and that the do-not-duplicate rule is stated in both.
+   `never invent a name`) is gone from both constants, that Settings describes
+   itself as the settings surface with bot creation as a settings job, that the
+   default-first guidance and each default are present, that asking survives
+   only in its bounded form, and that the do-not-duplicate rule is stated in
+   both.
 
-4. **No engine mechanism changes.** This is prompt and skill text, compiled in
+5. **No engine mechanism changes.** This is prompt and skill text, compiled in
    and seeded exactly as ADR 0015 describes. The tools, their gating and the
    engine's own refusal of the settings bot's deletion are untouched.
 
