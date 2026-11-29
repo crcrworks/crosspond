@@ -110,8 +110,8 @@ Three questions had no answer in the code:
    is, so the lists of chats (the grouped view, the Activity view, the
    pinned list's source) leave the conversations of the bots in
    `sessions.bots` out. A thread a bot started stays an ordinary chat — the
-   child strip and the right sidebar's archive are what it appears in, and
-   a person's own chats are untouched.)*
+   composer's native subagents tray (ADR 0013) and the right sidebar's
+   archive are what it appears in, and a person's own chats are untouched.)*
 
 7. **Crosspond v2 keeps step.** `ds/sidebar`, `screens/chat/composer` and
    `screens/panel/init` are files v2 replaces, so v2's copies got the same

@@ -10,11 +10,11 @@
 --                                    its children move) changes: the engine
 --                                    has no stream for threads, and a timer
 --                                    would be the polling this UI doesn't do
+--   bot_threads.all(chat)            every thread, newest first: the
+--                                    archive's list, settled or not
 --   bot_threads.is_open(t)           a thread whose turn has not settled it
 --                                    (queued, running, or asking): its child
 --                                    chat is one of the tray's open rows
---   bot_threads.active(chat)         the ones still open, in order
---   bot_threads.settled(chat)        the rest, newest first
 --
 -- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
 -- harness?, model?, created, updated, settled, result? }` (`chat`: the child
@@ -64,32 +64,11 @@ function M.of(chat: string?): { Thread }
 	return threads:get()[chat] or {}
 end
 
-function M.active(chat: string?): { Thread }
-	local out = {}
-	for _, t in M.of(chat) do
-		if M.is_open(t) then
-			table.insert(out, t)
-		end
-	end
-	return out
-end
-
 -- Every thread, newest first: the archive's list, settled or not.
 function M.all(chat: string?): { Thread }
 	local out = {}
 	for _, t in M.of(chat) do
 		table.insert(out, 1, t)
-	end
-	return out
-end
-
--- The settled ones, newest first: what came back most recently at the top.
-function M.settled(chat: string?): { Thread }
-	local out = {}
-	for _, t in M.of(chat) do
-		if not M.is_open(t) then
-			table.insert(out, 1, t)
-		end
 	end
 	return out
 end
