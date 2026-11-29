@@ -98,6 +98,15 @@ pub struct BotThread {
     pub harness: HarnessId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Where it ran: the checkout it worked in (design 3.6's override) — the
+    /// project the bot named, or the one it inherited from its parent
+    /// conversation. `None` means it inherited a parent with no project of its
+    /// own, so it ran in the bot's home. Recorded on the row so the person
+    /// reading `ListBotThreads` sees the workspace, and so a thread that was
+    /// started in a checkout keeps saying which one after the link, the project
+    /// row or the parent's own cwd has moved on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<BotThreadWorkspace>,
     pub status: BotThreadStatus,
     /// The message id of the turn the child was started with: the reply the
     /// result is read from, and the transcript's record that the brief went
@@ -131,6 +140,24 @@ impl BotThread {
     pub fn owes_result(&self) -> bool {
         self.status.is_settled() && self.result_turn_id.is_none()
     }
+}
+
+/// The workspace a thread was started in, when the bot chose one of its
+/// linked projects over the home.
+///
+/// A snapshot, not a pointer: the project's folder can move, be renamed or be
+/// unlinked, and what the thread did still happened where this says. The
+/// `space_id` is what the child chat's row carries (so the worktree machinery
+/// works on it as on any project chat), the rest is what the person reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotThreadWorkspace {
+    pub space_id: String,
+    /// The project's name at the time (its own, else its folder's basename).
+    pub name: String,
+    /// The folder the checkout was at, as the row held it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// How a bot's thread starts, as the engine's own call says it (`SpawnBotThread`).
@@ -225,6 +252,7 @@ mod tests {
             brief: "fix the failing test".into(),
             harness: HarnessId::Mock,
             model: None,
+            workspace: None,
             status,
             message_id: "m-1".into(),
             sent_at: None,

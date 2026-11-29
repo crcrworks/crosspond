@@ -28,6 +28,10 @@ pub(super) const BOT_THREAD_STATUS: &str = "bot_thread_status";
 pub(super) struct CreateThreadArgs {
     brief: String,
     title: Option<String>,
+    /// One of the bot's linked projects (id, unique id prefix, or its name):
+    /// the thread then runs in that checkout instead of the bot's home. The
+    /// engine refuses a project the bot is not linked to, by name.
+    project: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -60,7 +64,11 @@ impl Tools {
             .zeron
             .call(
                 methods::SPAWN_BOT_THREAD,
-                json!({ "brief": brief, "title": args.title }),
+                json!({
+                    "brief": brief,
+                    "title": args.title,
+                    "project": args.project,
+                }),
             )
             .await?;
         Ok(json!({

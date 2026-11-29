@@ -3274,3 +3274,80 @@ fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
     assert_eq!(choices.zeron_mcp_only, Some(true));
     assert_eq!(choices.code_mode, Some(false));
 }
+
+// ── a bot's linked projects ────────────────────────────────────────────────
+
+fn bot_row(id: &str, device: &str) -> Bot {
+    Bot {
+        id: id.into(),
+        name: "Ada".into(),
+        device_id: device.into(),
+        home: None,
+        backend: BotBinding {
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+        },
+        conversation_chat_id: None,
+        projects: Vec::new(),
+        created_at: ts(1_000),
+        updated_at: None,
+        archived_at: None,
+    }
+}
+
+fn link(space_id: &str, role: Option<&str>) -> zeron_proto::BotProject {
+    zeron_proto::BotProject {
+        space_id: space_id.into(),
+        role: role.map(str::to_owned),
+        linked_at: ts(2_000),
+    }
+}
+
+#[test]
+fn a_bots_linked_projects_travel_with_its_row() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(
+        viewer.read_bots().unwrap()[0].projects.is_empty(),
+        "a row written before the links existed has none"
+    );
+
+    // Linked on the other device: the link is part of the row, so it arrives.
+    assert!(viewer.set_bot_projects("ada", &[link("pond-space", Some("the engine"))]).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    let read = host.bot("ada").unwrap().unwrap();
+    assert_eq!(read.projects, vec![link("pond-space", Some("the engine"))]);
+    assert!(read.links_project("pond-space"));
+    assert_eq!(read.project_link("pond-space").unwrap().role.as_deref(), Some("the engine"));
+
+    // Written whole: an update replaces the list rather than appending to it,
+    // and an upsert with no links clears them (the row is re-asserted).
+    // (A later millisecond, as a person's second edit always is: the same one
+    // settles by device, and "viewer" would take the tie.)
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(host.set_bot_projects("ada", &[link("pond-space", None), link("site-space", Some("the site"))]).unwrap());
+    assert_eq!(host.bot("ada").unwrap().unwrap().projects.len(), 2);
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    assert!(host.bot("ada").unwrap().unwrap().projects.is_empty());
+    assert!(!host.set_bot_projects("nobody", &[]).unwrap(), "no such row");
+}
+
+#[test]
+fn a_role_is_one_short_line_or_nothing() {
+    assert_eq!(Bot::normalized_role(None), None);
+    assert_eq!(Bot::normalized_role(Some("   ")), None);
+    assert_eq!(Bot::normalized_role(Some("  the  engine \n and tests ")), Some("the engine and tests".into()));
+    let long = Bot::normalized_role(Some(&"x".repeat(500))).unwrap();
+    assert_eq!(long.len(), Bot::MAX_ROLE_BYTES);
+    // The cap is bytes, as the constant says: a multi-byte role is cut to fit,
+    // on a char boundary (never mid-character, never over the limit).
+    let cjk = Bot::normalized_role(Some(&"あ".repeat(200))).unwrap();
+    assert!(cjk.len() <= Bot::MAX_ROLE_BYTES, "{} bytes", cjk.len());
+    assert!(cjk.len() > Bot::MAX_ROLE_BYTES - 3, "{} bytes", cjk.len());
+    assert!(cjk.chars().all(|c| c == 'あ'), "no broken character: {cjk}");
+}
