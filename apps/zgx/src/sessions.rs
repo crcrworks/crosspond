@@ -670,6 +670,9 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
     let value = Value::record([
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
+        // (The bot whose thread this is: a child a bot started carries its
+        // id, and a child's row is badged with the bot's name — ADR 0009.)
+        ("bot", opt(c["botId"].as_str())),
         ("title", Value::from(title)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("status", status.map_or(Value::Nil, Value::from)),
@@ -734,6 +737,9 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        // (The bot its row is badged with: a bot's own conversation and a
+        // thread it started both carry its id — ADR 0009.)
+        ("bot", opt(c["botId"].as_str())),
         ("project", opt(project)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("branch", opt(c["branch"].as_str())),

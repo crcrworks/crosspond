@@ -35,6 +35,12 @@ local projects = {
 	},
 }
 
+-- Two bots, one at work with its context reported, one asking.
+local BOTS = {
+	{ id = "ada", name = "Ada Lovelace", handle = "ada-lovelace", here = true, status = "working", context = { tokens = 96000, window = 200000 } },
+	{ id = "pond", name = "Pond", handle = "pond", here = true, status = "input" },
+}
+
 local function sidebar(rail: boolean): Node
 	return ds.Sidebar {
 		compact = ui.state(`test_sidebar_compact_{rail}`, true),
@@ -44,6 +50,9 @@ local function sidebar(rail: boolean): Node
 		places = places,
 		organize = organize,
 		projects = projects :: any,
+		-- (Two bots above the sessions: the section's rows, ADR 0009.)
+		bots = BOTS,
+		on_bot = function() end,
 		here = "Mac",
 	}
 end

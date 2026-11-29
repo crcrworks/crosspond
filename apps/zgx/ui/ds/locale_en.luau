@@ -389,6 +389,7 @@ return {
 	["ds.sidebar.activity"] = "Activity",
 	["ds.sidebar.working"] = "Working",
 	["ds.sidebar.asleep"] = "Asleep",
+	["ds.sidebar.bot_thread"] = "{name}’s thread",
 	["ds.git.pull_request"] = "Pull request",
 	["ds.git.file"] = "File",
 	["ds.git.comment_on_line"] = "Comment on line {n}",

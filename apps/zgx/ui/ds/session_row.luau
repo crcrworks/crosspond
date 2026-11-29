@@ -75,6 +75,8 @@ export type Session = {
 	branch: string?,
 	subagents: number?,
 	pr: { number: number, state: string?, title: string? }?,
+	-- The bot whose thread it is (ADR 0009): its name, in a pill.
+	bot: string?,
 }
 
 function M.line(text: Node, ...: Node?): Node
@@ -309,6 +311,40 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 		},
 		ui.text { tostring(pr.number), text_size = "$font.size.xs", weight = "$font.weight.medium", color = hue, tabular = true, opacity = 0.85 },
 	}
+end
+
+-- The bot whose thread it is (a bot's own conversation, or a child it
+-- started, ADR 0009): its name, quiet, in a pill of its own — the row's
+-- owner, where Crosspond's reads. The person's own chats have none.
+function M.bot_badge(name: () -> string?): Node
+	return ui.show(
+		function(): boolean
+			return (name() or "") ~= ""
+		end,
+		ui.row {
+			shrink = 0,
+			relative = true,
+			h = 16,
+			px = "$space.1",
+			gap = "$zeron.space.hair",
+			items = "center",
+			rounded = "$radius.sm",
+			label = function(): string
+				return locale.s("ds.sidebar.bot_thread", { name = name() or "" })
+			end,
+			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.sm", bg = "$accent", opacity = 0.1 },
+			Icon { name = "bot", size = 11, color = "$accent" },
+			ui.text {
+				function(): string
+					return name() or ""
+				end,
+				text_size = "$font.size.xs",
+				weight = "$font.weight.medium",
+				color = "$accent",
+				truncate = true,
+			},
+		}
+	)
 end
 
 -- Subagents running under it (Crosspond's running_pill.rs): its working dot

@@ -531,7 +531,7 @@ local GROUPS: { Group } = {
 							hue = "violet",
 							sessions = {
 								{ id = "s-onboarding", created = "2d", title = "Onboarding in zgx", status = "working", time = "now", agent = "claude", device = "MacBook Pro", branch = "zeron/zgx-onboarding", pr = { number = 1094, state = "draft", title = "zgx onboarding and design system" } },
-								{ id = "s-rebase", created = "5h", title = "Which branch should this rebase onto?", status = "input", time = "4m", agent = "openai", device = "devbox", branch = "main" },
+								{ id = "s-rebase", created = "5h", title = "Which branch should this rebase onto?", status = "input", time = "4m", agent = "openai", device = "devbox", branch = "main", bot = "Ada Lovelace" },
 								{ id = "s-presence", created = "1d", title = "Rename the presence room", status = "done", time = "12m", agent = "claude", device = "MacBook Pro", branch = "presence-rename", pr = { number = 1088, state = "merged", title = "Rename the presence room" } },
 								{ id = "s-flaky", created = "3d", title = "Fix the flaky local_first test", status = "failed", time = "1h", agent = "openai", device = "studio", branch = "fix/local-first" },
 								{ id = "s-battery", created = "4h", title = "Battery drain on idle spinners", time = "3h", agent = "claude", device = "MacBook Pro", branch = "perf/spinners" },

@@ -59,3 +59,20 @@ fn the_strip_stands_over_the_pill_at_its_edges() {
     assert!((strip.x - pill.x).abs() < 2., "the strip starts at the pill's left edge: {strip:?} vs {pill:?}");
     assert!((strip.width - pill.width).abs() < 2., "and is as wide: {strip:?} vs {pill:?}");
 }
+
+#[test]
+fn the_sidebar_lists_the_bots_above_the_sessions() {
+    let mut app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join("sidebar_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(900., 700.);
+    app.frames(30);
+    let tree = app.tree();
+    let bots = tree.find("\"Bots\"").unwrap_or_else(|| panic!("no Bots heading:\n{tree}"));
+    let atlas = tree.find("\"Atlas\"").unwrap_or_else(|| panic!("no session group:\n{tree}"));
+    assert!(bots < atlas, "the bots stand above the sessions:\n{tree}");
+    // Each bot's row: its name, and the state of its conversation.
+    assert!(tree.contains("Ada Lovelace"), "{tree}");
+    assert!(tree.contains("Pond"), "{tree}");
+    assert!(tree.contains("Working"), "{tree}");
+    assert!(tree.contains("Input"), "{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}

@@ -1264,7 +1264,9 @@ end }
 local function seed()
 	local chats: { any } = {}
 	for id, m in META do
-		table.insert(chats, { id = id, title = m.title or id, project = m.project, device = "mac", updated = 0, created = 0, agent = m.agent })
+		-- (s2 is a bot's conversation (ADR 0009): its row is badged with the
+		-- bot's name, as the host marks a chat carrying `botId`.)
+		table.insert(chats, { id = id, title = m.title or id, project = m.project, device = "mac", updated = 0, created = 0, agent = m.agent, bot = if id == "s2" then "Ada" else nil })
 	end
 	table.sort(chats, function(a, b)
 		return (a.id :: string) < (b.id :: string)

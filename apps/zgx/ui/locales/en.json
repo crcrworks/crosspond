@@ -503,7 +503,8 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "bot_thread": "{name}’s thread"
     },
     "git": {
       "pull_request": "Pull request",

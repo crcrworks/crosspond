@@ -85,6 +85,10 @@ export type Session = {
 	subagents: number?,
 	-- Its pull request: a badge beside its corner.
 	pr: PullRequest?,
+	-- The bot whose thread it is (its own conversation, or a child it
+	-- started): its name, in a pill beside its title (ADR 0009). The
+	-- person's own chats have none.
+	bot: string?,
 	-- When it was made (as `time`), for sorting by it.
 	created: (number | string)?,
 	-- The Activity view's (`activity` on): the shelf it's on ("working",
@@ -1178,6 +1182,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	end
 
 	local pr_badge = SessionRow.pr_badge
+	local bot_badge = SessionRow.bot_badge
 	local subagents_pill = SessionRow.subagents
 
 	-- A session's row, as its group (`by`) shows it. In a flyout (`wide`),
@@ -1498,6 +1503,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				gap = "$zeron.space.hair",
 				line(
 					title,
+					-- (The bot whose thread it is: its own conversation, or a
+					-- child it started, ADR 0009.)
+					bot_badge(function(): string?
+						return (cur() :: any).bot
+					end),
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else nil,
 					subagents_pill(function(): number
 						return cur().subagents or 0
