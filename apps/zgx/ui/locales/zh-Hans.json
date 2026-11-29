@@ -780,6 +780,16 @@
         "asks": "有问题",
         "failed": "失败",
         "untitled": "子代理"
+      },
+      "notice": {
+        "label": "Machine notice",
+        "result": "{about} finished",
+        "mention": "Named in {chat}",
+        "mentioned": "Named in this conversation",
+        "owed": "A promise came due",
+        "undelivered": "Undelivered to {to}",
+        "automation": "Automation ran: {name}",
+        "other": "A machine event"
       }
     },
     "user_message": {
@@ -795,7 +805,12 @@
     "bot_message": {
       "answering": "{name}，回答 @{handle}",
       "answering_unnamed": "一个 bot，回答 @{handle}",
-      "label": "{name} 的回答"
+      "label": "{name} 的回答",
+      "answering_handle": "answering @{handle}",
+      "answering_unnamed_note": "answering a mention",
+      "wrote": "wrote here",
+      "replied": "replied here",
+      "mail_label": "Message from {name}"
     },
     "reply_picture": {
       "not_a_picture": "不是可显示的图片",
@@ -1163,6 +1178,10 @@
       "bots": "Bots",
       "a_bot": "A bot",
       "context": "Context used"
+    },
+    "speaker_card": {
+      "label": "{name}'s message",
+      "a_bot": "A bot"
     }
   },
   "settings": {

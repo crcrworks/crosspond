@@ -780,6 +780,16 @@
         "asks": "Has a question",
         "failed": "Failed",
         "untitled": "Subagent"
+      },
+      "notice": {
+        "label": "Machine notice",
+        "result": "{about} finished",
+        "mention": "Named in {chat}",
+        "mentioned": "Named in this conversation",
+        "owed": "A promise came due",
+        "undelivered": "Undelivered to {to}",
+        "automation": "Automation ran: {name}",
+        "other": "A machine event"
       }
     },
     "user_message": {
@@ -795,7 +805,12 @@
     "bot_message": {
       "answering": "{name}, answering @{handle}",
       "answering_unnamed": "A bot, answering @{handle}",
-      "label": "{name}'s answer"
+      "label": "{name}'s answer",
+      "answering_handle": "answering @{handle}",
+      "answering_unnamed_note": "answering a mention",
+      "wrote": "wrote here",
+      "replied": "replied here",
+      "mail_label": "Message from {name}"
     },
     "reply_picture": {
       "not_a_picture": "Not a picture this can show",
@@ -1163,6 +1178,10 @@
       "bots": "Bots",
       "a_bot": "A bot",
       "context": "Context used"
+    },
+    "speaker_card": {
+      "label": "{name}'s message",
+      "a_bot": "A bot"
     }
   },
   "settings": {

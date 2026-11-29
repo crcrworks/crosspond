@@ -1,0 +1,118 @@
+-- A bot speaking (issue #55): its own words in a conversation, in a card of
+-- their own rather than as free-floating transcript text or as the person's
+-- narrow bubble.
+--
+-- The card is a speaker's, not a chat bubble: it runs the conversation's whole
+-- measure, left-aligned, reads as one turn (its header names who, its words
+-- and its work sit inside the same boundary) and can hold long-form markdown,
+-- code, pictures and a live activity area without looking like a caption.
+-- What keeps it from being mistaken for the person's speech is its shape: a
+-- bordered card with a speaker's header, never a right-aligned wash.
+--
+-- Attribution is the engine's, never read from the words: `speaker` is the
+-- row's own `speaker` (a bot's id, or the name the turn's label named), so a
+-- card can't be mistaken for the chat agent's words or the person's.
+--
+--   SpeakerCard { speaker = s, id = m.id, note = …, body = … }
+--
+-- `note`: a quiet line beside the name (how a bot was named, what it is to
+-- this conversation); nothing for the conversation's own bot.
+
+local Avatar = require("@self/avatar")
+local locale = require("@self/locale")
+
+export type Speaker = {
+	id: string?,
+	name: string?,
+	handle: string?,
+}
+
+export type Props = {
+	speaker: Speaker,
+	-- The transcript row it draws: what lands in it, and a plugin's selector.
+	id: string?,
+	-- (Built where it's shown: a translated message is the runtime's, not state.)
+	note: (() -> (Message | string))?,
+	label: (() -> (Message | string))?,
+	-- Its words and everything that belongs to the same turn (its work, its
+	-- status), built inside the card. (A builder, not made beforehand: a
+	-- component's props are copied, and elements aren't.)
+	body: () -> Node,
+	hook: string?,
+	class: string?,
+}
+
+return ui.component(function(props: Props): Node
+	local function speaker(): Speaker
+		return props.speaker or {}
+	end
+	-- Who speaks: the engine's name for the bot, and a bot with no name yet
+	-- still reads as one.
+	local function name(): string
+		local said = speaker().name
+		return if said and said ~= "" then said else locale.s("ds.speaker_card.a_bot")
+	end
+	local function provided(): { [string]: string }
+		local ids: { [string]: string } = {}
+		if props.id then
+			ids.message = props.id
+		end
+		local id = speaker().id
+		if id and id ~= "" then
+			ids.speaker = id
+		end
+		return ids
+	end
+	return ui.column {
+		role = "article",
+		label = if props.label
+			then props.label()
+			else locale.t("ds.speaker_card.label", { name = name() }),
+		hook = props.hook or "chat.message.speaker",
+		class = props.class or "message message-bot-speech",
+		provide = provided(),
+		w_full = true,
+		items = "start",
+		gap = "$space.2",
+		px = "$space.4",
+		py = "$space.3",
+		rounded = "$radius.lg",
+		bg = "$surface.base",
+		border = 1,
+		border_color = "$border.subtle",
+		-- Who is speaking: its avatar, its name, and a quiet word about how it
+		-- came to speak here.
+		ui.row {
+			selectable = false,
+			items = "center",
+			gap = "$space.2",
+			min_w = 0,
+			Avatar {
+				-- (A card from a bot the profile doesn't know (an old mention,
+				-- mail from a bot since archived) still gets a face of its own,
+				-- from the name it was given.)
+				seed = if (speaker().id or "") ~= "" then speaker().id :: string else name(),
+				size = 20,
+				label = name(),
+			},
+			ui.text {
+				name,
+				literal = true,
+				truncate = true,
+				weight = "$font.weight.medium",
+				text_size = "$font.size.sm",
+			},
+			if props.note
+				then ui.text {
+					props.note(),
+					literal = true,
+					truncate = true,
+					shrink = 1,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				}
+				else nil,
+		},
+		props.body(),
+	}
+end)
