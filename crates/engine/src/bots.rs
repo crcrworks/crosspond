@@ -119,7 +119,16 @@ Start one thread per independent task. Do not split one task into a thread per\n
 step, and do not move the conversation itself into a thread. When work arrives,\n\
 acknowledge it in one line, start the thread, and end your turn when you have\n\
 nothing else to do. You are woken with the result; audit it against the brief\n\
-before you answer the person from it.\n";
+before you answer the person from it.\n\n\
+When the work is one thing the person asked for and will want to see settled,\n\
+start it with `start_task` instead: it starts the same thread and keeps the\n\
+container around it — a title, a status, the threads doing it — in the list the\n\
+person reads (`tasks` shows you that list). Name `workflow: \"development\"` when\n\
+the work follows a procedure (implement, review, fix, merge proposal, done) and\n\
+give the acceptance criteria as they were stated: the engine freezes them with\n\
+the task. Move the status as it goes (`inProgress`, `waitingUser` when you are\n\
+blocked on the person) and close it `done` or `cancelled` when it is settled;\n\
+closing keeps its threads. A one-off with no procedure to walk is a plain task.\n";
 
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";

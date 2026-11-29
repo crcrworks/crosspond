@@ -1,0 +1,719 @@
+//! Tasks: the durable container a bot groups its threads into (issue #47,
+//! ADR 0022).
+//!
+//! A task is **pure data**. The engine's execution entities stay exactly two —
+//! a bot and a chat — and this ledger runs nothing: no supervisor, no tick, no
+//! state machine beyond the writes it refuses. What it keeps is the sentence a
+//! bot's prose could not: *these threads are one piece of work, called this,
+//! and it stands there*.
+//!
+//! One file, one lock, one atomic write (`tasks.json` under the profile's store
+//! root, beside `bot-threads.json` and `workflows.json`): a successful write is
+//! on disk before the method returns, and a refused write leaves both the file
+//! and the in-memory rows as they were, so nobody is told a task moved that a
+//! restart would not find.
+//!
+//! Two invariants are enforced here rather than by a caller:
+//!
+//! - **A task with a workflow freezes its criteria at creation.** The bundled
+//!   workflow is named ([`WorkflowTemplate`]), the criteria must be stated, and
+//!   from then on no write may rewrite them: the goal agreed before the work
+//!   started cannot quietly get easier. A workflowless task (simple research,
+//!   a one-off investigation) needs none — there are no stages to judge it
+//!   against.
+//! - **Closing keeps the work.** `done` and `cancelled` end a task: its status
+//!   does not move again, and its threads stay in the row (and in the thread
+//!   ledger, and as chats) exactly as they were.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use zeron_proto::task::{MAX_THREADS, Task, TaskStatus, TaskThread};
+
+use crate::workflows::WorkflowTemplate;
+
+/// Closed tasks kept in the ledger, per bot. A closed task's threads are the
+/// real record; this only keeps the row long enough to answer "what did that
+/// come to".
+const KEEP_PER_BOT: usize = 50;
+/// How long a closed task's row is kept at all.
+const KEEP_CLOSED: chrono::Duration = chrono::Duration::days(90);
+
+/// The longest title a task may carry (one line, a sidepane's header).
+const MAX_TITLE: usize = 200;
+/// What a caller giving the ledger a new task states.
+#[derive(Debug, Clone, Default)]
+pub struct NewTask {
+    /// The id the caller minted (`task-…`): a task and its workflow run are
+    /// named before either row exists.
+    pub task_id: String,
+    pub bot_id: String,
+    pub parent_chat_id: String,
+    pub parent_turn_id: Option<String>,
+    pub title: String,
+    /// The bundled workflow attached (`development`), or none: a plain task.
+    pub workflow: Option<String>,
+    /// The acceptance criteria, required with a workflow and frozen with it.
+    pub criteria: Vec<String>,
+    /// The threads it starts with (usually one, already written down by the
+    /// caller, so a task never names a thread that does not exist).
+    pub threads: Vec<TaskThread>,
+    /// The workflow run walking it, when the caller has already opened it.
+    pub workflow_run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct State {
+    tasks: Vec<Task>,
+}
+
+/// The durable task ledger.
+#[derive(Clone)]
+pub struct TaskStore {
+    inner: Arc<Store>,
+}
+
+struct Store {
+    path: PathBuf,
+    state: Mutex<State>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl TaskStore {
+    /// Open the ledger under a profile's store root. A file that cannot be read
+    /// costs the rows, not the engine.
+    pub fn open(store_root: &Path) -> Self {
+        let path = store_root.join("tasks.json");
+        let state: State = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| match serde_json::from_slice(&bytes) {
+                Ok(state) => Some(state),
+                Err(error) => {
+                    tracing::error!(%error, "tasks couldn't be read; starting over");
+                    None
+                }
+            })
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Store {
+                path,
+                state: Mutex::new(state),
+            }),
+        }
+    }
+
+    /// The file the ledger is written to: the same truth the tools read, and
+    /// what a person (or a later sidepane) can open.
+    pub fn path(&self) -> &Path {
+        &self.inner.path
+    }
+
+    /// Every task, oldest first.
+    pub fn all(&self) -> Vec<Task> {
+        lock(&self.inner.state).tasks.clone()
+    }
+
+    pub fn get(&self, task_id: &str) -> Option<Task> {
+        lock(&self.inner.state)
+            .tasks
+            .iter()
+            .find(|task| task.task_id == task_id)
+            .cloned()
+    }
+
+    /// One bot's tasks, newest first — the list a sidepane draws under a bot.
+    pub fn of_bot(&self, bot_id: &str, open_only: bool) -> Vec<Task> {
+        let tasks = lock(&self.inner.state);
+        let mut rows: Vec<Task> = tasks
+            .tasks
+            .iter()
+            .filter(|task| task.bot_id == bot_id)
+            .filter(|task| !open_only || task.is_open())
+            .cloned()
+            .collect();
+        rows.sort_by_key(|task| std::cmp::Reverse(task.created_at));
+        rows
+    }
+
+    /// The tasks one conversation holds (what a bot's own conversation reads).
+    pub fn of_parent(&self, parent_chat_id: &str, open_only: bool) -> Vec<Task> {
+        let tasks = lock(&self.inner.state);
+        let mut rows: Vec<Task> = tasks
+            .tasks
+            .iter()
+            .filter(|task| task.parent_chat_id == parent_chat_id)
+            .filter(|task| !open_only || task.is_open())
+            .cloned()
+            .collect();
+        rows.sort_by_key(|task| std::cmp::Reverse(task.created_at));
+        rows
+    }
+
+    /// The task whose work is in `chat_id` — its newest one, when a chat was
+    /// ever moved between tasks.
+    pub fn of_chat(&self, chat_id: &str) -> Option<Task> {
+        let tasks = lock(&self.inner.state);
+        let mut rows: Vec<&Task> = tasks
+            .tasks
+            .iter()
+            .filter(|task| task.holds_chat(chat_id))
+            .collect();
+        rows.sort_by_key(|task| std::cmp::Reverse(task.created_at));
+        rows.first().map(|task| (*task).clone())
+    }
+
+    /// One task by id, a unique id prefix, or its exact title (a bot that knows
+    /// what it called the work should not have to have kept the id).
+    pub fn resolve(&self, named: &str) -> Result<Task, String> {
+        let named = named.trim();
+        if named.is_empty() {
+            return Err("name the task: its id, a unique id prefix, or its title".into());
+        }
+        let tasks = lock(&self.inner.state);
+        if let Some(task) = tasks.tasks.iter().find(|task| task.task_id == named) {
+            return Ok(task.clone());
+        }
+        let by_prefix: Vec<&Task> = tasks
+            .tasks
+            .iter()
+            .filter(|task| task.task_id.starts_with(named))
+            .collect();
+        match by_prefix.as_slice() {
+            [only] => return Ok((*only).clone()),
+            [] => {}
+            many => {
+                return Err(format!(
+                    "`{named}` fits {} tasks: name one by its whole id",
+                    many.len()
+                ));
+            }
+        }
+        let by_title: Vec<&Task> = tasks
+            .tasks
+            .iter()
+            .filter(|task| task.title.eq_ignore_ascii_case(named))
+            .collect();
+        match by_title.as_slice() {
+            [only] => Ok((*only).clone()),
+            [] => Err(format!("no such task: {named}")),
+            many => {
+                let ids: Vec<&str> = many.iter().map(|task| task.task_id.as_str()).collect();
+                Err(format!(
+                    "{} tasks are called `{named}` ({}): name one by id",
+                    many.len(),
+                    ids.join(", ")
+                ))
+            }
+        }
+    }
+
+    /// Write a new task down, with the thread(s) it starts with.
+    ///
+    /// A task that attaches a workflow must state its acceptance criteria: they
+    /// are frozen here, at creation, and no later write may change them. A
+    /// workflow this engine does not bundle, an empty title, and a task with no
+    /// thread are refused by name — a container with nothing in it is not a
+    /// task, it is a note.
+    pub fn create(&self, new: NewTask, now: DateTime<Utc>) -> Result<Task, String> {
+        let prepared = prepare(&new)?;
+        let bot_id = new.bot_id.trim().to_string();
+        if bot_id.is_empty() {
+            return Err("a task belongs to a bot: which bot's work is this".into());
+        }
+        let parent_chat_id = new.parent_chat_id.trim().to_string();
+        let title = prepared.title;
+        let workflow = prepared.workflow.map(str::to_string);
+        let criteria = prepared.criteria;
+        let mut threads = new.threads.clone();
+        if threads.is_empty() {
+            return Err(
+                "a task holds the threads doing its work: start one (start_task starts the thread \
+                 and the task together)"
+                    .into(),
+            );
+        }
+        if threads.len() > MAX_THREADS {
+            return Err(format!(
+                "a task holds at most {MAX_THREADS} threads: {} is several tasks",
+                threads.len()
+            ));
+        }
+        check_threads(&threads)?;
+        threads.shrink_to_fit();
+        let task = Task {
+            task_id: new.task_id.trim().to_string(),
+            bot_id,
+            parent_chat_id,
+            parent_turn_id: new.parent_turn_id,
+            title,
+            status: TaskStatus::InProgress,
+            workflow,
+            workflow_run_id: new.workflow_run_id,
+            criteria_frozen_at: (!criteria.is_empty()).then_some(now),
+            criteria,
+            threads,
+            created_at: now,
+            updated_at: now,
+            closed_at: None,
+        };
+        self.update(move |state| {
+            state.tasks.push(task.clone());
+            Ok(task)
+        })
+    }
+
+    /// Add a thread to an open task: the second thread of a fan-out, or one
+    /// started later for the same work.
+    pub fn attach_thread(
+        &self,
+        task_id: &str,
+        thread: TaskThread,
+        now: DateTime<Utc>,
+    ) -> Result<Task, String> {
+        self.update(move |state| {
+            let task = state
+                .tasks
+                .iter_mut()
+                .find(|task| task.task_id == task_id)
+                .ok_or_else(|| format!("no such task: {task_id}"))?;
+            if task.status.is_closed() {
+                return Err(format!(
+                    "task {task_id} is {} and closed: it takes no more threads",
+                    task.status.as_str()
+                ));
+            }
+            if task.holds_chat(&thread.chat_id) {
+                return Err(format!(
+                    "chat {} is already this task's",
+                    thread.chat_id
+                ));
+            }
+            if task.threads.len() >= MAX_THREADS {
+                return Err(format!(
+                    "task {task_id} already holds {} threads (the limit is {MAX_THREADS}): that is \
+                     several tasks",
+                    task.threads.len()
+                ));
+            }
+            task.threads.push(thread);
+            task.updated_at = now;
+            Ok(task.clone())
+        })
+    }
+
+    /// Record the workflow run walking this task, once it is open.
+    pub fn set_workflow_run(
+        &self,
+        task_id: &str,
+        run_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Task, String> {
+        let run_id = run_id.trim().to_string();
+        self.update(move |state| {
+            let task = state
+                .tasks
+                .iter_mut()
+                .find(|task| task.task_id == task_id)
+                .ok_or_else(|| format!("no such task: {task_id}"))?;
+            if task.status.is_closed() {
+                return Err(format!(
+                    "task {task_id} is {} and closed: it walks no workflow",
+                    task.status.as_str()
+                ));
+            }
+            task.workflow_run_id = Some(run_id);
+            task.updated_at = now;
+            Ok(task.clone())
+        })
+    }
+
+    /// Move a task's status. `done` and `cancelled` close it — the row keeps its
+    /// threads, and a closed task does not move again (reopening work is a new
+    /// task; a status that flipped back and forth answers nothing).
+    pub fn set_status(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+        now: DateTime<Utc>,
+    ) -> Result<Task, String> {
+        self.update(move |state| {
+            let task = state
+                .tasks
+                .iter_mut()
+                .find(|task| task.task_id == task_id)
+                .ok_or_else(|| format!("no such task: {task_id}"))?;
+            if task.status.is_closed() {
+                return Err(format!(
+                    "task {task_id} was closed as `{}`: a closed task does not move again (reopened \
+                     work is a new task)",
+                    task.status.as_str()
+                ));
+            }
+            if task.status == status {
+                return Err(format!(
+                    "task {task_id} is already `{}`",
+                    status.as_str()
+                ));
+            }
+            task.status = status;
+            if status.is_closed() {
+                task.closed_at = Some(now);
+            }
+            task.updated_at = now;
+            Ok(task.clone())
+        })
+    }
+
+    /// Apply a change under the ledger's one lock and write the whole state
+    /// before the next caller sees it.
+    fn update<T>(&self, change: impl FnOnce(&mut State) -> Result<T, String>) -> Result<T, String> {
+        let mut state = lock(&self.inner.state);
+        let mut next = state.clone();
+        let out = change(&mut next)?;
+        prune(&mut next);
+        self.write(&next)?;
+        *state = next;
+        Ok(out)
+    }
+
+    fn write(&self, state: &State) -> Result<(), String> {
+        let path = &self.inner.path;
+        let written = serde_json::to_vec(state)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                let tmp = path.with_extension("json.tmp");
+                std::fs::write(&tmp, bytes)?;
+                std::fs::rename(&tmp, path)
+            });
+        written.map_err(|error| {
+            tracing::error!(%error, "tasks weren't saved");
+            format!("the task ledger could not be saved: {error}")
+        })
+    }
+}
+
+/// A request that has been validated: the title as it will be stored, the
+/// bundled workflow it attaches, and the criteria that will be frozen with it.
+///
+/// `StartTask` validates with this *before* it starts a thread, so a workflow
+/// this engine does not bundle (or a workflow task with no criteria) is refused
+/// before any work exists rather than after.
+#[derive(Debug, Clone, Default)]
+pub struct Prepared {
+    pub title: String,
+    pub workflow: Option<&'static str>,
+    pub criteria: Vec<String>,
+}
+
+/// Validate what a caller states, without writing anything.
+pub fn prepare(new: &NewTask) -> Result<Prepared, String> {
+    if new.task_id.trim().is_empty() {
+        return Err("a task needs an id the engine minted (task-…)".into());
+    }
+    let title: String = new.title.trim().chars().take(MAX_TITLE).collect();
+    if title.is_empty() {
+        return Err("a task needs a title: one line saying what the work is".into());
+    }
+    let workflow = match new.workflow.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => Some(
+            WorkflowTemplate::get(id)
+                .ok_or_else(|| {
+                    format!(
+                        "no such workflow `{id}`: this engine bundles {}",
+                        crate::workflows::TEMPLATES
+                            .iter()
+                            .map(|template| template.id)
+                            .collect::<Vec<&str>>()
+                            .join(", ")
+                    )
+                })?
+                .id,
+        ),
+        None => None,
+    };
+    let criteria = clean_criteria(&new.criteria);
+    if workflow.is_some() && criteria.is_empty() {
+        return Err(
+            "a task with a workflow needs its acceptance criteria: what makes this done, one per \
+             item — they are frozen with the task and never rewritten"
+                .into(),
+        );
+    }
+    Ok(Prepared {
+        title,
+        workflow,
+        criteria,
+    })
+}
+
+/// The threads a task may hold: at least one, at most [`MAX_THREADS`], each
+/// once.
+fn check_threads(threads: &[TaskThread]) -> Result<(), String> {
+    if threads.is_empty() {
+        return Err(
+            "a task holds the threads doing its work: start one (start_task starts the thread \
+             and the task together)"
+                .into(),
+        );
+    }
+    if threads.len() > MAX_THREADS {
+        return Err(format!(
+            "a task holds at most {MAX_THREADS} threads: {} is several tasks",
+            threads.len()
+        ));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for thread in threads {
+        if seen.contains(&thread.chat_id.as_str()) {
+            return Err(format!(
+                "chat {} is named twice: a task holds each thread once",
+                thread.chat_id
+            ));
+        }
+        seen.push(&thread.chat_id);
+    }
+    Ok(())
+}
+
+/// Trimmed, non-empty, bounded: what a criterion may be (the same shape the
+/// workflow ledger freezes).
+fn clean_criteria(criteria: &[String]) -> Vec<String> {
+    criteria
+        .iter()
+        .map(|criterion| criterion.trim())
+        .filter(|criterion| !criterion.is_empty())
+        .take(50)
+        .map(|criterion| criterion.chars().take(500).collect::<String>())
+        .collect()
+}
+
+/// Keep the ledger bounded: an open task is never pruned (it is work the bot
+/// still owes), and a closed one goes with age, and per bot past
+/// [`KEEP_PER_BOT`].
+fn prune(state: &mut State) {
+    let cutoff = Utc::now() - KEEP_CLOSED;
+    state.tasks.retain(|task| {
+        task.is_open() || task.closed_at.is_none_or(|closed| closed > cutoff)
+    });
+    let mut kept: HashMap<String, usize> = HashMap::new();
+    let mut keep: Vec<bool> = state
+        .tasks
+        .iter()
+        .rev()
+        .map(|task| {
+            if task.is_open() {
+                return true;
+            }
+            let n = kept.entry(task.bot_id.clone()).or_default();
+            *n += 1;
+            *n <= KEEP_PER_BOT
+        })
+        .collect();
+    keep.reverse();
+    let mut keep = keep.into_iter();
+    state.tasks.retain(|_| keep.next().unwrap_or(true));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(chat: &str) -> TaskThread {
+        TaskThread {
+            thread_id: format!("t-{chat}"),
+            chat_id: chat.into(),
+            added_at: Utc::now(),
+        }
+    }
+
+    fn new_task(title: &str) -> NewTask {
+        NewTask {
+            task_id: format!("task-{}", crate::new_id()),
+            bot_id: "ada".into(),
+            parent_chat_id: "ada-chat".into(),
+            parent_turn_id: Some("turn-1".into()),
+            title: title.into(),
+            workflow: None,
+            criteria: vec![],
+            threads: vec![thread("child-1")],
+            workflow_run_id: None,
+        }
+    }
+
+    #[test]
+    fn a_workflowless_task_is_written_down_with_its_thread_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let task = store.create(new_task("investigate the flaky test"), Utc::now()).unwrap();
+        assert_eq!(task.status, TaskStatus::InProgress);
+        assert!(!task.has_workflow());
+        assert!(!task.criteria_frozen());
+        assert_eq!(task.current_chat(), Some("child-1"));
+        assert!(store.path().ends_with("tasks.json"));
+        // A restart finds the same row, its thread and its status.
+        let reopened = TaskStore::open(dir.path());
+        let back = reopened.get(&task.task_id).unwrap();
+        assert_eq!(back, task);
+        assert_eq!(reopened.of_bot("ada", true).len(), 1);
+        assert_eq!(reopened.of_parent("ada-chat", false).len(), 1);
+        assert_eq!(reopened.of_chat("child-1").unwrap().task_id, task.task_id);
+    }
+
+    #[test]
+    fn a_task_with_a_workflow_freezes_its_criteria_and_refuses_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let mut new = new_task("fix the invoice import");
+        new.workflow = Some("development".into());
+        new.workflow_run_id = Some("workflow-1".into());
+        let refused = store.create(new.clone(), now).unwrap_err();
+        assert!(refused.contains("acceptance criteria"), "{refused}");
+
+        new.criteria = vec!["the importer accepts the sample file".into()];
+        let task = store.create(new, now).unwrap();
+        assert!(task.has_workflow());
+        assert!(task.criteria_frozen());
+        assert_eq!(task.criteria.len(), 1);
+        assert_eq!(task.workflow.as_deref(), Some("development"));
+        assert_eq!(task.workflow_run_id.as_deref(), Some("workflow-1"));
+
+        // Frozen: the ledger has no write that could change them, and the stored
+        // row is the same words after a restart.
+        let back = TaskStore::open(dir.path()).get(&task.task_id).unwrap();
+        assert_eq!(back.criteria, task.criteria);
+        assert_eq!(back.criteria_frozen_at, task.criteria_frozen_at);
+    }
+
+    #[test]
+    fn an_unknown_workflow_and_an_empty_task_are_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let mut new = new_task("ship it");
+        new.workflow = Some("release-train".into());
+        new.criteria = vec!["done".into()];
+        let refused = store.create(new, now).unwrap_err();
+        assert!(refused.contains("no such workflow `release-train`"), "{refused}");
+        assert!(refused.contains("development"));
+
+        let refused = store
+            .create(NewTask { title: "  ".into(), ..new_task("x") }, now)
+            .unwrap_err();
+        assert!(refused.contains("needs a title"), "{refused}");
+
+        let refused = store
+            .create(NewTask { threads: vec![], ..new_task("x") }, now)
+            .unwrap_err();
+        assert!(refused.contains("holds the threads"), "{refused}");
+
+        let refused = store
+            .create(
+                NewTask { threads: vec![thread("c"), thread("c")], ..new_task("x") },
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("named twice"), "{refused}");
+    }
+
+    #[test]
+    fn closing_a_task_keeps_its_threads_and_a_closed_task_does_not_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let task = store.create(new_task("fix the parser"), now).unwrap();
+        store.attach_thread(&task.task_id, thread("child-2"), now).unwrap();
+        let closed = store
+            .set_status(&task.task_id, TaskStatus::Done, now)
+            .unwrap();
+        assert_eq!(closed.status, TaskStatus::Done);
+        assert!(!closed.is_open());
+        assert!(closed.closed_at.is_some());
+        assert_eq!(closed.threads.len(), 2, "closing keeps the work: {closed:?}");
+        // The row and its threads are on disk as they were.
+        let back = TaskStore::open(dir.path()).get(&task.task_id).unwrap();
+        assert_eq!(back.threads.len(), 2);
+        assert_eq!(back.status, TaskStatus::Done);
+
+        // A closed task takes no move and no more threads.
+        let refused = store
+            .set_status(&task.task_id, TaskStatus::InProgress, now)
+            .unwrap_err();
+        assert!(refused.contains("does not move again"), "{refused}");
+        let refused = store
+            .attach_thread(&task.task_id, thread("child-3"), now)
+            .unwrap_err();
+        assert!(refused.contains("closed"), "{refused}");
+    }
+
+    #[test]
+    fn an_open_task_moves_between_waiting_states_and_refuses_a_no_op() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let task = store.create(new_task("ask about the schema"), now).unwrap();
+        let waiting = store
+            .set_status(&task.task_id, TaskStatus::WaitingUser, now)
+            .unwrap();
+        assert_eq!(waiting.status, TaskStatus::WaitingUser);
+        assert!(waiting.closed_at.is_none());
+        let refused = store
+            .set_status(&task.task_id, TaskStatus::WaitingUser, now)
+            .unwrap_err();
+        assert!(refused.contains("already"), "{refused}");
+        let back = store
+            .set_status(&task.task_id, TaskStatus::InProgress, now)
+            .unwrap();
+        assert_eq!(back.status, TaskStatus::InProgress);
+    }
+
+    #[test]
+    fn a_task_resolves_by_id_prefix_and_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let task = store.create(new_task("fix the invoice import"), Utc::now()).unwrap();
+        assert_eq!(store.resolve(&task.task_id).unwrap().task_id, task.task_id);
+        assert_eq!(
+            store.resolve(&task.task_id[..12]).unwrap().task_id,
+            task.task_id
+        );
+        assert_eq!(
+            store.resolve("Fix the Invoice Import").unwrap().task_id,
+            task.task_id
+        );
+        assert!(store.resolve("nothing like it").is_err());
+        assert!(store.resolve("").is_err());
+    }
+
+    #[test]
+    fn a_task_holds_a_bounded_number_of_threads_each_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let task = store.create(new_task("fan out"), now).unwrap();
+        // Each thread once: the same chat twice is one thread, not two.
+        let twice = store
+            .attach_thread(&task.task_id, thread("child-1"), now)
+            .unwrap_err();
+        assert!(twice.contains("already this task's"), "{twice}");
+        // Up to the limit, then no more.
+        for n in 2..=MAX_THREADS as u32 {
+            store
+                .attach_thread(&task.task_id, thread(&format!("child-{n}")), now)
+                .unwrap();
+        }
+        assert_eq!(store.get(&task.task_id).unwrap().threads.len(), MAX_THREADS);
+        let refused = store
+            .attach_thread(&task.task_id, thread("child-more"), now)
+            .unwrap_err();
+        assert!(refused.contains("the limit is"), "{refused}");
+        assert_eq!(store.get(&task.task_id).unwrap().threads.len(), MAX_THREADS);
+    }
+}

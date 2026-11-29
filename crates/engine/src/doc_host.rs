@@ -370,6 +370,10 @@ struct DocHostInner {
     /// skill-driven procedure — its stage, its loop counts and its frozen
     /// acceptance criteria (issue #46, ADR 0021).
     workflows: OnceLock<crate::workflows::WorkflowStore>,
+    /// Tasks (engine assembly): the durable containers a bot groups its threads
+    /// into — pure data, with a workflow attachment at most (issue #47, ADR
+    /// 0022).
+    task_ledger: OnceLock<crate::tasks::TaskStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1423,6 +1427,7 @@ impl DocHost {
                 automations: OnceLock::new(),
                 commitments: OnceLock::new(),
                 workflows: OnceLock::new(),
+                task_ledger: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1842,6 +1847,17 @@ impl DocHost {
     /// The workflow ledger, when this assembly has one.
     pub fn workflows(&self) -> Option<crate::workflows::WorkflowStore> {
         self.inner.workflows.get().cloned()
+    }
+
+    /// Wire the task ledger (engine assembly): `StartTask` writes to it, and
+    /// `ListTasks` reads it back.
+    pub fn set_tasks(&self, tasks: crate::tasks::TaskStore) {
+        let _ = self.inner.task_ledger.set(tasks);
+    }
+
+    /// The task ledger, when this assembly has one.
+    pub fn tasks(&self) -> Option<crate::tasks::TaskStore> {
+        self.inner.task_ledger.get().cloned()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:

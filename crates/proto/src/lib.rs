@@ -31,6 +31,7 @@ pub mod relay_gen;
 pub mod providers;
 pub mod run_errors;
 pub mod sidebar_pins;
+pub mod task;
 pub mod view;
 pub mod voice;
 pub mod workflow;
@@ -52,6 +53,7 @@ pub use mcp::*;
 pub use preview::*;
 pub use program_status::*;
 pub use sidebar_pins::*;
+pub use task::{Task, TaskStatus, TaskThread};
 pub use workflow::{WorkflowRun, WorkflowStep};
 pub use workspace::*;
 
