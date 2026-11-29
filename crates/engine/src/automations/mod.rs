@@ -4,7 +4,7 @@
 //! one is *another* thing happening: a thread finishing, a bot writing, a
 //! mention. An automation is the bot's own standing wiring — a morning report,
 //! "remind me tomorrow at 8", a webhook — and the whole of it is data plus one
-//! engine tick (issue #31, ADR 0015).
+//! engine tick (issue #31, ADR 0016).
 //!
 //! What lives here:
 //!
@@ -917,6 +917,10 @@ impl Supervisor {
         if row.trigger.kind() != TriggerKind::Once || row.next_due_at.is_some() {
             return;
         }
+        // The card the ADR promises: a one-shot ends as "ran" in the
+        // conversation, posted before the row goes (the card carries the row's
+        // id and its last state).
+        post_card_changed(&self.doc_host, &self.workspace, &row, "ran");
         self.automations.remove(&row.id);
         tracing::info!(automation = %row.id, bot = %row.bot_id,
             "a one-shot automation ran and removed itself");
@@ -1243,20 +1247,15 @@ fn post_card_in(doc_host: &DocHost, chat_id: &str, row: &Automation, card: &str)
         }
     };
     let entry = card_entry(row, card, Utc::now().timestamp_millis(), &doc_host.device_id());
-    // (Idempotent by id: an already-posted card for this change is not written
-    // twice. `push_message` appends unconditionally, so the check is here.)
+    // (Idempotent by entry id: a retried post of *this* change is not written
+    // twice. `push_message` appends unconditionally, so the check is here. The
+    // id carries the automation, the card's state and the row's own
+    // `updated_at`, so two automations each get their card, and a pause or a
+    // resume after it is a card of its own.)
     let posted = {
         let entries = handle.doc().read_entries_shared();
         entries
-            .map(|entries| {
-                entries.iter().any(|entry| {
-                    matches!(
-                        &entry.parts.as_slice(),
-                        [zeron_doc::MessagePart::Automation { card: existing, .. }]
-                            if existing == card
-                    )
-                })
-            })
+            .map(|entries| entries.iter().any(|existing| existing.id == entry.id))
             .unwrap_or(false)
     };
     if posted {
@@ -1268,10 +1267,16 @@ fn post_card_in(doc_host: &DocHost, chat_id: &str, row: &Automation, card: &str)
     }
 }
 
-/// The card's entry id, derived from the automation so a retried post is one
-/// card.
-pub fn entry_id(row: &Automation) -> String {
-    format!("automation-card-{}", row.id)
+/// The card's entry id: the automation, the state it says, and the row's own
+/// `updated_at` (which moves on every change) — so one automation's cards are
+/// distinct rows in order (made, paused, resumed, ran, deleted), and a retried
+/// post of one change is one card.
+pub fn entry_id(row: &Automation, card: &str) -> String {
+    format!(
+        "automation-card-{}-{card}-{}",
+        row.id,
+        row.updated_at.timestamp_millis()
+    )
 }
 
 /// The card row: a `system` entry whose only part is the seam (the same shape
@@ -1284,10 +1289,10 @@ pub fn card_entry(
     device_id: &str,
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
-        id: entry_id(row),
+        id: entry_id(row, card),
         role: zeron_doc::MessageRole::System,
         parts: vec![zeron_doc::MessagePart::Automation {
-            id: entry_id(row),
+            id: entry_id(row, card),
             automation_id: row.id.clone(),
             bot_id: row.bot_id.clone(),
             name: row.name.clone(),
@@ -1515,7 +1520,16 @@ mod tests {
     fn the_card_row_is_a_system_entry_carrying_the_row_it_acts_on() {
         let row = row(WhenMissed::Skip);
         let entry = card_entry(&row, "automation", 1_700_000_000_000, "here");
-        assert_eq!(entry.id, "automation-card-a1");
+        // The id carries the automation, the card and the row's own
+        // `updated_at`: each change is a card of its own, and a retried post of
+        // one change is one card.
+        assert_eq!(
+            entry.id,
+            format!(
+                "automation-card-a1-automation-{}",
+                row.updated_at.timestamp_millis()
+            )
+        );
         assert_eq!(entry.role, zeron_doc::MessageRole::System);
         match &entry.parts[0] {
             zeron_doc::MessagePart::Automation {

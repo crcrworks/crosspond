@@ -494,7 +494,7 @@ impl EngineCore {
         // Automations: a bot's own standing wirings (a morning report, a
         // reminder, an event trigger). The ledger is written by the calls; one
         // tick fires what is due, and it decides what a restart left open
-        // before it fires anything (issue #31, ADR 0015).
+        // before it fires anything (issue #31, ADR 0016).
         let automations = automations::AutomationStore::open(profile.store_root());
         doc_host.set_automations(automations.clone());
         automations::Supervisor {

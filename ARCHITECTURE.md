@@ -240,7 +240,7 @@ is prompt guidance only (`## Answering`: the person reads the message, the rest
 is the bot's working page) — Jaz's tool-level separation is a follow-up, and the
 voice does not wait on it.
 
-### A bot's automations: one entity, and firing is only an enqueue (ADR 0015)
+### A bot's automations: one entity, and firing is only an enqueue (ADR 0016)
 
 A bot's standing wiring — "every morning at 7, report yesterday's commits",
 "remind me tomorrow at 8", "when CI fails, look at it" — is **one** row,
@@ -285,7 +285,13 @@ it, stays the bot's.
   an agent to that bot. Creating posts a `system` row carrying one
   `MessagePart::Automation` into the conversation it was made from — the card in
   the chat and the row in the right sidebar's section are one row, and pause and
-  delete act on its id from either.
+  delete act on its id from either. Each change is its own card (its entry id
+  carries the automation, the card and the row's `updated_at`), so two
+  automations of one conversation each have theirs, and a one-shot ends as a
+  card that says it ran. The section — and the panel's row for opening it — is
+  offered only once there is something to list, so the conversation page reads
+  the bot's automations as it opens (`automations.follow_chat`), not from the
+  tab's own body.
 
 ### Naming a bot: `@handle`
 

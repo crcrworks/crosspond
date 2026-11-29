@@ -865,7 +865,7 @@ M.Panel = ui.component(function(props: Props): Node
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
-			elseif tab.kind == "automations" then Icon { name = "clock", size = 14 }
+			elseif tab.kind == "automations" then Icon { name = "clock-circle", size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				-- (A file tab's file by its name; none yet, "": by the file,

@@ -14,6 +14,8 @@
 
 local Icon = require("@self/icon")
 local locale = require("@self/locale")
+local control = require("@self/control")
+local AutomationStore = require("@account/automations")
 
 export type Automation = {
 	id: string?,
@@ -43,6 +45,78 @@ return ui.component(function(props: { m: Message }): Node
 	local function state(): string
 		return row().card or "automation"
 	end
+	-- The two things the person does from here, on the row the card carries
+	-- (its id). A one-shot that ran offers neither: there is no row left to
+	-- pause or delete.
+	local function actions(): Node
+		local paused = state() == "paused"
+		local id = row().id or ""
+		local function actionable(): Row
+			return {
+				id = id,
+				bot = row().bot or "",
+				name = row().name or "",
+				trigger = row().trigger or "",
+				paused = paused,
+			}
+		end
+		return ui.row {
+			gap = "$space.1",
+			items = "center",
+			ui.button {
+				id = `automation-card-{id}-pause`,
+				rounded = "$radius.sm",
+				px = "$space.2",
+				py = ui.raw(1, "a compact card action beside the card's text"),
+				bg = "#00000000",
+				hover = { bg = "$hover" },
+				focus = control.ring,
+				cursor = "pointer",
+				on_click = function()
+					AutomationStore.pause(actionable(), not paused)
+				end,
+				ui.row {
+					items = "center",
+					gap = "$zeron.space.tight",
+					Icon { name = if paused then "action-play" else "stop", size = 12 },
+					ui.text {
+						function(): string
+							return if paused
+								then locale.s("automations.resume")
+								else locale.s("automations.pause")
+						end,
+						text_size = "$font.size.xs",
+						color = "$text.secondary",
+					},
+				},
+			},
+			ui.button {
+				id = `automation-card-{id}-delete`,
+				rounded = "$radius.sm",
+				px = "$space.2",
+				py = ui.raw(1, "a compact card action beside the card's text"),
+				bg = "#00000000",
+				hover = { bg = "$hover" },
+				focus = control.ring,
+				cursor = "pointer",
+				on_click = function()
+					AutomationStore.delete(actionable())
+				end,
+				ui.row {
+					items = "center",
+					gap = "$zeron.space.tight",
+					Icon { name = "trash-bin-minimalistic", size = 12 },
+					ui.text {
+						function(): string
+							return locale.s("automations.delete")
+						end,
+						text_size = "$font.size.xs",
+						color = "$text.secondary",
+					},
+				},
+			},
+		}
+	end
 	return ui.column {
 		role = "article",
 		label = locale.t("automations.card.label", {
@@ -58,7 +132,7 @@ return ui.component(function(props: { m: Message }): Node
 			selectable = false,
 			items = "center",
 			gap = "$space.2",
-			Icon { name = "clock", size = 16 },
+			Icon { name = "clock-circle", size = 16 },
 			ui.text {
 				function(): string
 					return row().name or "automation"
@@ -71,10 +145,13 @@ return ui.component(function(props: { m: Message }): Node
 			},
 			ui.text {
 				function(): string
-					if state() == "paused" then
+					local state = state()
+					if state == "paused" then
 						return locale.s("automations.paused")
-					elseif state() == "ran" then
+					elseif state == "ran" then
 						return locale.s("automations.ran")
+					elseif state == "deleted" then
+						return locale.s("automations.deleted")
 					end
 					return locale.s("automations.active")
 				end,
@@ -82,10 +159,12 @@ return ui.component(function(props: { m: Message }): Node
 				color = "$text.tertiary",
 			},
 		},
-		-- What fires when, in the trigger's own words.
+		-- What fires when, in the trigger's own words, and who it wakes.
 		ui.text {
 			function(): string
-				return row().trigger or ""
+				local trigger = row().trigger or ""
+				local wakes = locale.t("automations.card.wakes", { bot = bot() })
+				return if trigger == "" then wakes else `{trigger} · {wakes}`
 			end,
 			literal = true,
 			w_full = true,
@@ -93,5 +172,9 @@ return ui.component(function(props: { m: Message }): Node
 			text_size = "$font.size.sm",
 			color = "$text.secondary",
 		},
+		ui.show(function(): boolean
+			local state = state()
+			return state ~= "ran" and state ~= "deleted" and (row().id or "") ~= ""
+		end, actions()),
 	}
 end)

@@ -1078,7 +1078,9 @@ impl Tools {
             BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
             MEMORY_SEARCH => Box::pin(self.memory_search(parse::<MemorySearchArgs>(args)?)).await,
             AUTOMATION => Box::pin(self.automation(parse(args)?)).await,
-            AUTOMATIONS => Box::pin(self.automation(parse(args)?)).await,
+            // The list of what the bot holds, with no action to name: the
+            // schema declares no properties, so reading it is the whole tool.
+            AUTOMATIONS => Box::pin(self.list_automations()).await,
             AUTOMATION_RUNS => Box::pin(self.automation_runs(parse(args)?)).await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
@@ -2650,6 +2652,13 @@ mod tests {
                         .push((method.into(), params.clone()));
                     RpcReply::Value(self.stats.clone().unwrap_or_default())
                 }
+                methods::LIST_AUTOMATIONS => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "automations": [] }))
+                }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
         }
@@ -2684,6 +2693,48 @@ mod tests {
             assert_eq!(def.input_schema["type"], "object", "{}", def.name);
             assert!(!def.description.is_empty());
         }
+    }
+
+    /// `automations` takes no arguments: the list is the whole tool, and it was
+    /// dispatched through `automation` (whose `action` is required), so a call
+    /// that named nothing failed before it read anything.
+    #[tokio::test]
+    async fn automations_lists_what_the_bot_holds_with_no_arguments() {
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == AUTOMATIONS)
+            .expect("listed");
+        assert!(
+            def.input_schema.get("required").is_none(),
+            "nothing to name: {}",
+            def.input_schema
+        );
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let answer = tools.call(AUTOMATIONS, json!({})).await.expect("the list");
+        assert_eq!(answer["automations"], json!([]));
+        assert!(
+            answer["note"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("No automations yet"),
+            "{answer}"
+        );
+        let reads = world.reads.lock().unwrap();
+        assert!(
+            reads
+                .iter()
+                .any(|(method, _)| method == methods::LIST_AUTOMATIONS),
+            "it read the list: {reads:?}"
+        );
     }
 
     #[tokio::test]

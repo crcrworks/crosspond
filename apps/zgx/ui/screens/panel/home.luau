@@ -1254,7 +1254,7 @@ M.Page = ui.component(function(props: Props): Node
 	if sid and props.has_automations and props.has_automations() then
 		-- (A conversation whose bot holds automations: what will wake it, and
 		-- what came of the last run — the list lives in the right sidebar.)
-		table.insert(choices, { id = "panel-open-automations", icon = "clock", label = "panel.empty.automations", key = "M", run = function()
+		table.insert(choices, { id = "panel-open-automations", icon = "clock-circle", label = "panel.empty.automations", key = "M", run = function()
 			props.open_kind("automations")
 		end })
 	end

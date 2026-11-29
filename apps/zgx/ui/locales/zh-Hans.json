@@ -3131,10 +3131,12 @@
     "resume": "恢复",
     "delete": "删除",
     "ran": "已运行",
+    "deleted": "已删除",
     "waiting": "等待中",
     "in": "{age}后",
     "card": {
       "made": "{name} 会唤醒 {bot}",
+      "wakes": "唤醒 {bot}",
       "label": "自动化 {name}",
       "paused": "已暂停",
       "delete": "删除自动化",
@@ -3420,7 +3422,8 @@
       "close_left": "关闭左侧标签页",
       "close_right": "关闭右侧标签页",
       "unsaved": "未保存的更改",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "automations": "自动化"
     },
     "strip": {
       "label": "面板标签页",
@@ -3435,7 +3438,8 @@
       "title": "打开标签页",
       "side_chat": "侧边对话",
       "fork": "分叉对话",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "automations": "还没有自动化"
     },
     "plugin_off": "其插件目前未启用。",
     "broken": {

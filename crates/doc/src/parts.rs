@@ -399,7 +399,7 @@ pub enum MessagePart {
         text: String,
     },
     /// An automation, said in the conversation it was made from (issue #31,
-    /// ADR 0015): the card says what fires when, and carries the automation's
+    /// ADR 0016): the card says what fires when, and carries the automation's
     /// id, so the card's pause and delete act on the row itself. `ran` is the
     /// one-shot's ending — the same card, saying it ran. Old desktop builds'
     /// unknown-kind fallback renders an invisible empty text part; iOS drops

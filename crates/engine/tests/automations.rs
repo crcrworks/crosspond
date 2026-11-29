@@ -258,6 +258,30 @@ impl Rig {
             .expect("listAutomationRuns");
         listed["runs"].as_array().cloned().unwrap_or_default()
     }
+
+    /// The automation cards a conversation holds, in order, as `(automation,
+    /// card)` — one transcript row each.
+    fn cards(&self, chat_id: &str) -> Vec<(String, String)> {
+        let entries = self
+            .core
+            .doc_host
+            .open(chat_id)
+            .map(|handle| handle.doc().read_entries().unwrap_or_default())
+            .unwrap_or_default();
+        entries
+            .iter()
+            .flat_map(|entry| {
+                entry.parts.iter().filter_map(|part| match part {
+                    zeron_doc::MessagePart::Automation {
+                        automation_id,
+                        card,
+                        ..
+                    } => Some((automation_id.clone(), card.clone())),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
 }
 
 fn soon() -> String {
@@ -357,6 +381,124 @@ async fn a_bot_makes_a_one_shot_and_it_fires_once() {
     assert!(
         rig.automations(&chat_id).await.is_empty(),
         "a finished one-shot goes"
+    );
+    // ...and the conversation says it ran, before the row went.
+    assert!(
+        rig.cards(&chat_id)
+            .iter()
+            .any(|(row, card)| row == &id && card == "ran"),
+        "a one-shot ends as a card that says it ran: {:?}",
+        rig.cards(&chat_id)
+    );
+    rig.core.shutdown().await;
+}
+
+/// Every automation of a conversation is its own card, and each change to a row
+/// is a card of its own. (A card's entry id used to be the automation's alone,
+/// so a second automation's card was "already posted": never written.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_automation_gets_a_card_and_each_change_says_it() {
+    let rig = Rig::new(tempfile::tempdir().unwrap());
+    let chat_id = rig.bot("ada").await;
+    // The engine is held: the recurrences fire nothing, so the cards are the
+    // only thing that moves here.
+    rig.core.doc_host.hold_work();
+    let mut ids = Vec::new();
+    for name in ["morning report", "evening sweep"] {
+        let made = rig
+            .as_agent(
+                &chat_id,
+                methods::CREATE_AUTOMATION,
+                json!({
+                    "name": name,
+                    "prompt": "Report what changed.",
+                    "trigger": {
+                        "kind": "recurring",
+                        "cron": "0 7 * * *",
+                        "timezone": "Asia/Tokyo",
+                    },
+                    "keepRunning": true,
+                }),
+            )
+            .await
+            .expect("createAutomation");
+        ids.push(made["id"].as_str().unwrap().to_string());
+    }
+    let (first, second) = (ids[0].clone(), ids[1].clone());
+    assert_eq!(
+        rig.cards(&chat_id),
+        vec![
+            (first.clone(), "automation".to_string()),
+            (second.clone(), "automation".to_string()),
+        ],
+        "one card each"
+    );
+
+    // A pause is a card that says so, and the row it is about.
+    rig.as_agent(
+        &chat_id,
+        methods::SET_AUTOMATION_PAUSED,
+        json!({ "automationId": first, "paused": true }),
+    )
+    .await
+    .expect("pause");
+    assert_eq!(
+        rig.cards(&chat_id).last().cloned(),
+        Some((first.clone(), "paused".to_string()))
+    );
+    // Resuming says it too: a new card, not a rewrite of the pause.
+    rig.as_agent(
+        &chat_id,
+        methods::SET_AUTOMATION_PAUSED,
+        json!({ "automationId": first, "paused": false }),
+    )
+    .await
+    .expect("resume");
+    assert_eq!(
+        rig.cards(&chat_id).last().cloned(),
+        Some((first.clone(), "automation".to_string()))
+    );
+    // And a delete ends the record the conversation keeps.
+    rig.as_agent(
+        &chat_id,
+        methods::DELETE_AUTOMATION,
+        json!({ "automationId": second }),
+    )
+    .await
+    .expect("deleteAutomation");
+    assert_eq!(
+        rig.cards(&chat_id).last().cloned(),
+        Some((second.clone(), "deleted".to_string()))
+    );
+
+    // Every card is its own entry: the transcript drops a repeated id, which is
+    // how a second automation's card went missing.
+    let entries = rig
+        .core
+        .doc_host
+        .open(&chat_id)
+        .expect("the conversation")
+        .doc()
+        .read_entries()
+        .unwrap_or_default();
+    let card_ids: Vec<&str> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .parts
+                .iter()
+                .any(|part| matches!(part, zeron_doc::MessagePart::Automation { .. }))
+        })
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(card_ids.len(), 5, "{card_ids:?}");
+    let mut unique = card_ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        card_ids.len(),
+        "distinct entry ids: {card_ids:?}"
     );
     rig.core.shutdown().await;
 }

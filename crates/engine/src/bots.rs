@@ -458,7 +458,7 @@ impl BotStore {
         out.push_str(&format!("\n{}\n", zeron_proto::label_discipline()));
         if main_conversation {
             // Its own standing wirings: the `[automation: …]` turn it may be
-            // woken with, and the tool that makes one (ADR 0015). The tool is
+            // woken with, and the tool that makes one (ADR 0016). The tool is
             // offered only in this conversation, so the discipline is taught
             // only here.
             out.push_str(&format!("\n{}\n", crate::automations::automation_discipline()));

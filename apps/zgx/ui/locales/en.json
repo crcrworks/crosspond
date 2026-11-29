@@ -3131,10 +3131,12 @@
     "resume": "Resume",
     "delete": "Delete",
     "ran": "Ran",
+    "deleted": "Deleted",
     "waiting": "Waiting",
     "in": "in {age}",
     "card": {
       "made": "{name} will wake {bot}",
+      "wakes": "wakes {bot}",
       "label": "Automation {name}",
       "paused": "Paused",
       "delete": "Delete automation",
@@ -3420,7 +3422,8 @@
       "close_left": "Close Tabs to the Left",
       "close_right": "Close Tabs to the Right",
       "unsaved": "Unsaved changes",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "automations": "Automations"
     },
     "strip": {
       "label": "Panel tabs",
@@ -3435,7 +3438,8 @@
       "title": "Open a tab",
       "side_chat": "Side chat",
       "fork": "Fork chat",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "automations": "No automations yet"
     },
     "plugin_off": "Its plugin isn't on right now.",
     "broken": {

@@ -267,7 +267,7 @@ pub mod methods {
     /// `CreateAutomation {botId?, name, prompt, trigger, whenMissed?, thread?,
     /// keepRunning?, model?, reasoning?, chatId?}` → the row: a standing wiring
     /// that wakes the bot when a schedule comes round, at one moment, or on an
-    /// event (issue #31, ADR 0015).
+    /// event (issue #31, ADR 0016).
     ///
     /// An automation only *fires*: the run it produces is a turn on the bot's
     /// durable queue (`thread = main`) or a child thread of its conversation
@@ -1084,7 +1084,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
             // A bot's own automations: its standing wirings, made and read from
-            // its own conversation (ADR 0015). The engine's gate pins every one
+            // its own conversation (ADR 0016). The engine's gate pins every one
             // of these to the bot whose conversation is calling, so an agent
             // cannot make one for another bot, read another bot's, or post an
             // event as one.

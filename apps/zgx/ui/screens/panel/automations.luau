@@ -1,5 +1,5 @@
 --!strict
--- A bot's automations, as the right sidebar keeps them (ADR 0009, ADR 0015):
+-- A bot's automations, as the right sidebar keeps them (ADR 0009, ADR 0016):
 -- what the bot will wake itself for, when it fires next, what state it is in
 -- (active, paused, held while the person is away, blocked by a restart) and
 -- what its last run came to. A row pauses, resumes and deletes from here; the
@@ -165,7 +165,7 @@ function M.Automations(props: Props): Node
 					ui.row {
 						items = "center",
 						gap = "$zeron.space.tight",
-						Icon { name = if r.paused then "play" else "pause", size = 12 },
+						Icon { name = if r.paused then "action-play" else "stop", size = 12 },
 						ui.text {
 							function(): string
 								return if r.paused
@@ -192,7 +192,7 @@ function M.Automations(props: Props): Node
 					ui.row {
 						items = "center",
 						gap = "$zeron.space.tight",
-						Icon { name = "trash", size = 12 },
+						Icon { name = "trash-bin-minimalistic", size = 12 },
 						ui.text {
 							function(): string
 								return locale.s("automations.delete")
@@ -213,7 +213,7 @@ function M.Automations(props: Props): Node
 		ui.show(function(): boolean
 			return #rows:get() == 0
 		end, ds.EmptyState {
-			icon = "clock",
+			icon = "clock-circle",
 			size = "sm",
 			fill = true,
 			title = locale.t("automations.empty_title"),

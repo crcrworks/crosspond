@@ -1,4 +1,4 @@
-# ADR 0015: An automation is one entity, and firing is only an enqueue
+# ADR 0016: An automation is one entity, and firing is only an enqueue
 
 - Status: Accepted (implemented: the ledger, the tick, the boot settle, the away
   guard, the event intake, the IPC surface, the bot tools and the right
@@ -129,15 +129,27 @@ Three mechanisms in this tree decide the shape:
    calling, and anything else is refused by name. Creating posts a card into the
    conversation it was made from: a `system` row carrying one
    `MessagePart::Automation` (which automation, which bot, its name, what fires
-   when, and which card — `automation`, `paused`, `ran`), never a bubble,
-   because nobody in that conversation said it. Pause and delete act on the id
-   the card carries, so the card and the sidebar's row are one row.
+   when, and which card — `automation`, `paused`, `ran`, `deleted`), never a
+   bubble, because nobody in that conversation said it. The card is how the row
+   reads in that conversation, and it ends the way the row does: a one-shot that
+   came back is a card that says it ran, and a deleted row's last card says it
+   went.
+   Each change is a card of its own, with an entry id of its own (the
+   automation, the card, and the row's `updated_at`), so two automations of one
+   conversation each have their card and a retried post writes nothing twice;
+   the transcript never drops one for sharing an id with another. Pause,
+   resume and delete act on the id the card carries, so the card and the
+   sidebar's row are one row — the card's buttons are the same two calls the
+   section's row makes.
 
 10. **The right sidebar lists them, per bot.** A conversation whose bot holds
     automations gets a section (`screens/panel/automations`): name, the trigger
     in words, the state, when it fires next or what came of the last run, with
-    pause/resume and delete. It is read when the conversation's row moves (a
-    stamp), like the threads archive, never on a timer.
+    pause/resume and delete. The conversation page reads them as it opens
+    (`automations.follow_chat`), because the section — and the panel's row for
+    opening it — is only offered once there is something to list: the tab's own
+    body cannot be the first to fetch. It is read again when the conversation's
+    row moves (a stamp), like the threads archive, never on a timer.
 
 ## Consequences
 

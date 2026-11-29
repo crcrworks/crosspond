@@ -1,5 +1,5 @@
 //! A bot's automations on the IPC, and the event intake they fire from
-//! (issues #31, ADR 0015).
+//! (issues #31, ADR 0016).
 //!
 //! An automation is a bot's own standing wiring, so every call here is pinned
 //! the way [`super::bot_threads`] pins threads: an agent caller works as **the
@@ -230,6 +230,9 @@ impl EngineRpc {
         store
             .remove(&row.id)
             .ok_or_else(|| RpcError::Failed(format!("no such automation: {}", p.automation_id)))?;
+        // The card says it too: the record is a conversation's, and a row that
+        // is gone should not keep reading "active" there.
+        crate::automations::post_card_changed(&self.doc_host, &self.workspace, &row, "deleted");
         RpcReply::value(&serde_json::json!({ "deleted": row.id }))
     }
 
