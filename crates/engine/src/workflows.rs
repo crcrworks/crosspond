@@ -22,8 +22,9 @@
 //!
 //! Writes are validated here rather than in the caller: a stage the workflow
 //! does not declare, a move out of a finished run, a move onto the stage it is
-//! already in, a rewritten acceptance criterion, and a loop count going down are
-//! all refused by name. Reading is free.
+//! already in, a rewritten acceptance criterion, a crossing of a capped loop
+//! edge past its limit (ADR 0023), and a loop count going down are all refused
+//! by name. Reading is free.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -45,9 +46,10 @@ const KEEP_STEPS: usize = 100;
 const KEEP_FINISHED: usize = 500;
 
 /// One edge of the walk the machine counts. `limit` is the skill's documented
-/// cap for a loop (`review-fix` ×3); an edge crossed once — `implement-review`,
-/// `merge-done` — is declared with none, because it is counted and a typo must
-/// not be able to invent a key.
+/// cap for a loop (`review-fix` ×3), and it is a guard rather than a note:
+/// [`WorkflowStore::advance`] refuses a crossing that would pass it. An edge
+/// crossed once — `implement-review`, `merge-done` — is declared with none,
+/// because it is counted and a typo must not be able to invent a key.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkflowLoop {
     pub edge: &'static str,
@@ -521,6 +523,24 @@ impl WorkflowStore {
                     template.edges().join(", ")
                 ));
             }
+            // A cap the workflow declares is a guard, not a note (ADR 0023):
+            // the crossing after the limit is refused here, before anything is
+            // counted or moved, so `review-fix ×3` is the most a run records
+            // however many turns and restarts it takes.
+            if let Some(edge) = edge.as_deref()
+                && let Some(limit) = template.loop_limit(edge)
+            {
+                let count = run.loop_count(edge);
+                if count >= limit {
+                    return Err(format!(
+                        "`{edge}` may be crossed at most {limit} times and this run has crossed \
+                         it {count}: the loop is exhausted — read the procedure \
+                         (`workflow_skill`) for what to do instead of another round (propose \
+                         what is there, or stop and ask the person; another round is a new task, \
+                         not a rewrite of this one)"
+                    ));
+                }
+            }
             let from = run.stage.clone();
             if let Some(edge) = edge.as_deref() {
                 let count = run.loop_count(edge);
@@ -704,6 +724,43 @@ mod tests {
         assert!(refused.contains("is not a stage"), "{refused}");
         // The stage it is already in is not a move.
         assert!(store.advance(&run.id, "fix", None, None, now).is_err());
+    }
+
+    #[test]
+    fn a_capped_loop_refuses_the_crossing_after_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let template = WorkflowTemplate::default_template();
+        assert_eq!(template.loop_limit("review-fix"), Some(3));
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let mut run = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        // The skill's three rounds, and every one of them lands.
+        for round in 1..=3 {
+            run = store.advance(&run.id, "fix", Some("review-fix"), None, now).unwrap();
+            assert_eq!(run.loop_count("review-fix"), round);
+            run = store.advance(&run.id, "review", Some("fix-review"), None, now).unwrap();
+        }
+        // The fourth is refused by name, and nothing is counted or moved.
+        let refused = store
+            .advance(&run.id, "fix", Some("review-fix"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("may be crossed at most 3 times"), "{refused}");
+        assert!(refused.contains("exhausted"), "{refused}");
+        assert!(refused.contains("workflow_skill"), "{refused}");
+        let unchanged = store.get(&run.id).unwrap();
+        assert_eq!(unchanged.stage, "review");
+        assert_eq!(unchanged.loop_count("review-fix"), 3);
+        // The entry step, implement → review, and three fix rounds of two moves.
+        assert_eq!(unchanged.history.len(), 1 + 1 + 6);
+        // The cap stops the loop, not the task: an uncapped edge still moves.
+        let moved = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap();
+        assert_eq!(moved.stage, "merge-proposal");
+        assert_eq!(moved.loop_count("review-fix"), 3);
     }
 
     #[test]

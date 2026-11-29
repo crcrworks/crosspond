@@ -5,6 +5,8 @@
   surface, the four tools where a bot works, and the bundled procedure skill).
 - Date: 2026-12-05
 - Issue: [#46](https://github.com/crcrworks/crosspond/issues/46)
+- Amended by: [0023](0023-a-capped-loop-edge-refuses-the-crossing-past-its-limit.md)
+  (a declared `limit` on a loop edge is now enforced, not only reported)
 
 ## Context
 

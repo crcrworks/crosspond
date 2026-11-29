@@ -432,6 +432,70 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
     assert_eq!(runs[0]["finished"], true);
 }
 
+/// ADR 0023: the fix loop's cap is a guard the engine keeps, not a number the
+/// skill hopes the bot remembers. Three rounds land; the fourth is refused by
+/// name while the run stays exactly where it was; the task can still leave the
+/// loop for its merge proposal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_fix_loop_refuses_the_round_past_its_cap() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["cargo test passes"] }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    for _ in 0..3 {
+        call(&tools, "advance", json!({ "stage": "fix", "edge": "review-fix" })).await;
+        call(&tools, "advance", json!({ "stage": "review", "edge": "fix-review" })).await;
+    }
+    let at_cap = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(at_cap["run"]["loopsView"]["review-fix"]["count"], 3, "{at_cap}");
+    assert_eq!(
+        at_cap["run"]["loopsView"]["review-fix"]["limitReached"], true,
+        "{at_cap}"
+    );
+
+    // A fourth round is a question for the person, not another iteration.
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "fix", "edge": "review-fix" }),
+    )
+    .await;
+    assert!(refusal.contains("exhausted"), "{refusal}");
+    assert!(refusal.contains("at most 3 times"), "{refusal}");
+    let unchanged = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(unchanged["run"]["stage"], "review", "{unchanged}");
+    assert_eq!(
+        unchanged["run"]["loopsView"]["review-fix"]["count"], 3,
+        "{unchanged}"
+    );
+    // The entry step, implement → review, and three rounds of two moves each.
+    assert_eq!(
+        unchanged["run"]["history"].as_array().map(Vec::len),
+        Some(8),
+        "{unchanged}"
+    );
+
+    // The cap ends the loop, not the task: the merge proposal is still a move.
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
+}
+
 /// A run is walked by the chat that started it: another session reads nothing
 /// about it and cannot move it, however it names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

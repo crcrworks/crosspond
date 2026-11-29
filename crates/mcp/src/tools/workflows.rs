@@ -49,7 +49,9 @@ pub(super) struct WorkflowAdvanceArgs {
     stage: String,
     /// The loop edge it crosses, when the move is a loop (`review-fix`,
     /// `fix-review`): this is what the machine counts, so a fix round is never
-    /// reset by a restart.
+    /// reset by a restart. A capped edge is refused past its limit — `review-fix`
+    /// can be crossed three times, and the fourth is an exhausted loop, not
+    /// another round.
     edge: Option<String>,
     /// One line about why it moved: what was done, what the review found.
     note: Option<String>,
@@ -157,7 +159,7 @@ impl Tools {
             .await?;
         Ok(json!({
             "run": reply.get("run").cloned().unwrap_or(reply),
-            "note": "Recorded. The machine keeps the position and counts the loop edge you named; it does not judge the move — the skill does.",
+            "note": "Recorded. The machine keeps the position and counts the loop edge you named (a capped edge is refused once its limit is reached: three `review-fix` rounds, then the loop is exhausted); it does not judge the move — the skill does.",
         }))
     }
 
