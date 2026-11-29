@@ -588,14 +588,25 @@ impl McpServers {
     ///   command (`ZERON_MCP_URL`, `ZERON_MCP_TOKEN`).
     /// - Local (`Stdio`) servers that are enabled get direct stdio configs.
     /// - Never emits a server named `"zeron"`.
+    ///
+    /// `only` is a bot's attachment set (ADR 0023): `Some` stamps only those
+    /// servers, by id, because a bot holds the servers it was given rather than
+    /// every one the device has. `None` is an ordinary chat, which keeps the
+    /// whole enabled set. A bot's set names the ids this snapshot reports
+    /// (`McpServerView::id`) — a server the person has not registered is not
+    /// invented, and one that is off stays off even when attached.
     pub fn extra_mcp_servers(
         &self,
         endpoint: Option<&zeron_mcp::http::McpHttpServer>,
         grant_token: Option<&str>,
+        only: Option<&[String]>,
     ) -> Vec<McpServer> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         seen.insert(RESERVED_SERVER_ID.to_owned());
+        let attached = |id: &str| -> bool {
+            only.is_none_or(|only| only.iter().any(|attached| attached == id))
+        };
 
         let proxy_cmd = crate::managed::mcp_executable()
             .and_then(|p| p.to_str().map(str::to_owned))
@@ -630,7 +641,7 @@ impl McpServers {
         };
 
         for view in vault_views {
-            if !view.enabled || !is_remote_ready(&view) {
+            if !view.enabled || !is_remote_ready(&view) || !attached(&view.id) {
                 continue;
             }
             if !seen.insert(view.id.clone()) {
@@ -643,7 +654,7 @@ impl McpServers {
 
         // 2. Local servers (both Stdio and local-only Http/Sse).
         for server in self.local_store.list_raw() {
-            if !server.enabled {
+            if !server.enabled || !attached(&server.id) {
                 continue;
             }
             let view = server.to_view();
@@ -685,6 +696,7 @@ impl McpServers {
             servers = ?names,
             gateway = endpoint.is_some(),
             grant = grant_token.is_some(),
+            attached_only = only.is_some(),
             "mcp: managed servers for a run"
         );
         out
@@ -1471,7 +1483,7 @@ fn to_unary<T: serde::Serialize>(value: &T) -> Result<RpcReply, RpcError> {
     RpcReply::value(value)
 }
 
-fn is_remote_ready(view: &McpServerView) -> bool {
+pub(crate) fn is_remote_ready(view: &McpServerView) -> bool {
     view.enabled && (view.status == McpServerStatus::Connected || view.auth_kind == McpAuthKind::None)
 }
 
@@ -1727,6 +1739,46 @@ mod tests {
         assert!(!handles(methods::LIST_PLUGINS));
     }
 
+    /// A bot's run stamps only the servers attached to it, by id; an ordinary
+    /// chat keeps the whole enabled set (ADR 0023).
+    #[tokio::test]
+    async fn an_attached_set_stamps_only_the_servers_it_names() {
+        let (_dir, mgr) = local_manager();
+        for name in ["alpha", "beta"] {
+            mgr.handle_rpc(
+                methods::UPSERT_MCP_SERVER,
+                serde_json::json!({
+                    "name": name,
+                    "transport": "stdio",
+                    "command": "/bin/cat",
+                    "args": [],
+                }),
+            )
+            .await
+            .expect("upsert");
+        }
+        let ids: Vec<String> = mgr.snapshot().servers.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+
+        // No bot: the whole enabled set, as an ordinary chat had before.
+        let all = mgr.extra_mcp_servers(None, None, None);
+        assert_eq!(all.len(), 2);
+
+        // A bot: one server, and never the built-in one.
+        let one = mgr.extra_mcp_servers(None, None, Some(&ids[..1]));
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert_ne!(one[0].name, "zeron");
+
+        // Nothing attached is nothing stamped — never "all of them".
+        assert!(mgr.extra_mcp_servers(None, None, Some(&[])).is_empty());
+
+        // An id this device does not have stamps nothing.
+        assert!(
+            mgr.extra_mcp_servers(None, None, Some(&["nope".to_string()]))
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn rpc_upsert_enable_disconnect_delete_and_watch() {
         let (_dir, mgr) = local_manager();
@@ -1884,7 +1936,7 @@ mod tests {
             .unwrap();
         let grant = ep.grant(zeron_mcp::Origin::default()).unwrap();
 
-        let extra = mgr.extra_mcp_servers(Some(&ep), Some(grant.token()));
+        let extra = mgr.extra_mcp_servers(Some(&ep), Some(grant.token()), None);
         assert_eq!(extra.len(), 2);
 
         let remote = extra.iter().find(|s| s.name == "context7").unwrap();
@@ -2576,7 +2628,7 @@ mod tests {
         let ep = McpHttpServer::bind_with_external(factory, Some(mgr.gateway())).await.unwrap();
         let grant = ep.grant(zeron_mcp::Origin::default()).unwrap();
         mgr.upsert_server(linear(Some("linear-2"), Some("Personal"))).await.unwrap();
-        let extra = mgr.extra_mcp_servers(Some(&ep), Some(grant.token()));
+        let extra = mgr.extra_mcp_servers(Some(&ep), Some(grant.token()), None);
         let route = |name: &str| {
             extra.iter().find(|s| s.name == name).and_then(|s| s.http.as_ref()).map(|h| h.url.clone())
         };

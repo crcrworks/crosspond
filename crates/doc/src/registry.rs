@@ -1453,6 +1453,10 @@ impl RegistryDoc {
             // Whole, empty lists included: an upsert re-asserts the row, so a
             // bot with no links must not keep an old peer's links alive.
             ("projects", serde_json::to_value(&bot.projects)?),
+            // The attachment sets are whole lists too (ADR 0023): an upsert
+            // re-asserts them, so a bot with nothing attached keeps nothing.
+            ("skills", serde_json::to_value(&bot.skills)?),
+            ("mcpServers", serde_json::to_value(&bot.mcp_servers)?),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -1551,6 +1555,43 @@ impl RegistryDoc {
             OpKind::Update,
             fields([
                 ("projects", serde_json::to_value(projects)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The shared skills a bot may use, written whole (one list, LWW), like the
+    /// projects: attaching and detaching are the same write, so two devices
+    /// editing at once end on one of their lists. `false` when no such row.
+    pub fn set_bot_skills(&mut self, id: &str, skills: &[String]) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("skills", serde_json::to_value(skills)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The MCP servers a bot may use, written whole (one list, LWW). `false`
+    /// when no such row.
+    pub fn set_bot_mcp_servers(&mut self, id: &str, servers: &[String]) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("mcpServers", serde_json::to_value(servers)?),
                 ("updatedAt", json!(Self::now_ms())),
             ]),
         );

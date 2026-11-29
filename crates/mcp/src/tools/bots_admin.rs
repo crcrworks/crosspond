@@ -24,6 +24,8 @@ use super::Tools;
 
 pub(super) const CREATE_BOT: &str = "create_bot";
 pub(super) const CONFIGURE_BOT_MODEL: &str = "configure_bot_model";
+pub(super) const CONFIGURE_BOT_CAPABILITIES: &str = "configure_bot_capabilities";
+pub(super) const LIST_SHARED_SKILLS: &str = "list_shared_skills";
 pub(super) const RENAME_BOT: &str = "rename_bot";
 pub(super) const DELETE_BOT: &str = "delete_bot";
 
@@ -51,6 +53,19 @@ pub(super) struct ConfigureBotModelArgs {
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConfigureBotCapabilitiesArgs {
+    /// A bot's name or id; omitted means the settings bot itself.
+    bot: Option<String>,
+    /// Library ids (`list_shared_skills`). Omitted: leave the skill set alone.
+    /// An empty list detaches every shared skill.
+    skills: Option<Vec<String>>,
+    /// MCP server ids (`list_mcp_servers`). Omitted: leave the server set
+    /// alone. An empty list detaches every one.
+    mcp_servers: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +167,96 @@ impl Tools {
             "previous": current,
             "note": "Applied to the bot and to its conversation: its next turn runs the new binding. A turn already running finishes on the old one.",
         }))
+    }
+
+    /// Read a bot's skills and MCP servers, or change either set.
+    ///
+    /// Both are per bot, and both are written whole: what is passed is the new
+    /// set, not an addition to it. The engine refuses an id this device does not
+    /// have, by name, so a typo is never kept as a promise — and answers with
+    /// what the bot actually holds afterwards.
+    pub(super) async fn configure_bot_capabilities(
+        &self,
+        args: ConfigureBotCapabilitiesArgs,
+    ) -> anyhow::Result<Value> {
+        let current = self
+            .zeron
+            .call(methods::BOT_SETTINGS, json!({ "bot": args.bot }))
+            .await?;
+        let bot_id = current["id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("BotSettings answered without an id"))?
+            .to_string();
+        if args.skills.is_none() && args.mcp_servers.is_none() {
+            return Ok(json!({
+                "bot": current,
+                "note": "Nothing changed: say what the bot holds now, and that `skills.available` is what this device could give it and `mcpServers.available` what it could attach. A bot with no attached server has no external MCP tools at all.",
+            }));
+        }
+        if let Some(skills) = args.skills.as_ref() {
+            self.call_bot_set(methods::SET_BOT_SKILLS, &bot_id, "skills", json!(skills))
+                .await?;
+        }
+        if let Some(servers) = args.mcp_servers.as_ref() {
+            self.call_bot_set(
+                methods::SET_BOT_MCP_SERVERS,
+                &bot_id,
+                "mcpServers",
+                json!(servers),
+            )
+            .await?;
+        }
+        let updated = self
+            .zeron
+            .call(methods::BOT_SETTINGS, json!({ "bot": bot_id }))
+            .await?;
+        Ok(json!({
+            "bot": updated,
+            "previous": {
+                "skills": current["skills"],
+                "mcpServers": current["mcpServers"],
+            },
+            "note": "Applied to the bot: its next turn — and every thread it starts — holds exactly these. A turn already running keeps what it started with. Check `skills.missing`, `skills.shadowed` and `mcpServers.effective` before telling the person it is on: an attached skill the library does not hold here, or a server that is off or still signing in, is not what the bot actually gets.",
+        }))
+    }
+
+    /// `list_shared_skills`: read-only, and not only the settings bot's, so a
+    /// bot can see the library it is attached to.
+    pub(super) async fn list_shared_skills(&self) -> anyhow::Result<Value> {
+        let listing = self
+            .zeron
+            .call_rpc(methods::LIST_SHARED_SKILLS, json!({}))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to share skills: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "root": listing["root"],
+            "skills": listing["skills"],
+            "note": "These are this device's shared skill definitions. Attaching one to a bot with configure_bot_capabilities is what makes it use it; a skill nobody attaches changes nothing. A skill is a folder with a SKILL.md — add one with ordinary file tools in that folder.",
+        }))
+    }
+
+    /// One set write, with the ids echoed back so a refusal names what was said.
+    async fn call_bot_set(
+        &self,
+        method: &str,
+        bot_id: &str,
+        key: &str,
+        ids: Value,
+    ) -> anyhow::Result<Value> {
+        self.zeron
+            .call_rpc(method, json!({ "botId": bot_id, key: ids }))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to attach a bot's skills and MCP servers: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })
     }
 
     /// Rename a bot's row. The engine keeps the id and the home: the name is

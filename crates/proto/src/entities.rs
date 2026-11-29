@@ -438,6 +438,25 @@ pub struct Bot {
     /// link existed, which reads as "this bot works in its home".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<BotProject>,
+    /// The shared skill library entries this bot may use, by id: its
+    /// attachment set (ADR 0023). The definitions live once, in this device's
+    /// skill library (`{data}/skills/<id>/SKILL.md`); the bot carries only the
+    /// ids, and a turn of this bot (its conversation, or a thread it started)
+    /// sees exactly these plus the private skills in its own home. Written
+    /// whole (`SetBotSkills`), so two devices editing it end on one of their
+    /// lists. Empty on every row written before the attachment existed, and an
+    /// empty list means no shared skill — never all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// The MCP servers this bot may use, by server id (`McpServerView::id`, or
+    /// `plugin-<pluginId>` for a plugin's native server): its attachment set
+    /// (ADR 0023). The servers stay registered centrally in Settings → MCP,
+    /// and a bot's run stamps only these; an ordinary chat keeps the whole
+    /// enabled set. Written whole (`SetBotMcpServers`); empty means no server
+    /// — least capability, never everything by accident. A secret is never
+    /// here: the vault or the local store keeps it, always.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
@@ -458,6 +477,17 @@ impl Bot {
         self.projects
             .iter()
             .any(|link| link.space_id == project_id)
+    }
+
+    /// Whether the shared skill library entry `skill_id` is attached to this
+    /// bot.
+    pub fn uses_skill(&self, skill_id: &str) -> bool {
+        self.skills.iter().any(|id| id == skill_id)
+    }
+
+    /// Whether the MCP server `server_id` is attached to this bot.
+    pub fn uses_mcp_server(&self, server_id: &str) -> bool {
+        self.mcp_servers.iter().any(|id| id == server_id)
     }
 
     /// The link for `project_id`, when the bot has one.

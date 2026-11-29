@@ -238,7 +238,13 @@ async fn a_fresh_profile_is_seeded_with_the_settings_bot() {
     let names: Vec<&str> = settings_bot::SKILLS.iter().map(|s| s.name).collect();
     assert_eq!(
         names,
-        vec!["create-bot", "configure-model", "rename-bot", "delete-bot"]
+        vec![
+            "create-bot",
+            "configure-model",
+            "rename-bot",
+            "delete-bot",
+            "attach-capabilities"
+        ]
     );
 
     // A second start finds the bot it made and adds nothing.
@@ -798,5 +804,104 @@ async fn the_settings_prompt_carries_its_instructions_and_skills() {
             skill.name
         );
     }
+    rig.core.shutdown().await;
+}
+
+/// ADR 0023 through the settings bot: a skill is defined once in this device's
+/// library and attached per bot, and the settings bot is the one agent caller
+/// that may attach it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_bot_attaches_a_shared_skill_per_bot_and_nobody_else_may() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let folder = dir.path().join("skills").join("review");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: review\ndescription: Read a diff like a reviewer.\n---\n\nRead it.\n",
+    )
+    .unwrap();
+
+    let settings_chat = rig.settings_chat();
+    let listing = rig
+        .as_agent(&settings_chat, methods::LIST_SHARED_SKILLS, json!({}))
+        .await
+        .expect("listSharedSkills");
+    assert_eq!(listing["skills"][0]["id"], json!("review"));
+    assert_eq!(
+        listing["skills"][0]["description"],
+        json!("Read a diff like a reviewer.")
+    );
+
+    // Attached to the settings bot itself: the row, the home's link, and the
+    // view a person reads all agree.
+    rig.as_agent(
+        &settings_chat,
+        methods::SET_BOT_SKILLS,
+        json!({ "botId": "settings", "skills": ["review"] }),
+    )
+    .await
+    .expect("setBotSkills");
+    let view = rig
+        .as_agent(&settings_chat, methods::BOT_SETTINGS, json!({}))
+        .await
+        .expect("botSettings");
+    assert_eq!(view["skills"]["attached"], json!(["review"]));
+    assert_eq!(view["skills"]["missing"], json!([]));
+    assert_eq!(view["skills"]["shadowed"], json!([]));
+    let home = std::path::Path::new(view["skills"]["root"].as_str().unwrap())
+        .parent()
+        .unwrap()
+        .join("bots")
+        .join("settings");
+    assert!(home.join(SKILLS_DIR).join("review").join("SKILL.md").is_file());
+    // The skills it ships with are private — files, not attachments — and are
+    // still listed as such.
+    let private = view["skills"]["private"].as_array().unwrap();
+    assert!(private.contains(&json!("create-bot")), "{private:?}");
+
+    // A server this device does not have is refused by name; the empty set is
+    // a bot with no external MCP tools, which is where every bot starts.
+    let refused = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_BOT_MCP_SERVERS,
+            json!({ "botId": "settings", "mcpServers": ["linear"] }),
+        )
+        .await
+        .expect_err("no such server");
+    assert!(refused.contains("linear"), "{refused}");
+    assert_eq!(view["mcpServers"]["attached"], json!([]));
+    assert_eq!(view["mcpServers"]["effective"], json!([]));
+
+    // Another bot's conversation may not attach anything, even to itself.
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Bea", "harness": "mock", "model": "mock-1" }),
+        )
+        .await
+        .expect("newBot");
+    let bea_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let refused = rig
+        .as_agent(
+            &bea_chat,
+            methods::SET_BOT_SKILLS,
+            json!({ "botId": "settings", "skills": ["review"] }),
+        )
+        .await
+        .expect_err("not Settings");
+    assert!(
+        refused.contains("Settings") || refused.to_lowercase().contains("settings"),
+        "{refused}"
+    );
+    // Reading the library is not a settings-only act: Bea may see what exists.
+    let seen = rig
+        .as_agent(&bea_chat, methods::LIST_SHARED_SKILLS, json!({}))
+        .await
+        .expect("listSharedSkills");
+    assert_eq!(seen["skills"][0]["id"], json!("review"));
+
     rig.core.shutdown().await;
 }

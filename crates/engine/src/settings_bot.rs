@@ -152,6 +152,10 @@ pub const SKILLS: &[BundledSkill] = &[
         name: "delete-bot",
         body: DELETE_BOT_SKILL,
     },
+    BundledSkill {
+        name: "attach-capabilities",
+        body: ATTACH_CAPABILITIES_SKILL,
+    },
 ];
 
 pub const CREATE_BOT_SKILL: &str = "\
@@ -297,6 +301,43 @@ You cannot delete yourself: the engine refuses it. Do not offer it, and do not
 tell the person to try.
 ";
 
+pub const ATTACH_CAPABILITIES_SKILL: &str = "\
+---
+name: attach-capabilities
+description: Give a bot the shared skills and MCP servers it should have — and take away the ones it should not — by reading what exists first and saying what the bot actually got.
+---
+
+# Attach capabilities to a bot
+
+A skill or an MCP server exists once on this device; a bot *holds* it only when
+it is attached. Both sets belong to one bot, and its conversation and every
+thread it starts inherit them, so this is how a bot comes to know a procedure or
+reach a service.
+
+1. **Read before writing.** `list_shared_skills` is the skills this device
+   defines; `list_mcp_servers` is the servers registered here (their `id`, not
+   their name — a name may fit several accounts). `configure_bot_capabilities`
+   without `skills` and without `mcpServers` reads what a bot holds now, with
+   what it could hold beside it.
+2. **Each set is whole.** What you pass replaces that set: pass everything the
+   bot should keep, not the addition. An empty list is \"none\", which is where
+   every bot starts and is a legitimate answer.
+3. **Choose least capability.** Attach a skill when the bot's work needs that
+   procedure, and a server when it needs those tools. An unrelated skill
+   contaminates its judgment; an unused server widens what it may do for nothing.
+   When in doubt, attach nothing and ask.
+4. **Say what it actually got.** The answer separates \"attached\" from \"in
+   place\": `skills.missing` is attached but not in this device's library,
+   `skills.shadowed` is attached but the bot has its own skill of that name
+   (the private one wins), and `mcpServers.effective` is what a run would stamp —
+   a server that is off or still signing in is not in it. Report the difference
+   rather than the attachment.
+5. **Never handle a secret here.** A server's token is authorized where the
+   server is registered; a bot row, its markdown, its memory and its skills
+   never carry one. If a server still needs its sign-in, say so and point at
+   Settings → MCP.
+";
+
 /// Which harness a fresh profile's Settings bot is seeded onto.
 ///
 /// The engine's own default is what the app resolves from `ZERON_HARNESS`
@@ -398,6 +439,8 @@ pub fn ensure(
         backend: binding.clone(),
         conversation_chat_id: None,
         projects: Vec::new(),
+        skills: Vec::new(),
+        mcp_servers: Vec::new(),
         created_at: chrono::Utc::now(),
         updated_at: None,
         archived_at: None,

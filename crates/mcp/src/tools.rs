@@ -42,7 +42,8 @@ use commitments::{
     COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
 };
 use bots_admin::{
-    CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL, RENAME_BOT,
+    CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL,
+    DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, RENAME_BOT,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
@@ -565,6 +566,31 @@ fn catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: CONFIGURE_BOT_CAPABILITIES,
+            description: CONFIGURE_BOT_CAPABILITIES_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot's id, a unique id prefix, or its exact name. Omit it for yourself (the settings bot)." },
+                    "skills": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "The shared skill library ids (list_shared_skills) this bot may use — the whole set, not an addition. Omit it to leave the skills alone; pass an empty list to detach every shared skill."
+                    },
+                    "mcpServers": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "The MCP server ids (list_mcp_servers) this bot may use — the whole set. Omit it to leave the servers alone; pass an empty list to detach every one."
+                    }
+                }
+            }),
+        },
+        ToolDef {
+            name: LIST_SHARED_SKILLS,
+            description: LIST_SHARED_SKILLS_DESCRIPTION,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
             name: RENAME_BOT,
             description: RENAME_BOT_DESCRIPTION,
             input_schema: json!({
@@ -706,6 +732,22 @@ Read or change the model a bot runs on: its harness, an optional model id, an op
 Without `harness` it only reads, and answers the current binding. A change applies to the bot and to \
 its conversation at once, so its next turn is the new one. Only what the harness declares is accepted \
 (see list_models): never guess a model id, and report a refusal as it is.";
+
+const CONFIGURE_BOT_CAPABILITIES_DESCRIPTION: &str = "\
+Read which skills and MCP servers a bot holds, or change either set. Both are per bot and both are \
+written whole: what you pass replaces the set, so pass everything the bot should keep. Without \
+`skills` and without `mcpServers` it only reads. A bot's skills are a shared library a person \
+maintains (see list_shared_skills) plus whatever it keeps privately in its own folder, and its MCP \
+servers are registered once for the device and attached per bot (see list_mcp_servers): attaching \
+one is what gives that bot those tools, and a bot with none attached has no external MCP tools at \
+all. Say what the bot actually got — `skills.missing`, `skills.shadowed` and \
+`mcpServers.effective` say what a run would really hold. Never put a token, key or password in \
+this call: a server is authorized where it is registered, and a bot never carries a secret.";
+
+const LIST_SHARED_SKILLS_DESCRIPTION: &str = "\
+The shared skill library on this device: each entry's id, the name and description its SKILL.md \
+declares, and the file it lives in. These are definitions only — a bot uses one when \
+configure_bot_capabilities attaches it. Read-only.";
 
 const RENAME_BOT_DESCRIPTION: &str = "\
 Rename a bot: what the person calls it, in the sidebar and in messages. Its id, its conversation and \
@@ -1336,7 +1378,11 @@ impl Tools {
                 // Making and configuring bots is the settings bot's job, not
                 // every bot's (design 3.9): offered only in its conversation,
                 // and the engine refuses any other caller as well.
-                CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | RENAME_BOT | DELETE_BOT_TOOL => {
+                CREATE_BOT_TOOL
+                | CONFIGURE_BOT_MODEL
+                | CONFIGURE_BOT_CAPABILITIES
+                | RENAME_BOT
+                | DELETE_BOT_TOOL => {
                     self.bot_id() == Some(zeron_proto::SETTINGS_BOT_ID)
                 }
                 _ => true,
@@ -1412,6 +1458,8 @@ impl Tools {
             MESSAGE_BOT => self.message_bot(parse(args)?).await,
             CREATE_BOT_TOOL => self.create_bot(parse(args)?).await,
             CONFIGURE_BOT_MODEL => self.configure_bot_model(parse(args)?).await,
+            CONFIGURE_BOT_CAPABILITIES => self.configure_bot_capabilities(parse(args)?).await,
+            LIST_SHARED_SKILLS => self.list_shared_skills().await,
             RENAME_BOT => self.rename_bot(parse(args)?).await,
             DELETE_BOT_TOOL => self.delete_bot(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
@@ -3630,7 +3678,13 @@ mod tests {
             origin("chat-alpha-1"),
         ] {
             let tools = agent_tools(world.clone(), origin);
-            for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, RENAME_BOT, DELETE_BOT_TOOL] {
+            for name in [
+                CREATE_BOT_TOOL,
+                CONFIGURE_BOT_MODEL,
+                CONFIGURE_BOT_CAPABILITIES,
+                RENAME_BOT,
+                DELETE_BOT_TOOL,
+            ] {
                 assert!(!tools.has(name), "{name} is the settings bot's");
             }
         }
@@ -3643,7 +3697,13 @@ mod tests {
                 ..Default::default()
             },
         );
-        for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, RENAME_BOT, DELETE_BOT_TOOL] {
+        for name in [
+            CREATE_BOT_TOOL,
+            CONFIGURE_BOT_MODEL,
+            CONFIGURE_BOT_CAPABILITIES,
+            RENAME_BOT,
+            DELETE_BOT_TOOL,
+        ] {
             assert!(settings.has(name));
         }
 

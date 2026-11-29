@@ -1,0 +1,429 @@
+//! The shared skill library, and a bot's attachment to it (ADR 0023).
+//!
+//! A skill is a folder with a `SKILL.md` — the cross-agent convention every
+//! harness already reads. A bot's **private** skills live in its own home
+//! (`<home>/.agents/skills/<name>`), which is the folder its turns run in, and
+//! nothing here touches them.
+//!
+//! Sharing is definition and activation kept apart:
+//!
+//! - **Definition**: one copy in this device's library, `{data}/skills/<id>/`.
+//!   It is a plain folder of files, like a bot's home — a person or a bot adds
+//!   one with ordinary file tools, and the engine only reads it.
+//! - **Activation**: the bot row's `skills` list ([`Bot::skills`]), by library
+//!   id. [`sync`] makes the attached ones visible where the bot's turns look:
+//!   one link per id, `<home>/.agents/skills/<id>` → the library folder. A
+//!   skill the bot has privately under the same name is left alone (the
+//!   private one is more specific, and it is the person's file).
+//!
+//! A link is removed only when it is ours — a symlink that resolves inside the
+//! library — so a folder someone put there by hand is never deleted by a later
+//! run. Syncing is idempotent and cheap (a directory read and a stat per
+//! entry), so run assembly does it before every bot turn: attaching a skill
+//! takes effect on the next turn, with no restart and no second store.
+
+use std::path::{Path, PathBuf};
+
+use zeron_proto::{SharedSkill, valid_shared_skill_id};
+
+use crate::EngineError;
+use crate::bots::BotStore;
+
+/// The cross-agent skills folder under a bot's home ([`crate::settings_bot`]'s,
+/// which is the same convention).
+pub const SKILLS_DIR: &str = ".agents/skills";
+/// The file a skill folder must hold.
+pub const SKILL_FILE: &str = "SKILL.md";
+
+/// This device's shared skill library: `{data}/skills`.
+#[derive(Clone, Debug)]
+pub struct SkillLibrary {
+    root: PathBuf,
+}
+
+impl SkillLibrary {
+    /// The library of the profile at `data_dir` (device-local, like the bot
+    /// homes: a skill is a folder on the machine that reads it).
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            root: data_dir.join("skills"),
+        }
+    }
+
+    /// The library beside a bot store: both live in the profile's data dir
+    /// (`{data_dir}/bots`, `{data_dir}/skills`).
+    pub fn beside(store: &BotStore) -> Self {
+        let root = store.root();
+        Self {
+            root: root.parent().unwrap_or(root).join("skills"),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The folder of one library entry (whether or not it exists).
+    pub fn dir(&self, id: &str) -> PathBuf {
+        self.root.join(id)
+    }
+
+    /// One entry, when the library holds it (a folder with a `SKILL.md`).
+    pub fn get(&self, id: &str) -> Option<SharedSkill> {
+        if !valid_shared_skill_id(id) {
+            return None;
+        }
+        let path = self.dir(id).join(SKILL_FILE);
+        let body = std::fs::read_to_string(&path).ok()?;
+        Some(entry(id, &path, &body))
+    }
+
+    /// Every entry, by id. A folder without a readable `SKILL.md` is not a
+    /// skill and is skipped (the engine did not make the library, so it does
+    /// not police it).
+    pub fn list(&self) -> Vec<SharedSkill> {
+        let Ok(children) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<SharedSkill> = children
+            .filter_map(Result::ok)
+            .filter(|child| child.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|child| {
+                let id = child.file_name().to_str()?.to_owned();
+                self.get(&id)
+            })
+            .collect();
+        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        entries
+    }
+}
+
+/// One library entry from the text of its `SKILL.md`.
+fn entry(id: &str, path: &Path, body: &str) -> SharedSkill {
+    let (name, description) = frontmatter(body);
+    SharedSkill {
+        id: id.to_owned(),
+        name: name.filter(|name| !name.is_empty()).unwrap_or_else(|| id.to_owned()),
+        description,
+        path: path.to_string_lossy().into_owned(),
+    }
+}
+
+/// `name` and `description` from a `SKILL.md` YAML frontmatter block, including
+/// folded (`>`) and literal (`|`) multi-line values. An entry with no
+/// frontmatter is still a skill folder; its name is its id.
+fn frontmatter(text: &str) -> (Option<String>, String) {
+    let Some(body) = text.trim_start().strip_prefix("---") else {
+        return (None, String::new());
+    };
+    let Some(end) = body.find("\n---") else {
+        return (None, String::new());
+    };
+    let lines: Vec<&str> = body[..end].lines().collect();
+    let field = |key: &str| -> Option<String> {
+        let index = lines
+            .iter()
+            .position(|line| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')))?;
+        let value = lines[index][key.len() + 1..].trim();
+        let value = if matches!(value, "" | ">" | "|" | ">-" | "|-") {
+            lines[index + 1..]
+                .iter()
+                .take_while(|line| line.starts_with(' ') || line.starts_with('\t'))
+                .map(|line| line.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            value.trim_matches(|c| c == '"' || c == '\'').to_owned()
+        };
+        Some(value)
+    };
+    (field("name"), field("description").unwrap_or_default())
+}
+
+/// What [`sync`] did, so a caller can say it rather than guess: the attached
+/// ids now linked, the ones the library does not hold, and the ones a private
+/// skill of the same name shadows.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SyncOutcome {
+    pub linked: Vec<String>,
+    pub missing: Vec<String>,
+    pub shadowed: Vec<String>,
+}
+
+impl SyncOutcome {
+    /// Whether every attached skill is in place.
+    pub fn is_complete(&self) -> bool {
+        self.missing.is_empty() && self.shadowed.is_empty()
+    }
+}
+
+/// Make a bot's attached shared skills visible where its turns look, and take
+/// away the ones it is no longer attached to.
+///
+/// Only links that resolve inside the library are removed: a skill folder the
+/// person (or the bot, or the engine's own seeding) put in the home stays
+/// exactly as it is. Nothing here reads or writes a skill's text.
+pub fn sync(
+    store: &BotStore,
+    library: &SkillLibrary,
+    bot: &zeron_proto::Bot,
+) -> Result<SyncOutcome, EngineError> {
+    let root = store.ensure_home(&bot.id)?.join(SKILLS_DIR);
+    std::fs::create_dir_all(&root)?;
+    let library_root = std::fs::canonicalize(library.root()).ok();
+    let mut outcome = SyncOutcome::default();
+
+    // Ours and no longer attached (or no longer in the library): taken away.
+    for (name, path) in entries(&root) {
+        if !is_library_link(&path, library_root.as_deref()) {
+            continue;
+        }
+        let attached = bot.uses_skill(&name);
+        let present = valid_shared_skill_id(&name) && library.get(&name).is_some();
+        if !attached || !present {
+            if std::fs::remove_file(&path).is_ok() {
+                tracing::info!(bot = %bot.id, skill = %name, "skill: detached");
+            }
+        }
+    }
+
+    for id in &bot.skills {
+        if !valid_shared_skill_id(id) || library.get(id).is_none() {
+            outcome.missing.push(id.clone());
+            continue;
+        }
+        let path = root.join(id);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => {
+                if is_library_link(&path, library_root.as_deref()) {
+                    outcome.linked.push(id.clone());
+                } else {
+                    // A link someone else made at that name: not ours to move.
+                    outcome.shadowed.push(id.clone());
+                }
+            }
+            Ok(_) => outcome.shadowed.push(id.clone()),
+            Err(_) => {
+                if let Err(error) = link(library.dir(id), &path) {
+                    tracing::warn!(bot = %bot.id, skill = %id, %error, "skill: could not link the shared skill");
+                    outcome.missing.push(id.clone());
+                } else {
+                    tracing::info!(bot = %bot.id, skill = %id, "skill: attached");
+                    outcome.linked.push(id.clone());
+                }
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// The skill names a bot has privately in its home: every entry of its skills
+/// folder that is not a link into the shared library — the settings bot's
+/// bundled skills, and anything the person or the bot wrote there.
+pub fn private_skills(store: &BotStore, bot_id: &str, library: &SkillLibrary) -> Vec<String> {
+    let root = store.home(bot_id).join(SKILLS_DIR);
+    let library_root = std::fs::canonicalize(library.root()).ok();
+    let mut names: Vec<String> = entries(&root)
+        .into_iter()
+        .filter(|(_, path)| !is_library_link(path, library_root.as_deref()))
+        .map(|(name, _)| name)
+        .collect();
+    names.sort();
+    names
+}
+
+/// Every `(name, path)` in a skills folder, sorted by name.
+fn entries(root: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(children) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = children
+        .filter_map(Result::ok)
+        .filter_map(|child| {
+            let name = child.file_name().to_str()?.to_owned();
+            Some((name, child.path()))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// Whether `path` is a link this engine made: a symlink whose target resolves
+/// inside the library. A folder (or a link elsewhere) is the person's.
+fn is_library_link(path: &Path, library_root: Option<&Path>) -> bool {
+    let Some(library_root) = library_root else {
+        return false;
+    };
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_symlink() {
+        return false;
+    }
+    let Ok(target) = std::fs::read_link(path) else {
+        return false;
+    };
+    let target = if target.is_absolute() {
+        target
+    } else {
+        path.parent().map(|dir| dir.join(&target)).unwrap_or(target)
+    };
+    std::fs::canonicalize(target).is_ok_and(|target| target.starts_with(library_root))
+}
+
+#[cfg(unix)]
+fn link(target: PathBuf, path: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
+#[cfg(not(unix))]
+fn link(_target: PathBuf, _path: &Path) -> std::io::Result<()> {
+    // The activation is a link, not a copy: a copy would drift from the
+    // definition the library holds, and the next sync would not be able to
+    // tell it from a private skill.
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "shared skills are linked, and linking needs symlinks on this platform",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn bot(id: &str, skills: &[&str]) -> zeron_proto::Bot {
+        zeron_proto::Bot {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            device_id: "dev".into(),
+            home: None,
+            backend: zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: None,
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: skills.iter().map(|id| (*id).to_owned()).collect(),
+            mcp_servers: Vec::new(),
+            created_at: Utc::now(),
+            updated_at: None,
+            archived_at: None,
+        }
+    }
+
+    fn write_skill(library: &SkillLibrary, id: &str, description: &str) {
+        let dir = library.dir(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(SKILL_FILE),
+            format!("---\nname: {id}\ndescription: {description}\n---\n\nBody.\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_library_reads_what_its_folders_declare() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        write_skill(&library, "review", "Read a diff like a reviewer.");
+        // Not skills: a stray file, and a folder with no SKILL.md.
+        std::fs::write(library.root().join("README.md"), "notes").unwrap();
+        std::fs::create_dir_all(library.root().join("empty")).unwrap();
+
+        let listed = library.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "review");
+        assert_eq!(listed[0].name, "review");
+        assert_eq!(listed[0].description, "Read a diff like a reviewer.");
+        assert!(listed[0].path.ends_with("review/SKILL.md"));
+        assert!(library.get("../escape").is_none(), "an id cannot climb out");
+    }
+
+    #[test]
+    fn a_bot_sees_only_the_shared_skills_it_is_attached_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        write_skill(&library, "review", "Review a diff.");
+        write_skill(&library, "site-copy", "Write the site's words.");
+
+        let one = bot("one", &["review"]);
+        let two = bot("two", &["site-copy"]);
+        let outcome = sync(&store, &library, &one).unwrap();
+        assert_eq!(outcome.linked, vec!["review".to_string()]);
+        sync(&store, &library, &two).unwrap();
+
+        let one_dir = store.home("one").join(SKILLS_DIR);
+        let two_dir = store.home("two").join(SKILLS_DIR);
+        assert!(one_dir.join("review").join(SKILL_FILE).exists());
+        assert!(!one_dir.join("site-copy").exists());
+        assert!(two_dir.join("site-copy").join(SKILL_FILE).exists());
+        assert!(!two_dir.join("review").exists());
+
+        // Detaching takes the link away; syncing twice changes nothing.
+        let detached = bot("one", &[]);
+        sync(&store, &library, &detached).unwrap();
+        assert!(!one_dir.join("review").exists());
+        sync(&store, &library, &detached).unwrap();
+        assert!(two_dir.join("site-copy").exists(), "another bot keeps its own");
+    }
+
+    #[test]
+    fn a_private_skill_of_the_same_name_is_the_persons() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        write_skill(&library, "review", "The shared one.");
+        let home_skill = store.home("one").join(SKILLS_DIR).join("review");
+        std::fs::create_dir_all(&home_skill).unwrap();
+        std::fs::write(home_skill.join(SKILL_FILE), "the bot's own").unwrap();
+        // And a folder in the home that is nobody's link, under another name.
+        let private = store.home("one").join(SKILLS_DIR).join("mine");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join(SKILL_FILE), "private").unwrap();
+
+        let outcome = sync(&store, &library, &bot("one", &["review"])).unwrap();
+        assert_eq!(outcome.shadowed, vec!["review".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(home_skill.join(SKILL_FILE)).unwrap(),
+            "the bot's own"
+        );
+        assert_eq!(private_skills(&store, "one", &library), vec!["mine", "review"]);
+
+        // Detaching does not delete either of them.
+        sync(&store, &library, &bot("one", &[])).unwrap();
+        assert!(home_skill.join(SKILL_FILE).exists());
+        assert!(private.join(SKILL_FILE).exists());
+    }
+
+    #[test]
+    fn an_attached_skill_missing_here_is_reported_not_invented() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        let outcome = sync(&store, &library, &bot("one", &["nowhere"])).unwrap();
+        assert_eq!(outcome.missing, vec!["nowhere".to_string()]);
+        assert!(!outcome.is_complete());
+        assert!(!store.home("one").join(SKILLS_DIR).join("nowhere").exists());
+    }
+
+    #[test]
+    fn a_link_someone_else_made_is_not_moved_by_a_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        write_skill(&library, "review", "Shared.");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let path = store.home("one").join(SKILLS_DIR).join("review");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+
+        let outcome = sync(&store, &library, &bot("one", &["review"])).unwrap();
+        assert_eq!(outcome.shadowed, vec!["review".to_string()]);
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+    }
+}

@@ -315,6 +315,11 @@ struct Inner {
     /// Per chat: who has its transcript open now, and when the last left.
     viewers: Arc<Viewers>,
     journal: Arc<RunJournal>,
+    /// This device's bot homes (`{data_dir}/bots`), which is where a bot's
+    /// turns run and where its attached shared skills are linked (ADR 0023).
+    /// Unset in an engine assembled without a profile: such a run reads
+    /// whatever its home already holds and links nothing.
+    bots: Mutex<Option<crate::bots::BotStore>>,
     registry: Arc<HarnessRegistry>,
     /// Set-once (first wins), cleared on runtime retirement: sessions and
     /// doc-host reference each other through Arcs, so this back-edge must be
@@ -535,6 +540,7 @@ impl SessionsEngine {
             inner: Arc::new(Inner {
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
+                bots: Mutex::new(None),
                 runtime_tasks: Mutex::new(HashMap::new()),
                 command_tasks: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -751,6 +757,13 @@ impl SessionsEngine {
     /// (gateway) and stdio servers stamped into `extra_mcp`.
     pub fn set_mcp_servers(&self, mcp_servers: Arc<crate::mcp_servers::McpServers>) {
         let _ = self.inner.mcp_servers.set(mcp_servers);
+    }
+
+    /// Where this device keeps bot homes, called once while the engine is
+    /// assembled: a bot's turns run in its home, and the shared skills it is
+    /// attached to are linked into it before each one (ADR 0023).
+    pub fn set_bot_store(&self, store: crate::bots::BotStore) {
+        *lock(&self.inner.bots) = Some(store);
     }
 
     /// Wire the doc host (called once at engine assembly; the two services are mutually
@@ -3748,15 +3761,29 @@ impl Inner {
     /// plugins' native MCP servers plus managed external MCP servers (remote
     /// servers routed via the loopback MCP Gateway + local stdio servers).
     /// Names are deduplicated and `"zeron"` is always reserved.
+    ///
+    /// A **bot's** run — its conversation, or a thread it started — gets only
+    /// the servers attached to that bot (ADR 0023): an ordinary chat keeps the
+    /// whole enabled set, which is what it had before attachments existed, but
+    /// a bot holds what it was given. The bot is read from the chat's own
+    /// `botId`, archived or not: archiving steps the bot's identity aside, it
+    /// does not widen what its turns may reach. The attached ids are the
+    /// snapshot's server ids for the managed ones, and `plugin-<pluginId>` for a
+    /// plugin's native server, whose `name` is exactly that.
     pub(super) fn extra_mcp_servers(
         &self,
+        chat_id: &str,
         grant: Option<&zeron_mcp::http::Grant>,
     ) -> Vec<zeron_proto::McpServer> {
-        let mut out = self
+        let bot = self.capability_bot(chat_id);
+        let mut out: Vec<zeron_proto::McpServer> = self
             .plugins
             .get()
             .map(crate::plugins::Plugins::native_mcp_servers)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|server| bot.as_ref().is_none_or(|bot| bot.uses_mcp_server(&server.name)))
+            .collect();
         let mut seen: std::collections::HashSet<String> = out
             .iter()
             .map(|s| s.name.clone())
@@ -3766,7 +3793,9 @@ impl Inner {
         if let Some(mcp_servers) = self.mcp_servers.get() {
             let endpoint = lock(&self.mcp_endpoint).clone();
             let token = grant.map(zeron_mcp::http::Grant::token);
-            for server in mcp_servers.extra_mcp_servers(endpoint.as_deref(), token) {
+            let only = bot.as_ref().map(|bot| bot.mcp_servers.clone());
+            for server in mcp_servers.extra_mcp_servers(endpoint.as_deref(), token, only.as_deref())
+            {
                 if seen.insert(server.name.clone()) {
                     out.push(server);
                 }
@@ -3774,6 +3803,44 @@ impl Inner {
         }
         out
     }
+
+    /// The bot a chat's turns run for, archived included: its conversation
+    /// (the chat its row names) or a thread it started (the row carries the
+    /// bot's id). What it decides is capability — which MCP servers, which
+    /// shared skills — and that follows the bot, not its archive flag.
+    pub(super) fn capability_bot(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        workspace.bot(chat.bot_id.as_deref()?).ok().flatten()
+    }
+
+    /// Make the bot's attached shared skills visible in its home, and report
+    /// what a run of `chat_id` would see. Run assembly calls this before every
+    /// bot turn, so an attachment made a moment ago is in place with no
+    /// restart; a chat with no bot is left alone.
+    pub(super) fn sync_bot_skills(&self, chat_id: &str) -> Option<crate::bot_skills::SyncOutcome> {
+        let store = lock(&self.bots).clone()?;
+        let bot = self.capability_bot(chat_id)?;
+        let library = crate::bot_skills::SkillLibrary::beside(&store);
+        match crate::bot_skills::sync(&store, &library, &bot) {
+            Ok(outcome) => {
+                if !outcome.is_complete() {
+                    tracing::warn!(
+                        bot = %bot.id,
+                        missing = ?outcome.missing,
+                        shadowed = ?outcome.shadowed,
+                        "skill: some attached skills are not in place"
+                    );
+                }
+                Some(outcome)
+            }
+            Err(error) => {
+                tracing::warn!(bot = %bot.id, %error, "skill: could not sync the bot's shared skills");
+                None
+            }
+        }
+    }
+
 
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
         self.doc_host().and_then(|host| host.workspace().cloned())
@@ -5240,10 +5307,15 @@ async fn drive_run(
         request.mcp = Some(server);
         _mcp_grant = grant;
     }
+    // A bot's shared skills follow its row (ADR 0023): the attached ones are
+    // linked into its home before anything reads that folder, so attaching one
+    // takes effect on this turn rather than on a restart.
+    inner.sync_bot_skills(&chat_id);
     // Plugins' native MCP servers and managed external MCP servers come from
-    // this host's own configuration — never from what a sender put here.
+    // this host's own configuration — never from what a sender put here — and
+    // for a bot, only the ones attached to it.
     inner.refresh_mcp_servers_for_run().await;
-    request.extra_mcp = inner.extra_mcp_servers(_mcp_grant.as_ref());
+    request.extra_mcp = inner.extra_mcp_servers(&chat_id, _mcp_grant.as_ref());
     request.code_mode = code_mode;
     request.zeron_mcp_only = zeron_mcp_only;
     // The MCP servers the agent starts from this run's config: the only
