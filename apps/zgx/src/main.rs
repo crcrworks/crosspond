@@ -58,6 +58,7 @@ mod math;
 mod mcp;
 mod menu_bar;
 mod mermaid;
+mod models;
 mod plugins;
 mod previews;
 mod projects;
@@ -849,6 +850,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         cloud::install(cx, &host);
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
+        // The model registry a bot's threads are started from
+        // (src/models.rs): Settings → Bots and the bot's own pane.
+        models::install(&host);
         // What there is to update, on every device (src/updates.rs).
         updates::install(&host);
         // Adding a project, removing one (src/projects.rs).

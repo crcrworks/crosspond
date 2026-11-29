@@ -145,6 +145,10 @@ pub const SKILLS: &[BundledSkill] = &[
         body: CONFIGURE_MODEL_SKILL,
     },
     BundledSkill {
+        name: "rename-bot",
+        body: RENAME_BOT_SKILL,
+    },
+    BundledSkill {
         name: "delete-bot",
         body: DELETE_BOT_SKILL,
     },
@@ -242,6 +246,30 @@ not name a catalog default.
 The change lands on the bot's conversation too, so its next turn is the new
 one — no restart. If a turn is already running there, it finishes on the old
 binding and the next one picks the new one up.
+";
+
+pub const RENAME_BOT_SKILL: &str = "\
+---
+name: rename-bot
+description: Rename a bot the person named, keeping its id, its conversation and its home. Say the new name back in one line.
+---
+
+# Rename a bot
+
+A bot's name is what the person calls it: its row in the sidebar, its messages,
+and how another bot addresses it by name. Its id, its conversation and its home
+folder stay — nothing it has done or learned moves.
+
+1. Confirm which bot, when they named one; a bot's current name is what they
+   said when they asked.
+2. Call `rename_bot` with `bot` (a bot's name or id — omit it for yourself) and
+   the new `name`, in their words: one or two words they would say.
+3. Say it in one line: *\"Renamed Ada to Ada Lovelace.\"* Do not keep using the
+   old name after that; it is gone.
+
+A rename changes nothing the bot does, so there is no cost to state. What it
+does not do: rename the home folder, the conversation, or its id — they stay as
+they are, and everything already written under them stays too.
 ";
 
 pub const DELETE_BOT_SKILL: &str = "\

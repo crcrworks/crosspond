@@ -1252,6 +1252,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::NEW_BOT
             | methods::BOT_SETTINGS
             | methods::SET_BOT_BINDING
+            | methods::RENAME_BOT
             | methods::DELETE_BOT
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is

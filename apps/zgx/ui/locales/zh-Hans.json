@@ -1715,6 +1715,49 @@
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
       }
     },
+    "bots": {
+      "title": "机器人",
+      "description": "这个配置档认识的所有机器人：它自己回合使用的模型，以及它的会话可以按用途启动的模型。",
+      "terms": "机器人 智能体 模型 会话 设置",
+      "table": {
+        "title": "所有机器人",
+        "description": "机器人自己的回合使用它的模型；它的会话使用派生时指定的模型，没指定时用机器人的模型。",
+        "terms": "模型 智能体 机器人 选择 批量",
+        "hint": "选择一个机器人来改它的模型；选择多个可以一次设置同一个模型。"
+      },
+      "selected": "已选 {n} 个",
+      "select_all": "选择所有机器人",
+      "select": "选择 {name}",
+      "model": {
+        "label": "模型",
+        "none": "代理默认",
+        "for_selected": "所选机器人的模型",
+        "failed": "模型没有改变"
+      },
+      "threads": {
+        "none": "没有会话模型"
+      },
+      "everyone": "所有机器人",
+      "none": "这里还没有内容。",
+      "thread_models": {
+        "title": "会话模型",
+        "description": "机器人的会话可以按用途名启动：共享的属于所有机器人，机器人自己的同名条目优先。",
+        "terms": "注册表 用途 标签 实现 评审 日语 派生",
+        "failed": "会话模型没有改变",
+        "remove": "删除 {label}"
+      },
+      "add": {
+        "title": "添加会话模型",
+        "description": "用你的话起的名字，以及它的会话使用的模型。",
+        "label": "用途",
+        "placeholder": "implementation",
+        "model": "模型",
+        "choose": "选择模型",
+        "scope": "归属",
+        "action": "添加",
+        "failed": "会话模型没有添加"
+      }
+    },
     "devices": {
       "title": "设备",
       "terms": "设备 电脑远程 此设备 其他设备 重命名 移除 删除 machines computers remote this device other devices rename remove delete forget",
@@ -3640,7 +3683,8 @@
         "mcp": "MCP 服务器",
         "skills": "技能",
         "memory": "记忆",
-        "automations": "自动化"
+        "automations": "自动化",
+        "threads": "会话模型"
       },
       "field": {
         "device": "设备",
@@ -3648,11 +3692,12 @@
         "instructions_note": "行为规则写在这里：机器人主目录的 BOTS.md。",
         "agent": "代理",
         "model": "模型",
-        "effort": "思考量"
+        "effort": "思考量",
+        "name": "名称"
       },
       "model": {
         "none": "未指定",
-        "by_purpose": "按用途分配模型会在用途注册表落地后加入。"
+        "failed": "模型没有改变"
       },
       "mcp": {
         "summary": "{connected}/{total} 已连接",
@@ -3666,6 +3711,15 @@
       },
       "memory": {
         "note": "MEMORY.md 是索引，主题放在 memory/，每个话题一个文件。"
+      },
+      "name": {
+        "placeholder": "机器人的名称",
+        "save": "保存",
+        "failed": "名称没有改变"
+      },
+      "threads": {
+        "empty": "还没有会话模型：它的会话按上面的模型启动。",
+        "note": "它的会话可以按这些用途名启动。在 设置 → 机器人 中编辑。"
       }
     }
   },

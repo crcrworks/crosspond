@@ -236,7 +236,10 @@ async fn a_fresh_profile_is_seeded_with_the_settings_bot() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), skill.body, "{}", skill.name);
     }
     let names: Vec<&str> = settings_bot::SKILLS.iter().map(|s| s.name).collect();
-    assert_eq!(names, vec!["create-bot", "configure-model", "delete-bot"]);
+    assert_eq!(
+        names,
+        vec!["create-bot", "configure-model", "rename-bot", "delete-bot"]
+    );
 
     // A second start finds the bot it made and adds nothing.
     rig.core.shutdown().await;
@@ -471,6 +474,17 @@ async fn only_the_settings_conversation_makes_bots() {
             assert!(error.contains("settings bot"), "{chat} -> {target}: {error}");
         }
 
+        // `rename-bot`: another bot's name is not an agent's to change.
+        let error = rig
+            .as_agent(
+                chat,
+                methods::RENAME_BOT,
+                json!({ "botId": ada_id, "name": "Sneaky" }),
+            )
+            .await
+            .expect_err("only Settings renames bots");
+        assert!(error.contains("settings bot"), "{chat}: {error}");
+
         // `delete-bot`: an ordinary bot does not remove another bot's row.
         let error = rig
             .as_agent(chat, methods::DELETE_BOT, json!({ "botId": ada_id }))
@@ -482,6 +496,7 @@ async fn only_the_settings_conversation_makes_bots() {
         // Nothing moved: Ada's binding is what Settings gave her, and both
         // bots are still here.
         let ada = rig.core.workspace.bot(&ada_id).unwrap().unwrap();
+        assert_eq!(ada.name, "Ada", "no bot renamed Ada");
         assert_eq!(ada.backend.model, None, "no bot repointed Ada");
         let settings = rig.core.workspace.bot("settings").unwrap().unwrap();
         assert_eq!(settings.backend.model, None, "no bot repointed Settings");

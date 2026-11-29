@@ -204,13 +204,41 @@ when it moved and a badge, a click opening the child's chat), **Automations**
 (a standing empty state until the engine has them, issue #31) and the **All
 threads** row with every thread it ever started counted, which opens the
 archive tab. The gear at the pane's top right swaps the same pane to the bot's
-settings — collapsible groups of profile, model (its binding; a model per
-purpose comes with issue #33), MCP servers, skills (the agent's own list for
-this conversation, through `chat.invocations`), memory and automations — and
-the gear or the back control returns. Narrow first: every value wraps under
+settings — collapsible groups of profile, model (its binding; the purpose
+labels its threads may be started on, read here and edited on the Bots page),
+MCP servers, skills (the agent's own list for this conversation, through
+`chat.invocations`), memory and automations — and the gear or the back control
+returns. The profile's name is a field (`RenameBot`) and the model group's
+picker and effort write `SetBotBinding`; the thread models are read-only here,
+because a label is shared or a bot's own and that scope belongs where it can be
+seen (ADR 0022). Narrow first: every value wraps under
 its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
+
+### One bot's settings in its pane, every bot's in Settings → Bots (ADR 0022)
+The pane above is the per-bot surface; the cross-bot one is a settings page
+(`ui/screens/settings/bots.luau`, registered in `screens/settings/init.luau`
+as **Bots**). It lists every bot this profile knows — its face, `@handle`, the
+device it runs on, the model its own turns run (a picker per row) and the
+purpose labels its threads may be started on (`of_bot`: the shared entries
+plus its own) — with a box per row. A box selection plus the section's trail
+picker sets one model on every selected bot at once, the bulk edit a settings
+bot makes by calling `configure_bot_model` per bot. The registry itself is
+edited here: a purpose label is added with the model it means and its scope
+(shared, or one bot's own, which wins over a shared label of the same name),
+and deleted from the row that lists it. Both surfaces are views of the same
+rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the
+same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
+`DeleteModelRegistryEntry`), so nothing they do is UI-only: the settings bot's
+`rename_bot`, `configure_bot_model`, `register_model` and `model_entries`
+cover the same ground over IPC/MCP (ADR 0022).
+
+Settings pages are built once, so the rows that come and go are live rather
+than a snapshot: `Settings.Each` over `sessions.bots` and the registry computed,
+descriptions as functions, and the pane's thread models in a component over
+`models.registry` — a bot made while the app runs, or a label registered by a
+tool call, shows without reopening the page.
 
 `bots` is a `control.Live` (a list, a state or a function): `ds.Sidebar` reads
 it with `control.value` into one computed and the rows loop that, never the prop
@@ -519,14 +547,17 @@ reasoning?, projects?}` mints the id (an agent has none to hand out), makes the
 home, writes `purpose` as the new bot's `BOTS.md`, links the named projects and
 makes and greets its conversation — the row is in the sidebar before the answer.
 `BotSettings` is the read side (binding, linked projects, whether it is
-archived), `SetBotBinding` the write side (scoped to a bot's binding until a
-per-purpose model registry exists), and `DeleteBot` removes a row while
-refusing `settings` itself — whoever asks, the app included. The engine accepts
-all four from an agent only in the settings bot's own conversation (the calling
-chat from its agent token), so the tool surface is the bot's job and not a wider
-reach for every bot; the app's own caller keeps `SetBotBinding` (the composer's
-model picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers `create_bot`,
-`configure_bot_model` and `delete_bot` in that conversation alone.
+archived), `SetBotBinding` the write side (scoped to a bot's binding; a
+per-purpose model registry is ADR 0021), `RenameBot` the name (its id and home
+stay), and `DeleteBot` removes a row while refusing `settings` itself — whoever
+asks, the app included. The engine accepts all five from an agent only in the
+settings bot's own conversation (the calling chat from its agent token), so the
+tool surface is the bot's job and not a wider reach for every bot; the app's own
+caller keeps `SetBotBinding` (the composer's model picker) and `DeleteBot`,
+which it had before. Crosspond's MCP server offers `create_bot`,
+`configure_bot_model`, `rename_bot` and `delete_bot` in that conversation alone,
+and the settings bot ships a skill per job (`create-bot`, `configure-model`,
+`rename-bot`, `delete-bot`).
 
 Making one is not an intake form (ADR 0017). Settings describes itself as the
 settings surface for Crosspond first — the place to understand and change how

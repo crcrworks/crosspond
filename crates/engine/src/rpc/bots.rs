@@ -697,6 +697,9 @@ impl EngineRpc {
             name: String,
         }
         let p: Params = super::parse_params(params)?;
+        // The settings bot's own conversation may rename a bot as the app
+        // does (design 3.9); no other agent reaches another bot's row.
+        self.settings_writer()?;
         let name = p.name.trim();
         if name.is_empty() {
             return Err(RpcError::BadParams("a bot needs a name".into()));

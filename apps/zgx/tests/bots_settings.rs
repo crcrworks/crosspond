@@ -1,0 +1,225 @@
+//! Settings → Bots (issue #37, ADR 0022): every bot on one page — the model
+//! its own turns run — and the model registry's purpose labels, which its
+//! threads may be started on — with a selection that retunes several bots at
+//! once. The page writes through the same calls the composer's picker and the
+//! settings bot make (`SetBotBinding`, `SetModelRegistryEntry`,
+//! `DeleteModelRegistryEntry`); the host here notes each one.
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+use zgx_script::{ScriptHost, Value, testing::TestApp};
+
+/// The entries `models.list` answers with: the fixture's two, as the engine
+/// serialises them.
+const ENTRIES: &str = r#"{"entries":[
+    {"id":"m1","label":"implementation","harness":"claude-code","model":"opus-4.5","reasoning":"high"},
+    {"id":"m2","label":"review","botId":"Umi","harness":"pi"}
+]}"#;
+
+/// What the host was asked: the action's name and its arguments, in order.
+type Calls = Rc<RefCell<Vec<(String, String)>>>;
+
+fn ui_dir() -> PathBuf {
+    std::env::var_os("ZERON_ZGX_TEST_UI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
+}
+
+fn page() -> (TestApp, Calls) {
+    let path = ui_dir().join("bots_settings_fixture.luau");
+    let calls: Calls = Rc::default();
+    let seen = calls.clone();
+    let app = TestApp::new(move |runtime| {
+        let host = ScriptHost::new(runtime, path.clone());
+        let listed = Value::from_json(ENTRIES).unwrap();
+        host.async_action("models.list", move |_| {
+            let answer = listed.clone();
+            async move { Ok(answer) }
+        });
+        for name in ["models.set", "models.remove", "sessions.set_bot_binding", "sessions.rename_bot"] {
+            let seen = seen.clone();
+            host.async_action(name, move |arg: Value| {
+                seen.borrow_mut().push((name.to_owned(), arg.to_json()));
+                async move { Ok(arg) }
+            });
+        }
+        host
+    });
+    app.ui.scene.borrow_mut().resize(1100., 900.);
+    app.frames(30);
+    assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
+    (app, calls)
+}
+
+/// The arguments of every `name` call, in order.
+fn called(calls: &Calls, name: &str) -> Vec<serde_json::Value> {
+    calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == name)
+        .map(|(_, json)| serde_json::from_str(json).expect("a call's arguments are JSON"))
+        .collect()
+}
+
+/// Wait for the `n`th `name` call to land (the host runs it off the frame).
+fn waited(app: &mut TestApp, calls: &Calls, name: &str, n: usize) -> bool {
+    app.wait_until(|_| called(calls, name).len() >= n)
+}
+
+/// The shell on Settings, its pages as it lists them.
+fn shell() -> TestApp {
+    let app = TestApp::new(|runtime| {
+        let host = ScriptHost::new(runtime, ui_dir().join("shell_fixture.luau"));
+        host.async_action("models.list", |_| {
+            let answer = Value::from_json(ENTRIES).unwrap();
+            async move { Ok(answer) }
+        });
+        host
+    });
+    app.ui.scene.borrow_mut().resize(1200., 900.);
+    app.frames(30);
+    assert!(app.error().is_none(), "the shell errored: {:?}", app.error());
+    app
+}
+
+#[test]
+fn settings_lists_the_bots_page_and_it_opens_over_every_bot() {
+    let mut app = shell();
+    assert!(app.host.run_command("fixture.bots"), "no command fixture.bots");
+    assert!(app.host.run_command("shell.settings"), "no command shell.settings");
+    app.frames(10);
+    app.click("#settings-nav >> \"Bots\"");
+    app.frames(30);
+    let tree = app.tree();
+    // The page, beside the other settings pages, over every bot at once.
+    assert!(tree.contains("Every bot this profile knows"), "{tree}");
+    assert!(tree.contains("Sora") && tree.contains("Umi"), "{tree}");
+    // The registry's labels, and whose each is (the tree is cut short before
+    // the page's second section, so the rows are found, not read).
+    assert!(
+        app.find("role:button \"Delete implementation\"").is_some(),
+        "the shared purpose is not listed: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("role:button \"Delete review\"").is_some(),
+        "Umi's own purpose is not listed: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#setting-thread_models >> \"Every bot\"").is_some(),
+        "the shared entry's scope: {}",
+        app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn every_bot_stands_with_the_model_it_runs() {
+    let (mut app, _calls) = page();
+    let tree = app.tree();
+    // Every bot this profile knows, here and on another device.
+    assert!(tree.contains("Ada") && tree.contains("Umi") && tree.contains("Kite"), "{tree}");
+    assert!(tree.contains("@ada"), "{tree}");
+    assert!(tree.contains("@kite") && tree.contains("Mac mini"), "where a bot away from here runs: {tree}");
+    // Its own model, in its row's picker: Ada's pinned, Umi's and Kite's not.
+    assert!(tree.contains("Opus 4.5"), "{tree}");
+    assert!(tree.contains("Agent default"), "{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn a_bot_s_row_names_the_thread_models_it_may_be_started_on() {
+    let (mut app, _calls) = page();
+    let tree = app.tree();
+    let row = |handle: &str| -> String { tree.lines().find(|l| l.contains(handle)).unwrap_or_default().to_owned() };
+    // The shared purpose is every bot's; Umi's own is Umi's alone.
+    assert!(row("@ada").contains("implementation"), "Ada's row: {:?}", row("@ada"));
+    assert!(!row("@ada").contains("review"), "another bot's own purpose is not Ada's: {:?}", row("@ada"));
+    assert!(row("@umi").contains("review"), "Umi's row: {:?}", row("@umi"));
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn a_pick_writes_that_bot_s_binding() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-model-Ada");
+    app.frames(20);
+    // A model of the same agent: the agent stays, the model changes, and the
+    // effort is kept because the model declares it.
+    app.click("role:menuitem \"Sonnet 5\"");
+    app.frames(20);
+    assert!(waited(&mut app, &calls, "sessions.set_bot_binding", 1), "nothing was written: {:?}", calls.borrow());
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert_eq!(wrote[0]["reasoning"], "high");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn the_selection_sets_one_model_on_every_selected_bot() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-select-Ada");
+    app.click("#settings-bots-select-Umi");
+    app.frames(20);
+    assert!(app.tree().contains("2 selected"), "{}", app.tree());
+    app.click("#settings-bots-bulk");
+    app.frames(20);
+    // Pi's model: the pick takes Pi with it for both, and Ada's effort (High,
+    // which Plan does not declare) is let go rather than refused.
+    app.click("role:menuitem \"Plan\"");
+    app.frames(20);
+    assert!(waited(&mut app, &calls, "sessions.set_bot_binding", 2), "not both: {:?}", calls.borrow());
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "pi");
+    assert_eq!(wrote[0]["model"], "plan");
+    assert!(wrote[0].get("reasoning").is_none(), "an effort Plan does not declare is let go: {:?}", wrote[0]);
+    assert_eq!(wrote[1]["bot"], "Umi");
+    assert_eq!(wrote[1]["harness"], "pi");
+    assert_eq!(wrote[1]["model"], "plan");
+    // (Kite was not selected: it keeps what it runs.)
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn a_purpose_label_is_deleted_from_where_it_is_listed() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-remove-m2");
+    app.frames(20);
+    assert!(waited(&mut app, &calls, "models.remove", 1), "nothing was removed: {:?}", calls.borrow());
+    let removed = called(&calls, "models.remove");
+    // With its scope: the engine must not have to guess whose entry it was.
+    assert_eq!(removed[0]["entry"], "m2");
+    assert_eq!(removed[0]["bot"], "Umi");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn a_purpose_label_is_added_from_the_page() {
+    let (mut app, calls) = page();
+    app.fill("role:textbox \"Purpose\"", "review");
+    app.frames(10);
+    assert!(app.tree().contains("review"), "the field holds what was typed: {}", app.tree());
+    app.click("#settings-bots-add-model");
+    app.frames(20);
+    app.click("role:menuitem \"Sonnet 5\"");
+    app.frames(10);
+    app.click("#settings-bots-add-scope");
+    app.frames(20);
+    // (The option's role: the bots table has a "Kite" of its own.)
+    app.click("role:menuitem \"Kite\"");
+    app.frames(10);
+    app.click("#settings-bots-add");
+    app.frames(20);
+    let wait = waited(&mut app, &calls, "models.set", 1);
+    assert!(wait, "nothing was added: {:?}\n{}", calls.borrow(), app.tree());
+    let wrote = called(&calls, "models.set");
+    assert_eq!(wrote[0]["label"], "review");
+    assert_eq!(wrote[0]["botId"], "Kite");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}

@@ -1,0 +1,65 @@
+//! The model registry, for Settings → Bots and a bot's own pane (ADR 0021,
+//! issue #33): the purpose labels a bot's threads may be started on.
+//!
+//!   models.list                        `{ entries }` (shared and per-bot)
+//!   models.set { id?, label, bot?, harness, model?, reasoning? }
+//!                                      the stored entry
+//!   models.remove { entry, bot? }      the entry that went
+//!
+//! The engine is the one that checks an entry: a harness it does not run, or
+//! a model or effort that harness does not declare, is refused by name
+//! (`SetModelRegistryEntry`), and its words are what the page shows. A bot's
+//! own entry wins over a shared one with the same label, so `bot` names whose
+//! arrangement is written (none: a shared preset every bot may name).
+//!
+//! This is the app's door to the same calls a bot makes with `register_model`
+//! (`crates/mcp/src/tools.rs`): everything Settings → Bots does is on the IPC
+//! too, never UI-only.
+
+use serde_json::{Value as Json, json};
+use zgx_script::{ScriptHost, Value};
+
+use crate::{auth::text, engine};
+
+pub fn install(host: &ScriptHost) {
+    host.async_action("models.list", |_| async move {
+        let found = engine::get().call("ListModelRegistry", json!({})).await?;
+        Ok(value(&found))
+    });
+    // The entry is written flat (the script's table), and nested here as the
+    // engine's params have it.
+    host.async_action("models.set", |arg| async move {
+        let mut entry: serde_json::Map<String, Json> = serde_json::Map::new();
+        for key in ["id", "label", "botId", "harness", "model", "reasoning"] {
+            if let Some(v) = arg.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+                entry.insert(key.into(), Json::from(v));
+            }
+        }
+        if !entry.contains_key("label") || !entry.contains_key("harness") {
+            return Err("a model entry needs a label and an agent".into());
+        }
+        let saved = engine::get()
+            .call("SetModelRegistryEntry", json!({ "entry": Json::Object(entry) }))
+            .await?;
+        Ok(value(&saved))
+    });
+    // `entry` is an id (or a unique id prefix) or a label in `bot`'s scope:
+    // the engine reads an agent's own scope from its conversation, and the
+    // app's from this parameter.
+    host.async_action("models.remove", |arg| async move {
+        let entry = arg.field("entry").map(text).unwrap_or_default();
+        if entry.trim().is_empty() {
+            return Err("no model entry".into());
+        }
+        let mut params = json!({ "entry": entry });
+        if let Some(bot) = arg.field("bot").map(text).filter(|b| !b.trim().is_empty()) {
+            params["botId"] = Json::from(bot);
+        }
+        let removed = engine::get().call("DeleteModelRegistryEntry", params).await?;
+        Ok(value(&removed))
+    });
+}
+
+fn value(json: &Json) -> Value {
+    Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
+}
