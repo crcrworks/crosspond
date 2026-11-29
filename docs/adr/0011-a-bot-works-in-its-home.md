@@ -70,9 +70,13 @@ principle the home exists for ("anything not saved there is forgotten").
    home-relative too, but it belongs to the **host's data dir**, not to `~`:
    `expand_home` would point a staging bot at `~/.zeron/bots/…` (wrong tree,
    usually absent). So both resolve `~/.zeron/bots/<name>[/…]` under
-   `{data}/bots`, and the image jail then admits it by the rule it already had
-   for a folder inside the data dir (it refuses a folder that *contains* the
-   data dir or the home, not one below them).
+   `{data}/bots`, and the image jail admits it by the rule it already had for a
+   folder inside the data dir (it refuses a folder that *contains* the data dir
+   or the home, not one below them) — with the exemption applied to the
+   **canonical** folder and only strictly below `{data}/bots`. A cwd text test
+   (`is_in_bot_home`) would be unsound there: `~/.zeron/bots/ada/../..` reads as
+   a home and canonicalizes to the whole data dir, which would serve images from
+   `orgs/…/uploads`.
 
 ## Consequences
 
