@@ -37,31 +37,44 @@ fn parse_label(text: &str) -> Option<(String, &str)> {
 
 Nothing else moved: the runner's golden files are byte-identical.]]
 
-local tools = {
-	{
-		id = "g:t1",
-		kind = "tools",
-		summary = "Thought process",
-		tools = {
-			{
-				id = "t1",
-				kind = "thought",
-				verb = "Thought process",
-				call = "The fuzz case is a label with a bracket in the name.",
-				prose = true,
+local function groups(live: boolean): { any }
+	return {
+		{
+			id = "g:t1",
+			kind = "tools",
+			summary = "Thought process",
+			live = live,
+			tools = {
+				{
+					id = "t1",
+					kind = "thought",
+					verb = "Thought process",
+					call = "The fuzz case is a label with a bracket in the name.",
+					prose = true,
+				},
 			},
 		},
-	},
-	{
-		id = "g:t2",
-		kind = "tools",
-		summary = "Ran 2 commands",
-		tools = {
-			{ id = "t2", kind = "exec", verb = "Ran", target = "cargo test -p zeron-proto labels" },
-			{ id = "t3", kind = "exec", verb = "Ran", target = "cargo run -p zeron-fuzz -- --seed 41" },
+		{
+			id = "g:t2",
+			kind = "tools",
+			summary = "Ran 2 commands",
+			live = live,
+			tools = {
+				{ id = "t2", kind = "exec", verb = "Ran", target = "cargo test -p zeron-proto labels" },
+				{ id = "t3", kind = "exec", verb = "Ran", target = "cargo run -p zeron-fuzz -- --seed 41" },
+			},
 		},
-	},
-}
+	}
+end
+
+-- Its reply as the host gives it: its words, then the work it did.
+local function tale(live: boolean): { any }
+	local blocks = groups(live)
+	if not live then
+		table.insert(blocks, 1, { id = "p1", kind = "text", text = REPLY })
+	end
+	return blocks
+end
 
 local messages = ui.computed(function(): { any }
 	local live = streaming:get()
@@ -87,8 +100,8 @@ local messages = ui.computed(function(): { any }
 		{
 			id = "a1",
 			role = "assistant",
-			text = if live then "" else REPLY,
-			tools = if live then tools else nil,
+			text = "",
+			blocks = tale(live),
 			streaming = live,
 			started = ui.now() / 1000,
 			at = if live then nil else "9:05 AM",
