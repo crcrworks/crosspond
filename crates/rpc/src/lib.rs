@@ -199,6 +199,30 @@ pub mod methods {
     /// with. Refuses a model or effort the backend does not declare (native
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
+    /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
+    /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),
+    /// each with its id, the name its frontmatter declares, a one-line
+    /// description and the file's path (ADR 0023). Read-only and cleartext: a
+    /// skill is behaviour, not a credential. The library is a plain folder on
+    /// the device that runs the bot, so a skill is added with ordinary file
+    /// tools and appears here at once.
+    pub const LIST_SHARED_SKILLS: &str = "ListSharedSkills";
+    /// `SetBotSkills {botId, skills: [libraryId]}` → the bot row: the shared
+    /// skills this bot may use, **written whole** (last writer wins, like the
+    /// linked projects). An empty list is a bot with no shared skill — never
+    /// "all of them". Refused by name: an unknown or archived bot, and an id
+    /// this device's library does not hold (it is never dropped silently).
+    /// The bot's *private* skills (`<home>/.agents/skills/<name>`) are the
+    /// person's files and are untouched by this call.
+    pub const SET_BOT_SKILLS: &str = "SetBotSkills";
+    /// `SetBotMcpServers {botId, mcpServers: [serverId]}` → the bot row: the
+    /// MCP servers this bot may use, written whole. The ids are the ones
+    /// `ListMcpServers` reports (`id`), plus `plugin-<pluginId>` for a plugin's
+    /// native server. From now on a run of the bot — its conversation and the
+    /// threads it started — stamps only these; ordinary chats keep the whole
+    /// enabled set, as before (ADR 0023). Empty means none. Refused by name: an
+    /// unknown or archived bot, and a server this device does not have.
+    pub const SET_BOT_MCP_SERVERS: &str = "SetBotMcpServers";
     /// `SetBotInstructions {botId, text}` / `SetBotMemory {botId, text}`:
     /// write the bot's home file, so its next turn starts from it.
     pub const SET_BOT_INSTRUCTIONS: &str = "SetBotInstructions";
@@ -1290,6 +1314,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SET_BOT_BINDING
             | methods::RENAME_BOT
             | methods::DELETE_BOT
+            // A bot's capability set: which shared skills and which MCP
+            // servers its turns hold (ADR 0023). The same work a person does
+            // in the bot's settings, and the settings surface is machine-
+            // operable — the engine pins the write to the settings bot's own
+            // conversation, and the reading side is a library listing.
+            | methods::LIST_SHARED_SKILLS
+            | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_MCP_SERVERS
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is
             // in no allow-list, like `WakeBot`.)

@@ -871,3 +871,156 @@ fn a_bot_binding_serializes_without_filling_in_what_was_not_chosen() {
     };
     assert!(config.model.is_none());
 }
+
+/// A shared skill definition in this device's library: the folder a person (or
+/// the settings bot) writes, with the frontmatter a harness reads.
+fn shared_skill(dir: &std::path::Path, id: &str, description: &str) {
+    let folder = dir.join("skills").join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        format!("---\nname: {id}\ndescription: {description}\n---\n\nDo the thing.\n"),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_bots_hold_the_skills_and_mcp_servers_each_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    shared_skill(dir.path(), "review", "Read a diff like a reviewer.");
+    shared_skill(dir.path(), "site-copy", "Write the site's words.");
+
+    // Two MCP servers registered once for the device (issue 58: a server is a
+    // definition the device holds, an attachment is per bot).
+    let mut ids: Vec<String> = Vec::new();
+    for name in ["alpha", "beta"] {
+        let listed = rig
+            .rpc(
+                methods::UPSERT_MCP_SERVER,
+                json!({
+                    "name": name,
+                    "transport": "stdio",
+                    "command": "/bin/cat",
+                    "args": [],
+                }),
+            )
+            .await
+            .expect("upsertMcpServer");
+        let id = listed["servers"]
+            .as_array()
+            .expect("servers")
+            .iter()
+            .find(|server| server["name"] == json!(name))
+            .and_then(|server| server["id"].as_str())
+            .expect("the server it just wrote")
+            .to_string();
+        ids.push(id);
+    }
+    let (alpha, beta) = (ids[0].clone(), ids[1].clone());
+
+    let ada = rig.bot_with_instructions("ada", "Be terse.").await;
+    let bo = rig.bot_with_instructions("bo", "Be kind.").await;
+
+    // Attached by a person's call: whole lists, per bot.
+    rig.rpc(
+        methods::SET_BOT_SKILLS,
+        json!({ "botId": "ada", "skills": ["review"] }),
+    )
+    .await
+    .expect("setBotSkills");
+    rig.rpc(
+        methods::SET_BOT_MCP_SERVERS,
+        json!({ "botId": "ada", "mcpServers": [alpha] }),
+    )
+    .await
+    .expect("setBotMcpServers");
+    rig.rpc(
+        methods::SET_BOT_SKILLS,
+        json!({ "botId": "bo", "skills": ["site-copy"] }),
+    )
+    .await
+    .expect("setBotSkills");
+    rig.rpc(
+        methods::SET_BOT_MCP_SERVERS,
+        json!({ "botId": "bo", "mcpServers": [beta] }),
+    )
+    .await
+    .expect("setBotMcpServers");
+
+    // The row carries the sets, in the order they were given.
+    let rows = rig.core.workspace.read_bots().unwrap();
+    let ada_row = rows.iter().find(|bot| bot.id == "ada").unwrap();
+    assert_eq!(ada_row.skills, vec!["review".to_string()]);
+    assert_eq!(ada_row.mcp_servers, vec![alpha.clone()]);
+
+    // The link is in each home, and only there (the ids are unchanged).
+    let home = |id: &str| std::path::Path::new(&rows.iter().find(|bot| bot.id == id).unwrap().home.clone().unwrap()).to_path_buf();
+    let skills_dir = |id: &str| home(id).join(".agents").join("skills");
+    assert!(skills_dir("ada").join("review").join("SKILL.md").is_file());
+    assert!(!skills_dir("ada").join("site-copy").exists());
+    assert!(skills_dir("bo").join("site-copy").join("SKILL.md").is_file());
+    assert!(!skills_dir("bo").join("review").exists());
+
+    // Each bot's run stamps only its own server — the whole enabled set is what
+    // an ordinary chat keeps, not what a bot holds.
+    rig.send(&ada, "what do you hold?").await;
+    let ada_mcp: Vec<String> = rig
+        .requests
+        .lock()
+        .unwrap()
+        .last()
+        .expect("ada's request")
+        .extra_mcp
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
+    rig.send(&bo, "and you?").await;
+    let bo_mcp: Vec<String> = rig
+        .requests
+        .lock()
+        .unwrap()
+        .last()
+        .expect("bo's request")
+        .extra_mcp
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
+    assert_eq!(ada_mcp.len(), 1, "{ada_mcp:?}");
+    assert_eq!(bo_mcp.len(), 1, "{bo_mcp:?}");
+    assert_ne!(ada_mcp, bo_mcp, "each bot holds the server it was given");
+    assert!(!ada_mcp.contains(&"zeron".to_string()), "the built-in stays chat-scoped");
+
+    // Detaching takes it away on the next call, with no restart.
+    rig.rpc(
+        methods::SET_BOT_SKILLS,
+        json!({ "botId": "ada", "skills": [] }),
+    )
+    .await
+    .expect("setBotSkills");
+    assert!(!skills_dir("ada").join("review").exists());
+    assert!(
+        skills_dir("bo").join("site-copy").join("SKILL.md").is_file(),
+        "another bot's attachment is its own"
+    );
+
+    // An id the library does not hold is refused by name, not kept as a promise.
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_SKILLS,
+            json!({ "botId": "ada", "skills": ["nowhere"] }),
+        )
+        .await
+        .expect_err("no such skill");
+    assert!(refused.contains("nowhere"), "{refused}");
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_MCP_SERVERS,
+            json!({ "botId": "ada", "mcpServers": ["nope"] }),
+        )
+        .await
+        .expect_err("no such server");
+    assert!(refused.contains("nope"), "{refused}");
+
+    rig.core.shutdown().await;
+}

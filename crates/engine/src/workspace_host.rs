@@ -894,6 +894,21 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_projects(bot_id, projects))?)
     }
 
+    /// The shared skills a bot may use, written whole (`SetBotSkills`): the
+    /// attachment set is one list, last writer wins, like the projects.
+    pub fn set_bot_skills(&self, bot_id: &str, skills: &[String]) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_skills(bot_id, skills))?)
+    }
+
+    /// The MCP servers a bot may use, written whole (`SetBotMcpServers`).
+    pub fn set_bot_mcp_servers(
+        &self,
+        bot_id: &str,
+        servers: &[String],
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_mcp_servers(bot_id, servers))?)
+    }
+
     pub fn set_bot_home(&self, bot_id: &str, home: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_bot_home(bot_id, home))?)
     }

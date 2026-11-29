@@ -44,6 +44,8 @@ impl EngineRpc {
             backend: binding,
             conversation_chat_id,
             projects: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -327,6 +329,176 @@ impl EngineRpc {
             .set_bot_projects(&bot.id, &remaining)
             .map_err(failed)?;
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library
+    /// (ADR 0023). Read-only: the library is a plain folder, and adding a skill
+    /// to it is an ordinary file write — the engine reads it and never owns it.
+    pub(super) fn list_shared_skills(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let _ = super::parse_params::<serde_json::Map<String, serde_json::Value>>(params)?;
+        let library = crate::bot_skills::SkillLibrary::new(self.repos.data_dir());
+        let skills = library.list();
+        RpcReply::value(&serde_json::json!({
+            "root": library.root().to_string_lossy(),
+            "skills": skills,
+        }))
+    }
+
+    /// `SetBotSkills {botId, skills}` → the bot row: the shared skills this bot
+    /// may use, written whole (ADR 0023).
+    ///
+    /// The list is the bot's attachment set, so it is written in one go —
+    /// attaching and detaching are the same write, and last writer wins, as the
+    /// linked projects do. Every id must be one this device's library holds:
+    /// an id that names nothing is refused by name rather than kept as a
+    /// promise the run cannot keep. An empty list is a bot with no shared
+    /// skill; it never means every skill. The person's (and the bot's) private
+    /// skills in the home are files, not attachments, and are not touched.
+    pub(super) fn set_bot_skills(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            skills: Vec<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        let library = crate::bot_skills::SkillLibrary::new(self.repos.data_dir());
+        let mut skills: Vec<String> = Vec::new();
+        for id in &p.skills {
+            let id = id.trim();
+            if !zeron_proto::valid_shared_skill_id(id) {
+                return Err(RpcError::BadParams(format!(
+                    "{id:?} cannot name a shared skill: one path segment of letters, digits, '-' or '_'"
+                )));
+            }
+            if library.get(id).is_none() {
+                return Err(RpcError::Failed(format!(
+                    "no shared skill {id:?} on this device: put its SKILL.md in {}",
+                    library.dir(id).display()
+                )));
+            }
+            if !skills.iter().any(|kept| kept == id) {
+                skills.push(id.to_string());
+            }
+        }
+        self.workspace
+            .set_bot_skills(&bot.id, &skills)
+            .map_err(failed)?;
+        // In place before this answers, so the home and the settings surface
+        // agree the moment the person (or Settings) reads back.
+        self.sync_bot_skills(&bot.id);
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotMcpServers {botId, mcpServers}` → the bot row: the MCP servers
+    /// this bot may use, written whole (ADR 0023).
+    ///
+    /// Ids are what `ListMcpServers` reports plus `plugin-<pluginId>` for a
+    /// plugin's native server. A server this device does not have is refused by
+    /// name (never kept as a dangling id, never silently dropped). Detaching a
+    /// server takes it out of the *next* run of the bot's chats; a turn already
+    /// running keeps the tool it started with.
+    pub(super) fn set_bot_mcp_servers(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            mcp_servers: Vec<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        let known = self.known_mcp_servers();
+        let mut servers: Vec<String> = Vec::new();
+        for id in &p.mcp_servers {
+            let id = id.trim();
+            if id.is_empty() {
+                return Err(RpcError::BadParams("an MCP server id is not empty".into()));
+            }
+            if !known.iter().any(|known| known == id) {
+                return Err(RpcError::Failed(format!(
+                    "no MCP server {id:?} on this device: register it in Settings → MCP first"
+                )));
+            }
+            if !servers.iter().any(|kept| kept == id) {
+                servers.push(id.to_string());
+            }
+        }
+        self.workspace
+            .set_bot_mcp_servers(&bot.id, &servers)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// Every MCP server this device can hand to an agent: the managed external
+    /// servers by id (registered, whether or not they are on — an attached but
+    /// disabled server is off, and says so in the listing), and each plugin's
+    /// native server by the name its run uses (`plugin-<pluginId>`), which is
+    /// what its `McpServer` carries.
+    pub(super) fn known_mcp_servers(&self) -> Vec<String> {
+        let mut known: Vec<String> = Vec::new();
+        if let Some(mcp_servers) = self.mcp_servers.as_ref() {
+            for server in mcp_servers.snapshot().servers {
+                known.push(server.id);
+            }
+        }
+        if let Some(plugins) = self.plugins.as_ref() {
+            for server in plugins.native_mcp_servers() {
+                known.push(server.name);
+            }
+        }
+        known.sort();
+        known.dedup();
+        known
+    }
+
+    /// Sync a bot's attached shared skills into its home, saying what is not in
+    /// place rather than failing the call that changed the row: the row is the
+    /// truth, and the next run syncs again.
+    fn sync_bot_skills(&self, bot_id: &str) {
+        let Ok(Some(bot)) = self.workspace.bot(bot_id) else {
+            return;
+        };
+        let library = crate::bot_skills::SkillLibrary::new(self.repos.data_dir());
+        let store = crate::bots::BotStore::new(self.repos.data_dir());
+        match crate::bot_skills::sync(&store, &library, &bot) {
+            Ok(outcome) if !outcome.is_complete() => tracing::warn!(
+                bot = %bot.id,
+                missing = ?outcome.missing,
+                shadowed = ?outcome.shadowed,
+                "skill: some attached skills are not in place"
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(bot = %bot.id, %error, "skill: could not sync the shared skills")
+            }
+        }
+    }
+
+    /// The bot a capability call edits: unknown and archived are refused by
+    /// name, because which skills and servers a bot holds is a decision about a
+    /// working bot.
+    fn bot_for_capabilities(&self, bot_id: &str) -> Result<Bot, RpcError> {
+        let bot = self
+            .workspace
+            .bot(bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+        if bot.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: its skills and MCP servers do not change",
+                bot.id
+            )));
+        }
+        Ok(bot)
     }
 
     /// The bot whose links a call edits, refusing what cannot be edited.

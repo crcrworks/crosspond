@@ -196,11 +196,16 @@ impl EngineRpc {
 
     /// `BotSettings {bot?}` → one bot's configuration for the settings bot:
     /// name, id, whether its turns run here, its binding, the projects it is
-    /// linked to (with the project's own name and folder), and whether the
-    /// engine has it archived.
+    /// linked to (with the project's own name and folder), the skills and MCP
+    /// servers it holds, and whether the engine has it archived.
     ///
-    /// Read-only, and only the facts a configure-model or delete-bot decision
-    /// needs. The app's `WatchBots` carries the rest.
+    /// Read-only. The capability halves are the inspectable side of ADR 0023:
+    /// `skills` says which shared library entries are attached (and which are
+    /// attached but not in place here), which skills the bot has privately in
+    /// its home, and what the library offers to attach; `mcpServers` says which
+    /// servers are attached, what the device has, and which of those a run of
+    /// the bot would actually stamp (attached *and* enabled *and* ready). The
+    /// app's `WatchBots`, `ListSharedSkills` and `ListMcpServers` carry the rest.
     pub(super) fn bot_settings(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -244,7 +249,88 @@ impl EngineRpc {
             "backend": bot.backend,
             "conversationChatId": bot.conversation_chat_id,
             "projects": projects,
+            "skills": self.bot_skills_view(&bot),
+            "mcpServers": self.bot_mcp_view(&bot),
         }))
+    }
+
+    /// The skill half of `BotSettings` (ADR 0023): what is attached, what a
+    /// bot has privately in its home, and what this device's library offers.
+    ///
+    /// An attached id that the library does not hold here is listed in
+    /// `missing` rather than hidden: the row is the person's, and a bot whose
+    /// skill is not on the device that runs it is a fact they should see. A
+    /// `shadowed` id is attached but a private skill of that name sits in the
+    /// home: the private one is what a turn reads.
+    fn bot_skills_view(&self, bot: &Bot) -> serde_json::Value {
+        let library = crate::bot_skills::SkillLibrary::new(self.repos.data_dir());
+        let store = crate::bots::BotStore::new(self.repos.data_dir());
+        let available = library.list();
+        let missing: Vec<&String> = bot
+            .skills
+            .iter()
+            .filter(|id| library.get(id).is_none())
+            .collect();
+        let private = crate::bot_skills::private_skills(&store, &bot.id, &library);
+        let shadowed: Vec<&String> = bot
+            .skills
+            .iter()
+            .filter(|id| private.iter().any(|name| name == *id))
+            .collect();
+        serde_json::json!({
+            "attached": bot.skills,
+            "private": private,
+            "missing": missing,
+            "shadowed": shadowed,
+            "available": available,
+            "root": library.root().to_string_lossy(),
+        })
+    }
+
+    /// The MCP half of `BotSettings` (ADR 0023): what is attached, what this
+    /// device has, and which attached servers a run would stamp — a server that
+    /// is attached but off, or still waiting for its sign-in, is listed and
+    /// left out of `effective`, so "I attached it" and "the bot has its tools"
+    /// are not the same sentence.
+    fn bot_mcp_view(&self, bot: &Bot) -> serde_json::Value {
+        let known = self.known_mcp_servers();
+        let snapshot = self
+            .mcp_servers
+            .as_ref()
+            .map(|servers| servers.snapshot())
+            .unwrap_or_default();
+        let effective: Vec<&String> = bot
+            .mcp_servers
+            .iter()
+            .filter(|id| {
+                snapshot
+                    .servers
+                    .iter()
+                    .any(|server| &&server.id == id && crate::mcp_servers::is_remote_ready(server))
+                    || self
+                        .plugins
+                        .as_ref()
+                        .is_some_and(|plugins| {
+                            plugins.native_mcp_servers().iter().any(|server| &&server.name == id)
+                        })
+            })
+            .collect();
+        let missing: Vec<&String> = bot
+            .mcp_servers
+            .iter()
+            .filter(|id| !known.contains(id))
+            .collect();
+        serde_json::json!({
+            "attached": bot.mcp_servers,
+            "missing": missing,
+            "effective": effective,
+            "available": snapshot.servers,
+            "native": self
+                .plugins
+                .as_ref()
+                .map(|plugins| plugins.native_mcp_servers().iter().map(|server| server.name.clone()).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        })
     }
 
     /// The new bot's conversation: an ordinary chat on this device, configured

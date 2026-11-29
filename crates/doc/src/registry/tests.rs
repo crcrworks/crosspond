@@ -3290,6 +3290,8 @@ fn bot_row(id: &str, device: &str) -> Bot {
         },
         conversation_chat_id: None,
         projects: Vec::new(),
+        skills: Vec::new(),
+        mcp_servers: Vec::new(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,

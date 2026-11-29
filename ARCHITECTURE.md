@@ -598,18 +598,19 @@ The other bots are made by asking it. `NewBot {name, purpose, harness, model?,
 reasoning?, projects?}` mints the id (an agent has none to hand out), makes the
 home, writes `purpose` as the new bot's `BOTS.md`, links the named projects and
 makes and greets its conversation — the row is in the sidebar before the answer.
-`BotSettings` is the read side (binding, linked projects, whether it is
-archived), `SetBotBinding` the write side (scoped to a bot's binding; a
-per-purpose model registry is ADR 0021), `RenameBot` the name (its id and home
-stay), and `DeleteBot` removes a row while refusing `settings` itself — whoever
-asks, the app included. The engine accepts all five from an agent only in the
-settings bot's own conversation (the calling chat from its agent token), so the
-tool surface is the bot's job and not a wider reach for every bot; the app's own
-caller keeps `SetBotBinding` (the composer's model picker) and `DeleteBot`,
-which it had before. Crosspond's MCP server offers `create_bot`,
-`configure_bot_model`, `rename_bot` and `delete_bot` in that conversation alone,
-and the settings bot ships a skill per job (`create-bot`, `configure-model`,
-`rename-bot`, `delete-bot`).
+`BotSettings` is the read side (binding, linked projects, skills and MCP
+servers, whether it is archived), `SetBotBinding` the write side (scoped to a
+bot's binding; a per-purpose model registry is ADR 0021), `RenameBot` the name
+(its id and home stay), and `DeleteBot` removes a row while refusing `settings`
+itself — whoever asks, the app included. The engine accepts all of those from
+an agent only in the settings bot's own conversation (the calling chat from its
+agent token), so the tool surface is the bot's job and not a wider reach for
+every bot; the app's own caller keeps `SetBotBinding` (the composer's model
+picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers
+`create_bot`, `configure_bot_model`, `rename_bot`, `configure_bot_capabilities`
+and `delete_bot` in that conversation alone, and `list_shared_skills` to anyone.
+The settings bot ships a skill per job (`create-bot`, `configure-model`,
+`rename-bot`, `delete-bot`, `attach-capabilities`).
 
 Making one is not an intake form (ADR 0017). Settings describes itself as the
 settings surface for Crosspond first — the place to understand and change how
@@ -624,11 +625,51 @@ or two lines afterwards. It asks only when a missing detail is blocking,
 destructive or expensive, and never makes a second bot to fix the first.
 
 Its skills are the existing skill format, not a second one: `create-bot`,
-`configure-model` and `delete-bot` live at `<home>/.agents/skills/<name>/SKILL.md`
+`configure-model`, `rename-bot`, `delete-bot` and `attach-capabilities` live at
+`<home>/.agents/skills/<name>/SKILL.md`
 — the shared convention every harness scans from its turn's cwd, which for a bot
 is its home — compiled in and rewritten only when their text changes. Nothing
 in the app offers a creation form; a "+" that opens Settings' conversation would
 be the client's choice.
+
+### A skill or a server is defined once and attached per bot (ADR 0023)
+
+A bot owns its capability, and a capability has two halves that were previously
+fused: the **definition** belongs to the device, the **activation** belongs to
+the bot. `Bot::skills` and `Bot::mcp_servers` are the attachment sets — whole
+lists on the bot row, last writer wins like `projects`, and never a secret.
+
+**Skills.** `{data}/skills/<id>/SKILL.md` is this device's shared library
+(`crates/engine/src/bot_skills.rs`): plain folders a person or a bot writes with
+ordinary file tools, read as `SharedSkill {id, name, description, path}`. An
+attached skill is made visible where the bot's turns already look by a symlink
+`<home>/.agents/skills/<id>` → the library folder, synced before every bot turn
+and immediately by `SetBotSkills`, so attaching one takes effect on the next turn
+with no restart. A real folder in the home is the person's and is never touched
+(a same-named private skill wins, and is reported as `shadowed`); only a link
+that resolves inside the library is ever removed.
+
+**MCP servers.** Registering and authorizing stays central (`McpServers`, the
+Vault). What a run stamps is per bot: `extra_mcp_servers(endpoint, grant, only)`
+narrows the managed external servers by id and the plugin native ones by
+`plugin-<pluginId>`; an ordinary chat (`only: None`) keeps the whole enabled set
+it always had, and `"zeron"` stays reserved and chat-scoped. Run assembly reads
+the bot from the chat's own `botId` (`capability_bot`), so a bot's conversation
+*and every thread it started* hold the bot's set — archived included, because
+archiving steps a bot's identity aside rather than widening what its turns reach.
+
+**Least capability is the default.** A new bot holds nothing, and an existing
+bot that had the device-wide set holds nothing until it is attached: the
+compatibility break is deliberate (a silent "default = everything" is the bug
+this replaced). The surface that edits it is the machine-operable one:
+`ListSharedSkills` reads the library, `SetBotSkills`/`SetBotMcpServers` write the
+sets (settings-gated: the app always, an agent only from Settings' own
+conversation), `BotSettings` reports `attached`/`private`/`missing`/`shadowed`/
+`effective` so "attached" and "what a run actually gets" are different sentences,
+and the `configure_bot_capabilities`/`list_shared_skills` tools plus the
+`attach-capabilities` skill are how the settings bot does it. A thread running in
+a linked project reads that checkout's skills, not the home's (ADR 0013) — the
+checkout's business, unchanged.
 
 ### Naming a bot: `@handle`
 

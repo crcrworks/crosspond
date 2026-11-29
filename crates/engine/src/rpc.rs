@@ -4846,6 +4846,18 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 Box::pin(self.set_bot_binding(params)).await
             }
+            // A bot's capability set (ADR 0023): the same gate as the binding
+            // — the app's settings surface, and the settings bot's own
+            // conversation, which is the machine-operable half.
+            methods::SET_BOT_SKILLS => {
+                self.settings_writer()?;
+                self.set_bot_skills(params)
+            }
+            methods::SET_BOT_MCP_SERVERS => {
+                self.settings_writer()?;
+                self.set_bot_mcp_servers(params)
+            }
+            methods::LIST_SHARED_SKILLS => self.list_shared_skills(params),
             methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),
             methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),

@@ -846,6 +846,14 @@ pub(crate) struct RawBot {
     /// peer that does not know it): the bot works in its home.
     #[serde(default)]
     projects: Vec<zeron_proto::BotProject>,
+    /// The shared skill library entries this bot is attached to (ADR 0023).
+    /// Absent on rows written before attachments existed, and on every row of
+    /// a peer that does not know them: no shared skill (never all of them).
+    #[serde(default)]
+    skills: Vec<String>,
+    /// The MCP servers this bot is attached to, by server id (ADR 0023).
+    #[serde(default)]
+    mcp_servers: Vec<String>,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -864,6 +872,8 @@ impl From<RawBot> for Bot {
             backend: raw.backend,
             conversation_chat_id: raw.conversation_chat_id,
             projects: raw.projects,
+            skills: raw.skills,
+            mcp_servers: raw.mcp_servers,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),
             archived_at: raw.archived_at.map(dt),

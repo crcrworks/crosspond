@@ -38,6 +38,7 @@ pub fn build_id() -> &'static str {
 pub mod auth;
 pub mod automations;
 pub mod bot_mentions;
+pub mod bot_skills;
 pub mod bot_memory;
 pub mod bot_thread_spawn;
 pub mod bot_threads;
@@ -321,6 +322,9 @@ impl EngineCore {
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
+        // A bot's turns run in its home, and its attached shared skills are
+        // linked into it before each one (ADR 0023).
+        sessions.set_bot_store(bots::BotStore::new(data_dir));
         sessions.set_async_delegation(async_delegation.clone());
         sessions.set_delegations(delegation::Delegations::open(profile.store_root()));
         let doc_host = DocHost::new(
