@@ -391,6 +391,10 @@ impl EngineCore {
             &bots::BotStore::new(data_dir),
             &device_id,
             default_harness,
+            // What this device offers, asked for only when the seed (or a
+            // repair) needs it: installed harnesses minus the switched-off
+            // ones, which is also what `ListHarnesses` answers.
+            || registry.enabled_set(),
         ) {
             Ok(true) => tracing::info!("seeded the settings bot"),
             Ok(false) => {}
