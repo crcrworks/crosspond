@@ -95,6 +95,7 @@ pub mod sessions;
 pub mod settings_bot;
 pub mod source_control;
 pub mod spaces;
+pub mod tasks;
 pub mod terminals;
 pub mod titles;
 pub mod tool_output;
@@ -552,6 +553,11 @@ impl EngineCore {
         // ledger is what a restart reads back.
         let workflows = workflows::WorkflowStore::open(profile.store_root());
         doc_host.set_workflows(workflows);
+        // Tasks: the durable container a bot groups its threads into (issue
+        // #47, ADR 0022). Pure data beside the workflow ledger, and no
+        // supervisor: a task runs nothing, its threads do.
+        let tasks = tasks::TaskStore::open(profile.store_root());
+        doc_host.set_tasks(tasks);
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());

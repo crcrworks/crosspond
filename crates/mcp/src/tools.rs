@@ -32,6 +32,7 @@ mod memory;
 mod delegation;
 mod mcp_servers;
 mod plugins;
+mod tasks;
 mod themes;
 mod workflows;
 pub use plugins::ListedTool;
@@ -42,6 +43,9 @@ use commitments::{
 };
 use bots_admin::{CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL};
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
+use tasks::{
+    START_TASK, TASKS, UPDATE_TASK, StartTaskArgs, TasksArgs, UpdateTaskArgs,
+};
 use workflows::{
     WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL, WORKFLOW_STATE, WorkflowAdvanceArgs,
     WorkflowCriteriaArgs, WorkflowSkillArgs, WorkflowStateArgs,
@@ -147,6 +151,11 @@ const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rat
 
 const MODEL_ENTRIES_DESCRIPTION: &str = "The registered model entries: purpose labels (`implementation`, `review`, `japanese`) your person or you set up, each naming an agent, a model and an effort. They are the closed choice set a `create_thread` may run on: a label that is not here is refused rather than guessed, so read this before naming one. Shared presets and your own are listed together.";
 const REGISTER_MODEL_DESCRIPTION: &str = "Register a purpose label for `create_thread` to run on — or retune one by registering its label again. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a thread silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it. Registering a label without `botId` makes a shared preset every bot may name — say so, since it changes what the others can be started on. `remove` deletes one entry, and threads already running keep what they were started on.";
+
+/// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
+const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
+const TASKS_DESCRIPTION: &str = "The tasks you hold: one unit of work each, newest first — its id, title, status (open, inProgress, waitingUser, done, cancelled), the threads doing it, and for a workflow task its stage and run. `open` shows only the ones still owed. This is what the person's sidepane lists under you; read it to answer \"what is still running\" without guessing from memory.";
+const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). Name the task by its id, a unique id prefix, or its exact title.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -462,6 +471,45 @@ fn catalog() -> Vec<ToolDef> {
                     "model": { "type": "string", "description": "One of the registered model entries (its purpose label, or its id): the thread then runs that instead of your own model. Leave it out to inherit your binding. The engine refuses a label the registry does not hold, and never swaps in another model." }
                 },
                 "required": ["brief"]
+            }),
+        },
+        ToolDef {
+            name: START_TASK,
+            description: START_TASK_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "What this unit of work is, in one line: the header the person sees in their list." },
+                    "brief": { "type": "string", "description": "The whole task for the thread, one paragraph: what to achieve and how it will know it is done. Link state instead of copying it." },
+                    "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → done). Omit it for a plain task with no stages." },
+                    "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
+                    "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
+                    "model": { "type": "string", "description": "One of the registered model entries (its purpose label, or its id): the task's thread then runs that instead of your own model. Leave it out to inherit your binding." }
+                },
+                "required": ["title", "brief"]
+            }),
+        },
+        ToolDef {
+            name: TASKS,
+            description: TASKS_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "One task: its id, a unique id prefix, or its exact title. Omit for all of them." },
+                    "open": { "type": "boolean", "description": "Only the tasks still owed (not closed as done or cancelled)." }
+                }
+            }),
+        },
+        ToolDef {
+            name: UPDATE_TASK,
+            description: UPDATE_TASK_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "The task: its id, a unique id prefix, or its exact title." },
+                    "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." }
+                },
+                "required": ["task", "status"]
             }),
         },
         ToolDef {
@@ -1245,6 +1293,11 @@ impl Tools {
                 // A thread reports back to a bot: only a bot's own
                 // conversation can start one (ADR 0006).
                 CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => self.bot_id().is_some(),
+                // A task is a container the bot's own conversation holds: the
+                // thread it starts does the work, but the container is not the
+                // thread's (issue #47, ADR 0022). Offered only where the engine
+                // stamps the bot's identity, exactly like `create_thread`.
+                START_TASK | TASKS | UPDATE_TASK => self.bot_id().is_some(),
                 // The purpose labels a thread can be started on are the bot's
                 // own choice set (issue #33): offered where a thread can start.
                 MODEL_ENTRIES | REGISTER_MODEL => self.bot_id().is_some(),
@@ -1299,6 +1352,9 @@ impl Tools {
             "whoami" => self.whoami().await,
             CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
             BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
+            START_TASK => Box::pin(self.start_task(parse::<StartTaskArgs>(args)?)).await,
+            TASKS => Box::pin(self.list_tasks(parse::<TasksArgs>(args)?)).await,
+            UPDATE_TASK => Box::pin(self.move_task(parse::<UpdateTaskArgs>(args)?)).await,
             MODEL_ENTRIES => Box::pin(self.model_entries()).await,
             REGISTER_MODEL => Box::pin(self.register_model(parse(args)?)).await,
             MEMORY_SEARCH => Box::pin(self.memory_search(parse::<MemorySearchArgs>(args)?)).await,
@@ -3019,6 +3075,92 @@ mod tests {
                         "updatedAt": "2026-12-01T07:00:00Z",
                     }))
                 }
+                methods::START_TASK => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "task": {
+                            "taskId": "task-1",
+                            "botId": "ada",
+                            "parentChatId": "chat-alpha-1",
+                            "title": params["title"],
+                            "status": "inProgress",
+                            "workflow": params["workflow"],
+                            "criteria": params["criteria"].clone(),
+                            "criteriaFrozenAt": params["workflow"]
+                                .as_str()
+                                .map(|_| json!("2026-12-01T07:00:00Z"))
+                                .unwrap_or(serde_json::Value::Null),
+                            "threads": [{
+                                "threadId": "thread-1",
+                                "chatId": "chat-child-9",
+                                "addedAt": "2026-12-01T07:00:00Z",
+                            }],
+                            "open": true,
+                            "stage": params["workflow"]
+                                .as_str()
+                                .map(|_| json!("implement"))
+                                .unwrap_or(serde_json::Value::Null),
+                            "createdAt": "2026-12-01T07:00:00Z",
+                            "updatedAt": "2026-12-01T07:00:00Z",
+                        },
+                        "thread": {
+                            "threadId": "thread-1",
+                            "botId": "ada",
+                            "parentChatId": "chat-alpha-1",
+                            "parentTurnId": "turn",
+                            "childChatId": "chat-child-9",
+                            "deviceId": "dev-local",
+                            "title": params["title"],
+                            "brief": params["brief"],
+                            "harness": "claude-code",
+                            "status": "queued",
+                            "messageId": "m-1",
+                            "createdAt": "2026-12-01T07:00:00Z",
+                            "updatedAt": "2026-12-01T07:00:00Z",
+                        },
+                        "run": params["workflow"].as_str().map(|workflow| json!({
+                            "id": "run-1",
+                            "taskId": "task-1",
+                            "chatId": "chat-child-9",
+                            "workflow": workflow,
+                            "stage": "implement",
+                        })),
+                    }))
+                }
+                methods::LIST_TASKS => RpcReply::Value(json!({ "tasks": [
+                    {
+                        "taskId": "task-1", "botId": "ada", "parentChatId": "chat-alpha-1",
+                        "title": "fix the invoice import", "status": "inProgress",
+                        "workflow": "development", "criteria": ["the importer accepts the sample"],
+                        "threads": [], "open": true, "stage": "implement",
+                        "createdAt": "2026-12-01T07:00:00Z", "updatedAt": "2026-12-01T07:00:00Z",
+                    },
+                    {
+                        "taskId": "task-2", "botId": "ada", "parentChatId": "chat-alpha-1",
+                        "title": "audit the importer", "status": "done",
+                        "criteria": [], "threads": [], "open": false,
+                        "createdAt": "2026-12-01T06:00:00Z", "updatedAt": "2026-12-01T06:00:00Z",
+                    },
+                ] })),
+                methods::SET_TASK_STATUS => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "task": {
+                        "taskId": "task-1",
+                        "botId": "ada",
+                        "parentChatId": "chat-alpha-1",
+                        "title": "fix the invoice import",
+                        "status": params["status"],
+                        "threads": [{ "threadId": "thread-1", "chatId": "chat-child-9",
+                                      "addedAt": "2026-12-01T07:00:00Z" }],
+                        "open": !matches!(params["status"].as_str(), Some("done" | "cancelled")),
+                        "closedAt": match params["status"].as_str() {
+                            Some("done" | "cancelled") => json!("2026-12-01T08:00:00Z"),
+                            _ => serde_json::Value::Null,
+                        },
+                        "createdAt": "2026-12-01T07:00:00Z",
+                        "updatedAt": "2026-12-01T08:00:00Z",
+                    } }))
+                }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
         }
@@ -3592,7 +3734,7 @@ mod tests {
         let start = SHOW_VISUAL_DESCRIPTION.find("local s = ui.state").unwrap();
         let end = start
             + SHOW_VISUAL_DESCRIPTION[start..]
-                .find("\n\nZeron runs the script")
+                .find("\n\nCrosspond runs the script")
                 .unwrap();
         let report = zeron_visual::check(&SHOW_VISUAL_DESCRIPTION[start..end], 1).unwrap();
         assert_eq!(report.interactions, 2, "both tabs");
@@ -4440,6 +4582,127 @@ mod tests {
         assert!(other.has("create_thread"), "the flag is the engine's, honoured here");
         let empty = other.call("create_thread", json!({ "brief": "  " })).await;
         assert!(empty.unwrap_err().contains("needs a brief"));
+    }
+
+    /// Tasks are the bot conversation's container: offered there, refused
+    /// everywhere else, and a workflow task without criteria is refused before
+    /// anything is started.
+    #[tokio::test]
+    async fn a_bot_starts_tasks_from_its_own_conversation_and_nowhere_else() {
+        let world = Arc::new(World::default());
+        let plain = tools_from(&world, "chat-beta-2");
+        for name in [START_TASK, TASKS, UPDATE_TASK] {
+            assert!(!plain.has(name), "a person's chat is nobody's unit of work: {name}");
+        }
+
+        let ada = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        assert!(ada.has(START_TASK) && ada.has(TASKS) && ada.has(UPDATE_TASK));
+
+        // A plain task: no workflow, so no criteria is required, and the write
+        // names neither the bot nor the conversation (the engine pins both).
+        let started = ada
+            .call(
+                START_TASK,
+                json!({ "title": "audit the importer", "brief": "Read it and list its bugs." }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(started["task"]["taskId"], "task-1");
+        assert_eq!(started["thread"]["childChatId"], "chat-child-9");
+        assert!(started["run"].is_null(), "{started}");
+        assert!(
+            started["note"].as_str().unwrap().contains("end your turn"),
+            "a thread's result comes back: do not poll — {started}"
+        );
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::START_TASK);
+            assert!(params.get("botId").is_none(), "{params}");
+            assert!(params.get("parentChatId").is_none(), "{params}");
+            assert_eq!(params["brief"], "Read it and list its bugs.");
+        }
+
+        // A workflow task requires its criteria, frozen with the task.
+        let refused = ada
+            .call(
+                START_TASK,
+                json!({
+                    "title": "fix the importer",
+                    "brief": "Make it accept the sample file.",
+                    "workflow": "development",
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(refused.contains("acceptance criteria"), "{refused}");
+        let started = ada
+            .call(
+                START_TASK,
+                json!({
+                    "title": "fix the importer",
+                    "brief": "Make it accept the sample file.",
+                    "workflow": "development",
+                    "criteria": ["the importer accepts the sample file"],
+                    "model": "review",
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(started["task"]["workflow"], "development");
+        assert_eq!(started["task"]["stage"], "implement");
+        assert!(started["task"]["criteriaFrozenAt"].is_string(), "{started}");
+        assert!(
+            started["note"].as_str().unwrap().contains("workflow_state"),
+            "the thread walks the stages: {started}"
+        );
+        assert_eq!(
+            world.writes.lock().unwrap().last().unwrap().1["criteria"],
+            json!(["the importer accepts the sample file"]),
+            "the criteria go out with the task, as given"
+        );
+        assert_eq!(
+            world.writes.lock().unwrap().last().unwrap().1["model"],
+            json!("review"),
+            "the per-thread model choice reaches the engine with the task (#33)"
+        );
+
+        // The list, newest first, and narrowed by id or title.
+        let listed = ada.call(TASKS, json!({})).await.unwrap();
+        assert_eq!(listed["tasks"].as_array().map(Vec::len), Some(2), "{listed}");
+        let one = ada
+            .call(TASKS, json!({ "task": "fix the invoice import" }))
+            .await
+            .unwrap();
+        assert_eq!(one["tasks"].as_array().map(Vec::len), Some(1), "{one}");
+        assert_eq!(one["tasks"][0]["taskId"], "task-1");
+        let none = ada.call(TASKS, json!({ "task": "task-9" })).await.unwrap_err();
+        assert!(none.contains("no task"), "{none}");
+
+        // A status move, and the record of it.
+        let moved = ada
+            .call(UPDATE_TASK, json!({ "task": "task-1", "status": "done" }))
+            .await
+            .unwrap();
+        assert_eq!(moved["task"]["status"], "done");
+        assert!(moved["task"]["closedAt"].is_string(), "{moved}");
+        assert_eq!(
+            world.writes.lock().unwrap().last().unwrap().1,
+            json!({ "task": "task-1", "status": "done" })
+        );
+        assert!(
+            ada.call(UPDATE_TASK, json!({ "task": "task-1", "status": "  " }))
+                .await
+                .is_err(),
+            "a status is named"
+        );
     }
 
     /// The registry is machine-operable, not UI-only: a bot lists the labels it

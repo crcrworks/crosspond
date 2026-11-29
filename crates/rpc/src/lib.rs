@@ -387,6 +387,33 @@ pub mod methods {
     /// optionally only the unfinished ones — what a sidepane or a person's audit
     /// reads.
     pub const LIST_WORKFLOW_RUNS: &str = "ListWorkflowRuns";
+    /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
+    /// project?}` → `{task, thread, run}`: open one unit of work — a durable
+    /// container with the thread doing it (issue #47, ADR 0022).
+    ///
+    /// A task is pure data, never a third executor: execution stays a bot's and a
+    /// chat's. The thread is started through the same machinery `SpawnBotThread`
+    /// uses (same limits, same durable send, same `[result for …]` return), and
+    /// the task records which piece of work it belongs to. `workflow` attaches a
+    /// bundled template (`development`); with one attached the `criteria` are
+    /// **required** and frozen with the task, and a run is opened at the
+    /// workflow's entry stage with this task's id, so the stage and the agreed
+    /// goal belong to the same unit of work. Without one the task is plain:
+    /// research, an investigation, a one-off — no stages, no frozen goal.
+    ///
+    /// An agent starts tasks only as the bot whose conversation is calling; a
+    /// child thread holds no tasks (`create_thread` is the conversation's).
+    pub const START_TASK: &str = "StartTask";
+    /// `ListTasks {botId?, chatId?, open?}` → `{tasks}`, newest first: a bot's
+    /// units of work with their status (open, inProgress, waitingUser, done,
+    /// cancelled), the threads they hold, and — for a workflow task — its stage
+    /// and run. What a sidepane lists per bot. An agent reads its own bot's.
+    pub const LIST_TASKS: &str = "ListTasks";
+    /// `SetTaskStatus {task, status}` → `{task}`: move a task along
+    /// (`open`/`inProgress`/`waitingUser`/`done`/`cancelled`). `done` and
+    /// `cancelled` close it: the row keeps every thread it held, and a closed
+    /// task does not move again. An agent moves only its own bot's tasks.
+    pub const SET_TASK_STATUS: &str = "SetTaskStatus";
     /// `GetWorkflowSkill {workflow?}` → the template itself — `{id, title,
     /// entry, terminal, stages, loops, skill}`: a bundled workflow's procedure
     /// as data, and the stage names it will accept. `development` is the one
@@ -1196,6 +1223,15 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
+            // A bot's own tasks: the containers around the work it hands to
+            // those threads (issue #47, ADR 0022). Same gate as the threads
+            // themselves — the engine pins every call to the bot whose
+            // conversation is calling, so a bot starts, reads and moves only its
+            // own units of work, and a child thread (which is not that
+            // conversation) holds none.
+            | methods::START_TASK
+            | methods::LIST_TASKS
+            | methods::SET_TASK_STATUS
             // The model registry a thread can be started from (issue #33).
             // Registration is deliberately machine-operable: settings work is
             // delegated to a bot, so a settings bot registers and retunes

@@ -84,12 +84,25 @@ impl EngineRpc {
             p.bot_id = Some(bot);
             p.parent_chat_id = Some(calling);
         }
-        if p.brief.trim().is_empty() {
-            return Err(RpcError::BadParams("a thread needs a brief".into()));
-        }
-        let bot_id = p
-            .bot_id
-            .ok_or_else(|| RpcError::BadParams("a thread needs a botId".into()))?;
+        let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
+        let thread = self
+            .start_thread(&bot, &parent, p.brief, p.title, p.project, p.model)
+            .await?;
+        RpcReply::value(&thread)
+    }
+
+    /// The bot a thread belongs to and the conversation it reports to, resolved
+    /// and checked: the bot exists and is not archived, and the parent chat is
+    /// *its own conversation* (not a thread of it) on this device.
+    ///
+    /// Both doors into a thread — `SpawnBotThread` and `StartTask` — start with
+    /// this, so the two have one gate rather than two spellings of it.
+    pub(super) fn thread_owner(
+        &self,
+        bot_id: Option<String>,
+        parent_chat_id: Option<String>,
+    ) -> Result<(Bot, zeron_proto::Chat), RpcError> {
+        let bot_id = bot_id.ok_or_else(|| RpcError::BadParams("a thread needs a botId".into()))?;
         let bot = self
             .workspace
             .bot(&bot_id)
@@ -101,12 +114,9 @@ impl EngineRpc {
                 bot.id
             )));
         }
-        let Some(threads) = self.doc_host.bot_threads() else {
-            return Err(RpcError::Failed("the bot thread store is not wired here".into()));
-        };
         // The bot's conversation, where the result goes and whose folder the
         // thread inherits.
-        let parent_chat_id = match p.parent_chat_id.or_else(|| bot.conversation_chat_id.clone()) {
+        let parent_chat_id = match parent_chat_id.or_else(|| bot.conversation_chat_id.clone()) {
             Some(chat_id) => chat_id,
             None => return Err(RpcError::Failed(format!(
                 "bot {} has no conversation to report to — open it first (OpenBotConversation)",
@@ -130,6 +140,37 @@ impl EngineRpc {
                 bot.id, parent.device_id
             )));
         }
+        Ok((bot, parent))
+    }
+
+    /// Start one thread of `bot`, parented by its conversation: the limits (the
+    /// turn's cohort, the bot's open threads), where it works, the child chat,
+    /// and the durable row the supervisor sends.
+    ///
+    /// `StartTask` starts its thread through this too, so a task's thread is an
+    /// ordinary thread — the same limits, the same send, the same model choice,
+    /// the same result turn — and the task adds only the container around it.
+    ///
+    /// `model` is the per-thread override #33 added (a registry entry's label or
+    /// id): `None` runs the bot's own binding, and a name the registry does not
+    /// hold is refused here, before any row exists.
+    pub(super) async fn start_thread(
+        &self,
+        bot: &Bot,
+        parent: &zeron_proto::Chat,
+        brief: String,
+        title: Option<String>,
+        project: Option<String>,
+        model: Option<String>,
+    ) -> Result<BotThread, RpcError> {
+        if brief.trim().is_empty() {
+            return Err(RpcError::BadParams("a thread needs a brief".into()));
+        }
+        let Some(threads) = self.doc_host.bot_threads() else {
+            return Err(RpcError::Failed("the bot thread store is not wired here".into()));
+        };
+        let parent_chat_id = parent.id.clone();
+        let bot = bot.clone();
         // The cohort: this turn of the bot's conversation.
         let parent_turn_id = crate::delegation::current_turn(&self.doc_host, &parent_chat_id);
         let in_turn = threads.of_turn(&parent_turn_id);
@@ -145,13 +186,12 @@ impl EngineRpc {
                 bot.name.trim()
             )));
         }
-        let title = p
-            .title
+        let title = title
             .as_deref()
             .map(str::trim)
             .filter(|title| !title.is_empty())
             .map(|title| title.chars().take(120).collect::<String>())
-            .unwrap_or_else(|| derived_title(&p.brief));
+            .unwrap_or_else(|| derived_title(&brief));
         // Where it works: the project the bot named (one of its links), else the
         // conversation's own. A thread with no project inherits its parent's
         // folder **and** its parent's project (ADR 0012), so a bot conversation
@@ -160,7 +200,7 @@ impl EngineRpc {
         // record the wrong workspace. Naming a project the bot is not linked to
         // is refused by name: its reach is the person's call, and its row is
         // where the decision lives.
-        let project = match p.project.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        let project = match project.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             Some(named) => Some(self.project_for_spawn(&bot, named, &parent.device_id)?),
             None => None,
         };
@@ -203,7 +243,7 @@ impl EngineRpc {
         // catalog again, because a model can leave a harness's catalog after it
         // was registered. Refusing is the whole point: a thread silently running
         // on something else would be a lie about where the work went.
-        let (binding, label) = match p.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        let (binding, label) = match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
             Some(named) => {
                 let Some(registry) = self.doc_host.model_registry() else {
                     return Err(RpcError::Failed(
@@ -251,7 +291,7 @@ impl EngineRpc {
             child_chat_id: child_chat_id.clone(),
             device_id: parent.device_id.clone(),
             title,
-            brief: p.brief,
+            brief,
             harness: binding.harness,
             model: binding.model.clone(),
             label,
@@ -267,7 +307,7 @@ impl EngineRpc {
             settled_at: None,
             result_turn_id: None,
         });
-        RpcReply::value(&thread)
+        Ok(thread)
     }
 
     /// The project a thread may be started in: one of the bot's linked

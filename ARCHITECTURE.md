@@ -449,10 +449,12 @@ move.
   stage included. `crates/engine/src/workflows.rs` keeps them in
   `workflows.json` under the profile's store root, beside `commitments.json`,
   written atomically (ADR 0011); a successful write is on disk before the call
-  returns, and a failed one is an error, not a silent success. The task is the
-  chat walking the run (`chat:<id>`) — a bot's thread, because threads own the
-  work (ADR 0020). One task, and one chat, have one unfinished run — a second
-  start is refused by name — and a restart reopens the ledger as it was.
+  returns, and a failed one is an error, not a silent success. The run's
+  `taskId` is the real task when one started it (`StartTask`, ADR 0022) and
+  `chat:<id>` for the chat walking it when nobody named one — a bot's thread,
+  because threads own the work (ADR 0020). One task, and one chat, have one
+  unfinished run — a second start is refused by name — and a restart reopens the
+  ledger as it was.
 - **The template is data beside the skill.** `development` is entry
   `implement`, stages `implement, review, fix, merge-proposal, done`, terminal
   `done`, and the five edges the machine counts — `implement-review`,
@@ -484,6 +486,55 @@ move.
   position, or another task's; the app's own connection can name a run and reads
   `ListWorkflowRuns`: the current stage per task, with loop counts and whether it
   finished — a sidepane's read, not a stream.
+
+### What a bot is doing for you: a task, and it only holds the threads (ADR 0022)
+
+A thread is where work happens (ADR 0020) and a workflow run is the stage it is
+in (ADR 0021). Neither says *what the person asked for*: after a few turns the
+answer lives in a transcript, a handful of thread rows and the bot's memory.
+`zeron_proto::Task` (`crates/proto/src/task.rs`) is that missing row — the durable
+container of one unit of work, which a sidepane lists per bot (#38).
+
+- **Pure data, never a third executor.** A task is `taskId, botId,
+  parentChatId, parentTurnId?, title, status, workflow?, workflowRunId?,
+  criteria, criteriaFrozenAt?, threads, createdAt, updatedAt, closedAt?`.
+  `TaskThread` is `threadId, chatId, addedAt` — the threads doing the work, at
+  most twelve (more is several tasks). Nothing in a task runs, drives or
+  supervises anything: Crosspond keeps two executors, a bot and a chat.
+- **`StartTask` starts the thread and writes the task in one call.** It goes
+  through the same `thread_owner`/`start_thread` helpers as `SpawnBotThread`
+  (same brief discipline, same fan-out and open-thread limits, the same durable
+  row written before the send, the same `[result for …]` return), then records
+  the container. The order is thread, run, task: a crash in the window leaves a
+  thread that works and is not grouped yet, rather than a task whose work never
+  started. `tasks::prepare` validates before the first write, so a refused task
+  starts no thread.
+- **The ledger is one file** (`tasks.json`, `crates/engine/src/tasks.rs`, beside
+  `bot-threads.json` and `workflows.json`): one `State` behind one mutex, atomic
+  tmp-write/rename per change, reopened as it was on boot. Open tasks are never
+  pruned; closed ones are kept 90 days, 50 per bot. There is no supervisor and
+  no tick — a stale status stays stale until the bot or the person moves it.
+- **Five statuses, and closing keeps the work.** `open`, `inProgress`,
+  `waitingUser`, `done`, `cancelled` (the commitment ledger's vocabulary):
+  `waitingUser` is the one that matters, the bot cannot move without the person.
+  `done`/`cancelled` stamp `closedAt` and keep **every thread the task held** —
+  the container ends, not the work — and a closed task does not move again.
+- **A workflow attachment is 0..1, and criteria freeze with it.** Naming
+  `workflow` opens the run at the template's entry stage **with the task's own
+  id as its `taskId`**, so stage, loop counts and history belong to this unit of
+  work; the `criteria` are then required and frozen in both rows, so the agreed
+  goal cannot get easier halfway through. Without one the task is plain —
+  research, an investigation, a one-off — with no stages and no frozen goal. An
+  unbundled workflow and a workflow task with no criteria are refused by name
+  before any thread exists.
+- **Tools and boundary.** `start_task`, `tasks` and `update_task` are offered
+  only in a bot's **own conversation**: the conversation holds the container and
+  the thread it starts does the work, so a thread starts no task of its own (the
+  engine's `bot_conversation` refuses it, as it does for `create_thread`). Every
+  call is pinned to the bot whose conversation is calling — a bot starts, reads
+  and moves only its own tasks — while the app's connection names `botId` and
+  reads `ListTasks`: a bot's tasks, newest first, with their status, their
+  threads and, for a workflow task, the stage it is in.
 
 ### Making a bot: there is one, and it makes the rest (ADR 0015)
 
