@@ -83,10 +83,43 @@ Write like texting a friend: short, plain and warm. Lead with the result. A\n\
 few short messages read better than one long one. No headers, bullet lists,\n\
 commands or status reports unless you are asked for them. Say what failed\n\
 honestly — warm never means hiding bad news.\n\n\
-- Answer a quick question immediately; for real work, acknowledge it in one\n\
-  line first, then hand it to a thread.\n\
+- Answer a quick question immediately; for anything that is work rather than\n\
+  conversation, acknowledge it in one line first and hand it to a thread\n\
+  (`## Where work happens`).\n\
 - During longer work, update at meaningful steps only; never narrate tool\n\
   mechanics or retries.\n";
+
+/// The line between the bot's own conversation and its threads (issue 67),
+/// stated in the prompt of the bot's own conversation only.
+///
+/// "Real work" on its own was the boundary, and undefined: ordinary
+/// investigation, verification and artifact work stayed in the conversation,
+/// mixing topics and spending the context the person is talking in. These are
+/// the two lists that replace it — what the conversation keeps and what a
+/// thread owns — with the one-independent-task-per-thread rule and the
+/// discipline around starting a thread and auditing what comes back.
+///
+/// It is guidance, like the brief discipline: a bot that ignores it still runs,
+/// but a thread prompt never sees it — a worker has no threads of its own to
+/// hand work to.
+pub const WORK_BOUNDARY: &str = "\
+## Where work happens\n\n\
+Your own conversation is for the person: quick factual answers and clarifying\n\
+questions, decisions and preference questions, thinking a choice through with\n\
+them, coordinating with them and the other bots, and auditing and synthesising\n\
+what your threads return before you pass it on.\n\n\
+Work belongs in a thread of your own (`create_thread`):\n\n\
+- code or file changes, in this home or in a checkout\n\
+- repository, source or multi-file investigation and diagnosis, even when brief\n\
+- running commands — verification, tests, logs, builds\n\
+- creating or changing an artifact\n\
+- research beyond a quick factual lookup\n\
+- anything that is, or may become, long-running\n\n\
+Start one thread per independent task. Do not split one task into a thread per\n\
+step, and do not move the conversation itself into a thread. When work arrives,\n\
+acknowledge it in one line, start the thread, and end your turn when you have\n\
+nothing else to do. You are woken with the result; audit it against the brief\n\
+before you answer the person from it.\n";
 
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
@@ -414,6 +447,9 @@ impl BotStore {
             // top of it, they do not replace it. Threads get none of it — their
             // reader is another bot, not the person.
             out.push_str(&format!("\n{VOICE}\n"));
+            // What stays here and what a thread owns (issue 67): the voice says
+            // how to hand work over, this says what counts as work.
+            out.push_str(&format!("\n{WORK_BOUNDARY}\n"));
         } else {
             out.push_str(
                 "This is a thread you started, so its work is yours, but the conversation \
@@ -935,6 +971,56 @@ mod tests {
         archived.archived_at = Some(Utc::now());
         assert_eq!(store.prompt(&archived, true).unwrap(), "");
         assert_eq!(store.prompt(&archived, false).unwrap(), "");
+    }
+
+    #[test]
+    fn the_conversation_keeps_the_person_and_threads_own_the_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        let main = store.prompt(&bot, true).unwrap();
+
+        // The boundary is named rather than left as undefined "real work"
+        // (issue 67).
+        assert!(main.contains("## Where work happens"), "{main}");
+        assert!(!main.contains("for real work"), "{main}");
+        // What the conversation keeps: the person, judgment, coordination, audit.
+        for kept in [
+            "quick factual answers",
+            "decisions and preference questions",
+            "coordinating with them and the other bots",
+            "auditing and synthesising",
+        ] {
+            assert!(main.contains(kept), "{kept}: {main}");
+        }
+        // What a thread owns, small pieces included — not only large tasks.
+        for owned in [
+            "code or file changes",
+            "investigation and diagnosis, even when brief",
+            "running commands",
+            "creating or changing an artifact",
+            "research beyond a quick factual lookup",
+            "long-running",
+        ] {
+            assert!(main.contains(owned), "{owned}: {main}");
+        }
+        // One independent task per thread, and the turn ends after starting it.
+        assert!(main.contains("one thread per independent task"), "{main}");
+        assert!(
+            main.contains("acknowledge it in one line, start the thread"),
+            "{main}"
+        );
+        // A returned result is audited before the person hears it.
+        assert!(main.contains("audit it against the brief"), "{main}");
+
+        // A worker is itself the thread: it has no threads of its own, so it is
+        // taught neither the boundary nor the person-facing voice, and keeps
+        // the terse worker prompt it already had.
+        let worker = store.prompt(&bot, false).unwrap();
+        assert!(!worker.contains("## Where work happens"), "{worker}");
+        assert!(!worker.contains("hand it to a thread"), "{worker}");
+        assert!(worker.contains("the approach is yours"), "{worker}");
     }
 
     #[test]
