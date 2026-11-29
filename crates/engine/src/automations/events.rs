@@ -135,6 +135,11 @@ pub fn folded_line(event: &Event) -> String {
         line.push_str(&format!(", from {source}"));
     }
     line.push_str("); cover it in this run too.");
+    let mut fields: Vec<(&String, &String)> = event.fields.iter().collect();
+    fields.sort();
+    for (key, value) in fields {
+        line.push_str(&format!("\n{key}: {value}"));
+    }
     if !event.body.trim().is_empty() {
         let body: String = event.body.chars().take(BODY_LIMIT).collect();
         line.push_str("\n\n");

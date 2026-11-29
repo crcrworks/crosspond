@@ -320,6 +320,13 @@ impl AutomationStore {
         });
     }
 
+    /// Write a run down without moving any automation's slot — the path a test
+    /// (and an event, whose run covers no slot) takes.
+    #[doc(hidden)]
+    pub fn create_run_now(&self, automation_id: &str, run: AutomationRun) {
+        self.create_run(automation_id, run, self.get(automation_id).and_then(|row| row.next_due_at));
+    }
+
     /// Apply `change` to one run.
     fn update_run<T>(&self, id: &str, change: impl FnOnce(&mut AutomationRun) -> T) -> Option<T> {
         self.update(|state| {
@@ -486,9 +493,12 @@ impl AutomationStore {
     pub fn intake_event(
         &self,
         workspace: &WorkspaceHost,
+        doc_host: &DocHost,
         device_id: &str,
         event: events::Event,
     ) -> events::Intake {
+        let doc_host_turns = doc_host.bot_turns();
+        let turns_ref = doc_host_turns.as_ref();
         let mut intake = events::Intake::default();
         let key = event.key();
         let now = Utc::now();
@@ -533,6 +543,17 @@ impl AutomationStore {
                 events::fold_into(&mut folded, &event);
                 if folded.reason != reason {
                     self.update_run(&run.id, |row| row.reason = folded.reason.clone());
+                    // A turn already queued carries the run's reason as its
+                    // body: amending it is what makes the one execution cover
+                    // the second event (a thread's brief cannot be amended, and
+                    // its run reads the reason it was started with).
+                    if let Some(turn_id) = run.turn_id.as_deref()
+                        && let Some(turns) = turns_ref
+                        && turns.amend(turn_id, &events::folded_line(&event))
+                    {
+                        tracing::info!(run = %run.id, turn = %turn_id,
+                            "an event was folded into a turn that had not been delivered yet");
+                    }
                     intake.folded.push(run.id.clone());
                     acted = true;
                 }
@@ -693,7 +714,8 @@ impl Away {
 
     /// Take the newest person-message this pass saw (never moving backwards).
     /// Returns true when a held stretch just ended (the person wrote).
-    fn observe(&self, at: Option<DateTime<Utc>>) -> bool {
+    #[doc(hidden)]
+    pub fn observe(&self, at: Option<DateTime<Utc>>) -> bool {
         let Some(at) = at else {
             return false;
         };
@@ -767,10 +789,13 @@ impl Supervisor {
             changed.borrow_and_update();
             let next = self.look(&mut backoff).await;
             let timing = self.automations.timing();
+            // Look at the next slot when it is sooner than a check, and check
+            // at least every `max_sleep` so a machine that slept through a slot
+            // notices it as soon as it wakes.
             let wait = next
-                .map(|next| next.clamp(timing.tick.min(next), timing.max_sleep))
                 .unwrap_or(timing.tick)
-                .min(timing.tick.max(wait_floor(&timing)));
+                .min(timing.max_sleep)
+                .max(Duration::from_millis(1));
             let tick = tokio::time::sleep(wait);
             tokio::select! {
                 changed = changed.changed() => if changed.is_err() { return },
@@ -1160,12 +1185,6 @@ impl Supervisor {
 }
 
 
-/// The floor on a wait: a look has to happen at least this often, so a slot
-/// that came due while a machine slept is noticed.
-fn wait_floor(timing: &Timing) -> Duration {
-    timing.max_sleep
-}
-
 enum Fired {
     /// It fired (or the slot was deliberately skipped): the slot moved.
     Fired,
@@ -1426,6 +1445,7 @@ pub fn automation_discipline() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeron_proto::Trigger;
 
     fn row(when_missed: WhenMissed) -> Automation {
         let now = Utc::now();
@@ -1546,14 +1566,32 @@ mod tests {
         };
         let stored = store.insert(one, now).unwrap();
         assert_eq!(store.of_bot("ada").len(), 1);
-        // Its slot fired: the row has nothing left.
-        store.update_automation(&stored.id, |row| row.next_due_at = None);
+        // Its slot fired: the row has nothing left, and its run came back.
+        let run = |id: &str, automation_id: &str| AutomationRun {
+            id: id.into(),
+            automation_id: automation_id.into(),
+            bot_id: "ada".into(),
+            chat_id: "ada-chat".into(),
+            status: AutomationRunStatus::Running,
+            reason: "due".into(),
+            due_at: Some(now),
+            created_at: now,
+            started_at: Some(now),
+            finished_at: None,
+            thread_id: None,
+            thread_chat_id: None,
+            turn_id: None,
+            delivered: false,
+            result: None,
+        };
+        store.create_run(&stored.id, run("run-1", &stored.id), None);
         assert!(store.get(&stored.id).unwrap().is_finished());
-        store.settle_run(&stored.id, AutomationRunStatus::Completed, Some("ran".into()));
+        store.settle_run("run-1", AutomationRunStatus::Completed, Some("ran".into()));
         assert!(store.get(&stored.id).is_none(), "a finished one-shot goes");
         // A recurring one stays.
         let recurring = store.insert(row(WhenMissed::Skip), now).unwrap();
-        store.settle_run(&recurring.id, AutomationRunStatus::Completed, None);
+        store.create_run(&recurring.id, run("run-2", &recurring.id), None);
+        store.settle_run("run-2", AutomationRunStatus::Completed, None);
         assert!(store.get(&recurring.id).is_some());
     }
 

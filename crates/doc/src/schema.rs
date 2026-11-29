@@ -1716,6 +1716,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("botId", &doc_part.bot_id),
         ("botName", &doc_part.bot_name),
         ("botHandle", &doc_part.bot_handle),
+        ("automationId", &doc_part.automation_id),
+        ("automationTrigger", &doc_part.automation_trigger),
+        ("automationCard", &doc_part.automation_card),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;

@@ -322,6 +322,10 @@ mod tests {
         "Asia/Tokyo".parse().unwrap()
     }
 
+    fn utc() -> Tz {
+        "UTC".parse().unwrap()
+    }
+
     #[test]
     fn a_daily_expression_fires_at_its_hour_in_the_zone() {
         let schedule = CronSchedule::parse("0 7 * * *").unwrap();
@@ -375,15 +379,16 @@ mod tests {
     #[test]
     fn both_day_fields_restricted_means_either() {
         let schedule = CronSchedule::parse("0 7 1 * MON").unwrap();
-        let base = DateTime::parse_from_rfc3339("2026-11-29T00:00:00Z")
+        // 2026-11-29 is a Sunday, and the 30th is a Monday: the weekday
+        // matches first.
+        let base = DateTime::parse_from_rfc3339("2026-11-29T08:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        // 2026-12-01 is a Tuesday: the day-of-month matches.
-        let first = schedule.next_after(base, Utc).unwrap();
-        assert_eq!(first.date_naive().to_string(), "2026-12-01");
-        // The 7th is a Monday, so the weekday matches too.
-        let second = schedule.next_after(first, Utc).unwrap();
-        assert_eq!(second.date_naive().to_string(), "2026-12-07");
+        let first = schedule.next_after(base, utc()).unwrap();
+        assert_eq!(first.date_naive().to_string(), "2026-11-30");
+        // Then the 1st of the month, which is a Tuesday: the day-of-month.
+        let second = schedule.next_after(first, utc()).unwrap();
+        assert_eq!(second.date_naive().to_string(), "2026-12-01");
     }
 
     #[test]

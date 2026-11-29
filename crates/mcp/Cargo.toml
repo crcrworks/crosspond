@@ -17,6 +17,9 @@ base64 = "0.22"
 tracing.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+# An automation's local words ("tomorrow at 8:00") are read in the zone the
+# person named, so the tool and the engine agree on the moment.
+chrono-tz.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 bytes = "1"

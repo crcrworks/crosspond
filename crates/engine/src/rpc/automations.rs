@@ -20,9 +20,7 @@
 //! automations already declared it.
 
 use chrono::Utc;
-use zeron_proto::automation::{
-    Automation, ExecutionThread, Trigger, TriggerKind, WhenMissed,
-};
+use zeron_proto::automation::{Automation, ExecutionThread, Trigger, WhenMissed};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -248,12 +246,35 @@ impl EngineRpc {
             limit: Option<usize>,
         }
         let p: Params = super::parse_params(params)?;
-        let row = self.automation_for_caller(&p.automation_id)?;
         let Some(store) = self.doc_host.automations() else {
             return RpcReply::value(&serde_json::json!({ "runs": [] }));
         };
+        // A run outlives its row (a one-shot deletes itself once it ran), so the
+        // evidence stays readable: the row is resolved when it is still there,
+        // and the runs themselves are what an agent is held to otherwise.
+        let id = match self.resolve_automation(&p.automation_id) {
+            Ok(row) => row.id,
+            Err(RpcError::Failed(reason)) => {
+                if !store.runs_of(&p.automation_id).is_empty() {
+                    if let Some(calling) = super::bot_threads::calling_chat() {
+                        let bot = self.bot_conversation(&calling)?;
+                        let runs = store.runs_of(&p.automation_id);
+                        if runs.iter().all(|run| run.bot_id != bot) {
+                            return Err(RpcError::Failed(format!(
+                                "automation {} is not {bot}'s",
+                                p.automation_id
+                            )));
+                        }
+                    }
+                    p.automation_id.clone()
+                } else {
+                    return Err(RpcError::Failed(reason));
+                }
+            }
+            Err(other) => return Err(other),
+        };
         let limit = p.limit.unwrap_or(20).clamp(1, 200);
-        let mut runs = store.runs_of(&row.id);
+        let mut runs = store.runs_of(&id);
         runs.reverse();
         runs.truncate(limit);
         RpcReply::value(&serde_json::json!({ "runs": runs }))
@@ -301,20 +322,72 @@ impl EngineRpc {
             body: p.body.unwrap_or_default(),
             received_at: Utc::now(),
         };
-        let intake = store.intake_event(&self.workspace, self.doc_host.device_id(), event);
+        let intake = store.intake_event(
+            &self.workspace,
+            &self.doc_host,
+            self.doc_host.device_id(),
+            event,
+        );
         RpcReply::value(&intake)
+    }
+
+    /// One automation by id, unique id prefix, or exact name — the same
+    /// address the bot-to-bot calls take, so a bot that only knows what the
+    /// person called it can still act on it.
+    fn resolve_automation(&self, named: &str) -> Result<Automation, RpcError> {
+        let Some(store) = self.doc_host.automations() else {
+            return Err(RpcError::Failed("the automation ledger is not wired here".into()));
+        };
+        let named = named.trim();
+        if let Some(row) = store.get(named) {
+            return Ok(row);
+        }
+        // A bot's own rows only: the caller's scope is decided once, here.
+        let scope: Option<String> = match super::bot_threads::calling_chat() {
+            Some(calling) => Some(self.bot_conversation(&calling)?),
+            None => None,
+        };
+        let rows: Vec<Automation> = store
+            .all()
+            .into_iter()
+            .filter(|row| scope.as_deref().is_none_or(|bot| row.bot_id == bot))
+            .collect();
+        let by_prefix: Vec<&Automation> = rows
+            .iter()
+            .filter(|row| row.id.starts_with(named))
+            .collect();
+        if by_prefix.len() == 1 {
+            return Ok(by_prefix[0].clone());
+        }
+        if by_prefix.len() > 1 {
+            return Err(RpcError::Failed(format!(
+                "`{named}` fits {} automations: name one by its whole id",
+                by_prefix.len()
+            )));
+        }
+        let by_name: Vec<&Automation> = rows
+            .iter()
+            .filter(|row| row.name.eq_ignore_ascii_case(named))
+            .collect();
+        match by_name.as_slice() {
+            [only] => Ok((*only).clone()),
+            [] => Err(RpcError::Failed(format!("no such automation: {named}"))),
+            many => {
+                let ids: Vec<String> = many.iter().map(|row| row.id.clone()).collect();
+                Err(RpcError::Failed(format!(
+                    "`{named}` names {} automations ({}): name one by id",
+                    many.len(),
+                    ids.join(", ")
+                )))
+            }
+        }
     }
 
     /// One automation, and the caller's reading of its state. An agent caller
     /// may only touch its own bot's rows: anything else is refused by name, the
     /// same way a thread is.
     fn automation_for_caller(&self, automation_id: &str) -> Result<Automation, RpcError> {
-        let Some(store) = self.doc_host.automations() else {
-            return Err(RpcError::Failed("the automation ledger is not wired here".into()));
-        };
-        let row = store
-            .get(automation_id)
-            .ok_or_else(|| RpcError::Failed(format!("no such automation: {automation_id}")))?;
+        let row = self.resolve_automation(automation_id)?;
         if let Some(calling) = super::bot_threads::calling_chat() {
             let bot = self.bot_conversation(&calling)?;
             if row.bot_id != bot {
@@ -361,11 +434,6 @@ impl EngineRpc {
         }));
         value
     }
-}
-
-/// The kind of a trigger, for a caller that has only its words.
-pub fn trigger_kind(trigger: &Trigger) -> TriggerKind {
-    trigger.kind()
 }
 
 fn failed(error: crate::EngineError) -> RpcError {
