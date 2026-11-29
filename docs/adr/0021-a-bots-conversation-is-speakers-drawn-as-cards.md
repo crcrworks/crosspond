@@ -1,4 +1,4 @@
-# ADR 0019: A bot's conversation is speakers, drawn as cards
+# ADR 0021: A bot's conversation is speakers, drawn as cards
 
 - Status: Accepted
 - Date: 2026-11-30
