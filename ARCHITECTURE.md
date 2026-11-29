@@ -186,6 +186,53 @@ pick through `SetBotBinding`, and keeps no composer pick of its own. Ordinary
 chats are unchanged (issue #18,
 [ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md)).
 
+### A bot's automations: one entity, and firing is only an enqueue (ADR 0013)
+
+A bot's standing wiring — "every morning at 7, report yesterday's commits",
+"remind me tomorrow at 8", "when CI fails, look at it" — is **one** row,
+`zeron_proto::Automation` (`crates/proto/src/automation.rs`), differing only in
+its `Trigger`: `Recurring { cron, timezone }`, `Once { at, timezone? }` (it
+deletes itself once it ran) or `Event { source?, filters }`. What the three share
+is the hard part, and the engine owns it (`crates/engine/src/automations/`):
+durability, missed-slot recovery, dedupe and delivery.
+
+The ledger is one device-local file (`automations.json`, beside
+`bot-turns.json`) holding rows **and** runs, and a slot's run is written in the
+same write that moves its slot — so a crash in between finds the run, never a
+slot that looks unfired. One tick fires what is due; **firing is only an
+enqueue**: `thread = main` writes a `[automation: …]` turn onto the durable bot
+turn queue, `thread = child` (the default) starts a thread through the same path
+`SpawnBotThread` uses, whose result comes back as `[result for …]` (ADR 0006).
+The engine's stake ends there: what the run found, and whether the person hears
+it, stays the bot's.
+
+- **The boot settle blocks firing until it resolves.** A run whose message is in
+  its chat's transcript was handed over and stands as running; one begun and lost
+  (a claim older than `claim_grace`, no message) is closed, and its slot decided
+  afresh; one only pending waits for the tick. `AutomationStatus::Blocked` is
+  what the list says until the settle returns, and nothing scheduled fires before
+  it — a restart never proceeds in an ambiguous state.
+- **`when_missed` is data.** Within `MISSED_GRACE_MINUTES` (15) a slot is on
+  time. Past it, `Skip` records the slot as skipped (with the reason) and moves
+  on; `CatchUp` fires once, and its reason states when the last successful run
+  finished and how far back to cover — facts passed in the prompt, not recovery
+  guessed by machinery. A one-shot defaults to `catch_up`, a report to `skip`.
+- **An event never fires twice**, and one arriving mid-run is folded into that
+  run's reason (and into an undelivered main-thread turn's body) instead of
+  starting a second execution. Identity is the sender's event id or a hash of
+  its fields.
+- **The away guard holds, it does not skip.** 72 h without the person's words
+  (`automation-away.json`, the marker being authoritative; the evidence read from
+  their chats' own `lastMessageAt`) holds automations where they are; the next
+  message lets them go. `keepRunning` opts out, and an engine that never saw the
+  person is not away.
+- **Creation is conversational, and the card is the row.** The `automation` tool
+  is offered only in a bot's own conversation, and the IPC calls behind it pin
+  an agent to that bot. Creating posts a `system` row carrying one
+  `MessagePart::Automation` into the conversation it was made from — the card in
+  the chat and the row in the right sidebar's section are one row, and pause and
+  delete act on its id from either.
+
 ### Naming a bot: `@handle`
 
 A person pulls a bot into any conversation by typing `@handle` in its composer
