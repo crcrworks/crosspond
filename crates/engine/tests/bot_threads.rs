@@ -181,6 +181,29 @@ impl Rig {
         self.prompts.lock().unwrap().clone()
     }
 
+    /// A project (a `Space` row) on this device, as a client creates one.
+    async fn space(&self, space_id: &str, name: &str, path: &str) {
+        self.space_on(space_id, name, path, Some(&self.core.device_id)).await;
+    }
+
+    /// The same row on `device` (or on an unnamed device: `None` keeps this
+    /// engine's), as a peer's app would write it.
+    async fn space_on(&self, space_id: &str, name: &str, path: &str, device: Option<&str>) {
+        self.rpc(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": device.unwrap_or(&self.core.device_id),
+                "path": path,
+                "name": name,
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace");
+    }
+
     fn ran_containing(&self, needle: &str) -> usize {
         self.ran().iter().filter(|prompt| prompt.contains(needle)).count()
     }
@@ -658,5 +681,326 @@ async fn an_agent_cannot_start_a_thread_as_another_bot() {
         rig.threads(&chat_id).await.len() == 1,
         "only the bot's own one was written"
     );
+    rig.core.shutdown().await;
+}
+
+/// The override side of the chain (design 3.6): a bot linked to a project can
+/// start a thread in that project's checkout, the row records where it ran, and
+/// a project the bot is not linked to is refused by name rather than quietly
+/// running the work in the home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    rig.space("pond-space", "pond", &project_path).await;
+
+    // Not linked yet: named anyway, it is refused by name and says how.
+    let refused = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "fix the parser", "project": "pond" }),
+        )
+        .await
+        .expect_err("an unlinked project is refused");
+    assert!(refused.contains("not linked to the project pond"), "{refused}");
+    assert!(refused.contains("LinkBotProject"), "{refused}");
+    assert!(rig.threads(&chat_id).await.is_empty(), "a refusal writes nothing");
+
+    // Linked: the next prompt assembly lists it, with its role.
+    let linked = rig
+        .rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": "pond", "role": "the engine" }),
+        )
+        .await
+        .expect("link the project");
+    let links = linked["projects"].as_array().expect("the row carries its links");
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0]["spaceId"], "pond-space");
+    assert_eq!(links[0]["role"], "the engine");
+    // Idempotent, like the rest of the bot surface: linking again updates the
+    // role in place (a retried call, or a changed role, costs no unlink).
+    let relinked = rig
+        .rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": "pond-space", "role": "the engine and its tests" }),
+        )
+        .await
+        .expect("link the project again");
+    let links = relinked["projects"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "one link, not two");
+    assert_eq!(links[0]["role"], "the engine and its tests");
+    // A project nobody here has is refused by name, and changes nothing.
+    let unknown = rig
+        .rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": "nowhere" }),
+        )
+        .await
+        .expect_err("no such project");
+    assert!(unknown.contains("no such project"), "{unknown}");
+    let archived = rig
+        .rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .await
+        .expect("archive");
+    assert_eq!(archived["archivedAt"].is_string(), true);
+    let refused = rig
+        .rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": "pond" }),
+        )
+        .await
+        .expect_err("an archived bot's links do not change");
+    assert!(refused.contains("is archived"), "{refused}");
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": false }))
+        .await
+        .expect("unarchive");
+    // The bot's own turn reads the list from its row.
+    rig.rpc(methods::WAKE_BOT, json!({ "botId": "ada", "text": "which projects?" }))
+        .await
+        .expect("wakeBot");
+    rig.wait_for("the prompt lists the linked project", |rig| {
+        rig.ran_containing("## Your projects") >= 1
+            && rig
+                .ran()
+                .iter()
+                .any(|prompt| prompt.contains("**pond** (the engine and its tests)"))
+    })
+    .await;
+
+    // Started in it: the child is a chat of that project, in its checkout.
+    let spawned = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "fix the parser", "project": "pond" }),
+        )
+        .await
+        .expect("spawn in the linked project");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    assert_eq!(spawned["workspace"]["spaceId"], "pond-space");
+    assert_eq!(spawned["workspace"]["name"], "pond");
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(row.space_id.as_deref(), Some("pond-space"));
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(project_path.as_str()),
+        "the project's checkout, not the home"
+    );
+
+    // ... and the thread's own prompt says where it stands.
+    rig.wait_for("the thread ran", |rig| {
+        rig.ran_containing("fix the parser") == 1
+    })
+    .await;
+    let thread_prompt = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("This is a thread a bot started."))
+        .expect("the thread's prompt");
+    assert!(
+        thread_prompt.contains("You were started in the project pond"),
+        "{thread_prompt}"
+    );
+
+    // The listing carries the workspace, so a person reads where it ran.
+    let threads = rig.threads(&chat_id).await;
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0]["workspace"]["spaceId"], "pond-space");
+
+    // Unlinked, the choice is gone but the thread that used it keeps its row.
+    rig.rpc(
+        methods::UNLINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond-space" }),
+    )
+    .await
+    .expect("unlink");
+    let row = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert!(row.projects.is_empty(), "the link is gone");
+    let after = rig.threads(&chat_id).await;
+    assert_eq!(after[0]["workspace"]["spaceId"], "pond-space");
+    let gone = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "the next piece", "project": "pond" }),
+        )
+        .await
+        .expect_err("an unlinked project is refused again");
+    assert!(gone.contains("not linked to the project pond"), "{gone}");
+
+    // And with no project, a thread still shares the home (#19's half).
+    let home = rig.spawn("ada", "tidy the notes").await;
+    assert!(home["workspace"].is_null(), "no workspace recorded: the home");
+    rig.core.shutdown().await;
+}
+
+/// What a linked-project spawn refuses, by name: a project the bot no longer
+/// has a row for, one that fits two of its links, and one whose folder is on a
+/// device the thread does not run on. Nothing is written by any of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_in_a_project_that_cannot_work_here_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let here = dir.path().join("pond");
+    let there = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::create_dir_all(&there).unwrap();
+    rig.space("pond-space", "pond", &here.to_string_lossy()).await;
+    // A project on another device: the link is a row fact like any other (a
+    // peer's app can write it), but a thread of this bot can only run where the
+    // bot runs, so this is where the spawn has to refuse it. It is the second
+    // project called `pond`, so naming it by its name fits two.
+    rig.space_on("pond-remote", "pond", "/srv/remote", Some("remote-device"))
+        .await;
+    for (project, role) in [("pond-space", "the engine"), ("pond-remote", "the build box")] {
+        rig.rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": project, "role": role }),
+        )
+        .await
+        .expect("link");
+    }
+
+    let elsewhere = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "build it", "project": "the build box" }),
+        )
+        .await
+        .expect_err("a project on another device cannot be this thread's cwd");
+    assert!(elsewhere.contains("is a project on remote-device"), "{elsewhere}");
+
+    let ambiguous = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "build it", "project": "pond" }),
+        )
+        .await
+        .expect_err("a name that fits two is refused rather than guessed");
+    assert!(ambiguous.contains("fits 2 of ada's projects"), "{ambiguous}");
+
+    // The role the person gave it is a way to name it, as the name is.
+    let by_role = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "build it", "project": "the engine" }),
+        )
+        .await
+        .expect("the role names the link");
+    assert_eq!(by_role["workspace"]["spaceId"], "pond-space");
+
+    // Link another project, then lose its row: the spawn says so instead of
+    // starting the work in the home.
+    rig.space("gone-space", "gone", &there.to_string_lossy()).await;
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "gone-space" }),
+    )
+    .await
+    .expect("link the doomed one");
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "deleteSpace", "spaceId": "gone-space" }),
+    )
+    .await
+    .expect("deleteSpace");
+    let dangling = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "build it", "project": "gone" }),
+        )
+        .await
+        .expect_err("a link whose project is gone cannot be a cwd");
+    assert!(dangling.contains("its project is gone"), "{dangling}");
+
+    // Only the one successful spawn wrote a thread row.
+    assert_eq!(rig.threads(&chat_id).await.len(), 1);
+    rig.core.shutdown().await;
+}
+
+/// A bot's conversation can itself be a chat of a project (ADR 0012 keeps one
+/// that already had a folder). A thread started with **no** `project` inherits
+/// everything the parent works in — its project as well as its folder — so it
+/// still gets its own worktree and its row names the right workspace instead of
+/// reading as "the home".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_without_a_project_inherits_its_parents_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    rig.space("pond-space", "pond", &project_path).await;
+
+    // The bot's conversation is a chat of that project: created in it, then
+    // named as the bot's conversation (the pair `attach_conversation` keeps).
+    let chat_id = "ada-chat".to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": chat_id,
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat in the project");
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({
+            "botId": "ada",
+            "name": "Ada",
+            "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+            "conversationChatId": chat_id,
+        }),
+    )
+    .await
+    .expect("createBot");
+    let parent = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(parent.space_id.as_deref(), Some("pond-space"));
+    assert_eq!(parent.cwd.as_deref(), Some(project_path.as_str()));
+
+    // No `project` named: the child inherits the parent's project, exactly as
+    // it inherits its folder.
+    let spawned = rig.spawn("ada", "fix the parser").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(
+        row.space_id.as_deref(),
+        Some("pond-space"),
+        "a child with no project inherits its parent's project"
+    );
+    assert_eq!(row.cwd.as_deref(), Some(project_path.as_str()));
+    // ... and the row says where it ran, rather than "the home".
+    assert_eq!(spawned["workspace"]["spaceId"], "pond-space");
+    assert_eq!(spawned["workspace"]["name"], "pond");
+    // A non-git project has no worktree to make; the folder is the point.
+    assert_eq!(spawned["workspace"]["path"], project_path.as_str());
+
+    // A named project still wins over the inherited one.
+    let other = dir.path().join("site");
+    std::fs::create_dir_all(&other).unwrap();
+    rig.space("site-space", "site", &other.to_string_lossy()).await;
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "site" }),
+    )
+    .await
+    .expect("link");
+    let chosen = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "style it", "project": "site" }),
+        )
+        .await
+        .expect("spawn in the named project");
+    assert_eq!(chosen["workspace"]["spaceId"], "site-space");
+
     rig.core.shutdown().await;
 }
