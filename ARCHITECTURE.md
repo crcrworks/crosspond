@@ -240,6 +240,39 @@ is prompt guidance only (`## Answering`: the person reads the message, the rest
 is the bot's working page) — Jaz's tool-level separation is a follow-up, and the
 voice does not wait on it.
 
+### Making a bot: there is one, and it makes the rest (ADR 0015)
+
+A person does not create bots in a form. The engine ships exactly one —
+**Settings** (`zeron_proto::SETTINGS_BOT_ID`, `crates/engine/src/settings_bot.rs`)
+— and seeds it into any profile that has no bots at all: its row, its home
+(`BOTS.md` with a seeded persona that teaches Crosspond's concepts, `MEMORY.md`,
+`memory/`), its conversation (an ordinary chat carrying its `botId`, its
+binding, and its home as the cwd) and its bundled skills. It *is* the first-run
+experience, and it is a normal bot: same prompt assembly, same voice (ADR 0014),
+same threads and memory. A profile that already has bots keeps them; a start
+only refreshes Settings' own skills, so an upgraded engine adds no second row.
+
+The other bots are made by asking it. `NewBot {name, purpose, harness, model?,
+reasoning?, projects?}` mints the id (an agent has none to hand out), makes the
+home, writes `purpose` as the new bot's `BOTS.md`, links the named projects and
+makes and greets its conversation — the row is in the sidebar before the answer.
+`BotSettings` is the read side (binding, linked projects, whether it is
+archived), `SetBotBinding` the write side (scoped to a bot's binding until a
+per-purpose model registry exists), and `DeleteBot` removes a row while
+refusing `settings` itself — whoever asks, the app included. The engine accepts
+all four from an agent only in the settings bot's own conversation (the calling
+chat from its agent token), so the tool surface is the bot's job and not a wider
+reach for every bot; the app's own caller keeps `SetBotBinding` (the composer's
+model picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers `create_bot`,
+`configure_bot_model` and `delete_bot` in that conversation alone.
+
+Its skills are the existing skill format, not a second one: `create-bot`,
+`configure-model` and `delete-bot` live at `<home>/.agents/skills/<name>/SKILL.md`
+— the shared convention every harness scans from its turn's cwd, which for a bot
+is its home — compiled in and rewritten only when their text changes. Nothing
+in the app offers a creation form; a "+" that opens Settings' conversation would
+be the client's choice.
+
 ### Naming a bot: `@handle`
 
 A person pulls a bot into any conversation by typing `@handle` in its composer

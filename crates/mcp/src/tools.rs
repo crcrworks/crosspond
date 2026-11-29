@@ -24,6 +24,7 @@ use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
 use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Crosspond, session_for, short};
 
 mod bot_threads;
+mod bots_admin;
 mod commands;
 mod memory;
 mod delegation;
@@ -32,6 +33,7 @@ mod plugins;
 mod themes;
 pub use plugins::ListedTool;
 use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD};
+use bots_admin::{CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL};
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 pub(crate) use plugins::is_plugin_tool_name;
 
@@ -295,6 +297,46 @@ fn catalog() -> Vec<ToolDef> {
                 "required": ["brief"]
             }),
         },
+        ToolDef {
+            name: CREATE_BOT_TOOL,
+            description: CREATE_BOT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "What the person will call it: one or two words, as they said it." },
+                    "purpose": { "type": "string", "description": "What the bot is for, in the person's words. This becomes the new bot's instructions (`BOTS.md`), so write it as an instruction to that bot. Omit it only when the person gave none." },
+                    "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex." },
+                    "model": { "type": "string", "description": "A model id that harness declares. Omit it and the harness's own default decides — never guess an id." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers, when the person named one." },
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Project ids (list_projects) its threads may work in. Omit for a bot that works in its home." }
+                },
+                "required": ["name", "harness"]
+            }),
+        },
+        ToolDef {
+            name: CONFIGURE_BOT_MODEL,
+            description: CONFIGURE_BOT_MODEL_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot's id, a unique id prefix, or its exact name. Omit it for yourself (the settings bot)." },
+                    "harness": { "type": "string", "description": "The agent it should run on. Omit it to read the current binding and change nothing." },
+                    "model": { "type": "string", "description": "A model id that harness declares; omit it to go back to the harness's default." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers." }
+                }
+            }),
+        },
+        ToolDef {
+            name: DELETE_BOT_TOOL,
+            description: DELETE_BOT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot to delete: its id, a unique id prefix, or its exact name." }
+                },
+                "required": ["bot"]
+            }),
+        },
     ];
     for (name, single, description) in [
         (
@@ -401,6 +443,24 @@ const WAIT_ON_BACKGROUND: &str = "wait_on_background";
 /// with and somewhere for an answer to come back to.
 const LIST_BOTS: &str = "list_bots";
 const MESSAGE_BOT: &str = "message_bot";
+
+const CREATE_BOT_DESCRIPTION: &str = "\
+Create a new Crosspond bot: its name, what it is for (this becomes its instructions), the agent and \
+model it runs on, and the projects its threads may work in. It appears in the sidebar at once, with \
+a conversation of its own; the engine writes its home folder and opens it with one greeting turn it \
+answers itself. Confirm the name, purpose and model with the person before you call this — do not \
+invent any of them — and never create a second bot to correct the first.";
+
+const CONFIGURE_BOT_MODEL_DESCRIPTION: &str = "\
+Read or change the model a bot runs on: its harness, an optional model id, an optional effort level. \
+Without `harness` it only reads, and answers the current binding. A change applies to the bot and to \
+its conversation at once, so its next turn is the new one. Only what the harness declares is accepted \
+(see list_models): never guess a model id, and report a refusal as it is.";
+
+const DELETE_BOT_DESCRIPTION: &str = "\
+Delete a bot's row: its place in the sidebar goes, while its conversation and its home folder on disk \
+stay. Only after the person confirms in this conversation, in their own words, which bot — repeat the \
+name back first. The settings bot itself cannot be deleted.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
@@ -997,6 +1057,12 @@ impl Tools {
                 // A thread reports back to a bot: only a bot's own
                 // conversation can start one (ADR 0006).
                 CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => self.bot_id().is_some(),
+                // Making and configuring bots is the settings bot's job, not
+                // every bot's (design 3.9): offered only in its conversation,
+                // and the engine refuses any other caller as well.
+                CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | DELETE_BOT_TOOL => {
+                    self.bot_id() == Some(zeron_proto::SETTINGS_BOT_ID)
+                }
                 _ => true,
             })
             .collect()
@@ -1040,6 +1106,9 @@ impl Tools {
             "archive_chat" => self.archive_chat(parse(args)?).await,
             LIST_BOTS => self.list_bots().await,
             MESSAGE_BOT => self.message_bot(parse(args)?).await,
+            CREATE_BOT_TOOL => self.create_bot(parse(args)?).await,
+            CONFIGURE_BOT_MODEL => self.configure_bot_model(parse(args)?).await,
+            DELETE_BOT_TOOL => self.delete_bot(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
@@ -2492,6 +2561,51 @@ mod tests {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "ok": params["taskId"] != "nope" }))
                 }
+                methods::NEW_BOT => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "bot-new",
+                        "name": params["name"],
+                        "deviceId": "dev-local",
+                        "backend": {
+                            "harness": params["harness"],
+                            "model": params["model"],
+                        },
+                        "conversationChatId": "bot-new-chat",
+                    }))
+                }
+                // The engine answers for whichever bot was named, and says
+                // whether it is the settings bot (the one a delete refuses).
+                methods::BOT_SETTINGS => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    let key = params["bot"].as_str().unwrap_or("settings");
+                    let (id, name) = match key {
+                        "settings" => ("settings", "Settings"),
+                        "ada" => ("ada", "Ada"),
+                        other => (other, other),
+                    };
+                    RpcReply::Value(json!({
+                        "id": id,
+                        "name": name,
+                        "archived": false,
+                        "local": true,
+                        "settings": id == "settings",
+                        "backend": { "harness": "mock", "model": "mock-1" },
+                        "conversationChatId": format!("{id}-chat"),
+                        "projects": [],
+                    }))
+                }
+                methods::SET_BOT_BINDING => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": params["botId"],
+                        "backend": params["backend"],
+                    }))
+                }
+                methods::DELETE_BOT => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "deleted": true }))
+                }
                 methods::SPAWN_BOT_THREAD => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({
@@ -2626,6 +2740,98 @@ mod tests {
             assert_eq!(def.input_schema["type"], "object", "{}", def.name);
             assert!(!def.description.is_empty());
         }
+    }
+
+    /// The settings bot's tools: offered only in its own conversation, and
+    /// wired to the engine calls that gate on the same thing.
+    #[tokio::test]
+    async fn the_settings_bot_makes_configures_and_deletes_bots_and_no_one_else_does() {
+        let world = Arc::new(World::default());
+        // Every other bot's conversation, and a plain chat: not a settings
+        // surface (the engine refuses those callers too).
+        for origin in [
+            Origin {
+                chat_id: Some("ada-chat".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+            origin("chat-alpha-1"),
+        ] {
+            let tools = agent_tools(world.clone(), origin);
+            for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, DELETE_BOT_TOOL] {
+                assert!(!tools.has(name), "{name} is the settings bot's");
+            }
+        }
+
+        let settings = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("settings-chat".into()),
+                bot_id: Some(zeron_proto::SETTINGS_BOT_ID.into()),
+                ..Default::default()
+            },
+        );
+        for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, DELETE_BOT_TOOL] {
+            assert!(settings.has(name));
+        }
+
+        // Create: the purpose and the binding go to the engine as given.
+        let made = settings
+            .call(
+                CREATE_BOT_TOOL,
+                json!({
+                    "name": "Ada",
+                    "purpose": "You look after the pond site.",
+                    "harness": "mock",
+                    "model": "mock-1",
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(made["bot"]["name"], "Ada", "{made}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::NEW_BOT);
+            assert_eq!(params["name"], "Ada");
+            assert_eq!(params["purpose"], "You look after the pond site.");
+            assert_eq!(params["harness"], "mock");
+        }
+
+        // Configure: no harness reads and changes nothing; one applies the
+        // binding to that bot, by the id the read answered with.
+        let read = settings
+            .call(CONFIGURE_BOT_MODEL, json!({ "bot": "ada" }))
+            .await
+            .unwrap();
+        assert_eq!(read["bot"]["backend"]["model"], "mock-1", "{read}");
+        assert!(read["note"].as_str().unwrap().contains("Nothing changed"));
+        let changed = settings
+            .call(
+                CONFIGURE_BOT_MODEL,
+                json!({ "bot": "ada", "harness": "mock", "model": "mock-narrow" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed["bot"]["backend"]["model"], "mock-narrow", "{changed}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::SET_BOT_BINDING);
+            assert_eq!(params["botId"], "ada");
+            assert_eq!(params["backend"]["model"], "mock-narrow");
+        }
+
+        // Delete: refused for the settings bot itself before anything is
+        // written, and otherwise the engine's delete.
+        let refused = settings.call(DELETE_BOT_TOOL, json!({ "bot": "settings" })).await;
+        assert!(
+            refused.unwrap_err().contains("cannot be deleted"),
+            "the settings bot is not deletable"
+        );
+        let deleted = settings.call(DELETE_BOT_TOOL, json!({ "bot": "ada" })).await.unwrap();
+        assert_eq!(deleted["deleted"], json!(true), "{deleted}");
+        assert_eq!(deleted["bot"]["name"], json!("Ada"), "{deleted}");
     }
 
     #[tokio::test]
