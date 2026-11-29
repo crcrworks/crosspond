@@ -35,6 +35,7 @@ local ds = require("@ds")
 local locale = require("@ds/locale")
 local SessionLanes = require("@ds/session_lanes")
 local sessions = require("@account/sessions")
+local BotThreads = require("@account/bot_threads")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
 
@@ -140,6 +141,10 @@ local CHILD = "chat:"
 -- listed as a subagent is; those the person started aren't. A child chat's
 -- says what it runs on and, when that's another device than the chat's own,
 -- where; what it asks the person, answered on its row; and can be stopped.
+-- A child whose row has no status yet (a bot's thread the supervisor has not
+-- sent the brief of, or whose device stopped reporting) counts as running
+-- while the thread itself is open (`BotThreads.is_open`): the row lags the
+-- thread, and a thread nobody draws is one the person cannot open.
 local asks = ui.shared("chat.asks", {} :: { [string]: string })
 local ask_details = ui.shared("chat.ask_details", {} :: { [string]: any })
 -- What a child asks, as its row shows it: an approval, what it would do, to
@@ -190,6 +195,16 @@ function M.tasks(session: string?): { any }
 	table.sort(children, function(a: any, b: any): boolean
 		return (a.created or 0) < (b.created or 0)
 	end)
+	-- (A bot's thread the engine still holds open, by its child chat: the row
+	-- lags the spawn -- the brief goes out on the supervisor's next look, and
+	-- a quiet or restarted device can leave the child's row unsettled -- so
+	-- the thread's own reading says it is running when the row does not.)
+	local open: { [string]: boolean } = {}
+	for _, t in BotThreads.of(session) do
+		if BotThreads.is_open(t) then
+			open[t.chat] = true
+		end
+	end
 	for _, c in children do
 		if c.child_kind ~= nil then
 			local task: any = {
@@ -199,7 +214,16 @@ function M.tasks(session: string?): { any }
 				detail = sessions.ran_on(c),
 			}
 			local st = c.status
-			if st == "working" or st == "waiting" or st == "input" then
+			if st == nil then
+				-- (No live row yet: its thread is open, so it is at work; settled,
+				-- the row would have said how.)
+				if open[c.id] then
+					table.insert(active, task)
+				else
+					task.ended = "done"
+					table.insert(finished, 1, task)
+				end
+			elseif st == "working" or st == "waiting" or st == "input" then
 				task.since = c.since
 				task.stops = true
 				if st == "input" then

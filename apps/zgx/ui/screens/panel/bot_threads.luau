@@ -1,10 +1,10 @@
 --!strict
 -- A conversation's child threads, as the right sidebar keeps them: every
 -- thread a bot started from this conversation, still running or long
--- settled, newest first (ADR 0009). It is the archive the strip above the
--- composer points at: the strip shows only what is open right now, while
--- this lists what came back too, each thread's state and when it last
--- moved. A row opens the child's chat.
+-- settled, newest first (ADR 0009). It is the archive of what the tray
+-- above the composer shows while a thread runs (ADR 0015): the tray lists
+-- only the open ones, while this lists what came back too, each thread's
+-- state and when it last moved. A row opens the child's chat.
 --
 --   BotThreads { session = fn, opening = fn(child id, title) }
 --
