@@ -221,7 +221,7 @@ local function field(label: string, value: string, sub: (string | () -> string)?
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
-		py = 6,
+		py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
 		ui.text { label, w_full = true, text_size = SUB, color = "$text.tertiary" },
 		ui.text { value, w_full = true, wrap = true, text_size = "$font.size.sm", color = "$text.primary" },
 		if sub
@@ -378,7 +378,12 @@ function M.Pane(props: Props): Node
 		if props.showing and not props.showing() then
 			return
 		end
-		pcall(mcp.refresh)
+		-- (A host without the call — a fixture's, a test's — keeps the
+		-- servers it has rather than the pane failing.)
+		local ok, promise = pcall(mcp.refresh)
+		if ok and promise and promise.after then
+			promise:after(function() end, function() end)
+		end
 	end)
 	local function header(): Node
 		local id = chat:get() or ""
@@ -676,7 +681,7 @@ function M.Pane(props: Props): Node
 						w_full = true,
 						items = "center",
 						gap = "$space.2",
-						py = 6,
+						py = ui.raw(6, "the profile's face row, as a field's height"),
 						ds.Avatar {
 							seed = if bot then bot.id else "",
 							size = 20,
@@ -713,7 +718,7 @@ function M.Pane(props: Props): Node
 						locale.t("panel.bot_info.model.by_purpose"),
 						w_full = true,
 						wrap = true,
-						py = 4,
+						py = "$space.1",
 						text_size = SUB,
 						color = "$text.tertiary",
 					},
@@ -731,7 +736,7 @@ function M.Pane(props: Props): Node
 						w_full = true,
 						items = "center",
 						gap = "$space.2",
-						py = 5,
+						py = "$space.1",
 						ui.div {
 							w = 6,
 							h = 6,
@@ -766,7 +771,7 @@ function M.Pane(props: Props): Node
 				for _, name in skills do
 					table.insert(chips, badge.Badge { name, tone = "neutral", size = "sm" })
 				end
-				return ui.row { w_full = true, gap = "$space.1", flex_wrap = true, py = 4, table.unpack(chips) }
+				return ui.row { w_full = true, gap = "$space.1", flex_wrap = true, py = "$space.1", table.unpack(chips) }
 			end),
 			group(id, "memory", locale.s("panel.bot_info.group.memory"), function(): string
 				return "MEMORY.md"
@@ -778,7 +783,7 @@ function M.Pane(props: Props): Node
 						locale.t("panel.bot_info.memory.note"),
 						w_full = true,
 						wrap = true,
-						py = 4,
+						py = "$space.1",
 						text_size = SUB,
 						color = "$text.tertiary",
 					},

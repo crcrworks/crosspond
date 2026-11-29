@@ -14,20 +14,6 @@ local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
 local Panel = require("@app/screens/panel")
 
--- What the pane's rows did: `open:<child>` for a thread, `archive` for the
--- archive row, `kind:<name>` for one of the bot's own tools.
-local calls = ui.state("test_bot_pane_calls", {} :: { string })
-local function note(what: string)
-	local list = table.clone(calls:peek())
-	table.insert(list, what)
-	calls:set(list)
-end
-ui.command {
-	id = "test.bot_pane_calls",
-	title = "What the bot's pane did",
-	run = function() end,
-}
-
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`), so the
 -- same panel beside each shows what each should.
 local at = os.time()
@@ -114,6 +100,9 @@ ui.command {
 return ui.column {
 	w_full = true,
 	h_full = true,
+	-- (Under the window's own buttons, which this fixture has no shell to
+	-- stand them in: the pane starts where the title bar ends.)
+	pt = ui.raw(38, "the title bar's strip, which this fixture has no shell for"),
 	ui.presence(which, function(id: string): Node
 		return Panel.Panel {
 			visible = function(): boolean

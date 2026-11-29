@@ -117,6 +117,29 @@ fn the_pane_fits_its_least_width() {
     let pane = app.bounds("#panel-bot-info");
     eprintln!("PANE {pane:?}");
     assert!(pane.width <= 320., "the pane stands at its least: {pane:?}");
+    // A thread's row keeps its badge, and the section heading its count, in
+    // the pane's width.
+    // Each running thread's row says how it stands, badge and all.
+    assert!(app.tree().contains("Working"), "no state badge at the least width: {}", app.tree());
+    for part in ["#bot-info-thread-bt1", "#panel-bot-info-running"] {
+        let at = app.bounds(part);
+        eprintln!("{part} {at:?}");
+        assert!(
+            at.x + at.width <= pane.x + pane.width + 1.,
+            "{part} runs past the pane: {at:?} in {pane:?}"
+        );
+    }
+    // The header's controls stay inside it: the gear at its top right, and
+    // the provider the bot's turns run on beside it.
+    for part in ["#panel-bot-info-gear", "#panel-bot-info-provider", "#panel-bot-info-actions"] {
+        let at = app.bounds(part);
+        eprintln!("{part} {at:?}");
+        assert!(at.height > 0., "{part} is not drawn: {at:?}");
+        assert!(
+            at.x + at.width <= pane.x + pane.width + 1.,
+            "{part} runs past the pane: {at:?} in {pane:?}"
+        );
+    }
     app.click("#panel-bot-info-gear");
     app.frames(30);
     for group in [
