@@ -68,9 +68,14 @@ Three questions had no answer in the code:
    strip the moment its turn settles, because its result has already gone
    back into the conversation as a turn (ADR 0006); that is what "only
    active children appear" means here, structurally: the strip's list is
-   `status not in {completed, failed, cancelled}`. The strip's height is
-   reported to the page, which keeps the transcript clear of it (the
-   dock's foot moves up by it) — so it takes room only while it is there.
+   `status not in {completed, failed, cancelled}`. The strip and the pill are
+   one block (`#chat-composer-block`) whose foot is the page's foot, so the
+   strip grows the block *upward* by its own height — and the page keeps the
+   transcript clear of that height (the dock's foot moves up by the same
+   number, `Dock.room`'s `strip`). Counted once, never twice: the block's
+   foot stays docked and the height reaches the transcript only through
+   `Dock.room`. A strip with none open takes no room at all: it draws
+   nothing and reports no height.
 
 4. **The right sidebar keeps the archive.** A panel tab of its own kind
    (`bot_threads`, `screens/panel/bot_threads`) lists every thread the

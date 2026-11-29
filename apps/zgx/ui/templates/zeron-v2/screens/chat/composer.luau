@@ -1831,13 +1831,14 @@ local function Composer(): Node
 			justify = "center",
 			-- Mid-page on a new chat, docked on a session: sliding there as it
 			-- sends from a new chat (with its prompt), there at once otherwise
-			-- (another chat, a new chat: `place`).
+			-- (another chat, a new chat: `place`). The strip of child threads
+			-- and the pill are one block whose foot is the page's foot
+			-- (screens/chat/child_strip): the block grows *upward* by the
+			-- strip's height, so nothing here lifts it as well.
 			id = "chat-composer-dock",
 			y = function(): number
 				if not new_chat() then
-					-- (An open conversation's child threads stand over the pill:
-					-- the strip and the pill are one block at the page's foot.)
-					return place:get() - shared.child_strip_h:get()
+					return place:get()
 				end
 				local tall = presented_height()
 				if tall <= 0 then
@@ -1847,20 +1848,18 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
-			-- (There while any thread of it is open: the strip takes its own
-			-- height as it lays out, and the page keeps clear by it. It takes
-			-- the whole of the conversation's width: the row above centres its
-			-- children, and the strip's words read from the pill's left edge.)
-			ui.show(function(): boolean
-				local id = session_id:get()
-				return not new_chat() and id ~= nil and #ChildStrip.open(id) > 0
-			end, ui.div {
-				grow = 1,
+			-- (The pill and, over it while any thread of the conversation is
+			-- open, its strip of child threads: one column, as wide as the
+			-- conversation's own, so the two stand at the same edges and the
+			-- block's foot stays the page's foot. The row above centres its
+			-- children (and its y is the block's).)
+			ui.column {
+				id = "chat-composer-block",
 				w_full = true,
+				shrink = 0,
 				max_w = function(): number
 					return prefs.conversation_width:get()
 				end,
-				shrink = 0,
 				ChildStrip.ChildStrip {
 					chat = function(): string?
 						return session_id:get()
@@ -1874,7 +1873,6 @@ local function Composer(): Node
 					folds = shared.child_strip_folds,
 					height = shared.child_strip_h,
 				},
-			}),
 			ui.div {
 				id = "chat-composer",
 				hook = "chat.composer",
@@ -1908,6 +1906,7 @@ local function Composer(): Node
 				ui.show(function(): boolean
 					return not route.needs_project:get() and route.current:get().name ~= "plugin"
 				end, composer()),
+			},
 			},
 		},
 		-- Files carried over the chat (the page or the composer): all of it

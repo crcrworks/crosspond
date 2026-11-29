@@ -132,6 +132,9 @@ and the rail shows none. A conversation's open child threads stand as a strip
 over its composer (`ui/screens/chat/child_strip.luau`): a chip each, folded to
 one line, opened to the head of each brief, opening the child's chat — and a
 settled thread leaves it at once, its result already a turn in the conversation.
+Strip and pill are one block (`#chat-composer-block`) docked at the page's
+foot, so the strip grows the block upward by its own height and the transcript's
+foot is kept clear of that height once (`Dock.room`'s `strip`).
 The right sidebar keeps the archive as a panel tab of its own
 (`ui/screens/panel/bot_threads.luau`): every thread the bot started, newest
 first, with its state and when it moved. Both read

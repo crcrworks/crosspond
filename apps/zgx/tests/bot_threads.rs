@@ -60,6 +60,38 @@ fn the_strip_stands_over_the_pill_at_its_edges() {
     assert!((strip.width - pill.width).abs() < 2., "and is as wide: {strip:?} vs {pill:?}");
 }
 
+/// The block the strip and the pill share grows *upward*: its foot stays the
+/// page's foot whether or not a strip is over the pill (the strip's height is
+/// counted once, by the column, not again by the dock's `y`).
+#[test]
+fn the_strip_grows_up_from_the_page_s_foot() {
+    let mut app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(25);
+    assert!(app.host.run_command("go_s2"), "no command go_s2");
+    app.frames(30);
+    // (The page's own foot: the fixture's 800 px, as the scene was resized.)
+    let foot = 800.0_f32;
+    let alone = app.bounds("#chat-composer-block");
+    eprintln!("NO STRIP {alone:?} page {foot}");
+    assert!(app.host.run_command("bot_threads"), "no command bot_threads");
+    app.frames(30);
+    let strip = app.bounds("#chat-child-strip");
+    let with = app.bounds("#chat-composer-block");
+    let pill = app.bounds("#chat-composer");
+    eprintln!("STRIP {strip:?} BLOCK {with:?} PILL {pill:?} page {foot}");
+    assert!(strip.height > 0., "the strip drew: {strip:?}");
+    let foot_of = |b: zgx::scene::Rect| b.y + b.height;
+    assert!(
+        (foot_of(alone) - (foot - 8.)).abs() < 2.,
+        "no strip: the block's foot is the page's foot (8 px of it): {alone:?} on {foot}"
+    );
+    assert!(
+        (foot_of(with) - foot_of(alone)).abs() < 2.,
+        "the strip grows the block upward, not off the foot: {with:?} vs {alone:?}"
+    );
+ }
+
 #[test]
 fn the_sidebar_lists_the_bots_above_the_sessions() {
     let mut app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join("sidebar_fixture.luau")));
@@ -76,3 +108,4 @@ fn the_sidebar_lists_the_bots_above_the_sessions() {
     assert!(tree.contains("Input"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
+

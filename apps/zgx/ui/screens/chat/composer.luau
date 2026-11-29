@@ -1860,14 +1860,14 @@ local function Composer(): Node
 			justify = "center",
 			-- Mid-page on a new chat, docked on a session: sliding there as it
 			-- sends from a new chat (with its prompt), there at once otherwise
-			-- (another chat, a new chat: `place`). Docked, an open
-			-- conversation's child threads stand over it, so the pill moves up
-			-- by their strip's height (screens/chat/child_strip): the strip
-			-- and the pill are one block at the page's foot.
+			-- (another chat, a new chat: `place`). The strip of child threads and
+			-- the pill are one block whose foot is the page's foot
+			-- (screens/chat/child_strip): the block grows *upward* by the
+			-- strip's height, so nothing here lifts it as well.
 			id = "chat-composer-dock",
 			y = function(): number
 				if not new_chat() then
-					return place:get() - shared.child_strip_h:get()
+					return place:get()
 				end
 				local tall = presented_height()
 				if tall <= 0 then
@@ -1890,10 +1890,6 @@ local function Composer(): Node
 					return prefs.conversation_width:get()
 				end,
 				ChildStrip.ChildStrip {
-					open = function(): boolean
-						local id = session_id:get()
-						return not new_chat() and id ~= nil and #ChildStrip.open(id) > 0
-					end,
 					chat = function(): string?
 						return session_id:get()
 					end,
