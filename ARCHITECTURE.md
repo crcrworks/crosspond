@@ -291,6 +291,29 @@ is prompt guidance only (`## Answering`: the person reads the message, the rest
 is the bot's working page) — Jaz's tool-level separation is a follow-up, and the
 voice does not wait on it.
 
+### Coordination is thread-first: the conversation talks, threads work (ADR 0020)
+
+A bot walks the same line every turn: speak to the person, or hand the work to a
+thread. `crates/engine/src/bots.rs::WORK_BOUNDARY` names both sides of it in the
+prompt of the bot's **own conversation only**, right after `VOICE`. The
+conversation keeps quick factual answers and clarifying questions, decisions and
+preference questions, thinking a choice through with the person, coordination
+with the person and the other bots, and auditing and synthesising what threads
+return before passing it on. A thread (`create_thread`) owns code or file
+changes; repository, source or multi-file investigation and diagnosis even when
+brief; command execution and verification (tests, logs, builds); creating or
+changing an artifact; research beyond a quick factual lookup; and anything
+long-running or potentially long-running. One thread per independent task: not
+one per step, and not the conversation itself. The bot acknowledges work in one
+line, starts the thread, and ends its turn; the result comes back as a
+`[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
+(`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
+discipline (one paragraph, usually under 100 words, links over copied state, the
+approach belongs to the thread). Worker threads are unchanged: `VOICE` and
+`WORK_BOUNDARY` are not in the thread prompt, because a thread is the worker and
+has no threads of its own. The split is prompt and tool-contract text only — no
+scheduling, ledger or telemetry rides on it.
+
 ### A bot's automations: one entity, and firing is only an enqueue (ADR 0017)
 
 A bot's standing wiring — "every morning at 7, report yesterday's commits",

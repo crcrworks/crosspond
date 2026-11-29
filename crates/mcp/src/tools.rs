@@ -124,8 +124,9 @@ const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the e
 
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
-/// the brief discipline the engine states in the bot's prompt.
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
+/// the boundary and brief discipline the engine states in the bot's prompt
+/// (issue 67: threads are the default place for work, not only for large tasks).
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Acknowledge the work in one line, start the thread, then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -2866,6 +2867,45 @@ mod tests {
             .expect("an agent connection names its chat");
         let client = memory_client(zeron_rpc::agent_service(world, chat));
         Tools::new(Arc::new(Crosspond::with_client(client, origin)))
+    }
+
+    #[tokio::test]
+    async fn create_thread_presents_threads_as_the_default_place_for_work() {
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == "create_thread")
+            .expect("listed in a bot's conversation");
+        let text = def.description;
+        // The default boundary, not a short list of unusually large tasks
+        // (issue 67).
+        assert!(text.contains("default place for work"), "{text}");
+        for owned in [
+            "code or file changes",
+            "investigation and diagnosis, even when brief",
+            "verification (tests, logs, builds)",
+            "creating or changing an artifact",
+            "research beyond a quick factual lookup",
+            "long-running",
+        ] {
+            assert!(text.contains(owned), "{owned}: {text}");
+        }
+        for kept in [
+            "quick factual answers",
+            "decisions and thinking",
+            "auditing and synthesising",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        // One independent task per thread, not one per step.
+        assert!(text.contains("one thread per independent task"), "{text}");
+        assert!(
+            text.contains("do not split a task into a thread per step"),
+            "{text}"
+        );
+        // The brief discipline and the result return are preserved.
+        assert!(text.contains("usually under 100 words"), "{text}");
+        assert!(text.contains("leave the approach to the thread"), "{text}");
+        assert!(text.contains("[result for …]"), "{text}");
     }
 
     #[tokio::test]
