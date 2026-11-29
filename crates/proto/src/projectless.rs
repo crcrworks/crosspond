@@ -6,11 +6,45 @@
 //! host's home; the host expands it, and creates the folder, when it runs.
 //! Chats created before scratch folders store `~` and keep running in the
 //! host's home, so their agent sessions (keyed by cwd) still resume.
+//!
+//! A bot is the exception: its home ([`BOTS_DIR`]) is the bot's one permanent
+//! place (design 3.6), so its own conversation and the threads it starts run
+//! there instead of in a dated scratch folder — a scratch cwd would evaporate
+//! whatever the bot made in a direct conversation.
 
 use chrono::{DateTime, Utc};
 
 /// Home-relative parent of every projectless chat's folder.
 pub const SCRATCH_ROOT: &str = "~/.zeron/scratch";
+
+/// Home-relative parent of every bot home (`{data}/bots`, beside the scratch
+/// folder): the bot's private folder is its cwd, not a copy of it.
+pub const BOTS_DIR: &str = "~/.zeron/bots";
+
+/// The home of the bot whose home-relative folder is `dir` (the bot's
+/// `home` field, written by the device that made it).
+///
+/// `Some` only for a real home: `~/.zeron/bots/<one name>` — a directory of
+/// its own, never the shared `bots` parent.
+pub fn bot_home_in(dir: &str) -> Option<&str> {
+    let dir = dir.trim();
+    let rest = dir.strip_prefix(BOTS_DIR)?.strip_prefix('/')?;
+    let name = rest.trim_end_matches('/');
+    (!name.is_empty() && !name.contains(['/', '\\'])).then(|| dir.trim_end_matches('/'))
+}
+
+/// Whether `cwd` is inside a bot home: the home itself or anything the bot
+/// made under it.
+pub fn is_in_bot_home(cwd: &str) -> bool {
+    let cwd = cwd.trim();
+    if bot_home_in(cwd).is_some() {
+        return true;
+    }
+    cwd.starts_with(BOTS_DIR)
+        && cwd[BOTS_DIR.len()..]
+            .strip_prefix('/')
+            .is_some_and(|rest| !rest.is_empty())
+}
 
 /// The scratch cwd for a new projectless chat: `<date>-<id>`, the id cut to
 /// its last 8 letters and digits (the random end of a UUID or ULID).
@@ -85,8 +119,50 @@ mod tests {
             "~/.zeron/scratch/",
             "~/.zeron/scratch/a/b",
             "~/.zeron/worktrees/x",
+            // A bot's home is a folder of its own, not a projectless scratch.
+            "~/.zeron/bots/ada",
+            "~/.zeron/bots/ada/notes",
+            "~/.zeron/bots",
         ] {
             assert!(!is_projectless_cwd(Some(cwd)), "{cwd}");
+        }
+    }
+
+    #[test]
+    fn a_bot_home_is_the_bots_own_folder() {
+        assert_eq!(bot_home_in("~/.zeron/bots/ada"), Some("~/.zeron/bots/ada"));
+        assert_eq!(
+            bot_home_in(" ~/.zeron/bots/ada/ "),
+            Some("~/.zeron/bots/ada")
+        );
+        // Not a home: the shared parent, a nested folder, another tree.
+        for dir in [
+            "~/.zeron/bots",
+            "~/.zeron/bots/",
+            "~/.zeron/bots/ada/notes",
+            "~/.zeron/scratch/2026-11-29-abcd1234",
+            "~/dev/pond",
+            "",
+        ] {
+            assert_eq!(bot_home_in(dir), None, "{dir}");
+        }
+        for cwd in [
+            "~/.zeron/bots/ada",
+            "~/.zeron/bots/ada/notes/today.md",
+            "~/.zeron/bots/Ada",
+        ] {
+            assert!(is_in_bot_home(cwd), "{cwd}");
+        }
+        for cwd in [
+            "~/.zeron/bots",
+            "~/.zeron/bots/",
+            "~/.zeron/scratch/x",
+            "~/.zeron",
+            "~/dev/pond",
+            "",
+            "~",
+        ] {
+            assert!(!is_in_bot_home(cwd), "{cwd}");
         }
     }
 }

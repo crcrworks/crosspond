@@ -332,6 +332,49 @@ async fn a_bot_thread_runs_and_its_result_comes_back_once() {
     rig.core.shutdown().await;
 }
 
+/// A thread a bot starts without a project works where the bot works: the home
+/// (design 3.6 — threads share it, there is no `home/threads`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_without_a_project_shares_the_bot_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let parent = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    let parent_cwd = parent.cwd.clone().expect("the conversation has a cwd");
+    assert!(
+        zeron_proto::projectless::is_in_bot_home(&parent_cwd),
+        "the conversation works in the home: {parent_cwd}"
+    );
+
+    let spawned = rig.spawn("ada", "tidy the pond notes").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().unwrap();
+    assert_eq!(
+        row.cwd.as_deref(),
+        parent.cwd.as_deref(),
+        "the home, shared"
+    );
+    assert!(zeron_proto::projectless::is_in_bot_home(
+        row.cwd.as_deref().unwrap_or_default()
+    ));
+
+    // ... and the child's run spawns there (the same folder, made already).
+    rig.wait_for("the thread ran", |rig| {
+        rig.ran_containing("tidy the pond notes") == 1
+    })
+    .await;
+    // No scratch folder was made for either: the bot's work is nowhere else.
+    let scratch = dir.path().join("scratch");
+    assert!(
+        std::fs::read_dir(&scratch)
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+            == 0,
+        "no scratch for a bot's threads"
+    );
+    rig.core.shutdown().await;
+}
+
 /// A restart between writing the thread and sending its brief does not lose it:
 /// the next engine sends the brief once, and the result still comes back once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -450,7 +493,10 @@ async fn a_thread_that_cannot_start_is_refused_by_name() {
         .expect_err("no such bot");
     assert!(unknown.contains("no such bot"), "{unknown}");
     let empty = rig
-        .rpc(methods::SPAWN_BOT_THREAD, json!({ "botId": "ada", "brief": "  " }))
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "  " }),
+        )
         .await
         .expect_err("an empty brief");
     assert!(empty.contains("needs a brief"), "{empty}");
@@ -461,7 +507,10 @@ async fn a_thread_that_cannot_start_is_refused_by_name() {
     .await
     .expect("archive");
     let archived = rig
-        .rpc(methods::SPAWN_BOT_THREAD, json!({ "botId": "ada", "brief": "hi" }))
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "hi" }),
+        )
         .await
         .expect_err("an archived bot starts nothing");
     assert!(archived.contains("archived"), "{archived}");
@@ -494,8 +543,10 @@ async fn a_bots_own_run_can_start_a_thread_through_the_agent_guard() {
     let child = spawned["childChatId"].as_str().unwrap().to_string();
 
     // The brief still goes out, and the result still comes back to the bot.
-    rig.wait_for("the thread ran", |rig| rig.thread_runs("fix the flaky parser test") == 1)
-        .await;
+    rig.wait_for("the thread ran", |rig| {
+        rig.thread_runs("fix the flaky parser test") == 1
+    })
+    .await;
     rig.wait_for("the result came back", |rig| {
         rig.ran_containing("[result for fix the flaky parser test") == 1
     })
@@ -512,7 +563,11 @@ async fn a_bots_own_run_can_start_a_thread_through_the_agent_guard() {
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
     rig.create_chat("plain").await;
     let other = rig
-        .as_agent("plain", methods::LIST_BOT_THREADS, json!({ "botId": "ada" }))
+        .as_agent(
+            "plain",
+            methods::LIST_BOT_THREADS,
+            json!({ "botId": "ada" }),
+        )
         .await
         .expect_err("a plain chat names no bot's threads into view");
     assert!(other.contains("isn't a bot's conversation"), "{other}");
@@ -545,7 +600,11 @@ async fn a_child_thread_starts_no_grandchild() {
 
     // …but it is not the conversation work is handed out of.
     let refused = rig
-        .as_agent(&child, methods::SPAWN_BOT_THREAD, json!({ "brief": "grandchild" }))
+        .as_agent(
+            &child,
+            methods::SPAWN_BOT_THREAD,
+            json!({ "brief": "grandchild" }),
+        )
         .await
         .expect_err("a child starts nothing");
     assert!(refused.contains("is not ada's conversation"), "{refused}");
@@ -587,7 +646,11 @@ async fn an_agent_cannot_start_a_thread_as_another_bot() {
     assert_eq!(spawned["botId"], "ada");
 
     let refused = rig
-        .as_agent("plain", methods::SPAWN_BOT_THREAD, json!({ "brief": "task" }))
+        .as_agent(
+            "plain",
+            methods::SPAWN_BOT_THREAD,
+            json!({ "brief": "task" }),
+        )
         .await
         .expect_err("a chat that is not a bot's starts nothing");
     assert!(refused.contains("isn't a bot's conversation"), "{refused}");

@@ -6848,11 +6848,14 @@ impl DocHost {
                 if let Some(ws) = self.workspace() {
                     ws.claim_chat(chat_id, Some(&request.cwd))?;
                     // Older clients send `~` for a projectless run; a chat
-                    // created with a scratch folder runs there instead.
+                    // created with a scratch folder — or with a bot's home, for
+                    // a bot's conversation — runs there instead.
                     if zeron_proto::projectless::is_home_cwd(&request.cwd)
                         && let Ok(Some(chat)) = ws.chat(chat_id)
                         && let Some(cwd) = chat.cwd.filter(|cwd| {
-                            chat.space_id.is_none() && zeron_proto::projectless::is_scratch_cwd(cwd)
+                            chat.space_id.is_none()
+                                && (zeron_proto::projectless::is_scratch_cwd(cwd)
+                                    || zeron_proto::projectless::is_in_bot_home(cwd))
                         })
                     {
                         request.cwd = cwd;

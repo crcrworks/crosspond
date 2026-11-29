@@ -107,7 +107,21 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
 /// A chat cwd on this host: [`expand_home`], or a projectless chat's scratch
 /// folder under `scratch_root`, created on first use — createChat only names
 /// it, possibly on another device.
+///
+/// A bot home ([`zeron_proto::projectless::BOTS_DIR`]) is stored the same way
+/// (`~/.zeron/bots/<name>`) but resolves beside the scratch root, under this
+/// host's data dir: the stored form is home-relative, the data dir need not be
+/// `~/.zeron` (a staging profile's is not).
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
+    if let Some(folder) = bot_home_folder(cwd, scratch_root) {
+        std::fs::create_dir_all(&folder).map_err(|error| {
+            format!(
+                "could not create the bot's home {}: {error}",
+                folder.display()
+            )
+        })?;
+        return Ok(folder.to_string_lossy().into_owned());
+    }
     if !zeron_proto::projectless::is_scratch_cwd(cwd) {
         return expand_home(cwd).map_err(str::to_string);
     }
@@ -120,6 +134,26 @@ pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String,
         )
     })?;
     Ok(folder.to_string_lossy().into_owned())
+}
+
+/// `{data}/bots`, next to `{data}/scratch` (every caller passes the scratch
+/// root of its data dir, so its parent is that dir).
+pub(crate) fn bots_root(scratch_root: &Path) -> PathBuf {
+    match scratch_root.parent() {
+        Some(data) => data.join("bots"),
+        None => scratch_root.join("bots"),
+    }
+}
+
+/// A bot-home cwd as this host's real folder: `~/.zeron/bots/<name>[/…]` →
+/// `{data}/bots/<name>[/…]`. `None` for any other cwd (the home is still made
+/// home-relative, so a device that is not the bot's can name it).
+pub(crate) fn bot_home_folder(cwd: &str, scratch_root: &Path) -> Option<PathBuf> {
+    let rest = cwd
+        .trim()
+        .strip_prefix(zeron_proto::projectless::BOTS_DIR)?
+        .strip_prefix('/')?;
+    (!rest.is_empty()).then(|| bots_root(scratch_root).join(rest))
 }
 
 /// Resolve the host user's home for a session that explicitly uses `~`.
@@ -2666,6 +2700,25 @@ fn windows_git_worktree_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bot_home_resolves_beside_the_scratch_root() {
+        let data = std::path::Path::new("/tmp/zeron-data");
+        let scratch = data.join("scratch");
+        // Stored home-relative, resolved under this host's data dir — never
+        // `~/.zeron` literally (a staging or isolated profile is elsewhere).
+        assert_eq!(
+            super::resolve_chat_cwd("~/.zeron/bots/ada", &scratch).unwrap(),
+            data.join("bots").join("ada").to_string_lossy()
+        );
+        // The whole tree under a home follows it (a folder the bot made).
+        assert_eq!(
+            super::bot_home_folder("~/.zeron/bots/ada/notes", &scratch),
+            Some(data.join("bots").join("ada").join("notes"))
+        );
+        assert_eq!(super::bot_home_folder("~/dev/pond", &scratch), None);
+        assert_eq!(super::bot_home_folder("~/.zeron/scratch/x", &scratch), None);
+    }
+
     #[test]
     fn git_worktree_paths_strip_only_drive_and_unc_verbatim_prefixes() {
         for (native, expected) in [
