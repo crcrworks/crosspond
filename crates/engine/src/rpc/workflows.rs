@@ -292,7 +292,7 @@ impl EngineRpc {
     /// The run as a caller reads it: its position, whether it is finished, the
     /// loop counts against the skill's documented limits, and the frozen
     /// criteria.
-    fn workflow_view(&self, run: &WorkflowRun) -> serde_json::Value {
+    pub(super) fn workflow_view(&self, run: &WorkflowRun) -> serde_json::Value {
         let template = workflows::template_of(run);
         let mut value = serde_json::to_value(run).unwrap_or_default();
         let object = value.as_object_mut().expect("a run is an object");

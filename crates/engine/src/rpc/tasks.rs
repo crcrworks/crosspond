@@ -1,0 +1,261 @@
+//! Tasks on the IPC: `StartTask`, `ListTasks` and `SetTaskStatus`.
+//!
+//! A task is the container around work a bot already hands to threads (issue
+//! #47, ADR 0022). It is pure data: no method here starts, drives or supervises
+//! anything — `StartTask` starts an ordinary thread through the same machinery
+//! `SpawnBotThread` uses ([`super::bot_threads`]), and records which piece of
+//! work that thread belongs to.
+//!
+//! The gate is the bot conversation's, the same one threads and automations use:
+//! an agent caller works as **the bot whose conversation it is running in** (the
+//! engine's own reading, never the caller's assertion), so a bot cannot start
+//! tasks as another bot, read another bot's, or move another bot's status. A
+//! child thread is not the bot's conversation, so it starts no tasks of its own
+//! — the task's threads work; the conversation holds the container.
+//!
+//! The write order is chosen for what a crash leaves: the thread row is written
+//! first (that is what the supervisor sends, so the work runs), then the
+//! workflow run when one is attached, then the task row that links them. A crash
+//! in the window leaves a thread that works and is simply not grouped yet; the
+//! alternative — the container first — would leave a task that can never run.
+
+use chrono::Utc;
+use serde_json::json;
+use zeron_proto::task::{Task, TaskStatus, TaskThread};
+use zeron_rpc::{RpcError, RpcReply};
+
+use crate::tasks::{self, NewTask, TaskStore};
+use crate::workflows::NewRun;
+
+use super::EngineRpc;
+
+impl EngineRpc {
+    /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
+    /// project?}` → `{task, thread, run}`.
+    ///
+    /// Starts one thread with the brief and writes the task that holds it, in
+    /// one call: a task without its thread is a note, and a thread without its
+    /// task is work nobody grouped. When `workflow` is named, the run is opened
+    /// with the task's id and the criteria are frozen — for the task and for the
+    /// run — so the stages and the agreed goal belong to this piece of work from
+    /// its first moment. A workflow this engine does not bundle, and a workflow
+    /// task with no criteria, are refused before any work exists.
+    pub(super) fn start_task(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot_id: Option<String>,
+            title: String,
+            brief: String,
+            #[serde(default)]
+            workflow: Option<String>,
+            #[serde(default)]
+            criteria: Option<Vec<String>>,
+            #[serde(default)]
+            project: Option<String>,
+            #[serde(default, alias = "chatId")]
+            parent_chat_id: Option<String>,
+        }
+        let mut p: Params = super::parse_params(params)?;
+        if p.title.trim().is_empty() {
+            return Err(RpcError::BadParams(
+                "a task needs a title: one line saying what the work is".into(),
+            ));
+        }
+        // An agent starts a task as the bot whose conversation it is running in,
+        // and the task belongs to that conversation. The app names the bot
+        // itself, as it does for every other bot call.
+        if let Some(calling) = super::bot_threads::calling_chat() {
+            let bot = self.bot_conversation(&calling)?;
+            p.bot_id = Some(bot);
+            p.parent_chat_id = Some(calling);
+        }
+        let Some(store) = self.doc_host.tasks() else {
+            return Err(RpcError::Failed("the task ledger is not wired here".into()));
+        };
+        let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
+        let task_id = format!("task-{}", crate::new_id());
+        let mut new = NewTask {
+            task_id: task_id.clone(),
+            bot_id: bot.id.clone(),
+            parent_chat_id: parent.id.clone(),
+            parent_turn_id: None,
+            title: p.title,
+            workflow: p.workflow,
+            criteria: p.criteria.unwrap_or_default(),
+            threads: Vec::new(),
+            workflow_run_id: None,
+        };
+        // Validated before anything is written: no thread is started for a task
+        // the ledger would refuse.
+        let prepared = tasks::prepare(&new).map_err(RpcError::Failed)?;
+        // The work: an ordinary thread, written down durably, sent by its
+        // supervisor. The task adopts it below.
+        let thread = self.start_thread(
+            &bot,
+            &parent,
+            p.brief,
+            Some(prepared.title.clone()),
+            p.project,
+        )?;
+        // The machine layer, when the task walks a workflow: one run, whose task
+        // id is this task's.
+        let run = match prepared.workflow {
+            Some(workflow) => {
+                let workflows = self.doc_host.workflows().ok_or_else(|| {
+                    RpcError::Failed("the workflow ledger is not wired here".into())
+                })?;
+                let run = workflows
+                    .start(
+                        NewRun {
+                            task_id: task_id.clone(),
+                            chat_id: Some(thread.child_chat_id.clone()),
+                            workflow: workflow.to_string(),
+                            criteria: prepared.criteria.clone(),
+                            note: Some(format!("started as task `{}`", prepared.title)),
+                        },
+                        Utc::now(),
+                    )
+                    .map_err(RpcError::Failed)?;
+                Some(run)
+            }
+            None => None,
+        };
+        // The container: both the thread and (when it walks one) the run.
+        new.title = prepared.title;
+        new.workflow = prepared.workflow.map(str::to_string);
+        new.criteria = prepared.criteria;
+        new.parent_turn_id = Some(thread.parent_turn_id.clone());
+        new.threads = vec![TaskThread {
+            thread_id: thread.thread_id.clone(),
+            chat_id: thread.child_chat_id.clone(),
+            added_at: Utc::now(),
+        }];
+        new.workflow_run_id = run.as_ref().map(|run| run.id.clone());
+        let task = store.create(new, Utc::now()).map_err(RpcError::Failed)?;
+        tracing::info!(task = %task.task_id, bot = %task.bot_id, thread = %thread.thread_id,
+            workflow = task.workflow.as_deref().unwrap_or("none"),
+            "a task was started");
+        RpcReply::value(&json!({
+            "task": self.task_view(&task),
+            "thread": thread,
+            "run": run.as_ref().map(|run| self.workflow_view(run)),
+        }))
+    }
+
+    /// `ListTasks {botId?, chatId?, open?}` → `{tasks}`, newest first: what a
+    /// sidepane draws per bot — a workflow task carries its stage, a plain one
+    /// its status.
+    pub(super) fn list_tasks(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+            /// Only the tasks still owed (open, in progress, waiting).
+            #[serde(default)]
+            open: bool,
+        }
+        let Some(store) = self.doc_host.tasks() else {
+            return RpcReply::value(&json!({ "tasks": [] }));
+        };
+        let mut p: Params = super::parse_params(params)?;
+        // An agent reads its own bot's tasks, whatever it named.
+        if let Some(calling) = super::bot_threads::calling_chat() {
+            let bot = self.bot_conversation(&calling)?;
+            p.bot_id = Some(bot);
+            p.chat_id = None;
+        }
+        let listed: Vec<Task> = match (p.chat_id.as_deref(), p.bot_id.as_deref()) {
+            (Some(chat_id), _) => store.of_parent(chat_id, p.open),
+            (None, Some(bot_id)) => store.of_bot(bot_id, p.open),
+            (None, None) => {
+                let mut all = store.all();
+                if p.open {
+                    all.retain(Task::is_open);
+                }
+                all.sort_by_key(|task| std::cmp::Reverse(task.created_at));
+                all
+            }
+        };
+        let tasks: Vec<serde_json::Value> =
+            listed.iter().map(|task| self.task_view(task)).collect();
+        RpcReply::value(&json!({ "tasks": tasks }))
+    }
+
+    /// `SetTaskStatus {task, status}` → `{task}`: move the container along
+    /// (`open`, `inProgress`, `waitingUser`, `done`, `cancelled`).
+    ///
+    /// Closing keeps the work: the row keeps every thread it held, and the
+    /// threads (and their chats) are untouched. A closed task does not move
+    /// again — reopened work is a new task, because a status that flips back and
+    /// forth answers nothing.
+    pub(super) fn set_task_status(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            task: String,
+            status: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.task_store()?;
+        let task = store.resolve(&p.task).map_err(RpcError::Failed)?;
+        // An agent moves only its own bot's tasks.
+        if let Some(calling) = super::bot_threads::calling_chat() {
+            let bot = self.bot_conversation(&calling)?;
+            if task.bot_id != bot {
+                return Err(RpcError::Failed(format!(
+                    "task {} is {}'s work, not this conversation's",
+                    task.task_id, task.bot_id
+                )));
+            }
+        }
+        let status = TaskStatus::parse(&p.status).ok_or_else(|| {
+            RpcError::BadParams(format!(
+                "`{}` is not a task status: use open, inProgress, waitingUser, done or cancelled",
+                p.status.trim()
+            ))
+        })?;
+        let moved = store
+            .set_status(&task.task_id, status, Utc::now())
+            .map_err(RpcError::Failed)?;
+        tracing::info!(task = %moved.task_id, status = moved.status.as_str(),
+            "a task's status moved");
+        RpcReply::value(&json!({ "task": self.task_view(&moved) }))
+    }
+
+    pub(super) fn task_store(&self) -> Result<TaskStore, RpcError> {
+        self.doc_host
+            .tasks()
+            .ok_or_else(|| RpcError::Failed("the task ledger is not wired here".into()))
+    }
+
+    /// The task as a caller reads it: its row, whether it is still owed, and —
+    /// when it walks a workflow — its stage, the run itself, and where the run
+    /// is (`null` for a plain task).
+    pub(super) fn task_view(&self, task: &Task) -> serde_json::Value {
+        let mut value = serde_json::to_value(task).unwrap_or_default();
+        let run = task
+            .workflow_run_id
+            .as_deref()
+            .and_then(|id| self.doc_host.workflows().and_then(|store| store.get(id)));
+        let object = value.as_object_mut().expect("a task is an object");
+        object.insert("open".into(), task.is_open().into());
+        object.insert(
+            "stage".into(),
+            run.as_ref()
+                .map(|run| serde_json::Value::from(run.stage.clone()))
+                .unwrap_or(serde_json::Value::Null),
+        );
+        object.insert(
+            "run".into(),
+            run.as_ref()
+                .map(|run| self.workflow_view(run))
+                .unwrap_or(serde_json::Value::Null),
+        );
+        value
+    }
+}

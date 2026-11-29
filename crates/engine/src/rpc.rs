@@ -67,6 +67,7 @@ mod commitments;
 mod device_stats;
 mod remote_plugins;
 mod settings_bot;
+mod tasks;
 mod workflows;
 mod voice_chat;
 mod voice_remote;
@@ -4854,6 +4855,9 @@ impl RpcService for EngineRpc {
             methods::LIST_BOT_TURNS => self.list_bot_turns(params),
             methods::SPAWN_BOT_THREAD => self.spawn_bot_thread(params),
             methods::LIST_BOT_THREADS => self.list_bot_threads(params),
+            methods::START_TASK => self.start_task(params),
+            methods::LIST_TASKS => self.list_tasks(params),
+            methods::SET_TASK_STATUS => self.set_task_status(params),
             methods::LIST_BOTS => self.list_bots(params),
             methods::NEW_BOT => {
                 self.settings_caller()?;
