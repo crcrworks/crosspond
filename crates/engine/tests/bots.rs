@@ -609,6 +609,95 @@ async fn a_retried_create_still_marks_the_conversation() {
     rig.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_topic_files_are_searchable_and_the_index_rebuilds_from_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+    let home = std::path::PathBuf::from(
+        rig.core
+            .workspace
+            .bot("ada")
+            .unwrap()
+            .unwrap()
+            .home
+            .expect("the bot has a home on this device"),
+    );
+    assert!(home.join("memory").is_dir(), "the folder is made with the bot");
+
+    // Written with ordinary file tools, exactly as the bot would: nothing in
+    // the engine is involved in the write.
+    std::fs::write(home.join("memory/pond.md"), "# Pond\n\nIt lives in ~/dev/pond.\n").unwrap();
+    std::fs::write(home.join("memory/deploys.md"), "# Deploys\n\nThe gate runs on Tuesdays.\n")
+        .unwrap();
+
+    let hits = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "ada", "query": "pond" }))
+        .await
+        .expect("memorySearch");
+    let found = hits["hits"].as_array().cloned().unwrap_or_default();
+    assert_eq!(found.len(), 1, "one bot's memory, one topic: {hits}");
+    assert_eq!(found[0]["path"], json!("pond.md"));
+    assert!(found[0]["snippet"].as_str().unwrap().contains("~/dev/pond"));
+    assert_eq!(
+        hits["topics"],
+        json!(["deploys.md", "pond.md"]),
+        "the listing names what can be searched"
+    );
+
+    // The index is a derivative: rebuilding it from the files answers the same.
+    let index = rig.core.doc_host.memory_index().expect("the index is wired");
+    index.rebuild().expect("rebuild");
+    let again = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "ada", "query": "pond" }))
+        .await
+        .expect("memorySearch after rebuild");
+    assert_eq!(again["hits"], hits["hits"]);
+
+    // A deleted topic is gone from both.
+    std::fs::remove_file(home.join("memory/pond.md")).unwrap();
+    let after = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "ada", "query": "pond" }))
+        .await
+        .expect("memorySearch after delete");
+    assert!(after["hits"].as_array().unwrap().is_empty(), "{after}");
+
+    // An unknown bot is refused by name, never answered with another's memory.
+    let unknown = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "nobody", "query": "pond" }))
+        .await;
+    assert!(
+        unknown.as_ref().is_err_and(|error| error.contains("no such bot")),
+        "{unknown:?}"
+    );
+    let _ = chat;
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_memories_of_two_bots_stay_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada = rig.bot_with_instructions("ada", "Be terse.").await;
+    let bo = rig.bot_with_instructions("bo", "Be kind.").await;
+    for (id, body) in [("ada", "the pond is Ada's"), ("bo", "the pond is Bo's")] {
+        let home = std::path::PathBuf::from(
+            rig.core.workspace.bot(id).unwrap().unwrap().home.unwrap(),
+        );
+        std::fs::write(home.join("memory/pond.md"), body).unwrap();
+    }
+    let ada_hits = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "ada", "query": "pond" }))
+        .await
+        .expect("ada's search");
+    let found = ada_hits["hits"].as_array().cloned().unwrap_or_default();
+    assert_eq!(found.len(), 1, "{ada_hits}");
+    assert!(found[0]["snippet"].as_str().unwrap().contains("Ada's"));
+    assert_eq!(found[0]["botId"], json!("ada"));
+    let _ = (ada, bo);
+    rig.core.shutdown().await;
+}
+
 #[test]
 fn a_bot_binding_serializes_without_filling_in_what_was_not_chosen() {
     let binding = BotBinding {

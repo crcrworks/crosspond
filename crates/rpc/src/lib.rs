@@ -206,6 +206,16 @@ pub mod methods {
     /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
     /// persistent conversation, made on first open.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
+    /// `MemorySearch {botId?, query, limit?}` → `{hits}`: the ranked passages
+    /// from a bot's `memory/` topic files ([`zeron_proto::MemoryHit`]-shaped:
+    /// `botId`, `path`, `file`, `snippet`, `score`).
+    ///
+    /// The files are the truth and the engine's index is a derivative of them:
+    /// rewriting one with ordinary file tools is how a bot changes its memory,
+    /// and dropping the index and rebuilding it from the files gives the same
+    /// hits. An agent caller searches its own bot's memory only — the engine
+    /// takes the bot from the calling conversation, never from `botId`.
+    pub const MEMORY_SEARCH: &str = "MemorySearch";
     /// `WakeBot {botId, text, chatId?, label?}` → `{turnId, chatId}`: write a
     /// turn down for the bot's chat and let the queue deliver it. Durable
     /// before it answers (an engine that stops right after still delivers it),
@@ -1009,6 +1019,11 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
+            // Searching its own memory: an agent reads the topic files with its
+            // own file tools anyway (they are ordinary files in its home), so
+            // this is a ranking, not a new reach. The engine scopes it to the
+            // bot whose conversation is calling.
+            | methods::MEMORY_SEARCH
             // Mail between bots: who else is here, and writing to one. A sender
             // can only be a bot's own conversation (the engine checks), and a
             // message only queues a turn in the recipient's chat.
@@ -1285,6 +1300,19 @@ mod tests {
         for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS, methods::CREATE_BOT] {
             assert!(!agent_allowed(method), "{method}");
         }
+    }
+
+    #[test]
+    fn a_bot_searches_its_own_memory_from_its_own_conversation() {
+        // `memory_search` is the bot's tool, offered where the engine stamps
+        // `ZERON_BOT_ID`: an agent's token has to reach the method (the run is
+        // the bot), and the engine scopes it to the bot whose conversation is
+        // calling. What it answers is a ranking of files the agent can already
+        // read with its own file tools — so this is not a grant of reach.
+        assert!(agent_allowed(methods::MEMORY_SEARCH));
+        // The files live on the device that runs the bot's turns: a search
+        // aimed at that device is forwarded like any other read of its folders.
+        assert!(!local_only(methods::MEMORY_SEARCH));
     }
 
     #[test]

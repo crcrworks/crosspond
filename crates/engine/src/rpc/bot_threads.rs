@@ -234,7 +234,7 @@ impl EngineRpc {
     /// hands work out of — and it is not the place a result comes back to. So a
     /// child (or a side chat, or a chat of an archived bot) is refused by name
     /// rather than quietly treated as the bot talking.
-    fn bot_conversation(&self, chat_id: &str) -> Result<String, RpcError> {
+    pub(super) fn bot_conversation(&self, chat_id: &str) -> Result<String, RpcError> {
         let chat = self.workspace.chat(chat_id).map_err(failed)?;
         let Some(chat) = chat else {
             return Err(RpcError::Failed(format!("no such chat: {chat_id}")));
@@ -262,7 +262,7 @@ impl EngineRpc {
 }
 
 /// The chat an agent caller is running in, if the caller is one.
-fn calling_chat() -> Option<String> {
+pub(super) fn calling_chat() -> Option<String> {
     match zeron_rpc::caller() {
         zeron_rpc::Caller::Agent { chat } => chat,
         // The app and a peer device name the bot themselves, as they do for

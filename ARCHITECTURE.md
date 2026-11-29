@@ -121,6 +121,28 @@ Loose, natural-language, asynchronous conversation between bots is first-class (
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the conversation's strip and the archive read.
 
+### A bot's memory: `MEMORY.md` is the index, `memory/` is the store
+A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
+home is the *index*: decisions and their reasons, the person's preferences,
+where things live, lessons and gotchas — it is injected whole into every turn's
+prompt, so it stays short. The knowledge bodies are plain markdown files under
+`memory/`, one topic per file, written **only** by the bot with its ordinary
+file tools (`BotStore` makes the folder with the home; nothing in the engine
+writes memory). One topic per file also keeps concurrent writes rare, so the
+worst case is one file's write.
+
+The engine's only stake in the folder is a derivative: `crates/engine/src/bot_memory.rs`
+keeps a SQLite FTS5 index (one row per file, replaced whole when the file
+changes) in `{data_dir}/memory-index.sqlite3`, watched through the shared
+`FsWatchHub` on the bots root, debounced, swept on a 60 s tick as well, and
+rebuilt from a walk at any time — the files are the truth, so deleting the index
+costs a rebuild and nothing else. Bots reach it through `MemorySearch
+{botId?, query, limit?}` (the `memory_search` MCP tool, offered only where the
+engine stamps `ZERON_BOT_ID`), which sweeps first and answers with ranked
+passages, their topic path and their file; the engine scopes an agent caller to
+the bot whose own conversation is calling. Reading and grepping the files stays
+legitimate and remains the fallback truth.
+
 ### The bots' place in the sidebar
 The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
