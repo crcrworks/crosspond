@@ -60,6 +60,7 @@
 //! whose checkout always lives on the routed target device.
 
 mod agent_gate;
+mod automations;
 mod bot_threads;
 mod bots;
 mod device_stats;
@@ -4844,6 +4845,12 @@ impl RpcService for EngineRpc {
             methods::LIST_BOT_THREADS => self.list_bot_threads(params),
             methods::LIST_BOTS => self.list_bots(params),
             methods::MESSAGE_BOT => self.message_bot(params),
+            methods::CREATE_AUTOMATION => self.create_automation(params),
+            methods::LIST_AUTOMATIONS => self.list_automations(params),
+            methods::SET_AUTOMATION_PAUSED => self.set_automation_paused(params),
+            methods::DELETE_AUTOMATION => self.delete_automation(params),
+            methods::LIST_AUTOMATION_RUNS => self.list_automation_runs(params),
+            methods::POST_AUTOMATION_EVENT => self.post_automation_event(params),
             methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),

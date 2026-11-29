@@ -6,6 +6,7 @@
 pub mod agent;
 pub mod agent_messages;
 pub mod attachment_mentions;
+pub mod automation;
 pub mod bot_mention;
 pub mod bot_thread;
 pub mod bot_turn;
@@ -34,6 +35,10 @@ pub mod voice;
 pub mod workspace;
 
 pub use agent::*;
+pub use automation::{
+    Automation, AutomationRun, AutomationRunStatus, AutomationStatus, EventFilter, ExecutionThread,
+    MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,
+};
 pub use bot_turn::{TurnLabel, label_discipline, quote_labels};
 pub use cloud::*;
 pub use delegation::{

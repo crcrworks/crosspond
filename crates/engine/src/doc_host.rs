@@ -360,6 +360,9 @@ struct DocHostInner {
     /// The search index over the bots' `memory/` folders (engine assembly).
     memory_index: OnceLock<crate::bot_memory::MemoryIndex>,
     bot_mentions: OnceLock<crate::bot_mentions::BotMentions>,
+    /// Automations (engine assembly): the ledger an automation is written to
+    /// and the tick that fires it (issue #31, ADR 0013).
+    automations: OnceLock<crate::automations::AutomationStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1410,6 +1413,7 @@ impl DocHost {
                 bot_threads: OnceLock::new(),
                 memory_index: OnceLock::new(),
                 bot_mentions: OnceLock::new(),
+                automations: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1796,6 +1800,17 @@ impl DocHost {
     /// The mention store, when this assembly has one.
     pub fn bot_mentions(&self) -> Option<crate::bot_mentions::BotMentions> {
         self.inner.bot_mentions.get().cloned()
+    }
+
+    /// Wire the automations ledger (engine assembly): the automation calls
+    /// write to it, and its tick fires what is due.
+    pub fn set_automations(&self, automations: crate::automations::AutomationStore) {
+        let _ = self.inner.automations.set(automations);
+    }
+
+    /// The automations ledger, when this assembly has one.
+    pub fn automations(&self) -> Option<crate::automations::AutomationStore> {
+        self.inner.automations.get().cloned()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:

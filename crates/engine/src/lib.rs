@@ -36,8 +36,10 @@ pub fn build_id() -> &'static str {
     })
 }
 pub mod auth;
+pub mod automations;
 pub mod bot_mentions;
 pub mod bot_memory;
+pub mod bot_thread_spawn;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
@@ -487,6 +489,21 @@ impl EngineCore {
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
             sessions: sessions.clone(),
+        }
+        .spawn();
+        // Automations: a bot's own standing wirings (a morning report, a
+        // reminder, an event trigger). The ledger is written by the calls; one
+        // tick fires what is due, and it decides what a restart left open
+        // before it fires anything (issue #31, ADR 0013).
+        let automations = automations::AutomationStore::open(profile.store_root());
+        doc_host.set_automations(automations.clone());
+        automations::Supervisor {
+            automations: automations.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+            sessions: sessions.clone(),
+            data_dir: data_dir.to_path_buf(),
+            viewport_focus: viewport_focus.clone(),
         }
         .spawn();
         let commands = commands::Commands::default();

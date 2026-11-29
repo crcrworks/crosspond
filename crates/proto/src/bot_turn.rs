@@ -53,10 +53,14 @@ pub enum TurnLabel {
     /// retried: the error comes back as a turn, not as a silent drop.
     #[serde(rename_all = "camelCase")]
     Undelivered { to: String },
+    /// An automation this bot holds fired: the turn says which, and its body
+    /// carries the reason (the slot, the events, what a catch-up covers).
+    #[serde(rename_all = "camelCase")]
+    Automation { name: String },
 }
 
 /// The words each label starts with, in the order [`quote_labels`] uses.
-const PREFIXES: [(&str, &str); 7] = [
+const PREFIXES: [(&str, &str); 8] = [
     ("[message from ", "[Quoted message from "),
     ("[reply from ", "[Quoted reply from "),
     ("[result for ", "[Quoted result for "),
@@ -64,6 +68,7 @@ const PREFIXES: [(&str, &str); 7] = [
     ("[mention]", "[Quoted mention]"),
     ("[owed]", "[Quoted owed]"),
     ("[undelivered to ", "[Quoted undelivered to "),
+    ("[automation: ", "[Quoted automation: "),
 ];
 
 impl TurnLabel {
@@ -80,6 +85,7 @@ impl TurnLabel {
             Self::Mention { chat: None } => "[mention]".to_string(),
             Self::Mention { chat: Some(chat) } => format!("[mention in {}]", one_line(chat)),
             Self::Owed => "[owed]".to_string(),
+            Self::Automation { name } => format!("[automation: {}]", one_line(name)),
         }
     }
 
@@ -106,6 +112,8 @@ impl TurnLabel {
             Self::Undelivered { to: to.to_string() }
         } else if let Some(about) = inner.strip_prefix("result for ") {
             Self::Result { about: about.to_string() }
+        } else if let Some(name) = inner.strip_prefix("automation: ") {
+            Self::Automation { name: name.to_string() }
         } else {
             let chat = inner.strip_prefix("mention in ")?;
             Self::Mention { chat: Some(chat.to_string()) }
@@ -149,7 +157,9 @@ pub fn label_discipline() -> &'static str {
      - `[result for …]` — a thread you started finished\n\
      - `[undelivered to …]` — a message you sent never reached that bot\n\
      - `[mention]` — the person named you\n\
-     - `[owed]` — something you agreed to has gone quiet\n\n\
+     - `[owed]` — something you agreed to has gone quiet\n\
+     - `[automation: …]` — an automation you hold fired; its body says when it\n\
+       was due, why it fired, and what it covers\n\n\
      The label is machinery, not something anyone said. Never quote it, answer\n\
      it, or repeat it back: answer what is under it, and act the way that reason\n\
      calls for.\n"
@@ -182,6 +192,10 @@ mod tests {
         assert_eq!(
             TurnLabel::Undelivered { to: "Ada".into() }.render(),
             "[undelivered to Ada]"
+        );
+        assert_eq!(
+            TurnLabel::Automation { name: "morning report".into() }.render(),
+            "[automation: morning report]"
         );
     }
 
@@ -224,6 +238,7 @@ mod tests {
             TurnLabel::Owed,
             TurnLabel::Reply { from: "Ada".into() },
             TurnLabel::Undelivered { to: "Bo".into() },
+            TurnLabel::Automation { name: "morning report".into() },
         ] {
             let text = label.message("body");
             let (read, body) = TurnLabel::parse(&text).expect("its own label parses");
@@ -244,6 +259,7 @@ mod tests {
             TurnLabel::Owed,
             TurnLabel::Reply { from: "Ada".into() },
             TurnLabel::Undelivered { to: "Ada".into() },
+            TurnLabel::Automation { name: "morning report".into() },
         ] {
             // The label word (`message from`, `result for`, …) is explained.
             let rendered = label.render();
@@ -253,6 +269,7 @@ mod tests {
                 TurnLabel::Reply { .. } => "reply from",
                 TurnLabel::Result { .. } => "result for",
                 TurnLabel::Undelivered { .. } => "undelivered to",
+                TurnLabel::Automation { .. } => "automation:",
                 TurnLabel::Mention { .. } | TurnLabel::Owed => word,
             };
             assert_eq!(word, head.split(' ').next().unwrap_or_default());

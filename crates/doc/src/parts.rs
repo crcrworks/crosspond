@@ -398,6 +398,24 @@ pub enum MessagePart {
         handle: String,
         text: String,
     },
+    /// An automation, said in the conversation it was made from (issue #31,
+    /// ADR 0013): the card says what fires when, and carries the automation's
+    /// id, so the card's pause and delete act on the row itself. `ran` is the
+    /// one-shot's ending — the same card, saying it ran. Old desktop builds'
+    /// unknown-kind fallback renders an invisible empty text part; iOS drops
+    /// unknown kinds.
+    #[serde(rename_all = "camelCase")]
+    Automation {
+        id: String,
+        automation_id: String,
+        bot_id: String,
+        name: String,
+        /// What fires when, in words (`every day at 07:00 (Asia/Tokyo)`).
+        trigger: String,
+        /// `automation` when it was made, `ran` when a one-shot has run, and
+        /// `paused`/`deleted` as the person acts on it.
+        card: String,
+    },
 }
 
 impl MessagePart {
@@ -412,7 +430,8 @@ impl MessagePart {
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
             | MessagePart::Switch { id, .. }
-            | MessagePart::BotReply { id, .. } => id,
+            | MessagePart::BotReply { id, .. }
+            | MessagePart::Automation { id, .. } => id,
         }
     }
 
@@ -466,6 +485,16 @@ impl MessagePart {
                 text,
                 ..
             } => bot_id.len() + bot_name.len() + handle.len() + text.len(),
+            MessagePart::Automation {
+                automation_id,
+                bot_id,
+                name,
+                trigger,
+                card,
+                ..
+            } => {
+                automation_id.len() + bot_id.len() + name.len() + trigger.len() + card.len()
+            }
         }
     }
 }

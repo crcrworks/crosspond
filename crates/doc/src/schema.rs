@@ -123,6 +123,15 @@ struct DocPartJson {
     bot_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot_handle: Option<String>,
+    /// An automation's card (`kind: "automation"`, additive, issue #31): the
+    /// row it acts on, the bot it wakes, its name, what fires when, and which
+    /// card it is (`automation`, `paused`, `ran`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automation_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automation_card: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     to_harness: Option<String>,
     /// Tool output summary (additive — absent on old rows and old writers;
@@ -322,6 +331,23 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             text: Some(text.clone()),
             ..Default::default()
         },
+        MessagePart::Automation {
+            id,
+            automation_id,
+            bot_id,
+            name,
+            trigger,
+            card,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "automation".into(),
+            automation_id: Some(automation_id.clone()),
+            bot_id: Some(bot_id.clone()),
+            name: Some(name.clone()),
+            automation_trigger: Some(trigger.clone()),
+            automation_card: Some(card.clone()),
+            ..Default::default()
+        },
     })
 }
 
@@ -410,6 +436,14 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             bot_name: p.bot_name.unwrap_or_default(),
             handle: p.bot_handle.unwrap_or_default(),
             text: p.text.unwrap_or_default(),
+        },
+        "automation" => MessagePart::Automation {
+            id: p.id,
+            automation_id: p.automation_id.unwrap_or_default(),
+            bot_id: p.bot_id.unwrap_or_default(),
+            name: p.name.unwrap_or_default(),
+            trigger: p.automation_trigger.unwrap_or_default(),
+            card: p.automation_card.unwrap_or_default(),
         },
         _ => MessagePart::Text {
             id: p.id,
