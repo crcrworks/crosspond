@@ -24,6 +24,10 @@ local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
+-- A bot's child threads: read again as this conversation moves, and shown
+-- as the strip above its composer while any is open (ADR 0009).
+local BotThreads = require("@account/bot_threads")
+local ChildStrip = require("@app/screens/chat/child_strip")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -129,11 +133,26 @@ local function Session(id: Id?): Node
 		end)
 	end)
 	local offset = shared.offset
+	-- The child-thread strip's height, as it laid out (none: 0), read from
+	-- where the strip writes it (screens/chat/shared, the composer's block):
+	-- the conversation keeps clear of it as it does of the composer.
+	ui.effect(function()
+		local chat = which()
+		if chat then
+			BotThreads.follow(chat, BotThreads.stamp(chat))
+		end
+		-- (A conversation with no strip takes no room: nothing left over
+		-- from the one before it.)
+		shared.child_strip_h:set(0)
+	end)
+	local function strip_room(): number
+		return shared.child_strip_h:get()
+	end
 	local room = Dock.room(function(): number
 		return shared.dock_h:get()
 	end, function(): number
 		return shared.dock_target:get()
-	end)
+	end, strip_room)
 	-- Another session opened: where it was left (its place kept as the
 	-- reader left it), else its latest; the one left keeps its place for
 	-- coming back. (Only when the id moves: what the route reads changes as

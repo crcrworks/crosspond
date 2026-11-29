@@ -11,8 +11,10 @@
 --                         8 above them), which has no surface of its own;
 --                         its height with one line of draft
 --   Dock.page_pad()       the page's bottom padding: to the footer's line
---   Dock.room(height)     the transcript's `foot`, from the
---                         docked composer's measured height
+--   Dock.room(height, target?, strip?)  the transcript's `foot`, from the
+--                         docked composer's measured height, and — given —
+--                         the strip standing over it (a conversation's open
+--                         child threads, screens/chat/child_strip)
 --   Dock.Dock { height, composer, id? }   the composer at the page's foot,
 --                         as wide as the conversation's column, its height
 --                         measured into `height`; the page under it takes
@@ -48,16 +50,25 @@ function M.page_pad(): any
 	return ui.raw(M.FOOTER + M.GAP, "the docked composer's footer line and its gap to the foot")
 end
 
-function M.room(height: () -> number, target: (() -> number)?): { foot: () -> number, foot_target: (() -> number)? }
+function M.room(height: () -> number, target: (() -> number)?, strip: (() -> number)?): { foot: () -> number, foot_target: (() -> number)? }
+	-- (A strip over the composer takes its own room and a gap: the
+	-- conversation's end stays clear of both.)
+	local function over(): number
+		if not strip then
+			return 0
+		end
+		local h = strip()
+		return if h > 0 then h + M.GAP else 0
+	end
 	return {
 		-- (The viewport ends at the footer's line: what floats over it is the
-		-- composer above that.)
+		-- composer above that, and anything standing over the composer.)
 		foot = function(): number
-			return height() - M.FOOTER
+			return height() - M.FOOTER - over()
 		end,
 		foot_target = if target
 			then function(): number
-				return target() - M.FOOTER
+				return target() - M.FOOTER - over()
 			end
 			else nil,
 	}

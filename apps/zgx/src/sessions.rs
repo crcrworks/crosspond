@@ -38,6 +38,10 @@
 //!                                  reaching `reach` (`devices` | `isolated`;
 //!                                  none: the account's default),
 //!                                  `{ id, cwd }`, or why not in words)
+//!   sessions.bot_threads({ chat })  the threads a bot started from `chat`
+//!                                  (`ListBotThreads`): its strip of running
+//!                                  children, and its archive; read again as
+//!                                  the chat moves (`ui/account/bot_threads`)
 //!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
@@ -666,6 +670,9 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
     let value = Value::record([
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
+        // (The bot whose thread this is: a child a bot started carries its
+        // id, and a child's row is badged with the bot's name — ADR 0009.)
+        ("bot", opt(c["botId"].as_str())),
         ("title", Value::from(title)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("status", status.map_or(Value::Nil, Value::from)),
@@ -730,6 +737,9 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        // (The bot its row is badged with: a bot's own conversation and a
+        // thread it started both carry its id — ADR 0009.)
+        ("bot", opt(c["botId"].as_str())),
         ("project", opt(project)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("branch", opt(c["branch"].as_str())),
@@ -896,6 +906,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let a = a.clone();
         async move { a.fork(args).await }
     });
+    // A bot's conversation, made if it has none yet (`OpenBotConversation`):
+    // the sidebar's row for the bot opens it. The engine answers
+    // `{chatId, created}`; the scripts get the id, which is all they open.
+    host.async_action("sessions.open_bot", move |args| async move {
+        let params = json!({ "botId": args.field("id").map(text).unwrap_or_default() });
+        let answer = engine::get().call("OpenBotConversation", params).await?;
+        Ok(Value::from(answer["chatId"].as_str().unwrap_or_default()))
+    });
     for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
         let a = s.clone();
         host.async_action(name, move |id| {
@@ -911,6 +929,42 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let title = args.field("title").map(text).unwrap_or_default();
         let params = json!({ "op": "renameChat", "chatId": id, "title": title.trim() });
         async move { a.mutate(params).await.map_err(String::from) }
+    });
+    // A bot's child threads (`ListBotThreads`): what its conversation shows
+    // above the composer while they run, and what its archive lists
+    // afterwards. Read on demand (a chat opened, its turn moving), never
+    // polled: the engine's rows settle as the children do.
+    host.async_action("sessions.bot_threads", move |args| {
+        async move {
+            let chat = args.field("chat").map(text).unwrap_or_default();
+            let answer = engine::get().call("ListBotThreads", json!({ "chatId": chat })).await?;
+            let threads: Vec<Value> = answer["threads"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| {
+                    let opt = |key: &str| t[key].as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+                    Value::record([
+                        ("id", Value::from(t["threadId"].as_str().unwrap_or_default())),
+                        ("bot", Value::from(t["botId"].as_str().unwrap_or_default())),
+                        ("chat", Value::from(t["childChatId"].as_str().unwrap_or_default())),
+                        ("parent", Value::from(t["parentChatId"].as_str().unwrap_or_default())),
+                        ("turn", Value::from(t["parentTurnId"].as_str().unwrap_or_default())),
+                        ("title", Value::from(t["title"].as_str().unwrap_or_default())),
+                        ("brief", Value::from(t["brief"].as_str().unwrap_or_default())),
+                        ("device", Value::from(t["deviceId"].as_str().unwrap_or_default())),
+                        ("status", Value::from(t["status"].as_str().unwrap_or_default())),
+                        ("harness", opt("harness")),
+                        ("model", opt("model")),
+                        ("created", Value::from(t["createdAt"].as_str().and_then(unix_seconds).map_or(0.0, |at| at as f64))),
+                        ("updated", Value::from(t["updatedAt"].as_str().and_then(unix_seconds).map_or(0.0, |at| at as f64))),
+                        ("settled", Value::from(t["settledAt"].as_str().and_then(unix_seconds).map_or(0.0, |at| at as f64))),
+                        ("result", opt("resultTurnId")),
+                    ])
+                })
+                .collect();
+            Ok(Value::record([("threads", Value::List(threads.into()))]))
+        }
     });
     let a = s.clone();
     host.async_action("sessions.rename_project", move |args| {

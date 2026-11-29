@@ -503,7 +503,8 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "bot_thread": "{name}’s thread"
     },
     "git": {
       "pull_request": "Pull request",
@@ -1156,6 +1157,11 @@
         "attachments": "No attachments match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
+    },
+    "bot_row": {
+      "bots": "Bots",
+      "a_bot": "A bot",
+      "context": "Context used"
     }
   },
   "settings": {
@@ -3368,6 +3374,16 @@
       "other": "Something else",
       "failed": "Couldn't answer that subagent",
       "stop_failed": "Couldn't stop that subagent"
+    },
+    "child_strip": {
+      "queued": "Queued",
+      "cancelled": "Stopped",
+      "open_all": "Show what {n} threads are doing",
+      "fold": "Fold the threads",
+      "threads": "{n, plural, one {# thread} other {# threads}}",
+      "open": "Open {title}",
+      "archive_empty_title": "No threads yet",
+      "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
     }
   },
   "panel": {
@@ -3382,7 +3398,8 @@
       "close_others": "Close Other Tabs",
       "close_left": "Close Tabs to the Left",
       "close_right": "Close Tabs to the Right",
-      "unsaved": "Unsaved changes"
+      "unsaved": "Unsaved changes",
+      "bot_threads": "Bot threads"
     },
     "strip": {
       "label": "Panel tabs",
@@ -3396,7 +3413,8 @@
       "terminal": "Terminal",
       "title": "Open a tab",
       "side_chat": "Side chat",
-      "fork": "Fork chat"
+      "fork": "Fork chat",
+      "bot_threads": "Bot threads"
     },
     "plugin_off": "Its plugin isn't on right now.",
     "broken": {

@@ -32,6 +32,9 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+-- The open chat (screens/chat/store): a bot's row reads how full its
+-- conversation's context is from it, which costs no call of its own.
+local store = require("@app/screens/chat/store")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -459,6 +462,59 @@ route.narrowed_project(function(): string?
 	end
 	return nil
 end)
+
+-- The bots, as the sidebar's top section lists them (ADR 0009): each by
+-- its name and handle, and — where its conversation is a chat this device
+-- has — that chat's own state (the engine's working / waiting / asking)
+-- and how full its context is, as the chat's row already carries it (no
+-- second read, nothing polled). A bot with no conversation yet, or one on
+-- a device whose chat hasn't arrived, shows what it knows.
+local bots = ui.computed(function(): { any }
+	local now = sessions.now:get()
+	local out: { any } = {}
+	for _, b in now.bots or {} do
+		local row: any = {
+			id = b.id,
+			name = b.name,
+			handle = b.handle,
+			conversation = b.conversation,
+			device = b.device,
+			here = b.here,
+		}
+		for _, c in now.chats do
+			if c.id == b.conversation then
+				row.status = c.status
+				row.title = c.title
+				break
+			end
+		end
+		if b.conversation and b.here then
+			local held = store.session:get()
+			if held and held.id == b.conversation and held.context_tokens ~= nil then
+				-- (The conversation open here: its context as the engine last
+				-- reported it, which is free — the chat's own row carries it.)
+				row.context = { tokens = held.context_tokens, window = held.context_window }
+			end
+		end
+		table.insert(out, row)
+	end
+	return out
+end)
+
+-- A bot's row clicked: its conversation, made first if it hasn't one yet
+-- (`OpenBotConversation`). The sidebar is where a bot is opened, not a
+-- surface of its own.
+local function open_bot(b: any)
+	if b.conversation then
+		route.open_session(b.conversation)
+		return
+	end
+	ui.call("sessions.open_bot", { id = b.id }):after(function(chat: any)
+		if type(chat) == "string" and chat ~= "" then
+			route.open_session(chat)
+		end
+	end, function() end)
+end
 
 -- The projects' groups, with no sessions yet: one for each repository,
 -- whichever device its clones are on (it stands where the first of them
@@ -1786,6 +1842,17 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_search = function()
 			view.palette:set(true)
 		end,
+		-- (The bots, above the sessions: the sidebar's own top section. The rail
+		-- has none: a bot's row is its name and state.)
+		bots = if props.island
+			then nil
+			else bots :: any,
+		on_bot = if props.island then nil else open_bot,
+		bot_selected = if props.island
+			then nil
+			else function(b: any): boolean
+				return b.conversation ~= nil and shared.selected:get() == b.conversation
+			end,
 		on_user = M.account.on_user,
 		user_open = M.account.user_open,
 		on_settings = M.account.on_settings,

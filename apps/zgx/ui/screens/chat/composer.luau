@@ -53,6 +53,8 @@ local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 -- composer lines up with the conversation over it (its edges on the
 -- column's).
 local Dock = require("@app/screens/chat/dock")
+-- A conversation's open child threads, as the strip over its pill (ADR 0009).
+local ChildStrip = require("@app/screens/chat/child_strip")
 local FOOT = Dock.GAP
 
 -- What a new chat starts with: what was last chosen on the new-chat page
@@ -1858,7 +1860,10 @@ local function Composer(): Node
 			justify = "center",
 			-- Mid-page on a new chat, docked on a session: sliding there as it
 			-- sends from a new chat (with its prompt), there at once otherwise
-			-- (another chat, a new chat: `place`).
+			-- (another chat, a new chat: `place`). The strip of child threads and
+			-- the pill are one block whose foot is the page's foot
+			-- (screens/chat/child_strip): the block grows *upward* by the
+			-- strip's height, so nothing here lifts it as well.
 			id = "chat-composer-dock",
 			y = function(): number
 				if not new_chat() then
@@ -1872,6 +1877,31 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
+			-- (The pill and, over it while any thread of the conversation is
+			-- open, its strip of child threads: one column, as wide as the
+			-- conversation's own, so the two stand at the same edges. The row
+			-- above centres its children (and its y is the block's));
+			-- `Dock.Dock` below is told the two as one.)
+			ui.column {
+				id = "chat-composer-block",
+				w_full = true,
+				shrink = 0,
+				max_w = function(): number
+					return prefs.conversation_width:get()
+				end,
+				ChildStrip.ChildStrip {
+					chat = function(): string?
+						return session_id:get()
+					end,
+					opening = function(child: string, title: string)
+						local id = session_id:peek()
+						if id then
+							lanes.open(id, { kind = "side_chat", id = child, title = title })
+						end
+					end,
+					folds = shared.child_strip_folds,
+					height = shared.child_strip_h,
+				},
 			ui.div {
 				id = "chat-composer",
 				hook = "chat.composer",
@@ -1905,6 +1935,7 @@ local function Composer(): Node
 				ui.show(function(): boolean
 					return not route.needs_project:get() and route.current:get().name ~= "plugin"
 				end, composer()),
+			},
 			},
 		},
 		-- Files carried over the chat (the page or the composer): all of it

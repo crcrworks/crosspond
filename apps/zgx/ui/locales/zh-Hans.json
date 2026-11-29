@@ -503,7 +503,8 @@
       "empty_projects": "{n, plural, other {# 个空项目}}",
       "activity": "动态",
       "working": "进行中",
-      "asleep": "已休眠"
+      "asleep": "已休眠",
+      "bot_thread": "{name}’s thread"
     },
     "git": {
       "pull_request": "拉取请求",
@@ -1156,6 +1157,11 @@
         "attachments": "没有与“{q}”匹配的附件"
       },
       "placeholder": "搜索文件、对话和附件"
+    },
+    "bot_row": {
+      "bots": "Bots",
+      "a_bot": "A bot",
+      "context": "Context used"
     }
   },
   "settings": {
@@ -3368,6 +3374,16 @@
       "other": "其他",
       "failed": "无法回复该子代理",
       "stop_failed": "无法停止该子代理"
+    },
+    "child_strip": {
+      "queued": "Queued",
+      "cancelled": "Stopped",
+      "open_all": "Show what {n} threads are doing",
+      "fold": "Fold the threads",
+      "threads": "{n, plural, one {# thread} other {# threads}}",
+      "open": "Open {title}",
+      "archive_empty_title": "No threads yet",
+      "archive_empty_body": "The threads this bot starts from here stay listed, with what they came to."
     }
   },
   "panel": {
@@ -3382,7 +3398,8 @@
       "close_others": "关闭其他标签页",
       "close_left": "关闭左侧标签页",
       "close_right": "关闭右侧标签页",
-      "unsaved": "未保存的更改"
+      "unsaved": "未保存的更改",
+      "bot_threads": "Bot threads"
     },
     "strip": {
       "label": "面板标签页",
@@ -3396,7 +3413,8 @@
       "terminal": "终端",
       "title": "打开标签页",
       "side_chat": "侧边对话",
-      "fork": "分叉对话"
+      "fork": "分叉对话",
+      "bot_threads": "Bot threads"
     },
     "plugin_off": "其插件目前未启用。",
     "broken": {

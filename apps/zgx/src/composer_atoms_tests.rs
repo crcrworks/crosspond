@@ -709,6 +709,48 @@ fn typing_with_inline_chips_in_a_long_draft_costs_what_a_short_one_does() {
 }
 
 #[test]
+// v2 lays the same block as v3: the strip of child threads and the pill are
+// one column, so the strip stands at the pill's edges and above it, and the
+// block's foot stays the page's foot (ADR 0009; the review of #16 found v2's
+// copy still had them as two children of the row).
+fn zeron_v2_child_strip_stands_over_the_pill_in_one_block() {
+    let root = std::env::temp_dir().join(format!("zgx-strip-v2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let t = root.join("templates");
+    crate::plugins::live::sync_zeron(&ui_dir(), &t).unwrap();
+    crate::plugins::live::compose(&t, "zeron-v2", &Default::default(), false).unwrap();
+    let live_dir = t.join(crate::plugins::live::LIVE);
+    for entry in std::fs::read_dir(ui_dir()).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".luau") && !live_dir.join(&name).exists() {
+            std::fs::copy(entry.path(), live_dir.join(&name)).unwrap();
+        }
+    }
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, live_dir.join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(25);
+    assert!(app.error().is_none(), "zeron-v2 chat_fixture errored: {:?}", app.error());
+    run_cmd(&app, "go_s2");
+    app.frames(20);
+    let alone = app.bounds("#chat-composer-block");
+    run_cmd(&app, "bot_threads");
+    app.frames(25);
+    let strip = app.bounds("#chat-child-strip");
+    let block = app.bounds("#chat-composer-block");
+    let pill = app.bounds("#chat-composer");
+    eprintln!("V2 STRIP {strip:?} BLOCK {block:?} PILL {pill:?} ALONE {alone:?}");
+    assert!(strip.height > 0., "v2 drew the strip: {strip:?}");
+    assert!((strip.x - pill.x).abs() < 2., "v2's strip starts at the pill's left edge: {strip:?} vs {pill:?}");
+    assert!((strip.width - pill.width).abs() < 2., "and is as wide: {strip:?} vs {pill:?}");
+    assert!(strip.y + strip.height <= pill.y + 1., "and stands above it: {strip:?} vs {pill:?}");
+    assert!(
+        ((block.y + block.height) - (alone.y + alone.height)).abs() < 2.,
+        "v2's block's foot stays the page's foot: {block:?} vs {alone:?}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
 fn zeron_v2_composer_has_mention_tabs_and_inline_chips() {
     let root = std::env::temp_dir().join(format!("zgx-composer-v2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

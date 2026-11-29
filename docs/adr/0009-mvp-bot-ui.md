@@ -1,0 +1,130 @@
+# ADR 0009: The bots and their threads live in the sidebar the person already has
+
+- Status: Accepted (implemented: the bots' section, the strip above the
+  composer, and the right sidebar's archive)
+- Date: 2026-11-29
+
+## Context
+
+Issue #8 asks for the MVP's interface on top of the bot layer: **one** left
+sidebar holding both the bots and the person's sessions, a strip of a bot's
+running children above its composer, and an archive of every child thread in
+the right sidebar. It says two things that shape the answer:
+
+> One sidebar contains both bots and threads; no separate bots surface exists.
+
+> UI framework is zgx/Luau as forked. Do not redesign visuals — reuse
+> zeron's design system components wherever possible.
+
+The machinery was already there and deliberately split: a bot's child thread
+is an ordinary chat carrying `botId` (ADR 0006), its history and state are
+`BotThread` rows (`bot-threads.json`) read by `ListBotThreads`, and a bot's
+conversation is an ordinary chat the sidebar's list already shows. Nothing
+in the engine needed a new type for this issue.
+
+Three questions had no answer in the code:
+
+1. where the bots themselves are listed (nothing in the shell draws them
+   beyond the `@` launcher, ADR 0007);
+2. where a conversation's running children show, and where the settled ones
+   go;
+3. how the interface learns a thread's state — the engine publishes `chats`
+   and `sessions` as watches, but `ListBotThreads` is a call, not a stream,
+   and this UI does not poll (README, "Patterns": *No polling. Wait on the
+   event*).
+
+## Decision
+
+1. **The bots are a section at the top of the one sidebar.** `ds.Sidebar`
+   takes `bots` (a list, a state or a function) and draws it above its own
+   rows: a heading (`Bots`, foldable, kept by the DS like its other folds)
+   and one row per bot (`ds/bot_row`). A row is a session row's frame —
+   the same leading slot, the same title, the same corner — with the bot's
+   avatar placeholder in the slot (a wash from its id, as a person's), its
+   name, its `@handle`, a badge of the state of its **conversation**, and,
+   where the conversation has reported one, the context ring
+   (`ds/context_usage`). A click opens that conversation: a bot is where its
+   work is talked about, so its row *is* its way in — there is no second
+   surface, no bots page, no dock. The rail (the collapsed island) shows
+   none: a bot's row is its name, its state and its context, and an icon
+   says none of the three.
+
+2. **A bot's state is its conversation's, from the engine's own reading.**
+   The row reads the chat row the sidebar already has (`status`,
+   `context_tokens`, `context_window` of the open chat): working, waiting on
+   what will wake it, asking, failed, or finished-and-unseen — never a
+   timer's guess. A bot with no conversation yet, or one whose device is not
+   this one, shows nothing it cannot know (its name and handle, and a
+   monitor glyph saying it runs elsewhere), and its row does not offer a
+   conversation it cannot open.
+
+3. **The strip above the composer shows only what is open, and it is the
+   conversation's, not the bot's.** `screens/chat/child_strip` sits over the
+   composer's pill (one block with it, as wide), one chip per open thread:
+   a state glyph, the thread's title, and its state word when folded.
+   Folded (the default) the chips are one line; opened, each shows the head
+   of its brief — never the transcript, which is the child chat itself:
+   clicking a chip opens that chat in a lane. A settled thread leaves the
+   strip the moment its turn settles, because its result has already gone
+   back into the conversation as a turn (ADR 0006); that is what "only
+   active children appear" means here, structurally: the strip's list is
+   `status not in {completed, failed, cancelled}`. The strip and the pill are
+   one block (`#chat-composer-block`) whose foot is the page's foot, so the
+   strip grows the block *upward* by its own height — and the page keeps the
+   transcript clear of that height (the dock's foot moves up by the same
+   number, `Dock.room`'s `strip`). Counted once, never twice: the block's
+   foot stays docked and the height reaches the transcript only through
+   `Dock.room`. A strip with none open takes no room at all: it draws
+   nothing and reports no height.
+
+4. **The right sidebar keeps the archive.** A panel tab of its own kind
+   (`bot_threads`, `screens/panel/bot_threads`) lists every thread the
+   conversation's bot started — open ones and what came back, newest first,
+   each with its state, the bot's name and when it last moved; a row opens
+   the child's chat. It is offered by the panel's home once the conversation
+   has threads at all (an archive with nothing in it is not a place), so the
+   history stays one click from the conversation without a new window.
+
+5. **Threads are read on a change, not on a clock.** The engine has no
+   `WatchBotThreads`; adding one is a separate change. Until then
+   `apps/zgx/src/sessions.rs` answers a `sessions.bot_threads {chat}` action
+   by calling `ListBotThreads`, and `ui/account/bot_threads` reads it once
+   per **stamp** — a value built from the conversation's own row and its
+   children's (a turn moving, a child starting to work or finishing). A
+   stamp that has not moved asks nothing; the same stamp is not asked twice.
+   So the strip and the archive follow the engine's events through rows the
+   shell already watches, and no timer exists for threads.
+
+6. **The shell's own vocabulary is unchanged.** No new IPC surface: the one
+   host action is the app's (`sessions.bot_threads`), and opening a bot's
+   conversation reuses `OpenBotConversation` through
+   `sessions.open_bot`. Both are the app's, not an agent's: nothing here is
+   added to the agent token's allow-list.
+
+7. **Crosspond v2 keeps step.** `ds/sidebar`, `screens/chat/composer` and
+   `screens/panel/init` are files v2 replaces, so v2's copies got the same
+   change (the section, the strip's block, the archive's tab) and
+   `templates/zeron-v2/.base.json` was re-recorded
+   (`ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step`).
+
+## Consequences
+
+- The acceptance conditions are structural rather than checked twice: there
+  is one sidebar (the bots' rows are inside `ds.Sidebar`), and the strip's
+  list and the archive's are the same rows filtered two ways (`is_open`),
+  so a completed child cannot be in both or in neither.
+- A bot's badge is as fresh as the chat list, which the shell already
+  watches and the engine heartbeats — no polling artifact can show: a row
+  reads nothing of its own.
+- The context ring is only as complete as the shell's: it is shown for the
+  conversation **open in this window** (its row carries the numbers). A
+  bot's conversation that is not open shows its state without the ring,
+  rather than a call per row.
+- Reading threads costs one `ListBotThreads` per change of the conversation
+  or its children — bounded by how often those rows move, not by a tick.
+  A `WatchBotThreads` stream would be the natural follow-up, and the store
+  is shaped so that swapping the read for a stream changes one module.
+- Not in this change, deliberately: the visual design of the bots' section
+  beyond reusing session rows (icons, colours, per-bot settings screens),
+  creating/renaming/archiving a bot from the shell, follow-ups on an
+  existing thread from the strip, and the workflow engine's surfaces.

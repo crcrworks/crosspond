@@ -1,0 +1,97 @@
+-- The right sidebar's archive of a bot's child threads
+-- (screens/panel/bot_threads), for tests/bot_threads.test.luau: the threads
+-- seeded as the engine's `ListBotThreads` would list them, and a click on
+-- one noted in `calls` (a lane the panel would open).
+--
+-- Here, beside app.luau, as a mounted script loads modules from its own
+-- directory down.
+
+ui.theme.strict("warn")
+local ds = require("@ds")
+ds.setup()
+local BotThreads = require("@account/bot_threads")
+local PanelThreads = require("@app/screens/panel/bot_threads")
+local sessions = require("@account/sessions")
+
+local calls = ui.state("calls", {} :: { string })
+local function call(what: string)
+	local list = table.clone(calls:peek())
+	table.insert(list, what)
+	calls:set(list)
+end
+
+-- The bot whose conversation the threads are of, and the conversation:
+-- the panel's archive is a chat's, so both rows stand as the sidebar has
+-- them.
+sessions.now:set(({
+	state = "ready",
+	here = "mac",
+	devices = { { id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true } },
+	projects = {},
+	chats = { { id = "s2", title = "The bot's conversation", device = "mac", updated = 10, created = 1 } },
+	children = {},
+	archived = {},
+	places = { pinned = {}, sections = {} },
+	places_ready = true,
+	bots = { { id = "ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "s2" } },
+}) :: any)
+
+local at = os.time()
+BotThreads.seed("s2", {
+	{
+		id = "bt1",
+		bot = "ada",
+		chat = "k9",
+		parent = "s2",
+		turn = "t1",
+		title = "Audit the parser's fuzz targets",
+		brief = "Add a fuzz target for the parser and report what it finds in a day's run.",
+		device = "mac",
+		status = "running",
+		created = at - 900,
+		updated = at - 30,
+		settled = 0,
+	},
+	{
+		id = "bt2",
+		bot = "ada",
+		chat = "k10",
+		parent = "s2",
+		turn = "t1",
+		title = "Check the release notes",
+		brief = "Read the draft release notes and say which claims the changelog doesn't back.",
+		device = "mac",
+		status = "awaitingInput",
+		created = at - 600,
+		updated = at - 60,
+		settled = 0,
+	},
+	{
+		id = "bt3",
+		bot = "ada",
+		chat = "k11",
+		parent = "s2",
+		turn = "t0",
+		title = "Measure the transcript's layout",
+		brief = "Time a long reply's layout and write down where it goes.",
+		device = "mac",
+		status = "completed",
+		created = at - 7200,
+		updated = at - 7000,
+		settled = at - 7000,
+	},
+})
+
+return ui.column {
+	w_full = true,
+	h_full = true,
+	p = "$space.4",
+	PanelThreads.BotThreads {
+		session = function(): string?
+			return "s2"
+		end,
+		opening = function(child: string, title: string)
+			call(`open:{child}:{title}`)
+		end,
+	},
+}
