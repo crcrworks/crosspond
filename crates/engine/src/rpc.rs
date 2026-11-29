@@ -456,35 +456,59 @@ const CANVAS_TERMINAL_PREFIX: &str = "space-canvas:";
 /// it raw or canonical. Fails closed: no folder of its own (a legacy
 /// projectless chat runs in home), a relative or missing folder, and any
 /// folder that is `home` or above it, or holds one of `data` (Crosspond's own
-/// dirs), are refused, comparing canonical forms. A scratch folder is
-/// resolved under `scratch_root`, never created: only a run creates it.
+/// dirs), are refused, comparing canonical forms. A scratch folder and a bot
+/// home are resolved under this host's data dir, never created: only a run
+/// creates them.
+///
+/// A bot home needs nothing extra: the data-dir rule refuses a folder that
+/// *holds* a data dir, and `{data}/bots/<name>` holds none, so the home passes
+/// while `{data}` and above still do not. A bypass keyed on the cwd text would
+/// not be safe — `~/.zeron/bots/ada/../..` reads as a home and canonicalizes
+/// to the whole data dir.
 fn chat_image_folder(
     cwd: Option<&str>,
     scratch_root: &std::path::Path,
     home: &std::path::Path,
     data: &[std::path::PathBuf],
+    bots_root: &std::path::Path,
 ) -> Result<std::path::PathBuf, &'static str> {
     let cwd = cwd
         .filter(|cwd| !zeron_proto::projectless::is_home_cwd(cwd))
         .ok_or("the chat has no working folder of its own")?;
     let folder = if zeron_proto::projectless::is_scratch_cwd(cwd) {
         scratch_root.join(cwd.trim().rsplit('/').next().unwrap_or_default())
+    } else if let Some(folder) = crate::repos::bot_home_folder(cwd, scratch_root) {
+        folder
     } else {
         std::path::PathBuf::from(crate::repos::expand_home(cwd)?)
     };
     if !folder.is_absolute() {
         return Err("the chat's folder is not an absolute path");
     }
+    // Canonical, so `..` in the cwd cannot walk the jail out of itself: what is
+    // compared below is the folder it really is, not the text it was named by.
     let canonical =
         std::fs::canonicalize(&folder).map_err(|_| "the chat's folder doesn't exist")?;
     let home = std::fs::canonicalize(home).map_err(|_| "this host's home folder is unknown")?;
-    if home.starts_with(&canonical)
-        || canonical.parent().is_none()
-        || data
+    // A bot home is inside the data dir and is still the bot's own folder. The
+    // exemption is strictly *below* it: the shared `bots` parent, the data dir
+    // and anything else in it (another bot's home included) stay refused, and
+    // `~/.zeron/bots/ada/../..` canonicalizes to the data dir, so it is refused
+    // too.
+    let bot_home = std::fs::canonicalize(bots_root)
+        .ok()
+        .filter(|root| canonical.starts_with(root) && &canonical != root);
+    // The root itself is data, only the homes below it are folders of their own.
+    let mut roots = data.to_vec();
+    roots.push(bots_root.to_path_buf());
+    let around_data = match &bot_home {
+        Some(_) => false,
+        None => roots
             .iter()
             .filter_map(|dir| std::fs::canonicalize(dir).ok())
-            .any(|dir| dir.starts_with(&canonical))
-    {
+            .any(|dir| dir.starts_with(&canonical)),
+    };
+    if home.starts_with(&canonical) || canonical.parent().is_none() || around_data {
         return Err("the chat works in the home folder, above it, or around Crosspond's data");
     }
     Ok(folder)
@@ -1683,11 +1707,13 @@ impl EngineRpc {
             self.uploads.dir().to_path_buf(),
             self.repos.scratch_root(),
         ];
+        let scratch_root = self.repos.scratch_root();
         chat_image_folder(
             chat.cwd.as_deref(),
-            &self.repos.scratch_root(),
+            &scratch_root,
             &home,
             &data,
+            &crate::repos::bots_root(&scratch_root),
         )
         .map_err(refused)
     }
@@ -7477,8 +7503,11 @@ mod tests {
             data.join("orgs").join("o").join("u").join("uploads"),
             scratch_root.clone(),
         ];
-        let folder =
-            |cwd: Option<&str>| chat_image_folder(cwd, &scratch_root, home.path(), &data_dirs);
+        let bots_root = data.join("bots");
+        let folder = |cwd: Option<&str>| {
+            chat_image_folder(cwd, &scratch_root, home.path(), &data_dirs, &bots_root)
+        };
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         assert_eq!(
             folder(Some(&project.to_string_lossy())),
             Ok(project.clone())
@@ -7487,7 +7516,32 @@ mod tests {
             folder(Some("~/.zeron/scratch/2026-10-25-a1b2c3d4")),
             Ok(scratch_root.join("2026-10-25-a1b2c3d4"))
         );
-        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        // A bot's home is inside the data dir but is its own working folder:
+        // a bot shows what it made there. The rest of the data dir stays out.
+        let bots = bots_root.clone();
+        let ada = bots.join("ada");
+        std::fs::create_dir_all(ada.join("notes")).unwrap();
+        assert_eq!(folder(Some("~/.zeron/bots/ada")), Ok(ada.clone()));
+        assert_eq!(
+            folder(Some("~/.zeron/bots/ada/notes")),
+            Ok(ada.join("notes"))
+        );
+        // ... even resolved as this host's real path (a row may hold either),
+        // and however it is spelled, as long as it canonicalizes back inside.
+        assert_eq!(folder(Some(text(&ada).as_str())), Ok(ada.clone()));
+        // (The folder comes back as it was named — the caller matches it raw
+        // and canonical — so compare what it resolves to.)
+        for spelled in [
+            "~/.zeron/bots/ada/notes/../notes",
+            "~/.zeron/bots/ada/./notes",
+        ] {
+            let folder = folder(Some(spelled)).unwrap_or_else(|why| panic!("{spelled}: {why}"));
+            assert_eq!(
+                std::fs::canonicalize(folder).unwrap(),
+                std::fs::canonicalize(ada.join("notes")).unwrap(),
+                "{spelled}"
+            );
+        }
         let missing = text(&home.path().join("gone"));
         let home_text = text(home.path());
         let above_home = text(home.path().parent().unwrap());
@@ -7512,6 +7566,15 @@ mod tests {
             (Some(scratch_text.as_str()), "around Crosspond's data"),
             (Some("~/.zeron/scratch/."), "around Crosspond's data"),
             (Some("~/.zeron/scratch/.."), "around Crosspond's data"),
+            // A bot home is inside the data dir, and `..` must not walk out of
+            // it: the refusal is on the canonical folder, not on the cwd text,
+            // so a home spelled with `..` cannot become the whole data dir.
+            (Some(text(&bots).as_str()), "around Crosspond's data"),
+            (Some("~/.zeron/bots/ada/.."), "around Crosspond's data"),
+            (Some("~/.zeron/bots/ada/notes/../.."), "around Crosspond's data"),
+            (Some("~/.zeron/bots/ada/../.."), "around Crosspond's data"),
+            (Some("~/.zeron/bots/.."), "around Crosspond's data"),
+            (Some("~/.zeron/bots/ada/../gone"), "doesn't exist"),
         ] {
             let error = folder(cwd).expect_err(&format!("{cwd:?}"));
             assert!(error.contains(why), "{cwd:?}: {error}");

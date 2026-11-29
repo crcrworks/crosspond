@@ -79,6 +79,11 @@ pub use crate::bot_memory::MEMORY_DIR;
 ///
 /// It is the index of what this bot knows — injected whole on every turn, so it
 /// stays short. The knowledge itself goes in `memory/`, one topic per file.
+///
+/// It also carries the one fixed topic that keeps a bot's home from drifting
+/// between contexts (design 3.6): the home is the folder the bot works in, so
+/// where it laid things out is durable knowledge of the "where things live"
+/// kind, listed in the index like any other.
 const MEMORY_TEMPLATE: &str = "\
 # Memory
 
@@ -100,6 +105,12 @@ knows it exists. Rewrite a topic rather than appending to it; replace what a
 later decision superseded. Progress, task ids and commit hashes never go here
 — those live in threads and git. Delete a topic file when it is no longer
 true, and its line here.
+
+## This home
+
+This folder is where you work, not a scratch pad: what you keep outside it is
+forgotten. Keep two or three lines here on how you have laid the home out and
+what each part is for, and rewrite them when the layout changes.
 ";
 
 /// The chat config a bot's conversation runs with: the bot's binding, and no
@@ -143,6 +154,20 @@ impl BotStore {
     /// The home directory of `bot_id` (whether or not it exists yet).
     pub fn home(&self, bot_id: &str) -> PathBuf {
         self.root.join(sanitize(bot_id))
+    }
+
+    /// The same folder as a chat cwd: home-relative, `~/.zeron/bots/<name>`.
+    ///
+    /// A row's cwd is stored this way because the creating device cannot know
+    /// the host's home; the host resolves it under its own data dir
+    /// (`repos::resolve_chat_cwd`). It is the bot's conversation's cwd and the
+    /// default cwd of the threads it starts — the home is the working folder.
+    pub fn home_cwd(bot_id: &str) -> String {
+        format!(
+            "{}/{}",
+            zeron_proto::projectless::BOTS_DIR,
+            sanitize(bot_id)
+        )
     }
 
     /// The home directory, created with a starter `BOTS.md` / `MEMORY.md` and
@@ -293,6 +318,14 @@ impl BotStore {
                 memory_path = home.join(MEMORY_FILE).display(),
             ));
         }
+        // The home is the folder the work happens in (design 3.6), in either
+        // kind of conversation: a thread shares it, so what one leaves is what
+        // the next finds.
+        out.push_str(
+            "\n## Your home\n\n\
+             This folder is also where you work: your home is your working folder, so what you \
+             leave there is what a later turn — or a thread you start — still finds.\n",
+        );
         out.push_str(&format!(
             "\n## Answering\n\n\
              Anything you write outside your message to the person is a private scratchpad: \
@@ -510,6 +543,57 @@ mod tests {
         let store = BotStore::new(dir.path());
         assert!(store.read_file("ada", "../ipc-token").is_err());
         assert!(store.write_file("ada", "notes.md", "x").is_err());
+    }
+
+    #[test]
+    fn the_home_is_named_as_a_chat_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        // Home-relative, and the same folder the run refers home: the last
+        // segment is the one `home` uses (ids are sanitized the same way).
+        for id in ["ada", "Ada", "a/b", ""] {
+            let cwd = BotStore::home_cwd(id);
+            let home = store.home(id);
+            assert_eq!(
+                cwd,
+                format!(
+                    "{}/{}",
+                    zeron_proto::projectless::BOTS_DIR,
+                    home.file_name().unwrap().to_string_lossy()
+                ),
+                "{id}"
+            );
+            assert!(
+                !zeron_proto::projectless::is_projectless_cwd(Some(&cwd)),
+                "{id}"
+            );
+            assert!(zeron_proto::projectless::is_in_bot_home(&cwd), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_memory_names_the_home_convention() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let memory = std::fs::read_to_string(home.join(MEMORY_FILE)).unwrap();
+        assert!(memory.starts_with("# Memory"));
+        assert!(memory.contains("## This home"), "{memory}");
+        // The home's layout is durable "where things live" knowledge: the
+        // template names it, without inventing a structure of its own.
+        assert!(memory.contains("where you work"), "{memory}");
+        assert!(memory.contains("laid the home out"), "{memory}");
+        // Both conversations are told the home is the folder they work in.
+        let bot = bot("ada");
+        for main in [true, false] {
+            assert!(
+                store
+                    .prompt(&bot, main)
+                    .unwrap()
+                    .contains("your home is your working folder"),
+                "main={main}"
+            );
+        }
     }
 
     #[test]

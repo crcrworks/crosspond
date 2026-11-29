@@ -211,8 +211,13 @@ impl SessionsEngine {
         request.env.clear();
         request.resume = None;
         // The folder the run will have: a projectless chat's own scratch
-        // folder, named for its id as `createChat` names it.
-        if zeron_proto::projectless::is_home_cwd(&request.cwd) {
+        // folder, named for its id as `createChat` names it. A bot's
+        // conversation has no row worth naming a folder for yet (it may be the
+        // one `createChat` has not landed) and its home is known from the bot
+        // itself — leave it alone, and the run's own resolution makes it.
+        if zeron_proto::projectless::is_home_cwd(&request.cwd)
+            && self.inner.bot_home_cwd(chat_id).is_none()
+        {
             request.cwd = zeron_proto::projectless::scratch_cwd(chat_id, chrono::Utc::now());
         }
         // The same ask again (launching or parked): renewed.
@@ -500,6 +505,18 @@ impl Inner {
             || self
                 .workspace()
                 .is_some_and(|ws| ws.chat_deleted(chat_id) || !matches!(ws.chat(chat_id), Ok(None)))
+    }
+
+    /// The folder a bot's conversation works in (`~/.zeron/bots/<name>`), when
+    /// `chat_id` is one: a warm start for it must not be turned into a scratch
+    /// folder. `None` for every other chat — including a bot's child thread,
+    /// which carries the `botId` but is not the conversation.
+    fn bot_home_cwd(&self, chat_id: &str) -> Option<String> {
+        let ws = self.workspace()?;
+        let chat = ws.chat(chat_id).ok()??;
+        let bot = ws.bot(chat.bot_id.as_deref()?).ok()??;
+        (bot.conversation_chat_id.as_deref() == Some(chat_id))
+            .then(|| crate::bots::BotStore::home_cwd(&bot.id))
     }
 
     /// The warm start for `chat_id`, taken by its first run once parked (a
