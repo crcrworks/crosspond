@@ -105,3 +105,34 @@ fn the_bot_s_actions_open_its_own_tools() {
     // (A tab is open: the strip is back, and the tab bar with it.)
     assert!(app.find("#panel-strip").is_some(), "{}", app.tree());
 }
+
+/// Every text row of the pane fits the pane's width at its least (300 px):
+/// the settings view is narrow first, so no value runs past the edge and
+/// nothing scrolls sideways.
+#[test]
+fn the_pane_fits_its_least_width() {
+    let mut app = pane();
+    app.ui.scene.borrow_mut().resize(300., 800.);
+    app.frames(30);
+    let pane = app.bounds("#panel-bot-info");
+    eprintln!("PANE {pane:?}");
+    assert!(pane.width <= 320., "the pane stands at its least: {pane:?}");
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    for group in [
+        "#panel-bot-info-group-profile",
+        "#panel-bot-info-group-model",
+        "#panel-bot-info-group-mcp",
+        "#panel-bot-info-group-skills",
+        "#panel-bot-info-group-memory",
+        "#panel-bot-info-group-automations",
+    ] {
+        let at = app.bounds(group);
+        assert!(at.height > 0., "{group} has no height: {at:?}");
+        assert!(
+            at.x + at.width <= pane.x + pane.width + 1.,
+            "{group} runs past the pane: {at:?} in {pane:?}"
+        );
+    }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
