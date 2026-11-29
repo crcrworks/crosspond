@@ -1,7 +1,8 @@
 # ADR 0009: The bots and their threads live in the sidebar the person already has
 
-- Status: Accepted (implemented: the bots' section, the strip above the
-  composer, and the right sidebar's archive)
+- Status: Accepted (implemented: the bots' section and the right sidebar's
+  archive; its strip above the composer is superseded by
+  [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md))
 - Date: 2026-11-29
 
 ## Context
@@ -66,24 +67,15 @@ Three questions had no answer in the code:
    monitor glyph saying it runs elsewhere), and its row does not offer a
    conversation it cannot open.
 
-3. **The strip above the composer shows only what is open, and it is the
-   conversation's, not the bot's.** `screens/chat/child_strip` sits over the
-   composer's pill (one block with it, as wide), one chip per open thread:
-   a state glyph, the thread's title, and its state word when folded.
-   Folded (the default) the chips are one line; opened, each shows the head
-   of its brief — never the transcript, which is the child chat itself:
-   clicking a chip opens that chat in a lane. A settled thread leaves the
-   strip the moment its turn settles, because its result has already gone
-   back into the conversation as a turn (ADR 0006); that is what "only
-   active children appear" means here, structurally: the strip's list is
-   `status not in {completed, failed, cancelled}`. The strip and the pill are
-   one block (`#chat-composer-block`) whose foot is the page's foot, so the
-   strip grows the block *upward* by its own height — and the page keeps the
-   transcript clear of that height (the dock's foot moves up by the same
-   number, `Dock.room`'s `strip`). Counted once, never twice: the block's
-   foot stays docked and the height reaches the transcript only through
-   `Dock.room`. A strip with none open takes no room at all: it draws
-   nothing and reports no height.
+3. ~~**The strip above the composer shows only what is open, and it is the
+   conversation's, not the bot's.**~~ **Superseded by
+   [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md):** a bot
+   thread is an ordinary child chat of the conversation with
+   `child_kind = subagent`, so zeron's native Subagents tray (the composer's
+   pill and its rows) counts and lists it by construction, and the strip of
+   Crosspond's own drew the same entity a second time. The strip is gone;
+   what it showed — only open threads, a settled one leaving at once — is
+   the native tray's own rule.
 
 4. **The right sidebar keeps the archive.** A panel tab of its own kind
    (`bot_threads`, `screens/panel/bot_threads`) lists every thread the
@@ -100,8 +92,9 @@ Three questions had no answer in the code:
    per **stamp** — a value built from the conversation's own row and its
    children's (a turn moving, a child starting to work or finishing). A
    stamp that has not moved asks nothing; the same stamp is not asked twice.
-   So the strip and the archive follow the engine's events through rows the
-   shell already watches, and no timer exists for threads.
+   So the archive (and the native tray's rows, ADR 0015) follow the engine's
+   events through rows the shell already watches, and no timer exists for
+   threads.
 
 6. **The shell's own vocabulary is unchanged.** No new IPC surface: the one
    host action is the app's (`sessions.bot_threads`), and opening a bot's
@@ -117,21 +110,24 @@ Three questions had no answer in the code:
    is, so the lists of chats (the grouped view, the Activity view, the
    pinned list's source) leave the conversations of the bots in
    `sessions.bots` out. A thread a bot started stays an ordinary chat — the
-   child strip and the right sidebar's archive are what it appears in, and
-   a person's own chats are untouched.)*
+   composer's native subagents tray (ADR 0015) and the right sidebar's
+   archive are what it appears in, and a person's own chats are untouched.)*
 
 7. **Crosspond v2 keeps step.** `ds/sidebar`, `screens/chat/composer` and
    `screens/panel/init` are files v2 replaces, so v2's copies got the same
-   change (the section, the strip's block, the archive's tab) and
+   change (the section, and the archive's tab) and
    `templates/zeron-v2/.base.json` was re-recorded
    (`ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step`).
 
 ## Consequences
 
 - The acceptance conditions are structural rather than checked twice: there
-  is one sidebar (the bots' rows are inside `ds.Sidebar`), and the strip's
-  list and the archive's are the same rows filtered two ways (`is_open`),
-  so a completed child cannot be in both or in neither.
+  is one sidebar (the bots' rows are inside `ds.Sidebar`). The archive lists
+  **every** thread of the conversation (`BotThreads.all`, settled or not) —
+  what came back is the point of it — and the tray lists the open ones, so
+  the two surfaces answer different questions and a thread in the tray is
+  also in the archive (the tray's own rows are the shell's children list,
+  ADR 0015).
 - A bot's badge is as fresh as the chat list, which the shell already
   watches and the engine heartbeats — no polling artifact can show: a row
   reads nothing of its own.
@@ -146,4 +142,5 @@ Three questions had no answer in the code:
 - Not in this change, deliberately: the visual design of the bots' section
   beyond reusing session rows (icons, colours, per-bot settings screens),
   creating/renaming/archiving a bot from the shell, follow-ups on an
-  existing thread from the strip, and the workflow engine's surfaces.
+  existing thread (the tray opens it; nothing continues it), and the workflow
+  engine's surfaces.

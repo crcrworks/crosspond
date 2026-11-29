@@ -255,6 +255,10 @@ export type Props = {
 	todos: State<{ dock.Todo }>?,
 	on_dismiss_todos: (() -> ())?,
 	tasks: State<{ dock.Task }>?,
+	-- What those of them that are agents are called here: `subagents` in an
+	-- ordinary chat, `threads` in a bot's own conversation, where the work it
+	-- hands out is Crosspond's threads (ADR 0015).
+	tasks_word: (() -> string)?,
 	on_stop_task: ((id: string) -> ())?,
 	on_stop_all: (() -> ())?,
 	on_open_task: ((id: string) -> ())?,
@@ -2707,6 +2711,7 @@ return ui.component(function(props: Props): Node
 			end,
 			on_dismiss_todos = props.on_dismiss_todos,
 			tasks = props.tasks,
+			tasks_word = props.tasks_word,
 			on_stop_task = props.on_stop_task,
 			on_stop_all = props.on_stop_all,
 			on_open_task = props.on_open_task,

@@ -342,9 +342,9 @@ impl EngineRpc {
     }
 
     /// `ListBotThreads {botId?, chatId?}` → `{threads}`: what a bot started —
-    /// the UI strip of a conversation's running children, and the archive of
-    /// what came back. An agent reads its own conversation's threads, whether
-    /// it asked by `botId` or by `chatId`.
+    /// the composer's tray rows for a conversation's running children (ADR
+    /// 0013), and the archive of what came back. An agent reads its own
+    /// conversation's threads, whether it asked by `botId` or by `chatId`.
     pub(super) fn list_bot_threads(
         &self,
         params: serde_json::Value,

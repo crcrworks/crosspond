@@ -88,6 +88,30 @@ fn chip(app: &mut TestApp) -> Vec<String> {
 }
 
 #[test]
+fn the_agents_tray_says_threads_in_a_bot_conversation() {
+    let mut app = chat();
+    // (Ada's conversation: the rows the bot hands work out to are Crosspond's
+    // threads, not subagents of an agent's own — ADR 0015.)
+    open(&mut app, "z1");
+    assert!(app.host.run_command("bot_threads_bot"), "no command bot_threads_bot");
+    app.frames(30);
+    let tree = app.tree();
+    assert!(tree.contains("Open Threads"), "the tray is Threads in a bot's conversation:\n{tree}");
+    assert!(!tree.contains("Open Subagents"), "and not Subagents:\n{tree}");
+    app.click("role:button \"Open Threads\"");
+    app.frames(30);
+    assert!(app.tree().contains("Audit the parser's fuzz targets"), "{}", app.tree());
+    assert!(app.error().is_none(), "the chat page errored: {:?}", app.error());
+    // (An ordinary chat's own tray is unchanged.)
+    let mut app = chat();
+    open(&mut app, "s1");
+    assert!(app.host.run_command("subagents_running"), "no command subagents_running");
+    app.frames(30);
+    assert!(app.tree().contains("Open Subagents"), "{}", app.tree());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
 fn a_bot_conversation_names_the_agents_own_default_never_a_model_it_does_not_run() {
     let mut app = chat();
     open(&mut app, "z1");

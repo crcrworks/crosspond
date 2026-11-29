@@ -53,8 +53,6 @@ local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 -- composer lines up with the conversation over it (its edges on the
 -- column's).
 local Dock = require("@app/screens/chat/dock")
--- A conversation's open child threads, as the strip over its pill (ADR 0009).
-local ChildStrip = require("@app/screens/chat/child_strip")
 local FOOT = Dock.GAP
 
 -- What a new chat starts with: what was last chosen on the new-chat page
@@ -1690,6 +1688,13 @@ local function Composer(): Node
 			end,
 			todos = asks.todos,
 			tasks = tasks,
+			-- (A bot's own conversation is where threads are started: what
+			-- its turns hand out are Crosspond's threads, not subagents of
+			-- an agent's own -- ADR 0015.)
+			tasks_word = function(): string
+				local s = store.session:get()
+				return if s and bot_of(s) then "threads" else "subagents"
+			end,
 			-- A subagent's row opens it, a tab of the session's panel.
 			on_open_task = function(ref: string)
 				local id = session_id:peek()
@@ -1960,10 +1965,8 @@ local function Composer(): Node
 			justify = "center",
 			-- Mid-page on a new chat, docked on a session: sliding there as it
 			-- sends from a new chat (with its prompt), there at once otherwise
-			-- (another chat, a new chat: `place`). The strip of child threads
-			-- and the pill are one block whose foot is the page's foot
-			-- (screens/chat/child_strip): the block grows *upward* by the
-			-- strip's height, so nothing here lifts it as well.
+			-- (another chat, a new chat: `place`). The block's foot is the
+			-- page's foot, so nothing here lifts it as well.
 			id = "chat-composer-dock",
 			y = function(): number
 				if not new_chat() then
@@ -1977,11 +1980,11 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
-			-- (The pill and, over it while any thread of the conversation is
-			-- open, its strip of child threads: one column, as wide as the
-			-- conversation's own, so the two stand at the same edges and the
-			-- block's foot stays the page's foot. The row above centres its
-			-- children (and its y is the block's).)
+			-- (The pill: one column, as wide as the conversation's own, so it
+			-- stands at the conversation's edges and the block's foot stays the
+			-- page's foot. A conversation's open threads are the native Running
+			-- tray's Subagents tab (ADR 0015), not a strip of their own. The row
+			-- above centres its child (and its y is the block's).)
 			ui.column {
 				id = "chat-composer-block",
 				w_full = true,
@@ -1989,19 +1992,6 @@ local function Composer(): Node
 				max_w = function(): number
 					return prefs.conversation_width:get()
 				end,
-				ChildStrip.ChildStrip {
-					chat = function(): string?
-						return session_id:get()
-					end,
-					opening = function(child: string, title: string)
-						local id = session_id:peek()
-						if id then
-							lanes.open(id, { kind = "side_chat", id = child, title = title })
-						end
-					end,
-					folds = shared.child_strip_folds,
-					height = shared.child_strip_h,
-				},
 			ui.div {
 				id = "chat-composer",
 				hook = "chat.composer",
