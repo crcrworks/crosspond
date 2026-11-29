@@ -2,7 +2,7 @@
 -- engine makes each as an ordinary child chat of the conversation with the
 -- bot's id and `child_kind` "subagent", so what is still open is the
 -- composer's own Subagents tray (its count and, opened, a row each) — there
--- is no strip of the shell's own (ADR 0013). A row opens the child's chat.
+-- is no strip of the shell's own (ADR 0015). A row opens the child's chat.
 -- The right sidebar's archive keeps every thread, settled ones too.
 --
 -- The threads are the store's (`account/bot_threads`), seeded here as the

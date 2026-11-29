@@ -1730,7 +1730,7 @@ local function Composer(): Node
 			tasks = tasks,
 			-- (A bot's own conversation is where threads are started: what
 			-- its turns hand out are Crosspond's threads, not subagents of
-			-- an agent's own -- ADR 0013.)
+			-- an agent's own -- ADR 0015.)
 			tasks_word = function(): string
 				return if bot_of(store.session:get()) then "threads" else "subagents"
 			end,
@@ -2022,7 +2022,7 @@ local function Composer(): Node
 			-- (The pill: one column, as wide as the conversation's own, so it
 			-- stands at the conversation's edges and the block's foot stays the
 			-- page's foot. A conversation's open threads are the native Running
-			-- tray's Subagents tab (ADR 0013), not a strip of their own. The row
+			-- tray's Subagents tab (ADR 0015), not a strip of their own. The row
 			-- above centres its child (and its y is the block's).)
 			ui.column {
 				id = "chat-composer-block",

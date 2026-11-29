@@ -91,7 +91,7 @@ fn chip(app: &mut TestApp) -> Vec<String> {
 fn the_agents_tray_says_threads_in_a_bot_conversation() {
     let mut app = chat();
     // (Ada's conversation: the rows the bot hands work out to are Crosspond's
-    // threads, not subagents of an agent's own — ADR 0013.)
+    // threads, not subagents of an agent's own — ADR 0015.)
     open(&mut app, "z1");
     assert!(app.host.run_command("bot_threads_bot"), "no command bot_threads_bot");
     app.frames(30);

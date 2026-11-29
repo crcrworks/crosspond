@@ -225,7 +225,7 @@ do
 	-- child chat, as the engine's spawn leaves it (a child of the
 	-- conversation, `child_kind` "subagent", the bot's id), and its row, so
 	-- the archive lists it too. A bot's threads show in its own conversation
-	-- as the Subagents tray does in any other (ADR 0013).
+	-- as the Subagents tray does in any other (ADR 0015).
 	ui.command {
 		id = "bot_threads_bot",
 		title = "Ada's conversation started a thread",
@@ -262,7 +262,7 @@ do
 	-- its row carries no status (`SpawnBotThread` has answered and the
 	-- supervisor's next look has not come, crates/engine/src/bot_threads.rs),
 	-- and the thread's own row says `queued`. The tray lists it while the
-	-- thread is open, though no session row says it works (ADR 0013).
+	-- thread is open, though no session row says it works (ADR 0015).
 	ui.command {
 		id = "bot_threads_queued",
 		title = "Ada's conversation started a thread that is queued",

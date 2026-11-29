@@ -2,7 +2,7 @@
 
 - Status: Accepted (implemented: the bots' section and the right sidebar's
   archive; its strip above the composer is superseded by
-  [ADR 0013](0013-bot-threads-ride-the-native-subagents-tray.md))
+  [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md))
 - Date: 2026-11-29
 
 ## Context
@@ -69,7 +69,7 @@ Three questions had no answer in the code:
 
 3. ~~**The strip above the composer shows only what is open, and it is the
    conversation's, not the bot's.**~~ **Superseded by
-   [ADR 0013](0013-bot-threads-ride-the-native-subagents-tray.md):** a bot
+   [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md):** a bot
    thread is an ordinary child chat of the conversation with
    `child_kind = subagent`, so zeron's native Subagents tray (the composer's
    pill and its rows) counts and lists it by construction, and the strip of
@@ -92,7 +92,7 @@ Three questions had no answer in the code:
    per **stamp** — a value built from the conversation's own row and its
    children's (a turn moving, a child starting to work or finishing). A
    stamp that has not moved asks nothing; the same stamp is not asked twice.
-   So the archive (and the native tray's rows, ADR 0013) follow the engine's
+   So the archive (and the native tray's rows, ADR 0015) follow the engine's
    events through rows the shell already watches, and no timer exists for
    threads.
 
@@ -110,7 +110,7 @@ Three questions had no answer in the code:
    is, so the lists of chats (the grouped view, the Activity view, the
    pinned list's source) leave the conversations of the bots in
    `sessions.bots` out. A thread a bot started stays an ordinary chat — the
-   composer's native subagents tray (ADR 0013) and the right sidebar's
+   composer's native subagents tray (ADR 0015) and the right sidebar's
    archive are what it appears in, and a person's own chats are untouched.)*
 
 7. **Crosspond v2 keeps step.** `ds/sidebar`, `screens/chat/composer` and
@@ -122,10 +122,12 @@ Three questions had no answer in the code:
 ## Consequences
 
 - The acceptance conditions are structural rather than checked twice: there
-  is one sidebar (the bots' rows are inside `ds.Sidebar`), and the archive's
-  list is the conversation's threads filtered by `is_open`, so a completed
-  child cannot be in the tray and in the archive at once (the tray's own
-  rows are the shell's children list, ADR 0013).
+  is one sidebar (the bots' rows are inside `ds.Sidebar`). The archive lists
+  **every** thread of the conversation (`BotThreads.all`, settled or not) —
+  what came back is the point of it — and the tray lists the open ones, so
+  the two surfaces answer different questions and a thread in the tray is
+  also in the archive (the tray's own rows are the shell's children list,
+  ADR 0015).
 - A bot's badge is as fresh as the chat list, which the shell already
   watches and the engine heartbeats — no polling artifact can show: a row
   reads nothing of its own.

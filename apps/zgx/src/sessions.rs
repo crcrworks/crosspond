@@ -954,7 +954,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     // A bot's child threads (`ListBotThreads`): what its conversation's
     // composer counts and lists as running rows (the native subagents tray,
-    // ADR 0013), and what its archive lists afterwards. Read on demand (a
+    // ADR 0015), and what its archive lists afterwards. Read on demand (a
     // chat opened, its turn moving), never polled: the engine's rows settle
     // as the children do.
     host.async_action("sessions.bot_threads", move |args| {

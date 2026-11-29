@@ -3,7 +3,7 @@
 - Status: Accepted (implemented for spawning, watching, the result turn, the
   `create_thread` tool and the two fan-out limits; the shell shows them in the
   composer's native subagents tray and the right sidebar's archive, both reading
-  `ListBotThreads` — [ADR 0013](0013-bot-threads-ride-the-native-subagents-tray.md))
+  `ListBotThreads` — [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md))
 - Date: 2026-11-29
 
 ## Context
@@ -160,5 +160,5 @@ delivery, the same busy-deferral and the same exactly-once story as
   row — the same rule the queue applies to a chat the person closed.
 - Deliberately not in this change: the shell's right-sidebar archive (it reads
   `ListBotThreads`; the composer shows the same rows in its native subagents
-  tray, ADR 0013), follow-ups on an existing thread (the `brief` of a second
+  tray, ADR 0015), follow-ups on an existing thread (the `brief` of a second
   spawn), the workflow engine's review sessions, and the commitment ledger.

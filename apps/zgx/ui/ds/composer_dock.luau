@@ -158,7 +158,7 @@ export type Props = {
 	tasks: State<{ Task }>?,
 	-- What the tasks that are agents are called in this chat: "subagents" by
 	-- default, and "threads" in a bot's own conversation, where the work it
-	-- hands out is Crosspond's threads (ADR 0013).
+	-- hands out is Crosspond's threads (ADR 0015).
 	tasks_word: (() -> string)?,
 	on_stop_task: ((id: string) -> ())?,
 	on_stop_all: (() -> ())?,

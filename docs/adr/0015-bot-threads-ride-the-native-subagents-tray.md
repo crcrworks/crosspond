@@ -1,4 +1,4 @@
-# ADR 0013: A bot's threads are shown by zeron's native subagents tray, not a strip of their own
+# ADR 0015: A bot's threads are shown by zeron's native subagents tray, not a strip of their own
 
 - Status: Accepted (implemented: the composer's child-thread strip is gone)
 - Date: 2026-11-29
@@ -75,8 +75,13 @@ parent, stop — while the strip showed titles and nothing else.
 - What came with the native display is now the only behaviour: a row opens
   the child's chat as a side chat's tab (`lanes.open_task`), a child's
   approval or question is answered on its row, and Stop is there where the
-  host can stop it. The strip's brief preview is not replaced — the brief is
-  `ListBotThreads`' and is shown where it already was, in the archive.
+  host can stop it. The strip's brief preview is **gone**: it was the
+  strip's own use of the thread's `brief`, and the archive draws no brief
+  (it lists a thread's title, state and when it moved — before this change
+  too). What a person reads to know what a thread was asked to do is the
+  child chat's own first turn, which the row opens; the engine keeps the
+  `brief` for `ListBotThreads` all the same. If a preview is wanted back it
+  is a line on the archive's row, not a second surface over the composer.
 - The transcript's foot no longer accounts for a strip: `Dock.room` takes
   the docked composer's height alone.
 - `chat_fixture`'s `bot_threads` now seeds the threads' child chats (with

@@ -2,7 +2,7 @@
 -- (`ListBotThreads`: crates/engine/src/rpc/bot_threads.rs, ADR 0006), kept
 -- here for what shows them: the composer's native subagents tray (a thread's
 -- child chat is a running row while its thread is open, screens/chat/lanes)
--- and the right sidebar's archive (ADR 0013).
+-- and the right sidebar's archive (ADR 0015).
 --
 --   bot_threads.of(chat)             a chat's threads, oldest first (a read)
 --   bot_threads.follow(chat, stamp)  read them once now, and again whenever
@@ -99,7 +99,7 @@ function M.follow(chat: string?, stamp: string)
 	end
 	asked[chat] = stamp
 	-- (A host without the action — a fixture's, a test's — reads nothing:
-	-- the strip and the archive stay empty rather than the page failing.)
+	-- the tray and the archive stay empty rather than the page failing.)
 	local ok, promise = pcall(ui.call, "sessions.bot_threads", { chat = chat })
 	if not ok then
 		return

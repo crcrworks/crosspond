@@ -1,4 +1,4 @@
-//! A bot's child threads in the shell (ADR 0009, ADR 0013): a conversation's
+//! A bot's child threads in the shell (ADR 0009, ADR 0015): a conversation's
 //! open threads are its child chats, so they show in the composer's own
 //! Subagents tray — the pill's count and the list behind it — with the
 //! right sidebar's archive keeping every thread, and a row opening the
@@ -69,7 +69,7 @@ fn the_native_subagents_pill_holds_the_open_threads_and_lists_them() {
 /// A thread the engine has spawned but not yet sent the brief of (its child
 /// chat's session row has no status yet, `BotThreadStatus::Queued`) is still
 /// the person's: the tray lists it, and opening it opens its chat. The strip
-/// this change removes covered that window; the tray must too (ADR 0013).
+/// this change removes covered that window; the tray must too (ADR 0015).
 #[test]
 fn a_queued_thread_is_a_running_row_too() {
     let mut app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join("chat_fixture.luau")));

@@ -711,7 +711,7 @@ fn typing_with_inline_chips_in_a_long_draft_costs_what_a_short_one_does() {
 #[test]
 // v2 lays the same block as v3: the pill alone, with no strip of the shell's
 // own over it, and the block's foot stays the page's foot with a
-// conversation's threads open (ADR 0013; v2's copy used to carry the strip,
+// conversation's threads open (ADR 0015; v2's copy used to carry the strip,
 // which the native Subagents tray replaces).
 fn zeron_v2_composer_block_is_the_pill_alone() {
     let root = std::env::temp_dir().join(format!("zgx-strip-v2-{}", std::process::id()));
