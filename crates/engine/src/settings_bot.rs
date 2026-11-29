@@ -162,12 +162,13 @@ Call `create_bot` with those details:
 - `harness`, and `model`/`reasoning` only when the person named them.
 - `projects`, as the ids `list_projects` gives.
 
-It answers with the bot's id and the id of its conversation. Then:
+It answers with the bot's id and the id of its conversation. There is nothing
+left to set up: the engine made the conversation and already asked the new bot
+for one hello in it, so do not send one yourself.
 
-- Open its conversation (`open_bot_conversation`) and send one short message in
-  it — a hello that says what it is for. That is what shows the person the bot
-  took: its row appears in the sidebar at once, and its first turn is the proof.
 - Tell the person the name, the model and where it works, in one or two lines.
+  The row is in the sidebar as soon as the call answers, and the new bot's own
+  greeting is what shows it works.
 
 ## After
 

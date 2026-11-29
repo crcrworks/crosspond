@@ -258,9 +258,10 @@ makes and greets its conversation — the row is in the sidebar before the answe
 archived), `SetBotBinding` the write side (scoped to a bot's binding until a
 per-purpose model registry exists), and `DeleteBot` removes a row while
 refusing `settings` itself — whoever asks, the app included. The engine accepts
-`NewBot` and `BotSettings` from the settings bot's own conversation only (the
-calling chat from its agent token), so the tool surface is the bot's job and not
-a wider reach for every bot. Crosspond's MCP server offers `create_bot`,
+all four from an agent only in the settings bot's own conversation (the calling
+chat from its agent token), so the tool surface is the bot's job and not a wider
+reach for every bot; the app's own caller keeps `SetBotBinding` (the composer's
+model picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers `create_bot`,
 `configure_bot_model` and `delete_bot` in that conversation alone.
 
 Its skills are the existing skill format, not a second one: `create-bot`,

@@ -342,8 +342,9 @@ async fn only_the_settings_conversation_makes_bots() {
     .await
     .expect("createChat");
 
-    // Another bot's conversation, an ordinary chat: refused by name, and no bot
-    // was made.
+    let ada_id = ada["id"].as_str().unwrap().to_string();
+    // Another bot's conversation, an ordinary chat: refused by name, and
+    // nothing was made, repointed or removed.
     for chat in [ada_chat.as_str(), "plain-chat"] {
         let error = rig
             .as_agent(
@@ -354,6 +355,37 @@ async fn only_the_settings_conversation_makes_bots() {
             .await
             .expect_err("only Settings makes bots");
         assert!(error.contains("settings bot"), "{chat}: {error}");
+
+        // The write side of `configure-model`: its own binding is not the
+        // agent's to repoint either (a bot could otherwise pin a costlier model
+        // than the person chose), nor is Settings'.
+        for target in [ada_id.as_str(), "settings"] {
+            let error = rig
+                .as_agent(
+                    chat,
+                    methods::SET_BOT_BINDING,
+                    json!({ "botId": target, "backend": { "harness": "mock", "model": "mock-narrow" } }),
+                )
+                .await
+                .expect_err("only Settings changes a binding");
+            assert!(error.contains("settings bot"), "{chat} -> {target}: {error}");
+        }
+
+        // `delete-bot`: an ordinary bot does not remove another bot's row.
+        let error = rig
+            .as_agent(chat, methods::DELETE_BOT, json!({ "botId": ada_id }))
+            .await
+            .expect_err("only Settings deletes bots");
+        assert!(error.contains("settings bot"), "{chat}: {error}");
+    }
+    {
+        // Nothing moved: Ada's binding is what Settings gave her, and both
+        // bots are still here.
+        let ada = rig.core.workspace.bot(&ada_id).unwrap().unwrap();
+        assert_eq!(ada.backend.model, None, "no bot repointed Ada");
+        let settings = rig.core.workspace.bot("settings").unwrap().unwrap();
+        assert_eq!(settings.backend.model, None, "no bot repointed Settings");
+        assert_eq!(rig.core.workspace.read_bots().unwrap().len(), 2);
     }
     // The app's own caller is not this surface either: it has CreateBot.
     let app = rig
@@ -361,7 +393,22 @@ async fn only_the_settings_conversation_makes_bots() {
         .await
         .expect_err("the app does not create bots through the settings surface");
     assert!(app.contains("settings bot"), "{app}");
-    assert_eq!(rig.core.workspace.read_bots().unwrap().len(), 2);
+    // ... but it keeps what it always had: the composer's model picker and a
+    // delete, for any bot.
+    rig.rpc(
+        methods::SET_BOT_BINDING,
+        json!({ "botId": ada_id, "backend": { "harness": "mock", "model": "mock-narrow" } }),
+    )
+    .await
+    .expect("the app repoints a binding");
+    assert_eq!(
+        rig.core.workspace.bot(&ada_id).unwrap().unwrap().backend.model.as_deref(),
+        Some("mock-narrow")
+    );
+    rig.rpc(methods::DELETE_BOT, json!({ "botId": ada_id }))
+        .await
+        .expect("the app deletes a bot");
+    assert_eq!(rig.core.workspace.read_bots().unwrap().len(), 1);
     rig.core.shutdown().await;
 }
 

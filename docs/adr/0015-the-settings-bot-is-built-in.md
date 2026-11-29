@@ -34,11 +34,16 @@ its skills, and the two rules below are the engine's.
 
 **Making bots is its tool surface, not a client's.** `NewBot`, `BotSettings`,
 `SetBotBinding` and `DeleteBot` are on the agent allow-list, and the engine
-accepts the first three only from the settings bot's own conversation
-(`Caller::Agent`, the calling chat, `bot_conversation()`). Any other caller is
-refused by name. The app keeps `CreateBot` — it may still make a bot with an id
-it mints — but no UI offers it, and the settings path is the one with a
-person in the loop.
+accepts **all four** from an agent only when the calling chat is the settings
+bot's own conversation (`Caller::Agent`, `bot_conversation()`); any other bot,
+an ordinary chat, and a child thread are refused by name. `NewBot` and
+`BotSettings` have no non-agent caller at all; `SetBotBinding` and `DeleteBot`
+keep the app's: `Caller::Local` and `Caller::Peer` pass `settings_writer`, so the
+composer's model picker still writes a binding, and a client may still delete a
+bot. That asymmetry is the point — the person may do what they always could, an
+agent only where the work is the settings bot's job. `CreateBot` stays the app's
+(id minting) but no UI offers it, and the settings path is the one with a person
+in the loop.
 
 **Deletion is refused for the settings bot, whoever asks.** Not a sentence in
 its prompt: `DeleteBot` refuses `settings` for the app, a peer device and the

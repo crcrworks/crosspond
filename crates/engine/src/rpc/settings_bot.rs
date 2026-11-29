@@ -1,17 +1,18 @@
 //! The settings bot's own tool surface: making, configuring and deleting bots.
 //!
-//! `CreateBot` and `DeleteBot` are the app's calls: a client mints the id, and
-//! nothing about the caller matters. The settings bot is an *agent*, so its
-//! calls come in with an agent token and a calling chat
-//! ([`zeron_rpc::Caller::Agent`]) — and the two facts that have to hold are the
-//! engine's, not the prompt's:
+//! `CreateBot` is the app's call: a client mints the id, and nothing about the
+//! caller matters. The settings bot is an *agent*, so its calls come in with an
+//! agent token and a calling chat ([`zeron_rpc::Caller::Agent`]) — and the two
+//! facts that have to hold are the engine's, not the prompt's:
 //!
 //! - **Only Settings may use this surface.** A caller that is not the settings
 //!   bot's own conversation is refused by name. The tools exist because that
-//!   bot has a job; another bot creating bots would make the sidebar's
-//!   provenance meaningless, and an ordinary chat is not a settings surface at
-//!   all. What a bot may already do (write to another bot, start a thread) is
-//!   unchanged.
+//!   bot has a job; another bot creating, repointing or removing bots would make
+//!   the sidebar's provenance meaningless, and an ordinary chat is not a
+//!   settings surface at all. The person's app is untouched: `Caller::Local`
+//!   (its composer's model picker, its own calls) and a peer device are not
+//!   agents and are let through [`EngineRpc::settings_writer`]. What a bot may
+//!   already do (write to another bot, start a thread) is unchanged.
 //! - **Settings cannot be deleted.** `DeleteBot` refuses it whoever asks,
 //!   including the app: an engine rule, not a sentence in a prompt, so a
 //!   misread instruction cannot remove the one bot the first launch has.
@@ -31,13 +32,12 @@ use crate::settings_bot;
 
 impl EngineRpc {
     /// The caller's own conversation, when it is the settings bot's: the gate
-    /// every call in this module passes through.
+    /// `NewBot` and `BotSettings` pass through.
     ///
     /// `Ok` is the settings bot's id. The app (`Caller::Local`) and a peer
-    /// device are not the settings bot: they have `CreateBot` and `DeleteBot`
-    /// already, and are told so rather than silently allowed through the agent's
-    /// door.
-    fn settings_caller(&self) -> Result<String, RpcError> {
+    /// device are not the settings bot: they have `CreateBot` already, and are
+    /// told so rather than silently allowed through the agent's door.
+    pub(super) fn settings_caller(&self) -> Result<String, RpcError> {
         let Some(chat_id) = super::bot_threads::calling_chat() else {
             return Err(RpcError::Failed(
                 "only the settings bot creates bots: this is its own tool surface, and the app \
@@ -56,11 +56,32 @@ impl EngineRpc {
         };
         if !settings_bot::is_settings(&bot) {
             return Err(RpcError::Failed(format!(
-                "only the settings bot makes and configures bots: {chat_id} is the conversation \
-                 of {bot}. Ask the person to ask Settings for one"
+                "only the settings bot makes, configures and deletes bots: {chat_id} is the \
+                 conversation of {bot}. Ask the person to ask Settings"
             )));
         }
         Ok(bot)
+    }
+
+    /// The gate for the calls the person's app also makes — `SetBotBinding` and
+    /// `DeleteBot`.
+    ///
+    /// An **agent** caller is refused unless it is the settings bot's own
+    /// conversation: before this surface existed neither method was on the
+    /// agent allow-list, so no bot could repoint or remove anything, and a bot
+    /// reaches them now only because making and configuring bots is the
+    /// settings bot's job. Its own token is not proof of that job — the calling
+    /// chat is.
+    ///
+    /// The app (`Caller::Local`) and a peer device (`Caller::Peer`, what the
+    /// engine's own forwarding carries) pass: they are the person, the composer's
+    /// model picker writes through `SetBotBinding` for any bot, and refusing
+    /// them would take away what existed before this PR.
+    pub(super) fn settings_writer(&self) -> Result<(), RpcError> {
+        if super::bot_threads::calling_chat().is_none() {
+            return Ok(());
+        }
+        self.settings_caller().map(|_| ())
     }
 
     /// `NewBot {name, purpose?, harness, model?, reasoning?, projects?}` → the
@@ -96,7 +117,9 @@ impl EngineRpc {
             projects: Vec<String>,
         }
         let p: Params = super::parse_params(params)?;
-        let caller = self.settings_caller()?;
+        // The dispatcher has already held [`Self::settings_caller`]; the
+        // settings bot's id is all this half needs.
+        let caller = zeron_proto::SETTINGS_BOT_ID.to_string();
         let name = p.name.trim();
         if name.is_empty() {
             return Err(RpcError::BadParams("a bot needs a name".into()));
@@ -185,7 +208,6 @@ impl EngineRpc {
             bot: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
-        self.settings_caller()?;
         let bot = match p.bot.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
             Some(key) => self.resolve_bot(Some(key), None, Some(key))?,
             None => {
@@ -225,8 +247,10 @@ impl EngineRpc {
     }
 
     /// The new bot's conversation: an ordinary chat on this device, configured
-    /// with its binding and working in its home. Idempotent by the pair (the
-    /// row already names the chat, so `create_chat_hosted` applies the marker).
+    /// with its binding and working in its home. Called once, right after the
+    /// row that names no conversation yet — it mints the chat, marks it as the
+    /// bot's (`create_chat_hosted` sees the row and applies the marker itself)
+    /// and records it on the row.
     fn open_bot_chat(&self, bot: &Bot) -> Result<String, RpcError> {
         let chat_id = crate::new_id();
         self.workspace

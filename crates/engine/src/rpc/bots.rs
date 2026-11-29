@@ -650,6 +650,11 @@ impl EngineRpc {
             backend: BotBinding,
         }
         let p: Params = super::parse_params(params)?;
+        // The app's composer picker writes through this for any bot; an agent
+        // may only for the settings bot's own conversation, where changing a
+        // bot's model is the job (`configure-model`). Without the gate a bot's
+        // token could repoint any binding, its own included.
+        self.settings_writer()?;
         let bot = self
             .workspace
             .bot(&p.bot_id)
@@ -1221,6 +1226,11 @@ impl EngineRpc {
                     .into(),
             ));
         }
+        // The app deletes a bot as it always could; an agent only from the
+        // settings bot's own conversation (`delete-bot`). Neither was on the
+        // agent allow-list before this surface, and one bot removing another
+        // is not a reach this feature hands out.
+        self.settings_writer()?;
         let deleted = self.workspace.delete_bot(&p.bot_id).map_err(failed)?;
         RpcReply::value(&serde_json::json!({ "deleted": deleted }))
     }
