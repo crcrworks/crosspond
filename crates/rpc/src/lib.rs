@@ -226,9 +226,11 @@ pub mod methods {
     /// Threads already running in that project keep their folder and their
     /// recorded workspace; only new threads lose the choice.
     pub const UNLINK_BOT_PROJECT: &str = "UnlinkBotProject";
-    /// `MemorySearch {botId?, query, limit?}` → `{hits}`: the ranked passages
-    /// from a bot's `memory/` topic files ([`zeron_proto::MemoryHit`]-shaped:
-    /// `botId`, `path`, `file`, `snippet`, `score`).
+    /// `MemorySearch {botId?, query, limit?}` → `{hits, topics}`: the ranked
+    /// passages from a bot's `memory/` topic files (each shaped like the
+    /// engine's `MemoryHit`: `botId`, `path`, `file`, `snippet`, `score`), and
+    /// the `topics` that listing names, so a bot with no topics hears that its
+    /// folder is empty rather than that nothing matched.
     ///
     /// The files are the truth and the engine's index is a derivative of them:
     /// rewriting one with ordinary file tools is how a bot changes its memory,

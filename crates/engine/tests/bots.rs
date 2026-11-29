@@ -803,6 +803,16 @@ async fn memory_topic_files_are_searchable_and_the_index_rebuilds_from_them() {
         .expect("memorySearch after delete");
     assert!(after["hits"].as_array().unwrap().is_empty(), "{after}");
 
+    // A query with no words is refused by the RPC as the tool refuses it, so a
+    // forwarded caller cannot turn it into a walk of the whole store (issue 32).
+    let blank = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "ada", "query": "   " }))
+        .await;
+    assert!(
+        blank.as_ref().is_err_and(|error| error.contains("needs a query")),
+        "{blank:?}"
+    );
+
     // An unknown bot is refused by name, never answered with another's memory.
     let unknown = rig
         .rpc(methods::MEMORY_SEARCH, json!({ "botId": "nobody", "query": "pond" }))
