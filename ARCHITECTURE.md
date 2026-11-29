@@ -205,15 +205,19 @@ several; linking again updates the role in place.
 
 `SpawnBotThread {botId, brief, title?, project?}` takes one of those links: the
 child chat is created with that project's `spaceId` and folder, so it runs in
-the checkout rather than in the home. A project the bot is not linked to — or
+the checkout rather than in the home; with no project it inherits everything its
+parent works in (the parent's `spaceId` and cwd — the home, for a bot's
+conversation), as it always did. A project the bot is not linked to — or
 one whose row is gone — is refused by name with a pointer to `LinkBotProject`,
 never silently replaced by the home, and a project whose folder is on another
 device is refused because a thread runs where the bot (its parent conversation)
 does. The row records where it ran: `BotThread::workspace`
 (`BotThreadWorkspace {spaceId, name, path?}`) is a snapshot — the project may be
-renamed, moved or unlinked, and what the thread did still happened there — and
-`None` means it inherited its parent's folder, which is what every row written
-before the field reads as. So `ListBotThreads` says which workspace each thread
+renamed, moved or unlinked, and what the thread did still happened there; its
+`path` is the folder the child chat's row carries (the checkout, from which the
+host makes the thread's worktree) — and `None` means it inherited a
+parent with no project, which is what every row written before the field reads
+as. So `ListBotThreads` says which workspace each thread
 ran in. The bot's own conversation's prompt lists the linked projects (name,
 role, folder, one per line) so it can choose where a piece of work belongs; a
 thread lists none, and is told where it stands when it was started in one.

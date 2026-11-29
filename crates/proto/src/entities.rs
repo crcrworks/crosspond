@@ -455,11 +455,13 @@ impl Bot {
             .find(|link| link.space_id == project_id)
     }
 
-    /// The longest role a link may carry. A role is one short line — what the
-    /// bot is to that project ("the site", "the engine") — not a description.
+    /// The longest role a link may carry, in **bytes** (what the row and the
+    /// prompt actually hold). A role is one short line — what the bot is to that
+    /// project ("the site", "the engine") — not a description.
     pub const MAX_ROLE_BYTES: usize = 120;
 
-    /// The role as stored: trimmed, one line, bounded. `None` when nothing is
+    /// The role as stored: trimmed, one line, bounded to
+    /// [`Self::MAX_ROLE_BYTES`] bytes on a char boundary. `None` when nothing is
     /// left (a link without a role is a link with no explanation needed).
     pub fn normalized_role(role: Option<&str>) -> Option<String> {
         let role = role?.trim();
@@ -467,7 +469,16 @@ impl Bot {
             return None;
         }
         let flat = role.split_whitespace().collect::<Vec<_>>().join(" ");
-        Some(flat.chars().take(Self::MAX_ROLE_BYTES).collect())
+        // Bytes, on a char boundary: the limit is what the row and the prompt
+        // can hold, so a multi-byte role does not quietly exceed it.
+        let mut out = String::new();
+        for c in flat.chars() {
+            if out.len() + c.len_utf8() > Self::MAX_ROLE_BYTES {
+                break;
+            }
+            out.push(c);
+        }
+        Some(out)
     }
 
     /// Whether it is archived: its row, home and conversation stay, but its

@@ -50,21 +50,31 @@ runs in).
    projects. With it, the child chat is created *as a chat of that project*
    (`spaceId` = the project, `cwd` = its path), so the worktree, branch and diff
    machinery apply unchanged, and the thread works in that checkout instead of
-   inheriting the home. Without it, nothing changes from ADR 0012 (the parent's
-   cwd, the home). A project the bot is not linked to — or one whose row is gone
-   — is refused **by name**, with a pointer to `LinkBotProject`; silently
-   falling back to the home would run the work in the wrong folder, which is the
-   one failure the caller could not see. A project whose folder is on another
-   device is refused too: a thread runs where the bot (its parent conversation)
-   runs.
+   inheriting the parent's. Without it, nothing changes from ADR 0012: the child
+   inherits **everything** its parent works in — the parent's `spaceId`, and the
+   parent's cwd — which is the bot's home for a bot's conversation as usual. A
+   parent that is itself a chat of a project (ADR 0012's `attach_conversation`
+   keeps one that already had a folder) therefore hands its children that
+   project, as it did before this ADR; dropping the `spaceId` while copying the
+   cwd would make the child a projectless chat pointed at a checkout, without
+   its own worktree and with the wrong workspace on its row. A project the bot is
+   not linked to — or one whose row is gone — is refused **by name**, with a
+   pointer to `LinkBotProject`; silently falling back to the home would run the
+   work in the wrong folder, which is the one failure the caller could not see.
+   A project whose folder is on another device is refused too: a thread runs
+   where the bot (its parent conversation) runs.
 
 5. **The row records the workspace.** `BotThread::workspace` is
    `BotThreadWorkspace { spaceId, name, path? }` — a snapshot, not a pointer:
    the project may be renamed, moved or unlinked, and what the thread did still
-   happened where this says. `None` means "it inherited its parent's folder"
-   (the home, for a bot's conversation) and is what every row written before the
-   field reads as. `ListBotThreads` therefore carries which workspace each
-   thread ran in, so the person reading the strip or the archive sees it.
+   happened where this says. The `path` is the folder the child chat's row
+   carries — the project's checkout, from which the host materializes the
+   thread's own worktree at drain time — so the record names the project's
+   workspace rather than the parent's folder. `None` means it
+   inherited a parent with no project of its own — the bot's home — and is what
+   every row written before the field reads as. `ListBotThreads` therefore
+   carries which workspace each thread ran in, so the person reading the strip
+   or the archive sees it.
 
 6. **The prompt lists the links, in the bot's own conversation only.** One line
    per project — name, role, folder — under `## Your projects`, with one

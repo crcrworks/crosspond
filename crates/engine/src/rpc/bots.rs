@@ -240,8 +240,8 @@ impl EngineRpc {
     /// like any other (the link is a row fact, and the project may move here
     /// later); whether a *thread* can run there is decided at spawn, where the
     /// answer matters. Everything else that cannot work is refused by name: an
-    /// unknown or archived bot, a project that does not exist, one that fits
-    /// several, and one already linked.
+    /// unknown or archived bot, a project that does not exist, and one that fits
+    /// several.
     pub(super) fn link_bot_project(
         &self,
         params: serde_json::Value,

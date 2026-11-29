@@ -3343,5 +3343,11 @@ fn a_role_is_one_short_line_or_nothing() {
     assert_eq!(Bot::normalized_role(Some("   ")), None);
     assert_eq!(Bot::normalized_role(Some("  the  engine \n and tests ")), Some("the engine and tests".into()));
     let long = Bot::normalized_role(Some(&"x".repeat(500))).unwrap();
-    assert_eq!(long.chars().count(), Bot::MAX_ROLE_BYTES);
+    assert_eq!(long.len(), Bot::MAX_ROLE_BYTES);
+    // The cap is bytes, as the constant says: a multi-byte role is cut to fit,
+    // on a char boundary (never mid-character, never over the limit).
+    let cjk = Bot::normalized_role(Some(&"あ".repeat(200))).unwrap();
+    assert!(cjk.len() <= Bot::MAX_ROLE_BYTES, "{} bytes", cjk.len());
+    assert!(cjk.len() > Bot::MAX_ROLE_BYTES - 3, "{} bytes", cjk.len());
+    assert!(cjk.chars().all(|c| c == 'あ'), "no broken character: {cjk}");
 }

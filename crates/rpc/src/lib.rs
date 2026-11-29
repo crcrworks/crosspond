@@ -217,11 +217,10 @@ pub mod methods {
     /// needs no unlink first). Refused by name: an unknown bot, an archived
     /// one, a project that does not exist here, and one that fits two (an
     /// ambiguous prefix or name). A project on another device links like any
-    /// other — the
-    /// link is a row fact, and the project may move here later — while a
-    /// *thread* can only run where the bot runs, which `SpawnBotThread` decides
-    /// and says. The link is part of the bot's row, so it syncs with it; the
-    /// checkout itself stays the project's — no new checkout logic.
+    /// other — the link is a row fact, and the project may move here later —
+    /// while a *thread* can only run where the bot runs, which `SpawnBotThread`
+    /// decides and says. The link is part of the bot's row, so it syncs with it;
+    /// the checkout itself stays the project's — no new checkout logic.
     pub const LINK_BOT_PROJECT: &str = "LinkBotProject";
     /// `UnlinkBotProject {botId, project | projectId | name}` → the bot row.
     /// Threads already running in that project keep their folder and their

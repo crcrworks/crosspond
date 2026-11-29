@@ -98,12 +98,13 @@ pub struct BotThread {
     pub harness: HarnessId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Where it ran: the linked project's checkout, when the bot named one
-    /// (design 3.6's override). `None` means it inherited its parent
-    /// conversation's folder — the bot's home, unless the parent itself works
-    /// in a project. Recorded on the row so the person reading
-    /// `ListBotThreads` sees the workspace, and so a thread that was started
-    /// in a checkout keeps saying which one after the link is removed.
+    /// Where it ran: the checkout it worked in (design 3.6's override) — the
+    /// project the bot named, or the one it inherited from its parent
+    /// conversation. `None` means it inherited a parent with no project of its
+    /// own, so it ran in the bot's home. Recorded on the row so the person
+    /// reading `ListBotThreads` sees the workspace, and so a thread that was
+    /// started in a checkout keeps saying which one after the link, the project
+    /// row or the parent's own cwd has moved on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<BotThreadWorkspace>,
     pub status: BotThreadStatus,

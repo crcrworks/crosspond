@@ -921,3 +921,86 @@ async fn a_spawn_in_a_project_that_cannot_work_here_is_refused_by_name() {
     assert_eq!(rig.threads(&chat_id).await.len(), 1);
     rig.core.shutdown().await;
 }
+
+/// A bot's conversation can itself be a chat of a project (ADR 0012 keeps one
+/// that already had a folder). A thread started with **no** `project` inherits
+/// everything the parent works in — its project as well as its folder — so it
+/// still gets its own worktree and its row names the right workspace instead of
+/// reading as "the home".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_without_a_project_inherits_its_parents_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    rig.space("pond-space", "pond", &project_path).await;
+
+    // The bot's conversation is a chat of that project: created in it, then
+    // named as the bot's conversation (the pair `attach_conversation` keeps).
+    let chat_id = "ada-chat".to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": chat_id,
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat in the project");
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({
+            "botId": "ada",
+            "name": "Ada",
+            "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+            "conversationChatId": chat_id,
+        }),
+    )
+    .await
+    .expect("createBot");
+    let parent = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(parent.space_id.as_deref(), Some("pond-space"));
+    assert_eq!(parent.cwd.as_deref(), Some(project_path.as_str()));
+
+    // No `project` named: the child inherits the parent's project, exactly as
+    // it inherits its folder.
+    let spawned = rig.spawn("ada", "fix the parser").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(
+        row.space_id.as_deref(),
+        Some("pond-space"),
+        "a child with no project inherits its parent's project"
+    );
+    assert_eq!(row.cwd.as_deref(), Some(project_path.as_str()));
+    // ... and the row says where it ran, rather than "the home".
+    assert_eq!(spawned["workspace"]["spaceId"], "pond-space");
+    assert_eq!(spawned["workspace"]["name"], "pond");
+    // A non-git project has no worktree to make; the folder is the point.
+    assert_eq!(spawned["workspace"]["path"], project_path.as_str());
+
+    // A named project still wins over the inherited one.
+    let other = dir.path().join("site");
+    std::fs::create_dir_all(&other).unwrap();
+    rig.space("site-space", "site", &other.to_string_lossy()).await;
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "site" }),
+    )
+    .await
+    .expect("link");
+    let chosen = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "style it", "project": "site" }),
+        )
+        .await
+        .expect("spawn in the named project");
+    assert_eq!(chosen["workspace"]["spaceId"], "site-space");
+
+    rig.core.shutdown().await;
+}

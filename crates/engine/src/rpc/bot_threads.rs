@@ -146,34 +146,66 @@ impl EngineRpc {
             .filter(|title| !title.is_empty())
             .map(|title| title.chars().take(120).collect::<String>())
             .unwrap_or_else(|| derived_title(&p.brief));
-        // Where it works: one of the bot's linked projects, or the parent's
-        // folder (the home). A project the bot is not linked to is refused by
-        // name: its reach is the person's call, and its row is where the
-        // decision lives.
+        // Where it works: the project the bot named (one of its links), else the
+        // conversation's own. A thread with no project inherits its parent's
+        // folder **and** its parent's project (ADR 0012), so a bot conversation
+        // that lives in a project does not hand its children a projectless chat
+        // pointed at a checkout — that would cost them their own worktree and
+        // record the wrong workspace. Naming a project the bot is not linked to
+        // is refused by name: its reach is the person's call, and its row is
+        // where the decision lives.
         let project = match p.project.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             Some(named) => Some(self.project_for_spawn(&bot, named, &parent.device_id)?),
             None => None,
         };
+        // What the parent works in, when the bot named nothing: inherited, not
+        // granted — the parent already works there, so no link is needed.
+        let inherited = match project.is_none() {
+            true => match parent.space_id.as_deref() {
+                Some(space_id) => self.workspace.space(space_id).map_err(failed)?,
+                None => None,
+            },
+            false => None,
+        };
+        let child_space_id = match &project {
+            Some(space) => Some(space.id.clone()),
+            None => parent.space_id.clone(),
+        };
+        let child_cwd = match &project {
+            // The project's own folder, exactly as a chat of that project is
+            // made (the host's checkout for it).
+            Some(space) => Some(space.path.clone()),
+            None => parent.cwd.clone(),
+        };
+        // Where it ran, recorded on the row: the project the bot chose, the one
+        // it inherited, or none (the home). The folder is the one the child
+        // actually got, so a thread in a worktree says so.
+        let workspace = match (&project, &inherited) {
+            (Some(space), _) | (None, Some(space)) => {
+                Some(zeron_proto::bot_thread::BotThreadWorkspace {
+                    space_id: space.id.clone(),
+                    name: space.display_name().to_string(),
+                    path: child_cwd.clone(),
+                })
+            }
+            (None, None) => None,
+        };
         let child_chat_id = crate::new_id();
         // The child is the bot's: its binding is the child's config (native
         // parity: a model the backend does not offer is refused when the run
-        // starts, not guessed at), its folder is the project's checkout when
-        // the bot named one (else the conversation's, the home), and its
-        // parent is the conversation so the tree reads where it came from.
+        // starts, not guessed at), its folder is the project's checkout (the
+        // named one, else the parent's — the home, unless the parent works in a
+        // project), and its parent is the conversation so the tree reads where
+        // it came from.
         let config = crate::bots::conversation_config(&bot.backend);
         self.workspace
             .create_chat_hosted(
                 &child_chat_id,
-                project.as_ref().map(|space| space.id.as_str()),
+                child_space_id.as_deref(),
                 Some(&parent.device_id),
                 Some(&parent.device_id),
                 Some(config),
-                match &project {
-                    // The project's own folder, exactly as a chat of that
-                    // project is made (the host's checkout for it).
-                    Some(space) => Some(space.path.clone()),
-                    None => parent.cwd.clone(),
-                },
+                child_cwd.clone(),
                 Some(parent_chat_id.clone()),
                 Some(zeron_proto::ChildKind::Subagent),
             )
@@ -196,11 +228,7 @@ impl EngineRpc {
             brief: p.brief,
             harness: bot.backend.harness,
             model: bot.backend.model.clone(),
-            workspace: project.as_ref().map(|space| zeron_proto::bot_thread::BotThreadWorkspace {
-                space_id: space.id.clone(),
-                name: space.display_name().to_string(),
-                path: Some(space.path.clone()),
-            }),
+            workspace,
             status: BotThreadStatus::Queued,
             // The message the supervisor sends under: its id is the transcript's
             // record that the brief went out, so a restart sends it once.
@@ -233,11 +261,11 @@ impl EngineRpc {
         // The bot's links whose project is still here; a link whose row is gone
         // is remembered for the refusal so it can say which one it was.
         let mut linked: Vec<(zeron_proto::BotProject, Space)> = Vec::new();
-        let mut dangling: Vec<String> = Vec::new();
+        let mut dangling: Vec<zeron_proto::BotProject> = Vec::new();
         for link in &bot.projects {
             match spaces.iter().find(|space| space.id == link.space_id) {
                 Some(space) => linked.push((link.clone(), space.clone())),
-                None => dangling.push(link.space_id.clone()),
+                None => dangling.push(link.clone()),
             }
         }
         // Same three spellings in order: exact id, then a unique id prefix,
@@ -287,7 +315,19 @@ impl EngineRpc {
                 }
             }
         }
-        if dangling.iter().any(|id| id == named || id.starts_with(named)) {
+        // A link whose project row is gone: named here so the caller hears the
+        // link, not "not linked". Matched the same three ways a live link is —
+        // id, id prefix, and the role the person gave it (a gone project has no
+        // name left, but its link still carries the role).
+        let gone: Vec<&zeron_proto::BotProject> = dangling
+            .iter()
+            .filter(|link| {
+                link.space_id == named
+                    || link.space_id.starts_with(named)
+                    || link.role.as_deref() == Some(named)
+            })
+            .collect();
+        if !gone.is_empty() {
             return Err(RpcError::Failed(format!(
                 "{named} is linked to {} but its project is gone: start the thread with no \
                  project, or unlink it (UnlinkBotProject)",
