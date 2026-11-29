@@ -148,7 +148,7 @@ The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
 session row's frame with the bot's avatar placeholder, its `@handle`, a badge of
 its **conversation's** state (the chat row's own `status`, so nothing is polled)
-and, for the conversation open in this window, its context ring; a click opens
+and the pill of its running threads; a click opens
 that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
 and the rail shows none. A conversation's open child threads are **not** a
 surface of Crosspond's own: the engine makes each as an ordinary child chat of

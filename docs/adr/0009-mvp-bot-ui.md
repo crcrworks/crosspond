@@ -58,6 +58,12 @@ Three questions had no answer in the code:
    slot and words sit across its middle; a session's row keeps theirs at
    the top, where its second line grows.)*
 
+   *(Amended, issue #59: the row carries no context ring. It stood in the
+   row's corner, where a session's time stands, and read as noise there:
+   the row is already its avatar, name, handle, state and running threads.
+   Context shows on the surfaces built for it — the composer's ring and its
+   card — and nowhere else in a bot's row.)*
+
 2. **A bot's state is its conversation's, from the engine's own reading.**
    The row reads the chat row the sidebar already has (`status`,
    `context_tokens`, `context_window` of the open chat): working, waiting on
@@ -131,10 +137,11 @@ Three questions had no answer in the code:
 - A bot's badge is as fresh as the chat list, which the shell already
   watches and the engine heartbeats — no polling artifact can show: a row
   reads nothing of its own.
-- The context ring is only as complete as the shell's: it is shown for the
-  conversation **open in this window** (its row carries the numbers). A
-  bot's conversation that is not open shows its state without the ring,
-  rather than a call per row.
+- Context shows where it has a surface of its own: the composer's ring and
+  its card, for the conversation **open in this window** (its row carries
+  the numbers). *(Amended, issue #59: the bot's row wore the ring at first
+  and no longer does — a call per row was never the point, and the ring
+  read as noise in a row already dense with the bot's own facts.)*
 - Reading threads costs one `ListBotThreads` per change of the conversation
   or its children — bounded by how often those rows move, not by a tick.
   A `WatchBotThreads` stream would be the natural follow-up, and the store

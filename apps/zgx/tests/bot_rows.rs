@@ -234,6 +234,42 @@ fn a_bot_row_carries_how_many_threads_run() {
 }
 
 #[test]
+fn a_bot_rows_context_is_not_a_ring() {
+    // (Issue #59. The open conversation reports its context, as the chat's
+    // row carries it, and the bot's row wears no ring for it: the row is its
+    // avatar, name, handle, state and running threads. The ring was the
+    // row's only canvas; its state's glyph (a shader while working, an SVG
+    // when done) and its badge stay.)
+    let mut app = shell_with_bots();
+    app.click("#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"");
+    app.frames(20);
+    assert!(app.host.run_command("fixture.sora_context"), "no command fixture.sora_context");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let sora = "#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"";
+    // (Its state is still the row's: the ring took nothing else with it.)
+    assert!(
+        app.find(&format!("{sora} >> \"Working\"")).is_some(),
+        "the bot's state badge:\n{}",
+        app.tree()
+    );
+    let row_id = app.find(sora).unwrap_or_else(|| panic!("no row for Sora:\n{}", app.tree()));
+    let canvases = {
+        let scene = app.ui.scene.borrow();
+        let mut canvases = 0;
+        let mut stack = vec![row_id];
+        while let Some(id) = stack.pop() {
+            if matches!(scene.kind(id), zgx::scene::NodeKind::Canvas(_)) {
+                canvases += 1;
+            }
+            stack.extend(scene.children(id).iter().copied());
+        }
+        canvases
+    };
+    assert_eq!(canvases, 0, "the bot's row draws no context ring:\n{}", app.tree());
+}
+
+#[test]
 fn a_bot_conversation_is_not_a_chat_of_the_activity_list() {
     // (Issue #24: its own row in the bots' section already is it, so the
     // Activity list leaves it out; the person's chats stay.)

@@ -5239,7 +5239,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- The bots, above the person's sessions: one row each, its own section, a
 	-- click opening the bot's conversation (a bot is where its work is talked
 	-- about, not a second surface). The rail shows none of it: a bot's row is
-	-- its name, its state and its context, none of which an icon says.
+	-- its name, its state and its running threads, none of which an icon says.
 	if props.bots and not is_island then
 		local bots = props.bots
 		local bots_open = ui.use_state(true)
