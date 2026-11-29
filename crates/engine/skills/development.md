@@ -51,11 +51,14 @@ Then record the verdict. A pass is `advance` to `merge-proposal` with
 `fix` round: `advance` to `fix` with `edge: "review-fix"` and a `note` that lists
 the findings as concrete, checkable items.
 
-**At most three fix rounds** (`review-fix` traversals). Two rounds is already a
-sign the first implementation was thin: in the `note` of the third, say plainly
-what keeps failing and stop guessing — that is a question for the person, not a
-fourth round. The engine counts the rounds for you:
-`workflow_state` returns the count and whether the limit is reached.
+**At most three fix rounds** (`review-fix` traversals). The engine counts them,
+`workflow_state` reports the count and whether the limit is reached, and a fourth
+`review-fix` is **refused** as an exhausted loop rather than counted: the cap this
+file states is a guard the ledger keeps, not advice a restart can quietly forget.
+Two rounds is already a sign the first implementation was thin: in the `note` of
+the third, say plainly what keeps failing and stop guessing — that is a question
+for the person, not a fourth round. Leave the loop by proposing the merge
+(`review-merge`), or stop and ask.
 
 ## 4. `fix`
 
@@ -80,7 +83,8 @@ advance, and the run stays as the record of how the task went.
 
 - The stage is one the workflow declares; a run in `done` does not move again.
 - Loop counts only go up, and they survive a restart: a fix round is never
-  silently reset.
+  silently reset. A capped edge (`review-fix`, at most three) is refused past its
+  cap, so three rounds is the most a run records however long it takes.
 - Frozen criteria are read-only; the refusal is the reminder that the goal was
   agreed before the work started, not after it.
 - One run per task, and one run per chat. Another chat asking about it is
