@@ -357,6 +357,8 @@ struct DocHostInner {
     /// one here, and the queue's supervisor delivers it.
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
+    /// The search index over the bots' `memory/` folders (engine assembly).
+    memory_index: OnceLock<crate::bot_memory::MemoryIndex>,
     bot_mentions: OnceLock<crate::bot_mentions::BotMentions>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
@@ -1406,6 +1408,7 @@ impl DocHost {
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
                 bot_threads: OnceLock::new(),
+                memory_index: OnceLock::new(),
                 bot_mentions: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
@@ -1770,6 +1773,17 @@ impl DocHost {
     /// The threads bots started, when this assembly has one.
     pub fn bot_threads(&self) -> Option<crate::bot_threads::BotThreads> {
         self.inner.bot_threads.get().cloned()
+    }
+
+    /// Wire the search index over the bots' `memory/` folders (engine
+    /// assembly): `memory_search` reads it, and it keeps itself current.
+    pub fn set_memory_index(&self, index: crate::bot_memory::MemoryIndex) {
+        let _ = self.inner.memory_index.set(index);
+    }
+
+    /// That index, when this assembly has one.
+    pub fn memory_index(&self) -> Option<crate::bot_memory::MemoryIndex> {
+        self.inner.memory_index.get().cloned()
     }
 
     /// Wire the store of mentions (`MentionBots`): a row per mentioned bot,

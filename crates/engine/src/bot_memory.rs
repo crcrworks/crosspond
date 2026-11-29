@@ -1,0 +1,611 @@
+//! A bot's `memory/` folder: the topic files that hold its knowledge, and the
+//! search index over them.
+//!
+//! `MEMORY.md` is the *index*, not the store (issue 28): the whole file goes
+//! into every turn's prompt, so it stays small — decisions, preferences, where
+//! things live, lessons. The knowledge bodies live in `memory/` beside it, one
+//! topic per file, written by the bot with its ordinary file tools. Nothing
+//! here writes them: the engine only reads.
+//!
+//! What the engine owns is the derivative. [`MemoryIndex`] is a SQLite FTS5
+//! index over every file under each bot's `memory/`, kept current by a
+//! filesystem watch plus a cheap sweep, and **disposable**: the files are the
+//! truth, so deleting the index and rebuilding it from a walk yields the same
+//! hits ([`MemoryIndex::rebuild`]). One file is one document, replaced whole
+//! when it changes, so the index never holds a half-written body.
+//!
+//! The index is device-local (`{data_dir}/memory-index.sqlite3`): a bot's home
+//! is a folder on the machine that runs its turns, like the files themselves.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::EngineError;
+
+/// How long a burst of filesystem events settles before the index sweeps. A
+/// bot writing five topic files in a row costs one pass, not five.
+pub const DEBOUNCE: Duration = Duration::from_millis(300);
+/// The longest the sweep waits while events keep arriving.
+pub const DEBOUNCE_MAX: Duration = Duration::from_secs(2);
+/// Sweep anyway this often, so a change that arrives while the watch was being
+/// re-installed (or a host without a watcher) still lands.
+pub const TICK: Duration = Duration::from_secs(60);
+/// A file larger than this is not indexed: memory is prose, and a bot that
+/// dumps a log into `memory/` must not pay for it on every search.
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Name of the topic folder inside a bot's home.
+pub const MEMORY_DIR: &str = "memory";
+/// What one search answers with by default, and the most it will.
+const DEFAULT_HITS: usize = 10;
+const MAX_HITS: usize = 50;
+
+/// One hit: which topic file, and the passage that matched in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryHit {
+    /// The bot the file belongs to.
+    pub bot_id: String,
+    /// The file, relative to the bot's `memory/` folder, `/`-separated: what a
+    /// bot passes to its own file tools when it wants the whole topic.
+    pub path: String,
+    /// Absolute path of the same file.
+    pub file: String,
+    /// The matching passage, trimmed.
+    pub snippet: String,
+    /// FTS5's `bm25` score; hits arrive best first, so callers rarely read it.
+    pub score: f64,
+}
+
+/// A bot's `memory/` folder.
+pub fn dir_of(home: &Path) -> PathBuf {
+    home.join(MEMORY_DIR)
+}
+
+/// A SQLite failure as the engine's error. The index is a derivative, so this
+/// only ever reaches a log line or the one search that failed.
+fn sqlite(error: rusqlite::Error) -> EngineError {
+    EngineError::Other(format!("memory index: {error}"))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One indexed file: what the walk found, and enough of it to tell whether the
+/// file changed since the last sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    bot_id: String,
+    path: String,
+    file: PathBuf,
+    mtime: i64,
+    size: i64,
+}
+
+/// The search index over every bot's `memory/` folder on this device.
+#[derive(Clone)]
+pub struct MemoryIndex {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    db: Mutex<Connection>,
+    /// The bots root (`{data_dir}/bots`) whose homes this index covers.
+    root: PathBuf,
+    /// Set by the watch: the next look has something to do.
+    dirty: AtomicBool,
+    changed: tokio::sync::watch::Sender<u64>,
+    timing: Mutex<Timing>,
+    /// Keeps the filesystem watch alive while the index is.
+    watch: Mutex<Option<crate::fs_watch::FsWatch>>,
+}
+
+/// How the worker paces itself (tests shorten it).
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    debounce: Duration,
+    max: Duration,
+    tick: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            debounce: DEBOUNCE,
+            max: DEBOUNCE_MAX,
+            tick: TICK,
+        }
+    }
+}
+
+impl MemoryIndex {
+    /// Open (or create) the index at `path`, covering every home under `root`.
+    /// The caller sweeps (or [`Self::rebuild`]s) once, so the two agree from the
+    /// first search.
+    ///
+    /// A database that cannot be opened costs the index, not the engine: it
+    /// falls back to one in memory, which still answers for this run.
+    pub fn open(path: &Path, root: &Path) -> Result<Self, EngineError> {
+        let db = match Connection::open(path) {
+            Ok(db) => db,
+            Err(error) => {
+                tracing::error!(%error, "bot memory index can't be opened; keeping it in memory");
+                Connection::open_in_memory().map_err(sqlite)?
+            }
+        };
+        Self::new(db, root)
+    }
+
+    /// An index that lives only in memory (tests, and the fallback above).
+    #[doc(hidden)]
+    pub fn in_memory(root: &Path) -> Result<Self, EngineError> {
+        Self::new(Connection::open_in_memory().map_err(sqlite)?, root)
+    }
+
+    fn new(db: Connection, root: &Path) -> Result<Self, EngineError> {
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             CREATE TABLE IF NOT EXISTS memory_file (
+                 bot   TEXT NOT NULL,
+                 path  TEXT NOT NULL,
+                 mtime INTEGER NOT NULL,
+                 size  INTEGER NOT NULL,
+                 PRIMARY KEY (bot, path)
+             ) WITHOUT ROWID;
+             CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+                 bot UNINDEXED,
+                 path UNINDEXED,
+                 body
+             );",
+        )
+        .map_err(sqlite)?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                db: Mutex::new(db),
+                root: root.to_path_buf(),
+                dirty: AtomicBool::new(false),
+                changed: tokio::sync::watch::channel(0).0,
+                timing: Mutex::new(Timing::default()),
+                watch: Mutex::new(None),
+            }),
+        })
+    }
+
+    /// The folder this index covers (`{data_dir}/bots`).
+    pub fn root(&self) -> &Path {
+        &self.inner.root
+    }
+
+    /// The absolute path of one topic file.
+    pub fn file_of(&self, bot_id: &str, path: &str) -> PathBuf {
+        self.inner
+            .root
+            .join(crate::bots::home_dir_name(bot_id))
+            .join(MEMORY_DIR)
+            .join(path)
+    }
+
+    #[doc(hidden)]
+    pub fn set_timing(&self, timing: Timing) {
+        *lock(&self.inner.timing) = timing;
+        self.inner.changed.send_modify(|n| *n += 1);
+    }
+
+    /// Watch the bots root and keep the index current, in the background.
+    ///
+    /// A no-op outside a tokio runtime (a test that drives [`Self::sync`]
+    /// itself), and idempotent. The watch is recursive over the bots root, so a
+    /// home or topic folder created later is covered without re-registering.
+    pub fn watch(&self, host: &crate::doc_host::DocHost) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if let Err(error) = std::fs::create_dir_all(&self.inner.root) {
+            // No root, no watch: the periodic sweep is the whole mechanism then.
+            tracing::warn!(%error, "bot memory index has no folder to watch");
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        let watch = crate::fs_watch::FsWatchHub::global().watch(
+            &self.inner.root,
+            notify::RecursiveMode::Recursive,
+            move |event: &notify::Event| {
+                if !is_change(event) {
+                    return;
+                }
+                let Some(inner) = weak.upgrade() else { return };
+                inner.dirty.store(true, Ordering::SeqCst);
+                inner.changed.send_modify(|n| *n += 1);
+            },
+        );
+        *lock(&self.inner.watch) = Some(watch);
+        let index = self.clone();
+        host.spawn_worker(index.run());
+    }
+
+    /// One worker: sweep once a burst of changes has settled, and once a
+    /// [`Timing::tick`] whatever the watch says.
+    async fn run(self) {
+        let mut changed = self.inner.changed.subscribe();
+        loop {
+            let timing = *lock(&self.inner.timing);
+            changed.borrow_and_update();
+            let wait = match self.inner.dirty.load(Ordering::SeqCst) {
+                true => timing.debounce,
+                false => timing.tick,
+            };
+            tokio::select! {
+                event = changed.changed() => {
+                    if event.is_err() {
+                        return;
+                    }
+                    // A burst settles for `debounce`, but no longer than `max`
+                    // after its first event.
+                    let first = tokio::time::Instant::now();
+                    loop {
+                        let deadline =
+                            (first + timing.max).saturating_duration_since(tokio::time::Instant::now());
+                        if deadline.is_zero() {
+                            break;
+                        }
+                        tokio::select! {
+                            event = changed.changed() => {
+                                if event.is_err() {
+                                    return;
+                                }
+                            }
+                            () = tokio::time::sleep(timing.debounce.min(deadline)) => break,
+                        }
+                    }
+                }
+                () = tokio::time::sleep(wait) => {}
+            }
+            if let Err(error) = self.sync() {
+                tracing::warn!(%error, "bot memory index could not be brought up to date");
+            }
+        }
+    }
+
+    /// Bring the index in line with the files: index what is new or changed,
+    /// forget what is gone. Cheap enough for every tick (it stats each file and
+    /// writes only what moved).
+    pub fn sync(&self) -> Result<(), EngineError> {
+        let entries = self.walk();
+        let known = self.indexed()?;
+        let mut db = lock(&self.inner.db);
+        let tx = db.transaction().map_err(sqlite)?;
+        for old in known.iter().filter(|old| !entries.contains(old)) {
+            tx.execute(
+                "DELETE FROM memory_fts WHERE bot = ?1 AND path = ?2",
+                (&old.bot_id, &old.path),
+            )
+            .map_err(sqlite)?;
+            tx.execute(
+                "DELETE FROM memory_file WHERE bot = ?1 AND path = ?2",
+                (&old.bot_id, &old.path),
+            )
+            .map_err(sqlite)?;
+        }
+        for entry in entries.iter().filter(|entry| !known.contains(entry)) {
+            let Some(body) = read_body(&entry.file) else {
+                continue;
+            };
+            tx.execute(
+                "DELETE FROM memory_fts WHERE bot = ?1 AND path = ?2",
+                (&entry.bot_id, &entry.path),
+            )
+            .map_err(sqlite)?;
+            tx.execute(
+                "INSERT INTO memory_fts (bot, path, body) VALUES (?1, ?2, ?3)",
+                (&entry.bot_id, &entry.path, &body),
+            )
+            .map_err(sqlite)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO memory_file (bot, path, mtime, size) VALUES (?1, ?2, ?3, ?4)",
+                (&entry.bot_id, &entry.path, entry.mtime, entry.size),
+            )
+            .map_err(sqlite)?;
+        }
+        tx.commit().map_err(sqlite)?;
+        Ok(())
+    }
+
+    /// Throw the index away and build it again from the files, as a walk.
+    ///
+    /// This is why the index is safe to hold: it holds nothing the files do
+    /// not, so a stale or corrupt index is a delete, not a recovery.
+    pub fn rebuild(&self) -> Result<(), EngineError> {
+        {
+            let db = lock(&self.inner.db);
+            db.execute_batch("DELETE FROM memory_fts; DELETE FROM memory_file;")
+                .map_err(sqlite)?;
+        }
+        self.sync()
+    }
+
+    /// Ranked hits for `query`, over one bot's files (or every bot's, when
+    /// `bot_id` is `None`).
+    ///
+    /// The query is plain text — words and quoted phrases, ANDed by FTS5. A
+    /// query FTS5 cannot parse (a lone `*`, a stray operator) is retried as one
+    /// quoted literal, so a bot searching `results[0]` still finds the file
+    /// that mentions it instead of getting an error.
+    pub fn search(
+        &self,
+        bot_id: Option<&str>,
+        query: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<MemoryHit>, EngineError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.unwrap_or(DEFAULT_HITS).clamp(1, MAX_HITS);
+        match self.query(bot_id, query, limit) {
+            Ok(hits) => Ok(hits),
+            Err(error @ rusqlite::Error::SqliteFailure(_, _)) => match self.query(
+                bot_id,
+                &format!("\"{}\"", query.replace('"', " ")),
+                limit,
+            ) {
+                Ok(hits) => Ok(hits),
+                Err(_) => Err(sqlite(error)),
+            },
+            Err(error) => Err(sqlite(error)),
+        }
+    }
+
+    fn query(
+        &self,
+        bot_id: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryHit>, rusqlite::Error> {
+        let db = lock(&self.inner.db);
+        let mut statement = db.prepare(
+            "SELECT bot, path, bm25(memory_fts), snippet(memory_fts, 2, '', '', ' … ', 16)
+               FROM memory_fts
+              WHERE memory_fts MATCH ?1 AND (?2 IS NULL OR bot = ?2)
+              ORDER BY 3
+              LIMIT ?4",
+        )?;
+        let mut rows = statement.query((query, bot_id, limit as i64, limit as i64))?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let bot_id: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            hits.push(MemoryHit {
+                file: self
+                    .file_of(&bot_id, &path)
+                    .to_string_lossy()
+                    .into_owned(),
+                snippet: row.get::<_, String>(3)?.trim().to_string(),
+                bot_id,
+                path,
+                score: row.get(2)?,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// The topic files one bot has, in path order — the listing a prompt
+    /// carries, so the bot knows what it can search without reading any of it.
+    pub fn topics(&self, bot_id: &str) -> Result<Vec<String>, EngineError> {
+        let home = crate::bots::home_dir_name(bot_id);
+        let db = lock(&self.inner.db);
+        let mut statement =
+            db.prepare("SELECT path FROM memory_file WHERE bot = ?1 ORDER BY path")
+                .map_err(sqlite)?;
+        let mut rows = statement.query((home,)).map_err(sqlite)?;
+        let mut topics = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            topics.push(row.get::<_, String>(0).map_err(sqlite)?);
+        }
+        Ok(topics)
+    }
+
+    fn indexed(&self) -> Result<Vec<Entry>, EngineError> {
+        let db = lock(&self.inner.db);
+        let mut statement = db
+            .prepare("SELECT bot, path, mtime, size FROM memory_file")
+            .map_err(sqlite)?;
+        let mut rows = statement.query(()).map_err(sqlite)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let bot_id: String = row.get(0).map_err(sqlite)?;
+            let path: String = row.get(1).map_err(sqlite)?;
+            out.push(Entry {
+                file: self.file_of(&bot_id, &path),
+                mtime: row.get(2).map_err(sqlite)?,
+                size: row.get(3).map_err(sqlite)?,
+                bot_id,
+                path,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Walk every bot home's `memory/` folder, all the way down (a bot may keep
+    /// `memory/projects/pond.md`). A missing folder is the normal case — a bot
+    /// that has written nothing yet — not an error.
+    fn walk(&self) -> Vec<Entry> {
+        let mut out = Vec::new();
+        let Ok(homes) = std::fs::read_dir(&self.inner.root) else {
+            return out;
+        };
+        for home in homes.flatten() {
+            // The index is keyed by the home directory's name, which is how the
+            // bot id is spelled on disk.
+            let home_name = home.file_name().to_string_lossy().into_owned();
+            let dir = dir_of(&home.path());
+            let mut pending = vec![dir.clone()];
+            while let Some(folder) = pending.pop() {
+                let Ok(children) = std::fs::read_dir(&folder) else {
+                    continue;
+                };
+                for child in children.flatten() {
+                    let Ok(kind) = child.file_type() else { continue };
+                    if kind.is_dir() {
+                        pending.push(child.path());
+                        continue;
+                    }
+                    if !kind.is_file() {
+                        continue;
+                    }
+                    let path = child.path();
+                    let Ok(meta) = child.metadata() else { continue };
+                    if meta.len() > MAX_FILE_BYTES {
+                        continue;
+                    }
+                    let Ok(relative) = path.strip_prefix(&dir) else { continue };
+                    let relative = relative
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    out.push(Entry {
+                        bot_id: home_name.clone(),
+                        path: relative,
+                        file: path,
+                        mtime: mtime_ms(&meta),
+                        size: meta.len() as i64,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| (&a.bot_id, &a.path).cmp(&(&b.bot_id, &b.path)));
+        out
+    }
+}
+
+fn read_body(path: &Path) -> Option<String> {
+    // A binary file under `memory/` is not memory: it is skipped rather than
+    // mangled into the index.
+    String::from_utf8(std::fs::read(path).ok()?).ok()
+}
+
+fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn is_change(event: &notify::Event) -> bool {
+    matches!(
+        event.kind,
+        notify::EventKind::Create(_) | notify::EventKind::Modify(_) | notify::EventKind::Remove(_)
+    ) || event.need_rescan()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, bot: &str, path: &str, body: &str) {
+        let file = root.join(bot).join(MEMORY_DIR).join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, body).unwrap();
+    }
+
+    #[test]
+    fn files_are_indexed_and_searched_per_bot() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        write(dir.path(), "ada", "pond.md", "# The pond\n\nIt lives in ~/dev/pond.\n");
+        write(dir.path(), "ada", "deploys.md", "# Deploys\n\nThe gate runs on Tuesdays.\n");
+        write(dir.path(), "bo", "pond.md", "# The pond\n\nThe pond is Bo's.\n");
+        index.sync().unwrap();
+
+        let hits = index.search(Some("ada"), "pond", None).unwrap();
+        assert_eq!(hits.len(), 1, "one bot's memory is not another's: {hits:?}");
+        assert_eq!(hits[0].path, "pond.md");
+        assert_eq!(hits[0].bot_id, "ada");
+        assert!(hits[0].snippet.contains("~/dev/pond"), "{}", hits[0].snippet);
+        assert_eq!(
+            hits[0].file,
+            dir.path().join("ada/memory/pond.md").to_string_lossy()
+        );
+
+        // Every bot's, when nobody is named.
+        let all = index.search(None, "pond", None).unwrap();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(index.topics("ada").unwrap(), vec!["deploys.md".to_string(), "pond.md".to_string()]);
+    }
+
+    #[test]
+    fn an_edit_replaces_the_old_body_and_a_delete_forgets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        write(dir.path(), "ada", "pond.md", "the pond is brackish");
+        index.sync().unwrap();
+        assert_eq!(index.search(Some("ada"), "brackish", None).unwrap().len(), 1);
+
+        write(dir.path(), "ada", "pond.md", "the pond is freshwater, a long body of text");
+        index.sync().unwrap();
+        assert!(
+            index.search(Some("ada"), "brackish", None).unwrap().is_empty(),
+            "the superseded body is gone"
+        );
+        assert_eq!(index.search(Some("ada"), "freshwater", None).unwrap().len(), 1);
+
+        std::fs::remove_file(dir.path().join("ada/memory/pond.md")).unwrap();
+        index.sync().unwrap();
+        assert!(index.search(Some("ada"), "freshwater", None).unwrap().is_empty());
+        assert!(index.topics("ada").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rebuilding_from_the_files_gives_the_same_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory-index.sqlite3");
+        let root = dir.path().join("bots");
+        std::fs::create_dir_all(&root).unwrap();
+        write(&root, "ada", "pond.md", "the pond is at 51.5N");
+        write(&root, "ada", "notes/deep.md", "the pond gate opens at dawn");
+        let index = MemoryIndex::open(&path, &root).unwrap();
+        index.sync().unwrap();
+        let before = index.search(Some("ada"), "pond", None).unwrap();
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        // A fresh process, an empty index, the same files.
+        drop(index);
+        let again = MemoryIndex::open(&path, &root).unwrap();
+        again.rebuild().unwrap();
+        let after = again.search(Some("ada"), "pond", None).unwrap();
+        assert_eq!(before, after, "the index is a derivative of the files");
+
+        // And deleting it outright costs nothing: the files still answer.
+        drop(again);
+        std::fs::remove_file(&path).ok();
+        let fresh = MemoryIndex::open(&path, &root).unwrap();
+        fresh.rebuild().unwrap();
+        assert_eq!(fresh.search(Some("ada"), "pond", None).unwrap(), after);
+    }
+
+    #[test]
+    fn an_unparsable_query_is_retried_as_a_literal() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        write(dir.path(), "ada", "code.md", "watch out for results[0] being empty");
+        index.sync().unwrap();
+        let hits = index.search(Some("ada"), "results[0]", None).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn a_bot_that_has_written_nothing_answers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        index.sync().unwrap();
+        assert!(index.search(Some("ada"), "anything", None).unwrap().is_empty());
+        assert!(index.topics("ada").unwrap().is_empty());
+    }
+}
