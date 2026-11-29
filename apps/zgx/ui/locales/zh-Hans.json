@@ -3597,6 +3597,53 @@
       "port_copied": "网址已复制",
       "port_closed": "已关闭",
       "previews_unavailable": "本地预览暂时不可用"
+    },
+    "bot_info": {
+      "bot": "机器人",
+      "gear": "机器人设置",
+      "back": "返回机器人动态",
+      "settings": "设置",
+      "browser": "浏览器",
+      "terminal": "终端",
+      "files": "文件",
+      "running": "执行中",
+      "running_empty": "目前没有正在运行的会话。",
+      "automations": "自动化",
+      "automations_empty": "还没有自动化。",
+      "all_threads": "所有会话",
+      "group": {
+        "profile": "资料",
+        "model": "模型",
+        "mcp": "MCP 服务器",
+        "skills": "技能",
+        "memory": "记忆",
+        "automations": "自动化"
+      },
+      "field": {
+        "device": "设备",
+        "instructions": "指令",
+        "instructions_note": "行为规则写在这里：机器人主目录的 BOTS.md。",
+        "agent": "代理",
+        "model": "模型",
+        "effort": "思考量"
+      },
+      "model": {
+        "none": "未指定",
+        "by_purpose": "按用途分配模型会在用途注册表落地后加入。"
+      },
+      "mcp": {
+        "summary": "{connected}/{total} 已连接",
+        "connected": "已连接",
+        "problem": "需要处理",
+        "off": "停用",
+        "empty": "还没有 MCP 服务器。"
+      },
+      "skills": {
+        "empty": "还没有找到这个机器人的技能。"
+      },
+      "memory": {
+        "note": "MEMORY.md 是索引，主题放在 memory/，每个话题一个文件。"
+      }
     }
   },
   "files": {

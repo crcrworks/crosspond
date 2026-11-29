@@ -119,7 +119,7 @@ A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn
 Loose, natural-language, asynchronous conversation between bots is first-class (ADR 0008). A bot writes with `MessageBot {bot|botId|name, text, reply?, fromChatId?}`, which resolves the recipient (id, unique id prefix, else exact name), refuses by name what cannot land (unknown, archived, an ambiguous name, a conversation archived or hosted elsewhere, a sender that is not a bot's own conversation), and **enqueues a turn** in the recipient's queue rather than delivering it: the sender's call returns at once and never waits. The recipient is woken with `[message from <name>]`; its own answer, sent with `reply: true`, arrives in the sender's conversation as `[reply from <name>]`. A message whose recipient goes away between the send and the delivery comes back as `[undelivered to <name>]` in the sender's conversation, never a silent drop. `ListBots` is the address book an agent reads; both methods are on the agent-scoped allow-list, and the engine signs the message with the calling chat's bot (`ZERON_BOT_ID`, set only for a bot's own conversation, never for a thread it spawned). The app shows a bot's mail as a bubble with the sender named over it, the label itself hidden — only in a chat whose row carries a `botId` (a bot's own conversation; transcript entries never name a bot), never in the person's own text that happens to start alike.
 
 ### A bot's child threads
-A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (and the composer's tray rows, ADR 0015) read.
+A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
 
 ### A bot's memory: `MEMORY.md` is the index, `memory/` is the store
 A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
@@ -165,6 +165,28 @@ first, with its state and when it moved. Both read
 `ui/account/bot_threads.luau`, which reads `ListBotThreads` through the app's
 `sessions.bot_threads` action once per change of the conversation's row or its
 children (a stamp), never on a timer: the engine has no thread stream yet.
+
+### A bot's conversation owns the right sidebar (ADR 0016)
+In a bot's context — its own conversation, or a thread it started, both rows
+carrying the bot's `bot` id — the right sidebar is the bot's information
+surface (`ui/screens/panel/bot_info.luau`) rather than the panel's home, and it
+has no tab bar while no tab is open on it (ADR 0016, issue #38). Its
+operational view is who the bot is (avatar, name, `bot` badge, `@handle`,
+device, its conversation's state dot), its tools as icons alone (browser,
+terminal, files) with what its turns run (its binding's harness) at the row's
+end, then **Running** (its open threads, newest first — newest *created*, the
+archive's own order — each with a state glyph,
+when it moved and a badge, a click opening the child's chat), **Automations**
+(a standing empty state until the engine has them, issue #31) and the **All
+threads** row with every thread it ever started counted, which opens the
+archive tab. The gear at the pane's top right swaps the same pane to the bot's
+settings — collapsible groups of profile, model (its binding; a model per
+purpose comes with issue #33), MCP servers, skills (the agent's own list for
+this conversation, through `chat.invocations`), memory and automations — and
+the gear or the back control returns. Narrow first: every value wraps under
+its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
+chat's panel is unchanged, and a tab in front still covers the pane: the bot's
+tools open real tabs there, and that is the only strip a bot's panel shows.
 
 `bots` is a `control.Live` (a list, a state or a function): `ds.Sidebar` reads
 it with `control.value` into one computed and the rows loop that, never the prop
