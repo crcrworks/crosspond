@@ -1,6 +1,8 @@
-//! A bot's child threads in the shell (ADR 0009): the strip over a
-//! conversation's composer holds only what is still open, the right
-//! sidebar's archive keeps every thread, and a chip opens the child's chat.
+//! A bot's child threads in the shell (ADR 0009, ADR 0013): a conversation's
+//! open threads are its child chats, so they show in the composer's own
+//! Subagents tray — the pill's count and the list behind it — with the
+//! right sidebar's archive keeping every thread, and a row opening the
+//! child's chat. There is no strip of its own any more.
 //! `ui/tests/bot_threads.test.luau` has the same checks from the scripts'
 //! side (a kit that needs the `zgx test ui` CLI); this mounts the shell
 //! fixture headless, which needs nothing installed.
@@ -32,39 +34,56 @@ fn shows(app: &mut TestApp, text: &str) -> bool {
     app.tree().contains(text)
 }
 
+/// A script state's text value (`calls`, the fixture's `note`).
+fn state(app: &TestApp, name: &str) -> String {
+    app.host
+        .states()
+        .into_iter()
+        .find_map(|(key, value)| match value {
+            zgx_script::Value::Str(s) if key == name || key.ends_with(&format!("::{name}")) => Some(s.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 #[test]
-fn the_strip_holds_the_open_threads_and_folds_them() {
+fn the_native_subagents_pill_holds_the_open_threads_and_lists_them() {
     let mut app = chat();
-    // The two open threads, by their titles; the settled one is not there
-    // (its result already went back into the conversation).
+    // The two open threads, as the pill's count: both are running work.
+    assert!(shows(&mut app, "Open Subagents"), "{}", app.tree());
+    app.click("role:button \"Open Subagents\"");
+    app.frames(30);
+    // Each is a row by its child chat's title, and a click opens it.
     assert!(shows(&mut app, "Audit the parser's fuzz targets"), "{}", app.tree());
     assert!(shows(&mut app, "Check the release notes"), "{}", app.tree());
+    // The settled one is not in the tray (its result went back into the
+    // conversation): the archive, not the tray, keeps it.
     assert!(!shows(&mut app, "Measure the transcript's layout"), "{}", app.tree());
-    // Folded, one line: the fold says how many, and opens them.
-    assert!(shows(&mut app, "Show what 2 threads are doing"));
-    app.click("role:button \"Show what 2 threads are doing\"");
-    app.frames(30);
-    // Opened: what the thread is about (its brief's first line).
-    assert!(shows(&mut app, "Add a fuzz target for the parser"), "{}", app.tree());
-    assert!(shows(&mut app, "Fold the threads"));
+    app.click("role:button \"Open Audit the parser's fuzz targets\"");
+    app.frames(10);
+    let said = state(&app, "calls");
+    assert!(said.contains("open_lane:s2:side_chat:k9"), "{said}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+/// No strip of the shell's own stands over the pill: the block is the pill.
 #[test]
-fn the_strip_stands_over_the_pill_at_its_edges() {
+fn no_custom_strip_stands_over_the_pill() {
     let mut app = chat();
-    let strip = app.bounds("#chat-child-strip");
+    let block = app.bounds("#chat-composer-block");
     let pill = app.bounds("#chat-composer");
-    eprintln!("STRIP {strip:?} PILL {pill:?}");
-    assert!((strip.x - pill.x).abs() < 2., "the strip starts at the pill's left edge: {strip:?} vs {pill:?}");
-    assert!((strip.width - pill.width).abs() < 2., "and is as wide: {strip:?} vs {pill:?}");
+    eprintln!("BLOCK {block:?} PILL {pill:?}");
+    let strip = app.find("#chat-child-strip");
+    assert!(strip.is_none(), "no strip is drawn: {strip:?}");
+    // (The block is the pill's own box: the same height, not the pill plus a
+    // line of chips.)
+    assert!((block.height - pill.height).abs() < 2., "the block is the pill: {block:?} vs {pill:?}");
+    assert!((block.y - pill.y).abs() < 2., "and starts with it: {block:?} vs {pill:?}");
 }
 
-/// The block the strip and the pill share grows *upward*: its foot stays the
-/// page's foot whether or not a strip is over the pill (the strip's height is
-/// counted once, by the column, not again by the dock's `y`).
+/// The block's foot stays the page's foot with a conversation's threads open.
 #[test]
-fn the_strip_grows_up_from_the_page_s_foot() {
+fn the_pill_keeps_its_foot_with_threads_open() {
     let mut app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join("chat_fixture.luau")));
     app.ui.scene.borrow_mut().resize(1200., 800.);
     app.frames(25);
@@ -73,24 +92,19 @@ fn the_strip_grows_up_from_the_page_s_foot() {
     // (The page's own foot: the fixture's 800 px, as the scene was resized.)
     let foot = 800.0_f32;
     let alone = app.bounds("#chat-composer-block");
-    eprintln!("NO STRIP {alone:?} page {foot}");
     assert!(app.host.run_command("bot_threads"), "no command bot_threads");
     app.frames(30);
-    let strip = app.bounds("#chat-child-strip");
     let with = app.bounds("#chat-composer-block");
-    let pill = app.bounds("#chat-composer");
-    eprintln!("STRIP {strip:?} BLOCK {with:?} PILL {pill:?} page {foot}");
-    assert!(strip.height > 0., "the strip drew: {strip:?}");
     let foot_of = |b: zgx::scene::Rect| b.y + b.height;
     assert!(
-        (foot_of(alone) - (foot - 8.)).abs() < 2.,
-        "no strip: the block's foot is the page's foot (8 px of it): {alone:?} on {foot}"
+        (foot_of(with) - (foot - 8.)).abs() < 2.,
+        "with threads open, the block's foot is still the page's foot (8 px of it): {with:?} on {foot}"
     );
     assert!(
         (foot_of(with) - foot_of(alone)).abs() < 2.,
-        "the strip grows the block upward, not off the foot: {with:?} vs {alone:?}"
+        "and moved nowhere: {with:?} vs {alone:?}"
     );
- }
+}
 
 #[test]
 fn the_sidebar_lists_the_bots_above_the_sessions() {
@@ -108,4 +122,3 @@ fn the_sidebar_lists_the_bots_above_the_sessions() {
     assert!(tree.contains("Input"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
-

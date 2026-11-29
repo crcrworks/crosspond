@@ -150,13 +150,15 @@ session row's frame with the bot's avatar placeholder, its `@handle`, a badge of
 its **conversation's** state (the chat row's own `status`, so nothing is polled)
 and, for the conversation open in this window, its context ring; a click opens
 that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
-and the rail shows none. A conversation's open child threads stand as a strip
-over its composer (`ui/screens/chat/child_strip.luau`): a chip each, folded to
-one line, opened to the head of each brief, opening the child's chat — and a
-settled thread leaves it at once, its result already a turn in the conversation.
-Strip and pill are one block (`#chat-composer-block`) docked at the page's
-foot, so the strip grows the block upward by its own height and the transcript's
-foot is kept clear of that height once (`Dock.room`'s `strip`).
+and the rail shows none. A conversation's open child threads are **not** a
+surface of Crosspond's own: the engine makes each as an ordinary child chat of
+the conversation with `child_kind = subagent` (`crates/engine/src/rpc/bot_threads.rs`),
+so zeron's native **Subagents** pill and tray count and list them by
+construction — the pill's count, the rows behind it, a row opening the child's
+chat, what a child asks answered on its row, and Stop where it applies
+(`ui/ds/composer_dock.luau`; the tray's own words are *Threads* in a bot's
+conversation, ADR 0013). A settled thread leaves the tray at once, its result
+already a turn in the conversation.
 The right sidebar keeps the archive as a panel tab of its own
 (`ui/screens/panel/bot_threads.luau`): every thread the bot started, newest
 first, with its state and when it moved. Both read
