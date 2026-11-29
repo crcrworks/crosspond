@@ -212,9 +212,12 @@ pub mod methods {
     /// linked project workspaces). `project` is a project id, a unique id
     /// prefix, or its exact name.
     ///
-    /// Refused by name: an unknown bot, an archived one, a project that does
-    /// not exist here, one that fits two (an ambiguous prefix or name), and one
-    /// already linked. A project on another device links like any other — the
+    /// Idempotent like the rest of the bot surface: linking an already-linked
+    /// project updates its `role` in place (a retried call, or a changed role,
+    /// needs no unlink first). Refused by name: an unknown bot, an archived
+    /// one, a project that does not exist here, and one that fits two (an
+    /// ambiguous prefix or name). A project on another device links like any
+    /// other — the
     /// link is a row fact, and the project may move here later — while a
     /// *thread* can only run where the bot runs, which `SpawnBotThread` decides
     /// and says. The link is part of the bot's row, so it syncs with it; the

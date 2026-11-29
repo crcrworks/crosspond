@@ -40,7 +40,9 @@ runs in).
    the agent allow-list: a link widens where a bot's threads run, so it is the
    person's (the app's) call. A bot reads the list in its prompt instead. The
    refusals are by name: an unknown bot, an archived one, a project that is not
-   here, one that fits several, one already linked. A project on another device
+   here, one that fits several. Linking is idempotent — an already-linked
+   project's `role` is updated in place, so a retried call and a changed role
+   need no unlink first. A project on another device
    *links* like any other (the link is a row fact, and the project may move
    here later); whether a thread can run there is decided at spawn.
 

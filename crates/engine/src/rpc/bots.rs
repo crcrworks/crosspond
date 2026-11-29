@@ -265,18 +265,22 @@ impl EngineRpc {
             p.project.as_deref().or(p.project_id.as_deref()),
             p.name.as_deref(),
         )?;
-        if bot.links_project(&project.id) {
-            return Err(RpcError::Failed(format!(
-                "{} is already linked to {}: link it once, with the role it should have",
-                bot.id, project_name(&project)
-            )));
-        }
+        // Idempotent like the rest of the bot surface: a retried link updates
+        // the role in place rather than refusing or duplicating, so a dropped
+        // reply costs nothing and changing a role needs no unlink first.
         let mut projects = bot.projects.clone();
-        projects.push(zeron_proto::BotProject {
-            space_id: project.id.clone(),
-            role: Bot::normalized_role(p.role.as_deref()),
-            linked_at: chrono::Utc::now(),
-        });
+        let role = Bot::normalized_role(p.role.as_deref());
+        match projects
+            .iter_mut()
+            .find(|link| link.space_id == project.id)
+        {
+            Some(existing) => existing.role = role,
+            None => projects.push(zeron_proto::BotProject {
+                space_id: project.id.clone(),
+                role,
+                linked_at: chrono::Utc::now(),
+            }),
+        }
         self.workspace
             .set_bot_projects(&bot.id, &projects)
             .map_err(failed)?;
@@ -361,7 +365,9 @@ impl EngineRpc {
                 .collect();
             match prefix.as_slice() {
                 [one] => return Ok((**one).clone()),
-                [] if name.is_none() => {}
+                [] if name.is_none() => {
+                    return Err(RpcError::Failed(format!("no such project: {key}")));
+                }
                 [] => {}
                 several => {
                     return Err(RpcError::BadParams(format!(
@@ -1216,11 +1222,6 @@ fn display_name(bot: &Bot) -> String {
     } else {
         name.to_string()
     }
-}
-
-/// The project's name in a refusal: its own, else its folder's basename.
-fn project_name(space: &Space) -> &str {
-    space.display_name()
 }
 
 fn failed(error: EngineError) -> RpcError {

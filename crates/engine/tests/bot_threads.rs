@@ -722,6 +722,43 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0]["spaceId"], "pond-space");
     assert_eq!(links[0]["role"], "the engine");
+    // Idempotent, like the rest of the bot surface: linking again updates the
+    // role in place (a retried call, or a changed role, costs no unlink).
+    let relinked = rig
+        .rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": "pond-space", "role": "the engine and its tests" }),
+        )
+        .await
+        .expect("link the project again");
+    let links = relinked["projects"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "one link, not two");
+    assert_eq!(links[0]["role"], "the engine and its tests");
+    // A project nobody here has is refused by name, and changes nothing.
+    let unknown = rig
+        .rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": "nowhere" }),
+        )
+        .await
+        .expect_err("no such project");
+    assert!(unknown.contains("no such project"), "{unknown}");
+    let archived = rig
+        .rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .await
+        .expect("archive");
+    assert_eq!(archived["archivedAt"].is_string(), true);
+    let refused = rig
+        .rpc(
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": "ada", "project": "pond" }),
+        )
+        .await
+        .expect_err("an archived bot's links do not change");
+    assert!(refused.contains("is archived"), "{refused}");
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": false }))
+        .await
+        .expect("unarchive");
     // The bot's own turn reads the list from its row.
     rig.rpc(methods::WAKE_BOT, json!({ "botId": "ada", "text": "which projects?" }))
         .await
@@ -731,7 +768,7 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
             && rig
                 .ran()
                 .iter()
-                .any(|prompt| prompt.contains("**pond** (the engine)"))
+                .any(|prompt| prompt.contains("**pond** (the engine and its tests)"))
     })
     .await;
 

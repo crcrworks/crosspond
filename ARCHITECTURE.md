@@ -201,7 +201,7 @@ change-request machinery apply unchanged. The list is written whole
 not an agent one, because a link widens where a bot's threads run. A project is
 named by id, a unique id prefix or its exact name, and what cannot work is
 refused by name: an unknown or archived bot, no such project, one that fits
-several, one already linked.
+several; linking again updates the role in place.
 
 `SpawnBotThread {botId, brief, title?, project?}` takes one of those links: the
 child chat is created with that project's `spaceId` and folder, so it runs in
