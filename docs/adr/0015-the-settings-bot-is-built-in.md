@@ -74,8 +74,9 @@ backend does not declare (native parity).
 - The settings bot's instructions are seeded once and belong to the person
   afterwards: editing `BOTS.md` retunes it, and a re-seed never overwrites an
   edited file (only an untouched template is replaced).
-- Its binding starts as the engine's default harness with no model pinned, so a
-  fresh profile never claims a model the device does not have.
+- Its binding starts as the harness this device actually offers, with no model
+  pinned, so a fresh profile never claims a model the device does not have and
+  never names an agent that is not installed (ADR 0018).
 - Tests that count bots in a fresh profile see one row (`settings`); those that
   assert a person-made bot's survival now look it up by id.
 - What the bot *is* (its persona, its instructions, these skills) lives in

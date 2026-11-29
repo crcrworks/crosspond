@@ -24,13 +24,14 @@ use zeron_rpc::{Caller, RpcService, methods, with_caller};
 
 /// Records every prompt it is asked to run, and answers at once.
 struct Recorder {
+    id: HarnessId,
     prompts: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
 impl Harness for Recorder {
     fn id(&self) -> HarnessId {
-        HarnessId::Mock
+        self.id
     }
     fn display_name(&self) -> &str {
         "Recorder"
@@ -97,12 +98,26 @@ struct Rig {
 
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
+        Self::with_harnesses(dir, HarnessId::Mock, &[HarnessId::Mock])
+    }
+
+    /// A rig whose engine default is `default_harness` and whose device offers
+    /// `harnesses`: each is a recording harness, which reports itself installed
+    /// — the probe the settings bot's seed reads.
+    fn with_harnesses(
+        dir: &std::path::Path,
+        default_harness: HarnessId,
+        harnesses: &[HarnessId],
+    ) -> Self {
         let prompts = Arc::new(Mutex::new(Vec::new()));
         let registry = HarnessRegistry::new();
-        registry.register(Arc::new(Recorder {
-            prompts: prompts.clone(),
-        }));
-        let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
+        for &id in harnesses {
+            registry.register(Arc::new(Recorder {
+                id,
+                prompts: prompts.clone(),
+            }));
+        }
+        let core = EngineCore::assemble(dir, Arc::new(registry), default_harness, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
         Self { core, prompts }
@@ -229,6 +244,91 @@ async fn a_fresh_profile_is_seeded_with_the_settings_bot() {
     let second = Rig::new(dir.path());
     assert_eq!(second.core.workspace.read_bots().unwrap().len(), 1);
     second.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_profile_seeds_settings_onto_a_harness_the_device_has() {
+    let dir = tempfile::tempdir().unwrap();
+    // No `ZERON_HARNESS`: the engine's fallback is Claude Code, which is not
+    // installed on this device. Pi is (issue 51).
+    let rig = Rig::with_harnesses(dir.path(), HarnessId::ClaudeCode, &[HarnessId::Pi]);
+
+    let settings = rig
+        .core
+        .workspace
+        .bot(settings_bot::ID)
+        .expect("the registry reads")
+        .expect("the settings bot is seeded");
+    assert_eq!(settings.backend.harness, HarnessId::Pi, "not the absent default");
+    assert_eq!(settings.backend.model, None, "still no pinned model");
+
+    // Its conversation runs the same harness: that is what a turn reads.
+    let chat_id = settings.conversation_chat_id.clone().expect("it has a conversation");
+    let chat = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    let config = chat.config.expect("the seed configured the chat");
+    assert_eq!(config.harness, HarnessId::Pi);
+    assert_eq!(config.model, None);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seeded_settings_bot_on_an_absent_harness_is_repaired_when_one_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        // First launch on a device with no agent at all: there is nothing else
+        // to seed on, so the default is kept and the row says so.
+        let rig = Rig::with_harnesses(dir.path(), HarnessId::ClaudeCode, &[]);
+        let settings = rig.core.workspace.bot(settings_bot::ID).unwrap().unwrap();
+        assert_eq!(settings.backend.harness, HarnessId::ClaudeCode);
+        assert_eq!(settings.updated_at, None, "nobody has written the row");
+        rig.core.shutdown().await;
+    }
+
+    // The person installs Pi. The next start repoints the untouched row and its
+    // conversation, so Settings can be asked for a bot at all.
+    let rig = Rig::with_harnesses(dir.path(), HarnessId::ClaudeCode, &[HarnessId::Pi]);
+    let settings = rig.core.workspace.bot(settings_bot::ID).unwrap().unwrap();
+    assert_eq!(settings.backend.harness, HarnessId::Pi);
+    assert_eq!(settings.backend.model, None);
+    assert!(settings.updated_at.is_some(), "the repair is a write like any other");
+    let chat_id = settings.conversation_chat_id.clone().unwrap();
+    let chat = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    let config = chat.config.expect("the chat is configured");
+    assert_eq!(config.harness, HarnessId::Pi);
+    assert_eq!(config.model, None, "no catalog entry the person chose is dropped");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settings_binding_the_person_wrote_is_never_repointed() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let rig = Rig::with_harnesses(dir.path(), HarnessId::ClaudeCode, &[]);
+        // A deliberate configuration, even though this device lacks the binary:
+        // a model is pinned, so it is the person's and not the seed's.
+        rig.core
+            .workspace
+            .set_bot_backend(
+                settings_bot::ID,
+                &zeron_proto::BotBinding {
+                    harness: HarnessId::ClaudeCode,
+                    model: Some("claude-sonnet-4-5".into()),
+                    reasoning: None,
+                },
+            )
+            .unwrap();
+        rig.core.shutdown().await;
+    }
+
+    let rig = Rig::with_harnesses(dir.path(), HarnessId::ClaudeCode, &[HarnessId::Pi]);
+    let settings = rig.core.workspace.bot(settings_bot::ID).unwrap().unwrap();
+    assert_eq!(
+        settings.backend.harness,
+        HarnessId::ClaudeCode,
+        "a pinned model means the binding is the person's, not the seed's"
+    );
+    assert_eq!(settings.backend.model.as_deref(), Some("claude-sonnet-4-5"));
+    rig.core.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

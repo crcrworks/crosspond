@@ -341,6 +341,23 @@ experience, and it is a normal bot: same prompt assembly, same voice (ADR 0014),
 same threads and memory. A profile that already has bots keeps them; a start
 only refreshes Settings' own skills, so an upgraded engine adds no second row.
 
+**It is seeded onto a harness this device has** (ADR 0018). The engine's own
+default (`ZERON_HARNESS`, else `claude-code`) is a fallback for chats with no
+config row, not a claim that the agent is installed: on a machine without
+`claude`, seeding Settings on it made the first-run experience dead on arrival,
+and Settings is the only way a person makes another bot (issue 51).
+`settings_bot::seed_harness` therefore takes the engine default when the device
+offers it (so `ZERON_HARNESS` and `mock` keep working, and Claude Code keeps its
+precedence where it is actually here), else the first harness the device offers
+in catalog order — installed, and not switched off in Settings → Providers —
+and only with nothing at all installed does it keep the default, logging that
+the first turn will name what to install. The same rule repairs the *seeded*
+shape of an existing row (nothing written since, no model or effort pinned, its
+conversation equally untouched): a profile that upgrades onto a device where
+the seeded harness is missing is repointed once instead of staying broken. A
+binding the person wrote is never touched — a pinned model is a choice, as is
+any row a write has stamped.
+
 The other bots are made by asking it. `NewBot {name, purpose, harness, model?,
 reasoning?, projects?}` mints the id (an agent has none to hand out), makes the
 home, writes `purpose` as the new bot's `BOTS.md`, links the named projects and

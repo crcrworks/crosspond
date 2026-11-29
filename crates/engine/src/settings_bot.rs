@@ -36,7 +36,7 @@
 //! defaults, say what it assumed, and ask only when a choice is blocking,
 //! destructive or expensive.
 
-use zeron_proto::{Bot, BotBinding};
+use zeron_proto::{Bot, BotBinding, HarnessId};
 
 use crate::EngineError;
 use crate::bots::BotStore;
@@ -269,17 +269,63 @@ You cannot delete yourself: the engine refuses it. Do not offer it, and do not
 tell the person to try.
 ";
 
+/// Which harness a fresh profile's Settings bot is seeded onto.
+///
+/// The engine's own default is what the app resolves from `ZERON_HARNESS`
+/// (falling back to Claude Code), and it is the right answer in three cases:
+/// it is what a developer or a test asked for, `mock` is the dev/test seam and
+/// is never "installed" on a device, or the device really does have it. What it
+/// must not be is an assumption: a machine without `claude` would otherwise get
+/// a Settings bot whose every turn fails before it starts (`harness binary not
+/// found: claude`), and Settings is the only way a person makes another bot —
+/// a first-run deadlock rather than an ordinary failed turn (issue 51).
+///
+/// So the preferences, in order, over what this device offers today
+/// (`HarnessRegistry::enabled_set`: installed, and not switched off in
+/// Settings → Providers):
+///
+/// 1. the default, when the device offers it (an explicit `ZERON_HARNESS`, an
+///    embedder's choice, or Claude Code on a machine that has it);
+/// 2. otherwise Claude Code if it is installed — the engine's historical
+///    default keeps its precedence, but only where it is actually here;
+/// 3. otherwise the first harness the device offers, in catalog order, so the
+///    choice is deterministic rather than whichever probe finished first;
+/// 4. otherwise the default after all: a seeded bot that names the missing
+///    agent is more useful than an empty sidebar, and its first turn says what
+///    to install ([`ensure`] warns when this is what happened).
+///
+/// Sign-in readiness is deliberately not part of this: the engine learns it
+/// from the account snapshot, which is detected asynchronously and later than
+/// seeding (a signed-out agent is still one Settings route away from working,
+/// while an absent binary is a dead bot).
+pub fn seed_harness(default: HarnessId, available: &[HarnessId]) -> HarnessId {
+    if default == HarnessId::Mock || available.contains(&default) {
+        return default;
+    }
+    if available.contains(&HarnessId::ClaudeCode) {
+        return HarnessId::ClaudeCode;
+    }
+    available.first().copied().unwrap_or(default)
+}
+
 /// The bots whose turns run here, with their homes made and the settings bot's
 /// skills kept current.
 ///
 /// Called once per engine start, after the workspace registry is open. It does
 /// nothing at all when the profile already has bots — except refresh Settings'
-/// own skills — and returns whether this call seeded the settings bot.
+/// own skills, and repoint a seeded binding that still names a harness this
+/// device does not have — and returns whether this call seeded the settings bot.
+///
+/// `available` is asked for only when the answer is needed (a profile with no
+/// bots, or a seeded row nobody has written since), because it probes the
+/// device for each harness's CLI and can wait on the login-shell snapshot the
+/// boot warms in the background.
 pub fn ensure(
     workspace: &WorkspaceHost,
     store: &BotStore,
     device_id: &str,
-    default_harness: zeron_proto::HarnessId,
+    default_harness: HarnessId,
+    available: impl FnOnce() -> Vec<HarnessId>,
 ) -> Result<bool, EngineError> {
     let bots = workspace.read_bots()?;
     if !bots.is_empty() {
@@ -289,8 +335,21 @@ pub fn ensure(
         // seeded by an older one.
         if bots.iter().any(|bot| bot.id == ID) {
             write_skills(store)?;
+            repair_seeded_binding(workspace, &bots, default_harness, available)?;
         }
         return Ok(false);
+    }
+    let available = available();
+    let harness = seed_harness(default_harness, &available);
+    if harness != HarnessId::Mock && !available.contains(&harness) {
+        // Said at the only moment it can be said before the person sees a bot
+        // that cannot answer: nothing was installed, so the seeded binding is a
+        // placeholder whose first turn names the missing binary.
+        tracing::warn!(
+            harness = harness.as_str(),
+            "no coding agent is installed on this device; the settings bot is seeded on {:?} and its first turn says what to install",
+            harness
+        );
     }
     let home = store.ensure_home(ID)?;
     // The seeded persona replaces the empty `BOTS.md` template: Settings is a
@@ -299,7 +358,7 @@ pub fn ensure(
     store.write_file_if_empty(ID, crate::bots::INSTRUCTIONS_FILE, INSTRUCTIONS)?;
     write_skills(store)?;
     let binding = BotBinding {
-        harness: default_harness,
+        harness,
         model: None,
         reasoning: None,
     };
@@ -336,6 +395,76 @@ pub fn ensure(
     )?;
     workspace.rename_chat(&chat_id, NAME)?;
     Ok(true)
+}
+
+/// Repoint a settings bot that is still on the binding the engine seeded.
+///
+/// A profile seeded before the choice above existed carries `claude-code`
+/// whether or not `claude` is installed, so its one conversation is dead on
+/// arrival and the person has no bot to ask for another (issue 51). The repair
+/// is deliberately narrow — a row is repointed only when it is *exactly* the
+/// seed's shape:
+///
+/// - nothing has written the row since (`updated_at` is None; every write, the
+///   person's model pick included, stamps it), so this cannot overwrite a
+///   choice — including a deliberate `claude-code` with no model pinned;
+/// - no model and no effort level are pinned, so no catalog entry the person
+///   chose is dropped;
+/// - its conversation is equally untouched and on the same harness, because a
+///   chat config naming anything else was set in the composer.
+///
+/// Everything else is the person's and is left alone: a seeded bot they know
+/// how to fix by hand (its model picker, or `configure_bot_model`) is repaired
+/// by them, not by a boot.
+fn repair_seeded_binding(
+    workspace: &WorkspaceHost,
+    bots: &[Bot],
+    default_harness: HarnessId,
+    available: impl FnOnce() -> Vec<HarnessId>,
+) -> Result<(), EngineError> {
+    let Some(bot) = bots.iter().find(|bot| bot.id == ID) else {
+        return Ok(());
+    };
+    if bot.updated_at.is_some()
+        || bot.backend.model.is_some()
+        || bot.backend.reasoning.is_some()
+    {
+        return Ok(());
+    }
+    let conversation = bot.conversation_chat_id.as_deref().map(|chat_id| {
+        let config = workspace.chat_config(chat_id);
+        (chat_id, config)
+    });
+    let untouched = conversation.as_ref().is_none_or(|(_, config)| {
+        config.as_ref().is_none_or(|config| {
+            config.harness == bot.backend.harness
+                && config.model.is_none()
+                && config.reasoning.is_none()
+        })
+    });
+    if !untouched {
+        return Ok(());
+    }
+    let harness = seed_harness(default_harness, &available());
+    if harness == bot.backend.harness {
+        return Ok(());
+    }
+    let binding = BotBinding {
+        harness,
+        model: None,
+        reasoning: None,
+    };
+    workspace.set_bot_backend(ID, &binding)?;
+    if let Some((chat_id, Some(mut config))) = conversation {
+        config.harness = harness;
+        workspace.set_chat_config(chat_id, &config)?;
+    }
+    tracing::info!(
+        from = bot.backend.harness.as_str(),
+        to = harness.as_str(),
+        "the seeded settings bot was repointed to a harness this device has"
+    );
+    Ok(())
 }
 
 /// Write the bundled skills under the settings bot's home.
@@ -473,5 +602,26 @@ mod tests {
         assert!(is_settings("settings"));
         assert!(!is_settings("Settings"));
         assert!(!is_settings("settings-2"));
+    }
+
+    #[test]
+    fn the_seed_harness_is_one_this_device_offers() {
+        use HarnessId::*;
+        // Nothing installed: the default is kept, and `ensure` says so. A bot
+        // naming the missing agent beats an empty sidebar.
+        assert_eq!(seed_harness(ClaudeCode, &[]), ClaudeCode);
+        // What the app resolved is on this device: it wins, so an explicit
+        // `ZERON_HARNESS` (and a test's `HarnessId::Mock`) is honoured.
+        assert_eq!(seed_harness(Codex, &[ClaudeCode, Codex]), Codex);
+        assert_eq!(seed_harness(ClaudeCode, &[ClaudeCode, Codex]), ClaudeCode);
+        // The default is absent: Claude Code first, but only when it is here.
+        assert_eq!(seed_harness(ClaudeCode, &[Pi, ClaudeCode]), ClaudeCode);
+        assert_eq!(seed_harness(ClaudeCode, &[Pi, Codex]), Pi);
+        // `mock` is the dev/test seam: it is never "installed", and it never
+        // needs to be — it only ever arrives by an explicit choice.
+        assert_eq!(seed_harness(Mock, &[Pi]), Mock);
+        assert_eq!(seed_harness(Mock, &[]), Mock);
+        // Deterministic: the same device list always answers the same way.
+        assert_eq!(seed_harness(ClaudeCode, &[Devin, Pi]), seed_harness(ClaudeCode, &[Devin, Pi]));
     }
 }
