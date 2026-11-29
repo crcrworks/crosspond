@@ -1,4 +1,4 @@
-# ADR 0016: An automation is one entity, and firing is only an enqueue
+# ADR 0017: An automation is one entity, and firing is only an enqueue
 
 - Status: Accepted (implemented: the ledger, the tick, the boot settle, the away
   guard, the event intake, the IPC surface, the bot tools and the right
@@ -142,14 +142,15 @@ Three mechanisms in this tree decide the shape:
    sidebar's row are one row — the card's buttons are the same two calls the
    section's row makes.
 
-10. **The right sidebar lists them, per bot.** A conversation whose bot holds
-    automations gets a section (`screens/panel/automations`): name, the trigger
-    in words, the state, when it fires next or what came of the last run, with
-    pause/resume and delete. The conversation page reads them as it opens
-    (`automations.follow_chat`), because the section — and the panel's row for
-    opening it — is only offered once there is something to list: the tab's own
-    body cannot be the first to fetch. It is read again when the conversation's
-    row moves (a stamp), like the threads archive, never on a timer.
+10. **The bot's pane lists them.** A bot's surface in the right sidebar
+    (ADR 0016, `screens/panel/bot_info`) carries the section
+    (`screens/panel/automations`): name, the trigger in words, the state, when
+    it fires next or what came of the last run, with pause/resume and delete.
+    The pane reads them as it shows — once per chat stamp, as it reads the
+    threads, never on a timer. The read lives where the section does, which is
+    the whole point: an automations tab in the panel's strip could only be
+    asked for once something was listed, so the list's own body could never be
+    the first to fetch it, and a person with automations had no way in.
 
 ## Consequences
 

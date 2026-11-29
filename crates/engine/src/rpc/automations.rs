@@ -1,5 +1,5 @@
 //! A bot's automations on the IPC, and the event intake they fire from
-//! (issues #31, ADR 0016).
+//! (issues #31, ADR 0017).
 //!
 //! An automation is a bot's own standing wiring, so every call here is pinned
 //! the way [`super::bot_threads`] pins threads: an agent caller works as **the

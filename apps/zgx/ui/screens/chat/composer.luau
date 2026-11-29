@@ -195,16 +195,32 @@ local function Composer(): Node
 		end
 		return nil
 	end
+	-- A model of a binding as the agent declares it: an older row that kept the
+	-- qualified value loses that agent's own prefix, and an id that holds a `/`
+	-- of its own (Pi's `opencode-go/deepseek-v4.1-flash`) keeps all of itself.
+	local function declared_id(harness: string?, model: string?): string?
+		if type(model) ~= "string" or model == "" then
+			return nil
+		end
+		if type(harness) == "string" and harness ~= "" and string.sub(model, 1, #harness + 1) == harness .. "/" then
+			return string.sub(model, #harness + 2)
+		end
+		return model
+	end
 	-- The bot's pinned model as this device's catalog names it (`<agent>/<id>`,
 	-- the picker's spelling): nil when the binding pins none — which is not
 	-- "the agent's default" *as a model*, only as words (see `model_label`).
+	-- The agent named is the binding's own, never the conversation's config: the
+	-- engine refreshes that copy only between turns, so after a pick of another
+	-- agent's model the config still names the one the bot no longer runs.
 	local function binding_model(s: store.Session): string?
 		local binding = bot_binding(s)
-		local pinned = if binding then binding.model else nil
-		if type(pinned) ~= "string" or pinned == "" then
+		local harness = if binding and type(binding.harness) == "string" and binding.harness ~= "" then binding.harness else (s.harness or "")
+		local id = declared_id(harness, if binding then binding.model else nil)
+		if id == nil then
 			return nil
 		end
-		return if string.find(pinned, "/", 1, true) then pinned else `{s.harness or ""}/{pinned}`
+		return if harness == "" then id else `{harness}/{id}`
 	end
 	-- What a bot's binding sets for one of the picker's choices, in the
 	-- spelling the composer keeps them in: its model as this device's catalog
@@ -503,20 +519,36 @@ local function Composer(): Node
 			-- (The picker names a model `<agent>/<id>`; the binding keeps the
 			-- id the harness declares, which is what its row carries. Compared
 			-- in the binding's spelling, so the two never read as a change just
-			-- for being written differently.)
+			-- for being written differently. Only the agent's own prefix comes
+			-- off: a model's id may hold a `/` of its own (Pi's
+			-- `opencode-go/deepseek-v4.1-flash`), which is no prefix at all.)
 			local function wire(value: string?): string?
 				if value == nil then
 					return nil
 				end
-				return (string.gsub(value, "^[^/]+/", ""))
+				for _, m in store.catalog:peek().models do
+					if m.value == value then
+						return declared_id(m.harness, value)
+					end
+				end
+				return declared_id(string.match(value, "^([^/]+)/"), value)
 			end
-			local wire_model = if now then wire(now.model) else nil
+			local wire_model = if now then declared_id(now.harness, now.model) else nil
 			local wanted = wire(picked.model)
 			if (wanted ~= wire_model or picked.effort ~= effort_now) and not bot_writing then
 				bot_writing = true
+				-- A model of another agent takes that agent with it, as a pick
+				-- in an ordinary chat does: a bot whose own agent can't run is
+				-- repaired by picking another agent's model.
+				local harness = if now and now.harness then now.harness else (s.harness or "")
+				for _, m in store.catalog:peek().models do
+					if m.value == picked.model and type(m.harness) == "string" and m.harness ~= "" then
+						harness = m.harness
+					end
+				end
 				sessions.set_bot_binding({
 					bot = bot,
-					harness = s.harness or (if now then now.harness else nil) or "",
+					harness = harness,
 					model = wanted,
 					reasoning = picked.effort,
 				}):after(function()

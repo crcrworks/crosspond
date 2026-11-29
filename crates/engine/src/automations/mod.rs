@@ -4,7 +4,7 @@
 //! one is *another* thing happening: a thread finishing, a bot writing, a
 //! mention. An automation is the bot's own standing wiring — a morning report,
 //! "remind me tomorrow at 8", a webhook — and the whole of it is data plus one
-//! engine tick (issue #31, ADR 0016).
+//! engine tick (issue #31, ADR 0017).
 //!
 //! What lives here:
 //!

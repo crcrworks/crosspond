@@ -790,6 +790,12 @@ ui.command {
 stub.interrupt = function(id: string)
 	note(`interrupt:{id}`)
 end
+-- The bot's row as the last accepted binding write left it (`harness/model`):
+-- read by tests of a refused write, which changes nothing.
+local BINDING = ui.state("fixture_bot_binding", "" :: string)
+-- `bot_binding_fails`: the next binding write is refused (a model or level the
+-- agent doesn't declare, or a bot this device can't reach).
+local BINDING_FAILS = ui.state("fixture_binding_fails", false)
 -- A child's approval answered, and a child chat stopped.
 stub.respond_child = function(chat: string, request: string, decision: string, option: string?): any
 	note(`respond_child:{chat}:{request}:{option or decision}`)
@@ -806,7 +812,15 @@ do
 	-- that copy only between turns, so a fixture that moved both would hide a
 	-- picker that read the copy instead of the binding (issue #18).)
 	children_stub.set_bot_binding = function(req: any): any
-		note(`set_bot_binding:{req.bot}:{req.model or ""}:{req.reasoning or ""}`)
+		note(`set_bot_binding:{req.bot}:{req.harness or ""}:{req.model or ""}:{req.reasoning or ""}`)
+		if BINDING_FAILS:peek() then
+			BINDING_FAILS:set(false)
+			return {
+				after = function(_self: any, _ok: any, err: (any) -> ())
+					err({ message = "the agent declares no such model" })
+				end,
+			}
+		end
 		local now = table.clone(sessions.now:peek() :: any)
 		local bots: { any } = {}
 		for _, b in now.bots or {} do
@@ -822,6 +836,7 @@ do
 		end
 		now.bots = bots
 		sessions.now:set(now)
+		BINDING:set(`{req.harness or ""}/{req.model or "-"}`)
 		return settled(nil)
 	end
 end
@@ -2515,12 +2530,47 @@ ui.command {
 		end
 		now.bots = bots
 		sessions.now:set(now)
+		BINDING:set("pi/kimi-k3")
 		local meta = table.clone(META.z1 or {})
 		meta.harness = "pi"
 		meta.model = "pi/kimi-k3"
 		meta.effort = "high"
 		META.z1 = meta
 		publish("z1", { harness = "pi", model = "pi/kimi-k3", effort = "high" })
+	end,
+}
+-- Ada's binding moved to another agent (as an earlier `SetBotBinding` left it:
+-- the bot's row and the conversation's config together, pinning no model).
+ui.command {
+	id = "bot_binding_claude",
+	title = "Ada's binding runs Claude Code",
+	run = function()
+		local now = table.clone(sessions.now:peek() :: any)
+		local bots: { any } = {}
+		for _, b in now.bots or {} do
+			local row = table.clone(b)
+			if row.id == "Ada" then
+				row.backend = { harness = "claude-code" }
+			end
+			table.insert(bots, row)
+		end
+		now.bots = bots
+		sessions.now:set(now)
+		BINDING:set("claude-code/-")
+		local meta = table.clone(META.z1 or {}) :: any
+		meta.harness = "claude-code"
+		meta.model = nil
+		meta.effort = nil
+		META.z1 = meta
+		publish("z1", { harness = "claude-code" })
+	end,
+}
+-- The next binding write is refused (an engine saying no such model).
+ui.command {
+	id = "bot_binding_fails",
+	title = "The next binding write is refused",
+	run = function()
+		BINDING_FAILS:set(true)
 	end,
 }
 -- (A session dropped from the sidebar on the chat: s1 mentioned.)
@@ -2651,6 +2701,25 @@ ui.command {
 			META[s.id] = next
 			store.session:set(next)
 		end
+	end,
+}
+-- Pi reaches a model through a provider, so its id keeps the provider's name:
+-- a multi-segment model id in the picker's spelling (`<agent>/<id>`).
+ui.command {
+	id = "catalog_pi_provider_model",
+	title = "Pi offers a provider's model, its id holding a `/`",
+	run = function()
+		local c = store.catalog:peek()
+		local models: { any } = table.clone(c.models)
+		table.insert(models, {
+			value = "pi/opencode-go/deepseek-v4.1-flash",
+			label = "DeepSeek V4.1 Flash",
+			harness = "pi",
+			efforts = EFFORT,
+			effort = "medium",
+			provider = { name = "opencode-go" },
+		})
+		store.catalog:set({ state = "ready", harnesses = c.harnesses, models = models } :: any)
 	end,
 }
 -- Every agent here has said, and none offers Opus.

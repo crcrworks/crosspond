@@ -3422,8 +3422,7 @@
       "close_left": "Close Tabs to the Left",
       "close_right": "Close Tabs to the Right",
       "unsaved": "Unsaved changes",
-      "bot_threads": "Bot threads",
-      "automations": "Automations"
+      "bot_threads": "Bot threads"
     },
     "strip": {
       "label": "Panel tabs",
@@ -3438,8 +3437,7 @@
       "title": "Open a tab",
       "side_chat": "Side chat",
       "fork": "Fork chat",
-      "bot_threads": "Bot threads",
-      "automations": "No automations yet"
+      "bot_threads": "Bot threads"
     },
     "plugin_off": "Its plugin isn't on right now.",
     "broken": {
@@ -3622,6 +3620,53 @@
       "port_copied": "URL copied",
       "port_closed": "Closed",
       "previews_unavailable": "Local previews aren't available right now"
+    },
+    "bot_info": {
+      "bot": "Bot",
+      "gear": "Bot settings",
+      "back": "Back to what the bot is doing",
+      "settings": "Settings",
+      "browser": "Browser",
+      "terminal": "Terminal",
+      "files": "Files",
+      "running": "Running",
+      "running_empty": "Nothing running right now.",
+      "automations": "Automations",
+      "automations_empty": "No automations yet.",
+      "all_threads": "All threads",
+      "group": {
+        "profile": "Profile",
+        "model": "Model",
+        "mcp": "MCP servers",
+        "skills": "Skills",
+        "memory": "Memory",
+        "automations": "Automations"
+      },
+      "field": {
+        "device": "Device",
+        "instructions": "Instructions",
+        "instructions_note": "Where it behaves from: BOTS.md in the bot's home.",
+        "agent": "Agent",
+        "model": "Model",
+        "effort": "Effort"
+      },
+      "model": {
+        "none": "Not pinned",
+        "by_purpose": "A model per kind of thread arrives with the per-purpose registry."
+      },
+      "mcp": {
+        "summary": "{connected} of {total} connected",
+        "connected": "Connected",
+        "problem": "Needs attention",
+        "off": "Off",
+        "empty": "No MCP servers yet."
+      },
+      "skills": {
+        "empty": "No skills found for this bot yet."
+      },
+      "memory": {
+        "note": "MEMORY.md is the index; the topics live in memory/, one file each."
+      }
     }
   },
   "files": {

@@ -2,7 +2,7 @@
 //! `automations`, `automation_runs`.
 //!
 //! An automation is "when X occurs, wake me with this prompt" (issue #31, ADR
-//! 0016), and creation is conversational first: the person says "remind me
+//! 0017), and creation is conversational first: the person says "remind me
 //! tomorrow at 8" and the bot writes the row — one entity, three trigger kinds
 //! (`once`, `recurring`, `event`), because durability, missed-slot recovery and
 //! delivery are the same for all three.

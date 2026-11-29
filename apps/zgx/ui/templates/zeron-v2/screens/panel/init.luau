@@ -58,9 +58,11 @@ local ds = require("@ds")
 -- bot started some. The store is the account's; the view is this panel's.
 local Threads = require("@account/bot_threads")
 local ThreadsView = require("@app/screens/panel/bot_threads")
-local Automations = require("@account/automations")
-local AutomationsView = require("@app/screens/panel/automations")
-local session_store = require("@account/sessions")
+-- A bot's own surface here (ADR 0016, issue #38): its conversation's panel
+-- shows who it is, what its threads are doing, its automations, the way
+-- into its archive, and (behind the gear) its settings — not the panel's
+-- home, and with no tabs in front of them.
+local BotInfo = require("@app/screens/panel/bot_info")
 local control = require("@ds/control")
 local token = require("@ds/token")
 local motion = require("@ds/motion")
@@ -581,9 +583,6 @@ local function title_of(tab: Tab): (string, boolean)
 	if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 		return Lanes.title(tab), false
 	end
-	if tab.kind == "automations" then
-		return ui.t("panel.tab.automations"):get(), false
-	end
 	if tab.kind == "plugin" then
 		return tab.title or ui.t("panel.tab.plugin"):get(), false
 	end
@@ -757,7 +756,6 @@ M.Panel = ui.component(function(props: Props): Node
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
-			elseif tab.kind == "automations" then Icon { name = "clock-circle", size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				-- (A file tab's file by its name; none yet, "": by the file,
@@ -1250,18 +1248,6 @@ M.Panel = ui.component(function(props: Props): Node
 			key = k,
 			session = sid,
 			showing = visible,
-			-- (A conversation whose bot started threads: the archive this
-			-- panel keeps for it — open ones and what came back.)
-			has_threads = function(): boolean
-				local listed = if sid then Threads.all(sid) else {}
-				return #listed > 0
-			end,
-			-- (A conversation whose bot holds automations: the section that
-			-- lists them, next to the archive.)
-			has_automations = function(): boolean
-				local listed = if sid then Automations.of(bot_of(sid)) else {}
-				return #listed > 0
-			end,
 			open_kind = function(kind: string)
 				open_kind(kind :: state.Kind)
 			end,
@@ -1295,23 +1281,6 @@ M.Panel = ui.component(function(props: Props): Node
 	local function body(k: string, tab: Tab): Node
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
-		end
-		if tab.kind == "automations" then
-			-- (Its rows read again as the conversation moves: the reading is
-			-- the store's, and its stamp the chat's own row.)
-			local chat = read(session)
-			local bot: () -> string? = function()
-				return if chat then bot_of(chat) else nil
-			end
-			if chat then
-				Automations.follow(bot(), Automations.stamp(chat))
-			end
-			return AutomationsView.Automations {
-				bot = bot,
-				session = function(): string?
-					return chat
-				end,
-			}
 		end
 		if tab.kind == "bot_threads" then
 			-- (Its threads read again as the conversation moves: the reading
@@ -1438,6 +1407,44 @@ M.Panel = ui.component(function(props: Props): Node
 		return not showing()
 	end
 
+	-- A session's chat id out of a panel key (`chat:<id>`).
+	local function chat_of_key(k: string): string?
+		if string.sub(k, 1, 5) == "chat:" then
+			return string.sub(k, 6)
+		end
+		return nil
+	end
+	-- The bot whose surface `k` shows, if it is one's: its conversation, or a
+	-- thread a bot started (ADR 0016).
+	local function bot_context(k: string?): BotInfo.Context?
+		if not k then
+			return nil
+		end
+		return BotInfo.context(chat_of_key(k))
+	end
+	-- A bot's pane: who it is, its threads, its automations, its archive, and
+	-- (behind the gear) its settings.
+	local function bot_pane(k: string, visible: () -> boolean): Node
+		return BotInfo.Pane {
+			chat = function(): string?
+				local now = key:get()
+				return if now then chat_of_key(now) else nil
+			end,
+			showing = visible,
+			opening = function(child: string, title: string)
+				local sid = chat_of_key(k)
+				if sid then
+					M.open_lane_tab(sid, { kind = "subagent", id = child, title = title, data = { parent = sid } })
+				end
+			end,
+			archive = function()
+				state.open(k, "bot_threads")
+			end,
+			open_kind = function(kind: string)
+				open_kind(kind :: state.Kind)
+			end,
+		}
+	end
 	local content = ui.presence(function(): string
 		local k = key:get()
 		if not k then
@@ -1454,6 +1461,10 @@ M.Panel = ui.component(function(props: Props): Node
 		-- shut, as above.)
 		if closed() then
 			return "shut"
+		end
+		-- (A bot's conversation is the bot's surface, not the home's.)
+		if bot_context(k) then
+			return `{k}\0bot`
 		end
 		return `{k}\0empty`
 	end, function(which: string): Node
@@ -1473,6 +1484,10 @@ M.Panel = ui.component(function(props: Props): Node
 		local a = state.of(k).active
 		local tab = if a then state.find(k, a) else nil
 		if not tab then
+			-- (A bot's conversation, its own threads: the bot's pane.)
+			if which == `{k}\0bot` then
+				return bot_pane(k, showing)
+			end
 			return empty_page(k, showing)
 		end
 		local ok, built = pcall(body, k, tab)
@@ -1606,7 +1621,21 @@ M.Panel = ui.component(function(props: Props): Node
 	-- for a moment.)
 	box.ref = box.ref or own
 	measured = box.ref
-	box[#box + 1] = ui.column { w_full = true, shrink = 0, hidden = closed, strip }
+	box[#box + 1] = ui.column {
+		w_full = true,
+		shrink = 0,
+		hidden = function(): boolean
+			-- (A bot's pane has no tab bar until a tab is open on it: no tabs
+			-- means no mode to switch between, ADR 0016. Shut, its tabs stay
+			-- built but nothing shows: `closed` keeps them out of Tab, as it
+			-- does for every other conversation.)
+			if bot_context(key:get()) then
+				return closed() or #tabs() == 0
+			end
+			return closed()
+		end,
+		strip,
+	}
 	box[#box + 1] = content
 	box[#box + 1] = question
 	return ui.column(box)

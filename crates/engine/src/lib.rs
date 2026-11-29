@@ -90,6 +90,7 @@ pub mod wake_update;
 pub mod self_schedule;
 pub mod sign_in_catalog;
 pub mod sessions;
+pub mod settings_bot;
 pub mod source_control;
 pub mod spaces;
 pub mod terminals;
@@ -380,6 +381,21 @@ impl EngineCore {
             }
         }
         sessions.follow_chat_deletions(workspace.watch_chats());
+        // The one bot Crosspond ships with (design 3.9, issue 39): a profile
+        // with no bots at all gets Settings — row, home, conversation and its
+        // bundled skills — so the first launch has somewhere to ask for the
+        // second bot. A profile that already has bots keeps them; its
+        // Settings, if it has one, only has its skills refreshed.
+        match settings_bot::ensure(
+            &workspace,
+            &bots::BotStore::new(data_dir),
+            &device_id,
+            default_harness,
+        ) {
+            Ok(true) => tracing::info!("seeded the settings bot"),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "the settings bot could not be seeded"),
+        }
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());
         // A service's `zeron.folders()`: where this device's chats and
@@ -494,7 +510,7 @@ impl EngineCore {
         // Automations: a bot's own standing wirings (a morning report, a
         // reminder, an event trigger). The ledger is written by the calls; one
         // tick fires what is due, and it decides what a restart left open
-        // before it fires anything (issue #31, ADR 0016).
+        // before it fires anything (issue #31, ADR 0017).
         let automations = automations::AutomationStore::open(profile.store_root());
         doc_host.set_automations(automations.clone());
         automations::Supervisor {

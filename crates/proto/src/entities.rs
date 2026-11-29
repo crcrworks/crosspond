@@ -390,6 +390,18 @@ pub struct BotBinding {
     pub reasoning: Option<ReasoningLevel>,
 }
 
+/// The id of the one bot Crosspond ships with: the settings bot, seeded on a
+/// first launch and the way every other bot is made (design 3.9, issue 39).
+///
+/// It is here rather than in the engine because two crates gate on it: the
+/// engine refuses to delete it and keeps its skills current, and Crosspond's
+/// MCP server offers its bot-making tools in its conversation only.
+pub const SETTINGS_BOT_ID: &str = "settings";
+
+/// The name a person sees for [`SETTINGS_BOT_ID`] — the sidebar row and its
+/// conversation.
+pub const SETTINGS_BOT_NAME: &str = "Settings";
+
 /// A persistent bot: an identity in the engine that outlives the window, owns
 /// one home directory of plain markdown and one main conversation.
 ///

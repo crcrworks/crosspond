@@ -1,4 +1,4 @@
--- A bot's automations in the right sidebar (ADR 0016, issue #31): each row
+-- A bot's automations in the right sidebar (ADR 0017, issue #31): each row
 -- says what fires when, its state (active, paused, held), when it fires next
 -- or what came of the last run; the pause and delete it carries act on the
 -- engine's row.
@@ -79,18 +79,5 @@ test("the card's pause and delete act on the automation's own row", function()
 	-- A one-shot that ran is over: there is no row left to pause or delete.
 	expect(app:has("#automation-card-au3-pause")).to_be(false)
 	expect(app:has("#automation-card-au3-delete")).to_be(false)
-	expect(app:error()).to_be(nil)
-end)
-
-test("a bot's conversation reads that bot's automations as it opens", function()
-	local app = mount("automations_follow_fixture.luau")
-	app:resize(1200, 800)
-	app:frames(30)
-	-- The right sidebar's section is offered to a bot that holds some, so the
-	-- conversation page reads them as it opens — the tab's own body can't be
-	-- the first to ask.
-	expect(app:state("calls")).to_contain("follow:ada")
-	-- A person's chat is no bot's conversation: nothing is read for it.
-	expect(app:state("calls")).to_equal({ "follow:ada" })
 	expect(app:error()).to_be(nil)
 end)

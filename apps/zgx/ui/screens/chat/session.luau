@@ -27,9 +27,6 @@ local boundary = require("@app/screens/shell/boundary")
 -- A bot's child threads: read again as this conversation moves (the right
 -- sidebar's archive lists them, ADR 0009).
 local BotThreads = require("@account/bot_threads")
--- A bot's automations: read as this conversation opens, because the right
--- sidebar only offers its section to a bot that holds some (ADR 0016).
-local Automations = require("@account/automations")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -142,13 +139,6 @@ local function Session(id: Id?): Node
 		if chat then
 			BotThreads.follow(chat, BotThreads.stamp(chat))
 		end
-	end)
-	-- A bot's automations follow it too, and this read is what makes the
-	-- sidebar's section reachable: its tab is only offered once there is
-	-- something to list, so the tab's own body cannot be the first to fetch
-	-- (ADR 0016).
-	ui.effect(function()
-		Automations.follow_chat(which())
 	end)
 	local room = Dock.room(function(): number
 		return shared.dock_h:get()

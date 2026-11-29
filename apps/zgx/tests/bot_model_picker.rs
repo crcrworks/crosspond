@@ -161,8 +161,8 @@ fn choosing_a_model_in_a_bot_conversation_writes_the_bots_binding() {
     // would be `chat.configure`, which the engine's binding would overwrite.)
     assert!(said.contains("set_bot_binding:"), "the bot's binding was written: {said}");
     assert!(
-        said.contains("set_bot_binding:Ada:kimi-k3"),
-        "with the model, in the binding's spelling: {said}"
+        said.contains("set_bot_binding:Ada:pi:kimi-k3"),
+        "with the model, in the binding's spelling, its agent unchanged: {said}"
     );
     assert!(!said.contains("chat.configure"), "never the chat config: {said}");
     // The turn it was picked during goes on republishing the conversation
@@ -173,7 +173,7 @@ fn choosing_a_model_in_a_bot_conversation_writes_the_bots_binding() {
     app.frames(30);
     let said = calls(&app);
     assert!(
-        !said.contains("set_bot_binding:Ada::"),
+        !said.contains("set_bot_binding:Ada:pi::"),
         "a turn in flight never clears the pick just made: {said}"
     );
     // (What the binding goes on saying is not the conversation's config: an
@@ -182,6 +182,91 @@ fn choosing_a_model_in_a_bot_conversation_writes_the_bots_binding() {
         chip(&mut app).contains(&"Kimi K3".to_string()),
         "the chip settles on the pick: {:?}",
         chip(&mut app)
+    );
+    assert!(app.error().is_none(), "the chat page errored: {:?}", app.error());
+}
+
+/// A model of another agent takes its agent with it (issue #50): a bot whose
+/// own agent can't run it is repaired by picking another agent's model, and the
+/// model's id keeps every segment the agent declares (Pi's
+/// `opencode-go/deepseek-v4.1-flash` is no `<agent>/…` pair to strip).
+#[test]
+fn choosing_another_agents_model_switches_the_bot_to_that_agent() {
+    let mut app = chat();
+    open(&mut app, "z1");
+    assert!(app.host.run_command("bot_binding_claude"), "no command bot_binding_claude");
+    assert!(app.host.run_command("catalog_pi_provider_model"), "no command catalog_pi_provider_model");
+    app.frames(30);
+    assert_eq!(state(&app, "fixture_bot_binding"), "claude-code/-", "bound to Claude Code, pinning none");
+    // (Opened out: pinning none, the picker shows every agent's tab.)
+    app.click("role:button \"Model\"");
+    app.frames(30);
+    app.click("role:tab \"Pi\"");
+    app.frames(20);
+    app.click("role:option \"DeepSeek V4.1 Flash opencode-go\"");
+    app.frames(30);
+    let said = calls(&app);
+    assert!(
+        said.contains("set_bot_binding:Ada:pi:opencode-go/deepseek-v4.1-flash"),
+        "the model's own agent went with it, the id whole: {said}"
+    );
+    assert!(
+        !said.contains("set_bot_binding:Ada:claude-code:"),
+        "never the agent the bot left: {said}"
+    );
+    assert_eq!(
+        state(&app, "fixture_bot_binding"),
+        "pi/opencode-go/deepseek-v4.1-flash",
+        "the binding the engine keeps: {}",
+        calls(&app)
+    );
+    // (Read back from the binding's own agent, so the catalog names it — not
+    // from the conversation's config, which still names Claude Code. The name
+    // rolls in: given the frames it takes.)
+    app.frames(60);
+    assert!(
+        chip(&mut app).contains(&"DeepSeek V4.1 Flash".to_string()),
+        "the chip names the model now running: {:?}",
+        chip(&mut app)
+    );
+    assert!(app.error().is_none(), "the chat page errored: {:?}", app.error());
+}
+
+/// The engine refusing the write changes nothing: the line above says so, and
+/// the binding it keeps is the one the bot goes on running (issue #50).
+#[test]
+fn a_refused_binding_write_says_so_and_keeps_the_binding_in_use() {
+    let mut app = chat();
+    open(&mut app, "z1");
+    assert!(app.host.run_command("bot_binding_pinned"), "no command bot_binding_pinned");
+    assert!(app.host.run_command("bot_binding_fails"), "no command bot_binding_fails");
+    app.frames(30);
+    assert_eq!(state(&app, "fixture_bot_binding"), "pi/kimi-k3", "pinned to Pi's model first");
+    app.click("role:button \"Model\"");
+    app.frames(30);
+    // (Folded onto the model it pins: opened out, then another agent's tab.)
+    app.click(".folded");
+    app.frames(20);
+    app.click("role:tab \"Claude\"");
+    app.frames(20);
+    app.click("role:option \"Sonnet\"");
+    app.frames(30);
+    assert!(
+        app.tree().contains("Couldn't change what the bot runs"),
+        "the notice is said:\n{}",
+        app.tree()
+    );
+    assert_eq!(
+        state(&app, "fixture_bot_binding"),
+        "pi/kimi-k3",
+        "nothing was overwritten: {}",
+        calls(&app)
+    );
+    assert_eq!(
+        calls(&app).matches("set_bot_binding").count(),
+        1,
+        "one write, not a retry against a refusing engine: {}",
+        calls(&app)
     );
     assert!(app.error().is_none(), "the chat page errored: {:?}", app.error());
 }

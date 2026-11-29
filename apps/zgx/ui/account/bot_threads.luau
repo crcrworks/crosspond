@@ -2,7 +2,7 @@
 -- (`ListBotThreads`: crates/engine/src/rpc/bot_threads.rs, ADR 0006), kept
 -- here for what shows them: the composer's native subagents tray (a thread's
 -- child chat is a running row while its thread is open, screens/chat/lanes)
--- and the right sidebar's archive (ADR 0015).
+-- and the right sidebar's archive (ADR 0016).
 --
 --   bot_threads.of(chat)             a chat's threads, oldest first (a read)
 --   bot_threads.follow(chat, stamp)  read them once now, and again whenever
@@ -15,6 +15,9 @@
 --   bot_threads.is_open(t)           a thread whose turn has not settled it
 --                                    (queued, running, or asking): its child
 --                                    chat is one of the tray's open rows
+--   bot_threads.open_newest_first(c)  the open ones (is_open), newest first:
+--                                    the pane's Running list (ADR 0016), in
+--                                    the archive's order
 --
 -- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
 -- harness?, model?, created, updated, settled, result? }` (`chat`: the child
@@ -62,6 +65,19 @@ function M.of(chat: string?): { Thread }
 		return {}
 	end
 	return threads:get()[chat] or {}
+end
+
+-- The open ones, newest first: the pane's Running list (ADR 0016). The
+-- store keeps creation-ascending, as a read returns them, so this reverses
+-- it, as `all` does.
+function M.open_newest_first(chat: string?): { Thread }
+	local out = {}
+	for _, t in M.of(chat) do
+		if M.is_open(t) then
+			table.insert(out, 1, t)
+		end
+	end
+	return out
 end
 
 -- Every thread, newest first: the archive's list, settled or not.

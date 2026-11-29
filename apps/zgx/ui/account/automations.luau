@@ -1,5 +1,5 @@
 -- A bot's automations, as the engine has them (`ListAutomations`:
--- crates/engine/src/rpc/automations.rs, ADR 0016), kept here for the right
+-- crates/engine/src/rpc/automations.rs, ADR 0017), kept here for the right
 -- sidebar's section and for the conversation card that says one was made.
 --
 --   automations.of(bot)               a bot's rows, oldest first (a read)
@@ -64,32 +64,6 @@ end
 -- Whether a row's state is one the person can act on from the list.
 function M.can_resume(row: Row): boolean
 	return row.paused
-end
-
--- The bot whose own conversation `chat` is, if it is one.
-function M.bot_of(chat: string?): string?
-	if chat == nil then
-		return nil
-	end
-	local settings = require("@account/sessions")
-	for _, b in settings.bots:get() do
-		if b.conversation == chat then
-			return b.id
-		end
-	end
-	return nil
-end
-
--- Read the automations of the bot whose conversation `chat` is — the call a
--- conversation page makes as it opens. The section in the right sidebar only
--- offers its tab once there is something to list, so this read has to happen
--- before the tab can be asked for: the tab's own body cannot be the only one
--- that fetches.
-function M.follow_chat(chat: string?)
-	local bot = M.bot_of(chat)
-	if bot then
-		M.follow(bot, M.stamp(chat))
-	end
 end
 
 -- Read `bot`'s automations (once per `stamp`), and keep what comes back.

@@ -275,6 +275,28 @@ impl BotStore {
         Ok(path)
     }
 
+    /// Write one of the bot's home files only when nothing is there yet (or the
+    /// file holds the template [`Self::ensure_home`] made): the seeded text is
+    /// a starting point, so a person's edit — or the bot's own rewrite — is
+    /// never overwritten by a later start.
+    pub fn write_file_if_empty(
+        &self,
+        bot_id: &str,
+        name: &str,
+        contents: &str,
+    ) -> Result<PathBuf, EngineError> {
+        let name = file_name(name)?;
+        let path = self.ensure_home(bot_id)?.join(name);
+        let existing = std::fs::read_to_string(&path).ok();
+        let untouched = existing.as_deref().is_none_or(|current| {
+            current.trim().is_empty() || current == template_of(name)
+        });
+        if untouched && existing.as_deref() != Some(contents) {
+            std::fs::write(&path, contents)?;
+        }
+        Ok(path)
+    }
+
     /// The prompt a bot's turn starts with: who it is, its own instructions
     /// (only in its own conversation), how its memory works, where it may work,
     /// and what counts as speaking versus thinking.
@@ -458,7 +480,7 @@ impl BotStore {
         out.push_str(&format!("\n{}\n", zeron_proto::label_discipline()));
         if main_conversation {
             // Its own standing wirings: the `[automation: …]` turn it may be
-            // woken with, and the tool that makes one (ADR 0016). The tool is
+            // woken with, and the tool that makes one (ADR 0017). The tool is
             // offered only in this conversation, so the discipline is taught
             // only here.
             out.push_str(&format!("\n{}\n", crate::automations::automation_discipline()));
@@ -532,6 +554,14 @@ pub fn topics_of(dir: &Path) -> Vec<String> {
     }
     topics.sort();
     topics
+}
+
+/// What [`BotStore::ensure_home`] writes for a home file that has none yet.
+fn template_of(name: &str) -> &'static str {
+    match name {
+        INSTRUCTIONS_FILE => INSTRUCTIONS_TEMPLATE,
+        _ => MEMORY_TEMPLATE,
+    }
 }
 
 /// The home file a caller may name: the two markdown files, nothing else (no

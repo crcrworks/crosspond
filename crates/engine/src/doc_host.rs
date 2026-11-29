@@ -361,7 +361,7 @@ struct DocHostInner {
     memory_index: OnceLock<crate::bot_memory::MemoryIndex>,
     bot_mentions: OnceLock<crate::bot_mentions::BotMentions>,
     /// Automations (engine assembly): the ledger an automation is written to
-    /// and the tick that fires it (issue #31, ADR 0016).
+    /// and the tick that fires it (issue #31, ADR 0017).
     automations: OnceLock<crate::automations::AutomationStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
