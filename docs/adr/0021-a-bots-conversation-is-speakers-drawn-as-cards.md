@@ -91,6 +91,13 @@ The person's review (2026-11-30) settled the shape:
 - The working state stays in the reply's foot lane (which keeps the transcript
   from moving when a turn ends), now inside the card: one state, in the card,
   and the same geometry as before.
+- A machine event's **body is no longer shown**. Before, the label's words and
+  the body it carried (a thread result's final words, a message that did not
+  land) were the person's to read; now the seam names the event and the bot's
+  card is where the person hears about it. That is the price of not letting
+  machinery pass for speech, and it is deliberate: a long machine body under a
+  reply reads as the bot saying it. (If the person wants the body back, the seam
+  can open on a click; nothing in the shape forbids it.)
 - The v2 template does not replace `ds/transcript`, `ds/bot_message` or
   `ds/speaker_card`, so no copy was re-recorded.
 - Not in this change, deliberately: group conversations themselves (several
