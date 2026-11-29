@@ -346,6 +346,13 @@ impl BotStore {
         // this bot for a reason, and the reason is the label on the message.
         out.push_str(&format!("\n{}\n", zeron_proto::label_discipline()));
         if main_conversation {
+            // Its own standing wirings: the `[automation: …]` turn it may be
+            // woken with, and the tool that makes one (ADR 0013). The tool is
+            // offered only in this conversation, so the discipline is taught
+            // only here.
+            out.push_str(&format!("\n{}\n", crate::automations::automation_discipline()));
+        }
+        if main_conversation {
             // Loose, natural-language mail between bots. Only the bot's own
             // conversation has the identity to sign with and somewhere for an
             // answer to come back to, so only there is the etiquette due.
