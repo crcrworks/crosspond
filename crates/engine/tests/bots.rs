@@ -288,17 +288,24 @@ async fn the_registry_home_files_and_conversation_survive_a_restart() {
         panic!("WatchBots is a stream");
     };
     let first = bots.next().await.expect("a first frame");
-    let first: Vec<serde_json::Value> = serde_json::from_value(first).unwrap();
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0]["id"], json!("ada"));
+    let frame: Vec<serde_json::Value> = serde_json::from_value(first).unwrap();
+    // The settings bot the engine seeds into a profile with no bots (#39) is
+    // here too; this test is about the bot the person made.
+    assert!(
+        frame.iter().any(|bot| bot["id"] == json!("settings")),
+        "{frame:?}"
+    );
+    assert!(frame.iter().any(|bot| bot["id"] == json!("ada")), "{frame:?}");
 
     let listed = second.core.workspace.read_bots().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, "ada");
-    assert_eq!(listed[0].name, "Ada");
-    assert_eq!(listed[0].conversation_chat_id.as_deref(), Some(chat.as_str()));
-    assert_eq!(listed[0].backend.harness, HarnessId::Mock);
-    let home = listed[0].home.clone().expect("the home is on the row");
+    let ada = listed
+        .iter()
+        .find(|bot| bot.id == "ada")
+        .expect("the bot the person made survived");
+    assert_eq!(ada.name, "Ada");
+    assert_eq!(ada.conversation_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(ada.backend.harness, HarnessId::Mock);
+    let home = ada.home.clone().expect("the home is on the row");
     let instructions = std::fs::read_to_string(std::path::Path::new(&home).join("BOTS.md")).unwrap();
     assert_eq!(instructions, "Be terse.");
 
@@ -331,6 +338,8 @@ async fn the_registry_home_files_and_conversation_survive_a_restart() {
 
     second.send(&chat, "second turn").await;
     let prompts = second.prompts.lock().unwrap();
+    // One turn in the second process (the settings bot is idle: seeding makes
+    // its row and conversation, not a turn).
     assert_eq!(prompts.len(), 1, "one turn in the second process: {prompts:?}");
     assert!(prompts.last().unwrap().contains("Be terse."));
     drop(prompts);

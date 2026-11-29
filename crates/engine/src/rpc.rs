@@ -64,6 +64,7 @@ mod bot_threads;
 mod bots;
 mod device_stats;
 mod remote_plugins;
+mod settings_bot;
 mod voice_chat;
 mod voice_remote;
 use async_trait::async_trait;
@@ -4845,6 +4846,8 @@ impl RpcService for EngineRpc {
             methods::SPAWN_BOT_THREAD => self.spawn_bot_thread(params),
             methods::LIST_BOT_THREADS => self.list_bot_threads(params),
             methods::LIST_BOTS => self.list_bots(params),
+            methods::NEW_BOT => Box::pin(self.new_bot(params)).await,
+            methods::BOT_SETTINGS => self.bot_settings(params),
             methods::MESSAGE_BOT => self.message_bot(params),
             methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(

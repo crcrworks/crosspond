@@ -682,7 +682,8 @@ async fn mail_that_cannot_be_addressed_is_refused_by_name() {
     // The listing names both, and marks what can be reached from here.
     let listed = rig.rpc(methods::LIST_BOTS, json!({})).await.expect("listBots");
     let bots = listed["bots"].as_array().unwrap();
-    assert_eq!(bots.len(), 3, "{listed}");
+    // Two Bo's, Ada, and the settings bot the engine seeds (#39).
+    assert_eq!(bots.len(), 4, "{listed}");
     assert_eq!(bots[0]["name"], "Ada", "ordered by name: {listed}");
     assert!(bots.iter().all(|bot| bot["local"] == true), "{listed}");
 

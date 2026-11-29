@@ -1,0 +1,556 @@
+//! The settings bot, end to end: seeded on a fresh profile, a normal bot with a
+//! home, a conversation and skills, the one caller that may make other bots,
+//! and the one bot a delete refuses.
+//!
+//! These run against a real `EngineCore` over the in-memory IPC transport, with
+//! a recording mock harness, so every assertion goes through the code a client's
+//! or an agent's call would.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::json;
+
+use zeron_engine::settings_bot::{self, SKILLS_DIR};
+use zeron_engine::{EngineCore, HarnessRegistry};
+use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_proto::{
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+};
+use zeron_rpc::{Caller, RpcService, methods, with_caller};
+
+/// Records every prompt it is asked to run, and answers at once.
+struct Recorder {
+    prompts: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Harness for Recorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![
+            Model {
+                default: true,
+                id: "mock-1".into(),
+                label: "Mock 1".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+                options: vec![],
+            },
+            Model {
+                default: false,
+                id: "mock-narrow".into(),
+                label: "Mock narrow".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal],
+                options: vec![],
+            },
+        ])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "hello".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("settings-session".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
+
+struct Rig {
+    core: EngineCore,
+    prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl Rig {
+    fn new(dir: &std::path::Path) -> Self {
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(Recorder {
+            prompts: prompts.clone(),
+        }));
+        let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
+            .expect("engine core assembles");
+        core.sessions.set_no_ipc_port();
+        Self { core, prompts }
+    }
+
+    async fn rpc(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        zeron_rpc::memory_client(self.core.rpc_service())
+            .call(method, params)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The same call, as an agent running in `chat` (an agent token's caller).
+    async fn as_agent(
+        &self,
+        chat: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let rpc = self.core.rpc_service();
+        let method = method.to_string();
+        let reply = with_caller(Caller::Agent { chat: Some(chat.into()) }, async move {
+            rpc.handle(&method, params).await
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        match reply {
+            zeron_rpc::RpcReply::Value(value) => Ok(value),
+            zeron_rpc::RpcReply::Stream(_) => Err("a stream, not a value".into()),
+        }
+    }
+
+    fn settings_chat(&self) -> String {
+        self.core
+            .workspace
+            .bot(settings_bot::ID)
+            .expect("the registry reads")
+            .expect("the settings bot is here")
+            .conversation_chat_id
+            .expect("it has a conversation")
+    }
+
+    async fn wait_for_prompt(&self, needle: &str) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(prompt) = self
+                .prompts
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|prompt| prompt.contains(needle))
+                .cloned()
+            {
+                return prompt;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no prompt containing {needle:?}: {:?}",
+                self.prompts.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_profile_is_seeded_with_the_settings_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+
+    // One bot, named Settings, with a home, a binding and a conversation.
+    let bots = rig.core.workspace.read_bots().unwrap();
+    assert_eq!(bots.len(), 1, "{bots:#?}");
+    let settings = &bots[0];
+    assert_eq!(settings.id, "settings");
+    assert_eq!(settings.name, "Settings");
+    assert_eq!(settings.backend.harness, HarnessId::Mock);
+    assert_eq!(settings.device_id, rig.core.device_id);
+    let home = settings.home.clone().expect("the home is on the row");
+    assert!(std::path::Path::new(&home).join("BOTS.md").is_file());
+    assert!(std::path::Path::new(&home).join("MEMORY.md").is_file());
+
+    // Its conversation is an ordinary bot conversation: its own row, its
+    // binding, the home as its cwd, and it opens idempotently.
+    let chat_id = rig.settings_chat();
+    let chat = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(chat.bot_id.as_deref(), Some("settings"));
+    assert_eq!(chat.device_id, rig.core.device_id);
+    assert_eq!(chat.config.as_ref().and_then(|c| c.model.clone()), None);
+    assert_eq!(
+        chat.cwd.as_deref(),
+        Some(zeron_engine::bots::BotStore::home_cwd("settings").as_str())
+    );
+    let reopened = rig
+        .rpc(methods::OPEN_BOT_CONVERSATION, json!({ "botId": "settings" }))
+        .await
+        .expect("openBotConversation");
+    assert_eq!(reopened["chatId"], json!(chat_id));
+    assert_eq!(reopened["created"], json!(false));
+
+    // Its instructions are a real persona, not the empty template, and they say
+    // what the bot is for and what it may do.
+    let instructions = std::fs::read_to_string(std::path::Path::new(&home).join("BOTS.md")).unwrap();
+    assert_eq!(instructions, settings_bot::INSTRUCTIONS);
+
+    // Its skills are the harness's own format, under the folder its turns run in.
+    for skill in settings_bot::SKILLS {
+        let path = std::path::Path::new(&home)
+            .join(SKILLS_DIR)
+            .join(skill.name)
+            .join("SKILL.md");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), skill.body, "{}", skill.name);
+    }
+    let names: Vec<&str> = settings_bot::SKILLS.iter().map(|s| s.name).collect();
+    assert_eq!(names, vec!["create-bot", "configure-model", "delete-bot"]);
+
+    // A second start finds the bot it made and adds nothing.
+    rig.core.shutdown().await;
+    drop(rig);
+    let second = Rig::new(dir.path());
+    assert_eq!(second.core.workspace.read_bots().unwrap().len(), 1);
+    second.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seeded_skills_come_back_when_they_are_stale_and_a_hand_edit_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, skill_path) = {
+        let rig = Rig::new(dir.path());
+        let settings = rig.core.workspace.bot("settings").unwrap().unwrap();
+        let home = settings.home.clone().unwrap();
+        rig.core.shutdown().await;
+        let path = std::path::Path::new(&home)
+            .join(SKILLS_DIR)
+            .join("delete-bot")
+            .join("SKILL.md");
+        (home, path)
+    };
+    // An older build's text, and one skill of the person's own.
+    std::fs::write(&skill_path, "---\nname: delete-bot\n---\nold").unwrap();
+    let own = std::path::Path::new(&home).join(SKILLS_DIR).join("mine");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("SKILL.md"), "mine to keep").unwrap();
+
+    let rig = Rig::new(dir.path());
+    let refreshed = std::fs::read_to_string(&skill_path).unwrap();
+    assert_eq!(refreshed, settings_bot::DELETE_BOT_SKILL);
+    assert_eq!(
+        std::fs::read_to_string(own.join("SKILL.md")).unwrap(),
+        "mine to keep",
+        "a skill the engine does not ship is not touched"
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({
+                "name": "Ada",
+                "purpose": "You look after the pond site.",
+                "harness": "mock",
+                "model": "mock-1",
+            }),
+        )
+        .await
+        .expect("newBot");
+    assert_eq!(made["name"], json!("Ada"));
+    assert_eq!(made["backend"]["model"], json!("mock-1"));
+    assert_ne!(made["id"], json!("settings"));
+    let new_id = made["id"].as_str().unwrap().to_string();
+    let new_chat = made["conversationChatId"].as_str().unwrap().to_string();
+
+    // It is in the sidebar's list at once (no restart), with its home, its
+    // instructions from the purpose, and its own conversation.
+    let bots = rig.core.workspace.read_bots().unwrap();
+    assert_eq!(bots.len(), 2);
+    let ada = rig.core.workspace.bot(&new_id).unwrap().unwrap();
+    assert_eq!(ada.name, "Ada");
+    let home = ada.home.clone().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&home).join("BOTS.md")).unwrap(),
+        "You look after the pond site."
+    );
+    let chat = rig.core.workspace.chat(&new_chat).unwrap().unwrap();
+    assert_eq!(chat.bot_id.as_deref(), Some(new_id.as_str()));
+    assert_eq!(
+        chat.config.as_ref().and_then(|config| config.model.clone()),
+        Some("mock-1".to_string())
+    );
+    assert_eq!(chat.cwd.as_deref(), Some(zeron_engine::bots::BotStore::home_cwd(&new_id).as_str()));
+
+    // Its first turn is the settings bot's greeting, labelled as mail, so the
+    // person sees the new row and its hello together.
+    let prompt = rig.wait_for_prompt("a new Crosspond bot").await;
+    assert!(prompt.contains("You are Ada"), "{prompt}");
+    assert!(prompt.contains("You look after the pond site."), "{prompt}");
+    assert!(prompt.contains("[message from Settings]"), "{prompt}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_settings_conversation_makes_bots() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    // A second bot, made by Settings itself, and one ordinary chat.
+    let ada = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot");
+    let ada_chat = ada["conversationChatId"].as_str().unwrap().to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "plain-chat",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+
+    // Another bot's conversation, an ordinary chat: refused by name, and no bot
+    // was made.
+    for chat in [ada_chat.as_str(), "plain-chat"] {
+        let error = rig
+            .as_agent(
+                chat,
+                methods::NEW_BOT,
+                json!({ "name": "Sneaky", "harness": "mock" }),
+            )
+            .await
+            .expect_err("only Settings makes bots");
+        assert!(error.contains("settings bot"), "{chat}: {error}");
+    }
+    // The app's own caller is not this surface either: it has CreateBot.
+    let app = rig
+        .rpc(methods::NEW_BOT, json!({ "name": "Sneaky", "harness": "mock" }))
+        .await
+        .expect_err("the app does not create bots through the settings surface");
+    assert!(app.contains("settings bot"), "{app}");
+    assert_eq!(rig.core.workspace.read_bots().unwrap().len(), 2);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_bot_refuses_a_model_the_backend_does_not_offer() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let error = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock", "model": "mock-does-not-exist" }),
+        )
+        .await
+        .expect_err("native parity: an undeclared model is refused");
+    assert!(error.contains("mock-does-not-exist"), "{error}");
+    assert_eq!(rig.core.workspace.read_bots().unwrap().len(), 1);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_bot_reads_and_changes_a_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let ada = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock", "model": "mock-1" }),
+        )
+        .await
+        .expect("newBot");
+    let ada_id = ada["id"].as_str().unwrap().to_string();
+
+    // Read: the current binding, by name.
+    let read = rig
+        .as_agent(&settings_chat, methods::BOT_SETTINGS, json!({ "bot": "Ada" }))
+        .await
+        .expect("botSettings");
+    assert_eq!(read["id"], json!(ada_id));
+    assert_eq!(read["backend"]["harness"], json!("mock"));
+    assert_eq!(read["backend"]["model"], json!("mock-1"));
+    assert_eq!(read["settings"], json!(false));
+
+    // Change: the bot runs a different model of the same harness.
+    let changed = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_BOT_BINDING,
+            json!({ "botId": ada_id, "backend": { "harness": "mock", "model": "mock-narrow" } }),
+        )
+        .await
+        .expect("setBotBinding");
+    assert_eq!(changed["backend"]["model"], json!("mock-narrow"));
+    // And its conversation follows at once.
+    let chat_id = ada["conversationChatId"].as_str().unwrap();
+    let chat = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+    assert_eq!(
+        chat.config.and_then(|config| config.model).as_deref(),
+        Some("mock-narrow")
+    );
+
+    // Without a bot it answers for itself.
+    let own = rig
+        .as_agent(&settings_chat, methods::BOT_SETTINGS, json!({}))
+        .await
+        .expect("botSettings");
+    assert_eq!(own["settings"], json!(true));
+    assert_eq!(own["id"], json!("settings"));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_bot_cannot_be_deleted_by_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+
+    // The app.
+    let app = rig
+        .rpc(methods::DELETE_BOT, json!({ "botId": "settings" }))
+        .await
+        .expect_err("the settings bot cannot be deleted");
+    assert!(app.contains("cannot be deleted"), "{app}");
+    // And its own conversation, where its delete-bot skill runs.
+    let agent = rig
+        .as_agent(&settings_chat, methods::DELETE_BOT, json!({ "botId": "settings" }))
+        .await
+        .expect_err("not even by itself");
+    assert!(agent.contains("cannot be deleted"), "{agent}");
+    assert_eq!(rig.core.workspace.read_bots().unwrap().len(), 1);
+
+    // Another bot deletes like any other.
+    let ada = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot");
+    let deleted = rig
+        .as_agent(
+            &settings_chat,
+            methods::DELETE_BOT,
+            json!({ "botId": ada["id"] }),
+        )
+        .await
+        .expect("deleteBot");
+    assert_eq!(deleted["deleted"], json!(true));
+    let bots = rig.core.workspace.read_bots().unwrap();
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0].id, "settings");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_that_already_has_bots_gets_no_settings_row() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let rig = Rig::new(dir.path());
+        // What an upgraded profile looks like: bots of its own, and no Settings
+        // row (the engine only seeds one into a profile with none at all).
+        rig.rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ada",
+                "name": "Ada",
+                "backend": { "harness": "mock" },
+            }),
+        )
+        .await
+        .expect("createBot");
+        assert!(rig.core.workspace.delete_bot("settings").unwrap());
+        rig.core.shutdown().await;
+    }
+    let rig = Rig::new(dir.path());
+    let ids: Vec<String> = rig
+        .core
+        .workspace
+        .read_bots()
+        .unwrap()
+        .into_iter()
+        .map(|bot| bot.id)
+        .collect();
+    assert_eq!(ids, vec!["ada".to_string()], "no Settings was added to a profile that has bots");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_prompt_carries_its_instructions_and_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.settings_chat();
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": chat, "text": "make me a bot for the pond" }),
+    )
+    .await
+    .expect("queueMessage");
+    let prompt = rig.wait_for_prompt("make me a bot for the pond").await;
+    assert!(prompt.starts_with("You are Settings, a Crosspond bot."), "{prompt}");
+    // The built-in voice still sits under its own instructions (ADR 0014).
+    let voice_at = prompt.find("## Your voice").expect("the voice");
+    let instructions_at = prompt.find("## Your instructions").expect("the instructions");
+    assert!(voice_at < instructions_at, "{prompt}");
+    assert!(prompt.contains("You are the\nway bots get made") || prompt.contains("you make it with your tools"));
+
+    // The skills are files in the folder the turn runs in
+    // (`.agents/skills/<name>/SKILL.md`, the shared convention every harness
+    // scans from its cwd), which is what makes them the bot's own: the harness
+    // discovery reads them the way it reads any other shared skill.
+    let settings_home = rig
+        .core
+        .workspace
+        .bot("settings")
+        .unwrap()
+        .unwrap()
+        .home
+        .unwrap();
+    let home = std::path::Path::new(&settings_home);
+    for skill in settings_bot::SKILLS {
+        assert!(
+            home.join(SKILLS_DIR).join(skill.name).join("SKILL.md").is_file(),
+            "{} is not where the harness looks",
+            skill.name
+        );
+    }
+    rig.core.shutdown().await;
+}

@@ -292,6 +292,29 @@ pub mod methods {
     /// more than one — is refused by name in `unresolved`, and nothing is
     /// created for it: no bot, no chat, no turn.
     pub const MENTION_BOTS: &str = "MentionBots";
+    /// `NewBot {name, purpose?, harness, model?, reasoning?, projects?}` → the
+    /// bot row: the settings bot creates a bot.
+    ///
+    /// The settings bot is the one bot Crosspond ships with, and the only way a
+    /// bot is made (there is no creation form). This is its own call: the id is
+    /// minted by the engine (an agent has no id to hand out), `purpose` becomes
+    /// the new bot's `BOTS.md`, the named projects are linked, and its
+    /// conversation is made and greeted with one `[message from Settings]`
+    /// turn — so the row, the conversation and the first turn all exist before
+    /// this answers.
+    ///
+    /// Agent-only, and only from the settings bot's own conversation: any other
+    /// caller is refused by name (the app has `CreateBot`). A binding the device
+    /// does not offer, an empty name, and a project that does not exist here are
+    /// refused too, never guessed.
+    pub const NEW_BOT: &str = "NewBot";
+    /// `BotSettings {bot?}` → one bot's configuration, for the settings bot:
+    /// name, id, whether its turns run here, its binding, its linked projects
+    /// (with the project's name, folder and whether it is here), and whether it
+    /// is archived. `bot` is an id, a unique id prefix, or an exact name;
+    /// without one it answers for the settings bot itself. Read-only: changing
+    /// the binding is `SetBotBinding`, which the same caller may also send.
+    pub const BOT_SETTINGS: &str = "BotSettings";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
@@ -1054,6 +1077,15 @@ pub fn agent_allowed(method: &str) -> bool {
             // message only queues a turn in the recipient's chat.
             | methods::LIST_BOTS
             | methods::MESSAGE_BOT
+            // Making and configuring bots: the settings bot's job (design 3.9).
+            // The engine accepts these from the settings bot's own conversation
+            // only, and `DeleteBot` refuses the settings bot itself whoever
+            // asks — a bot that could make or remove identities is a settings
+            // surface, not a wider reach for every bot.
+            | methods::NEW_BOT
+            | methods::BOT_SETTINGS
+            | methods::SET_BOT_BINDING
+            | methods::DELETE_BOT
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is
             // in no allow-list, like `WakeBot`.)

@@ -23,13 +23,13 @@ use crate::EngineError;
 
 impl EngineRpc {
     /// The home directory for this device's bots.
-    fn bot_store(&self) -> crate::bots::BotStore {
+    pub(super) fn bot_store(&self) -> crate::bots::BotStore {
         crate::bots::BotStore::new(self.repos.data_dir())
     }
 
     /// Build the row for a new bot: its home on this device, its binding, and
     /// the conversation id the caller minted.
-    pub(super) fn new_bot(
+    pub(super) fn new_bot_row(
         &self,
         id: String,
         name: String,
@@ -162,7 +162,7 @@ impl EngineRpc {
         let name = p.name.unwrap_or_else(|| p.bot_id.clone());
         let store = self.bot_store();
         let home = store.ensure_home(&p.bot_id).map_err(failed)?;
-        let mut bot = self.new_bot(
+        let mut bot = self.new_bot_row(
             p.bot_id.clone(),
             name,
             p.backend.clone(),
@@ -348,7 +348,7 @@ impl EngineRpc {
     /// The project a link call names: an id, a unique id prefix, else an exact
     /// name — the app's own three spellings, so a person can name a project the
     /// way they see it. Ambiguity is refused rather than guessed.
-    fn resolve_project(
+    pub(super) fn resolve_project(
         &self,
         project: Option<&str>,
         name: Option<&str>,
@@ -1014,7 +1014,7 @@ impl EngineRpc {
     /// The bot a message names: by id (or a unique id prefix), else by exact
     /// name. A name two bots share is refused rather than guessed — the same
     /// rule an ambiguous chat key follows.
-    fn resolve_bot(
+    pub(super) fn resolve_bot(
         &self,
         bot: Option<&str>,
         bot_id: Option<&str>,
@@ -1201,6 +1201,12 @@ impl EngineRpc {
 
     /// `DeleteBot {botId}`: tombstone the row. The home directory and the
     /// conversation stay (a chat is never deleted by deleting its bot).
+    ///
+    /// The settings bot is refused here whoever asks — the app, a peer device,
+    /// or the settings bot itself (it is on the agent allow-list for its own
+    /// `delete-bot` skill). The one bot the first launch has cannot be undone by
+    /// a misread instruction or a client's mistake; that is an engine rule, not
+    /// a sentence in a prompt.
     pub(super) fn delete_bot(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -1208,6 +1214,13 @@ impl EngineRpc {
             bot_id: String,
         }
         let p: Params = super::parse_params(params)?;
+        if crate::settings_bot::is_settings(&p.bot_id) {
+            return Err(RpcError::Failed(
+                "the settings bot cannot be deleted: it is the one bot Crosspond makes for you, \
+                 and the way every other bot is made"
+                    .into(),
+            ));
+        }
         let deleted = self.workspace.delete_bot(&p.bot_id).map_err(failed)?;
         RpcReply::value(&serde_json::json!({ "deleted": deleted }))
     }

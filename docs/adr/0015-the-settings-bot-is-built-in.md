@@ -1,0 +1,79 @@
+# 0015 — The settings bot is built in
+
+Date: 2026-11-29
+Status: accepted
+
+## Context
+
+A person had no way to make a second bot. `CreateBot` exists, but it is an app
+call: a client mints the id, and the UI never offered a form (design 3.9 —
+issue 39 — and the OpenBot precedent it comes from, where only the first bot was
+made by hand and every later one was asked for in conversation).
+
+Two things follow from abandoning the form:
+
+- Something has to exist on the first launch that can be asked. A person with
+  no bots has no conversation to type in.
+- Making a bot cannot be a client's private arrangement: it needs an identity
+  (who made it), a home directory and a conversation on the right device, and
+  it has to be refusable when it cannot work (a model the backend does not
+  declare, a project that does not exist here).
+
+## Decision
+
+**One bot is the engine's: `settings` ("Settings").** When a profile has no bots
+at all, the engine seeds it — row, home directory (`BOTS.md` with a seeded
+persona, `MEMORY.md`, `memory/`), its conversation (an ordinary chat carrying
+the bot's id, its binding and its home as the cwd) and its bundled skills —
+before anything else can ask. A profile that already has bots is left alone, so
+an upgraded engine never adds a second Settings to someone's sidebar.
+
+**It is a normal bot.** Nothing special-cases how its turns run: same prompt
+assembly, same voice (ADR 0014), same memory, same threads. Only its creation,
+its skills, and the two rules below are the engine's.
+
+**Making bots is its tool surface, not a client's.** `NewBot`, `BotSettings`,
+`SetBotBinding` and `DeleteBot` are on the agent allow-list, and the engine
+accepts the first three only from the settings bot's own conversation
+(`Caller::Agent`, the calling chat, `bot_conversation()`). Any other caller is
+refused by name. The app keeps `CreateBot` — it may still make a bot with an id
+it mints — but no UI offers it, and the settings path is the one with a
+person in the loop.
+
+**Deletion is refused for the settings bot, whoever asks.** Not a sentence in
+its prompt: `DeleteBot` refuses `settings` for the app, a peer device and the
+bot itself. A prompt-only rule would be one misread turn away from removing the
+only way a person has to make a bot.
+
+**Its skills are the existing format.** `create-bot`, `configure-model` and
+`delete-bot` are written to `<home>/.agents/skills/<name>/SKILL.md` — the shared
+cross-agent convention the harness discovery already scans from a turn's cwd,
+which is the bot's home. No second format, no new lookup path, and no MCP-level
+skill registry: a bot that moves home takes its skills with it, and a harness
+that reads `.agents/skills` finds them like any other. The text is compiled into
+the engine and rewritten only when it differs, so a new build's guidance reaches
+a bot seeded by an older one; a skill directory the engine does not ship is left
+alone (those are the person's, or the bot's own).
+
+**`configure-model` is scoped to a bot's binding.** Issue 39 asked for the
+per-purpose model registry (#33) when it lands; until then the skill reads and
+writes the one binding a bot has — harness, model id, effort level — through
+`BotSettings` and `SetBotBinding`, and the engine still refuses a model the
+backend does not declare (native parity).
+
+## Consequences
+
+- The first launch has a conversation, not an empty sidebar, and a person who
+  wants a bot asks for one. A "+" that opens that conversation is a client
+  choice; no creation form is added (issue 39, criterion 4).
+- The settings bot's instructions are seeded once and belong to the person
+  afterwards: editing `BOTS.md` retunes it, and a re-seed never overwrites an
+  edited file (only an untouched template is replaced).
+- Its binding starts as the engine's default harness with no model pinned, so a
+  fresh profile never claims a model the device does not have.
+- Tests that count bots in a fresh profile see one row (`settings`); those that
+  assert a person-made bot's survival now look it up by id.
+- What the bot *is* (its persona, its instructions, these skills) lives in
+  `crates/engine/src/settings_bot.rs`; how a bot is made stays in `bots.rs` and
+  the RPC surface, unchanged, so the app's `CreateBot` and `NewBot` cannot
+  drift into two kinds of bot.
