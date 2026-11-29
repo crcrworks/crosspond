@@ -1,8 +1,8 @@
 # ADR 0021: A workflow is a stage the skill walks, and only the stage is state
 
 - Status: Accepted (implemented: `zeron_proto::WorkflowRun`, the
-  `workflows.json` ledger with its two bundled templates, the IPC surface, the
-  four bot tools, and the bundled procedure skill).
+  `workflows.json` ledger with its one bundled template (`development`), the IPC
+  surface, the four tools where a bot works, and the bundled procedure skill).
 - Date: 2026-12-05
 - Issue: [#46](https://github.com/crcrworks/crosspond/issues/46)
 
@@ -40,13 +40,14 @@ task is and how many times a loop has run. Nothing in the engine decides a move.
    issue #43's later work).
 
 2. **The procedure is bundled data, not code.** `crates/engine/skills/development.md`
-   is `include_str!`ed and served by `GetWorkflowSkill`, and the templates beside
-   it name the stages the markdown names (`development`: entry `implement`,
-   `implement → review → fix → merge-proposal → done`, terminal `done`, the
-   `review-fix` edge capped at 3). A unit test walks the markdown and fails if a
-   template stage is not mentioned, so the two cannot drift silently. The skill
-   teaches the bot to use `workflow_state`, `advance` and `workflow_criteria`;
-   the engine never parses it.
+   is `include_str!`ed and served by `GetWorkflowSkill`, and the one bundled
+   template names the stages the markdown names (`development`: entry
+   `implement`, `implement → review → fix → merge-proposal → done`, terminal
+   `done`) and every edge the machine counts — `implement-review`, `review-fix`
+   (capped at 3), `fix-review`, `review-merge`, `merge-done`. A unit test walks
+   the markdown and fails if a template stage is not mentioned, so the two
+   cannot drift silently. The skill teaches the bot to use `workflow_state`,
+   `advance` and `workflow_criteria`; the engine never parses it.
 
 3. **Acceptance criteria are frozen with the run.** `criteria` is written once,
    at start (or by `workflow_criteria` action `set` if the run started without
@@ -56,28 +57,41 @@ task is and how many times a loop has run. Nothing in the engine decides a move.
    the same words the person agreed to.
 
 4. **The engine validates shape, not judgement.** `advance` refuses a stage the
-   template does not declare, a stage the run is already in, and any move out of a
-   terminal stage; it increments the named loop edge monotonically (counts never
-   go down, an unnamed edge counts nothing) and appends to history, pruned to the
-   last 100 steps and finished runs to the last 500. Nothing validates that
-   `implement` is actually done — an agent that lies writes a history that says
-   so, which is the same exposure it has over its own transcript.
+   template does not declare, a stage the run is already in, any move out of a
+   terminal stage, and an edge the template does not count (a typo like
+   `review-fx` would otherwise invent a key no limit watches); it increments the
+   named edge monotonically (counts never go down, an unnamed move counts
+   nothing) and appends to history, pruned to the last 100 steps and finished
+   runs to the last 500. Validation and the move happen under the ledger's one
+   lock, so two concurrent calls cannot both move the run out of the same stage.
+   Nothing validates that `implement` is actually done — an agent that lies
+   writes a history that says so, which is the same exposure it has over its own
+   transcript.
 
 5. **The ledger is one device-local file.** `crates/engine/src/workflows.rs`
    keeps `workflows.json` under the profile's store root, beside
    `commitments.json` (ADR 0011/0018): one `State` behind a mutex, atomic
-   tmp-write/rename per change, a restart reopens it as it was. Start refuses a
-   second unfinished run for the same task by name, so "which run is this task
-   in?" has one answer and a boot cannot silently fork one.
+   tmp-write/rename per change, a restart reopens it as it was. A successful
+   write is on disk before the method returns; a failed one is an error and
+   leaves memory as the file has it. Start refuses a second unfinished run for
+   the same task **or the same chat** by name, so "which run is this task in?"
+   and "which run is this chat walking?" have one answer each and a boot cannot
+   silently fork one.
 
-6. **The tools go where the work is, and the caller is pinned.** The four tools
-   (`workflow_state`, `advance`, `workflow_criteria`, `workflow_skill`) are
-   offered only where a bot's `botId` is in scope — its own conversation and the
-   threads it started — and every IPC call resolves the run from the *calling
-   chat*, not from a parameter: a session cannot read or move another task's
-   position. Naming `run` is allowed for the app's own connection only.
-   `ListWorkflowRuns` is the sidepane read: the current stage per task, with its
-   loop counts and whether it is finished.
+6. **The tools go where the work is, and the caller is pinned.** Threads own the
+   work (ADR 0020), so a task's run belongs to the chat that walks it and that
+   chat is usually a bot's thread. The four tools (`workflow_state`, `advance`,
+   `workflow_criteria`, `workflow_skill`) are therefore offered in a bot's own
+   conversation **and in a thread it started**, marked for the session by
+   `ZERON_BOT_WORKSPACE` — a separate marker from `ZERON_BOT_ID`, because the
+   thread gets the workflow without the bot's own authority (`create_thread`,
+   `message_bot` still need the conversation, ADR 0006/0008). Every IPC call
+   resolves the run from the *calling chat*, not from a parameter: a thread
+   cannot read or move its conversation's position, nor another task's, and the
+   conversation starts a run only for work it does itself. Naming `run` is
+   allowed for the app's own connection only. `ListWorkflowRuns` is the sidepane
+   read: the current stage per task, with its loop counts and whether it is
+   finished.
 
 ## Consequences
 
@@ -89,7 +103,9 @@ task is and how many times a loop has run. Nothing in the engine decides a move.
   to change the skill.
 - Because the machine does not judge, a bot can walk implement → done in one
   move. The cost is bounded: the history records exactly that, and a missing
-  `fix-review` count is visible to whoever reads the run.
+  `fix-review` count is visible to whoever reads the run. What the machine does
+  refuse is a write it cannot place — an unknown stage, an unknown edge, a
+  finished run — so the counts it reports are the ones the skill names.
 - One run per task, one task per chat. Multi-chat review, per-edge guards and
   workflow authoring by the person are later work (issue #43), and adding them
   must not move the judgement into the engine.

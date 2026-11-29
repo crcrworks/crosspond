@@ -423,33 +423,42 @@ move.
   `WorkflowStep` rows (`from, to, edge?, note?, at`), the entry into the first
   stage included. `crates/engine/src/workflows.rs` keeps them in
   `workflows.json` under the profile's store root, beside `commitments.json`,
-  written atomically (ADR 0011). The task is the chat walking the run
-  (`chat:<id>`); one task has one unfinished run — a second start is refused by
-  name — and a restart reopens the ledger as it was.
-- **The templates are data beside the skill.** `development` is entry
+  written atomically (ADR 0011); a successful write is on disk before the call
+  returns, and a failed one is an error, not a silent success. The task is the
+  chat walking the run (`chat:<id>`) — a bot's thread, because threads own the
+  work (ADR 0020). One task, and one chat, have one unfinished run — a second
+  start is refused by name — and a restart reopens the ledger as it was.
+- **The template is data beside the skill.** `development` is entry
   `implement`, stages `implement, review, fix, merge-proposal, done`, terminal
-  `done`, and one loop edge `review-fix` capped at 3. A unit test reads the
-  markdown and fails if a template stage is never named, so the bundled skill and
-  the machine cannot drift apart silently. The skill is served at runtime by
-  `GetWorkflowSkill`; the engine never parses it.
+  `done`, and the five edges the machine counts — `implement-review`,
+  `review-fix` (capped at 3), `fix-review`, `review-merge`, `merge-done`. A unit
+  test reads the markdown and fails if a template stage is never named, so the
+  bundled skill and the machine cannot drift apart silently. The skill is served
+  at runtime by `GetWorkflowSkill`; the engine never parses it.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the
   agreed words from becoming easier halfway through.
 - **Only shape is validated.** `advance` refuses an undeclared stage, the stage
-  the run is already in, and any move out of a terminal stage; it increments the
-  edge it was named monotonically (counts never go down, an unnamed edge counts
-  nothing), appends the step, and prunes history to the last 100 steps and
-  finished runs to the last 500. Whether `implement` is really done is the
-  skill's business, and a bot that lies leaves that in its history.
+  the run is already in, any move out of a terminal stage, and an edge the
+  template does not count (a typo must not invent a key no limit watches); it
+  increments the named edge monotonically (counts never go down, an unnamed move
+  counts nothing), appends the step, and prunes history to the last 100 steps and
+  finished runs to the last 500. Validation and the move hold the ledger's one
+  lock, so two callers cannot both move the run out of `review`. Whether
+  `implement` is really done is the skill's business, and a bot that lies leaves
+  that in its history.
 - **Tools and boundary.** `workflow_state` (read or `action: start`),
   `advance`, `workflow_criteria` (read or `action: set`) and `workflow_skill`
-  are offered only where a bot's `botId` is in scope — its conversation and the
-  threads it started — and the IPC calls resolve the run from the *calling*
-  chat, so a session cannot read or move another task's position. The app's own
-  connection can name a run and reads `ListWorkflowRuns`: the current stage per
-  task, with loop counts and whether it finished — a sidepane's read, not a
-  stream.
+  are offered where a bot works — its own conversation and the threads it
+  started, marked on the session by `ZERON_BOT_WORKSPACE`. That marker is not
+  the bot's identity: `ZERON_BOT_ID` still belongs to the conversation alone, so
+  a thread gets the task's workflow and none of the bot's authority
+  (`create_thread`, `message_bot`, ADR 0006/0008). The IPC calls resolve the run
+  from the *calling* chat, so a thread cannot read or move its conversation's
+  position, or another task's; the app's own connection can name a run and reads
+  `ListWorkflowRuns`: the current stage per task, with loop counts and whether it
+  finished — a sidepane's read, not a stream.
 
 ### Making a bot: there is one, and it makes the rest (ADR 0015)
 

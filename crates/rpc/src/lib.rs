@@ -368,10 +368,11 @@ pub mod methods {
     /// optionally only the unfinished ones — what a sidepane or a person's audit
     /// reads.
     pub const LIST_WORKFLOW_RUNS: &str = "ListWorkflowRuns";
-    /// `GetWorkflowSkill {workflow?}` → `{workflow, skill, stages, entry,
-    /// terminal, loops}`: a bundled workflow's procedure as data, and the stage
-    /// names it will accept. `development` is the one this engine ships
-    /// (implement → review → fix loop → merge-proposal → done).
+    /// `GetWorkflowSkill {workflow?}` → the template itself — `{id, title,
+    /// entry, terminal, stages, loops, skill}`: a bundled workflow's procedure
+    /// as data, and the stage names it will accept. `development` is the one
+    /// this engine ships (implement → review → fix loop → merge-proposal →
+    /// done).
     pub const GET_WORKFLOW_SKILL: &str = "GetWorkflowSkill";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.

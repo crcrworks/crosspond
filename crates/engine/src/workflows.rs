@@ -44,8 +44,10 @@ const KEEP_STEPS: usize = 100;
 /// the position a restart has to find.
 const KEEP_FINISHED: usize = 500;
 
-/// One loop edge a workflow counts, and the number of traversals after which
-/// the skill says to stop looping and ask the person.
+/// One edge of the walk the machine counts. `limit` is the skill's documented
+/// cap for a loop (`review-fix` ×3); an edge crossed once — `implement-review`,
+/// `merge-done` — is declared with none, because it is counted and a typo must
+/// not be able to invent a key.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkflowLoop {
     pub edge: &'static str,
@@ -75,10 +77,28 @@ pub const DEVELOPMENT: WorkflowTemplate = WorkflowTemplate {
     entry: "implement",
     stages: &["implement", "review", "fix", "merge-proposal", "done"],
     terminal: "done",
-    loops: &[WorkflowLoop {
-        edge: "review-fix",
-        limit: Some(3),
-    }],
+    loops: &[
+        WorkflowLoop {
+            edge: "implement-review",
+            limit: None,
+        },
+        WorkflowLoop {
+            edge: "review-fix",
+            limit: Some(3),
+        },
+        WorkflowLoop {
+            edge: "fix-review",
+            limit: None,
+        },
+        WorkflowLoop {
+            edge: "review-merge",
+            limit: None,
+        },
+        WorkflowLoop {
+            edge: "merge-done",
+            limit: None,
+        },
+    ],
     skill: DEVELOPMENT_SKILL,
 };
 
@@ -121,6 +141,19 @@ impl WorkflowTemplate {
             .iter()
             .find(|looped| looped.edge.eq_ignore_ascii_case(edge.trim()))
             .and_then(|looped| looped.limit)
+    }
+
+    /// Whether `edge` is one this workflow counts: an `advance` naming anything
+    /// else is refused, so a typo cannot add a key that no limit ever watches.
+    pub fn knows_edge(&self, edge: &str) -> bool {
+        self.loops
+            .iter()
+            .any(|looped| looped.edge.eq_ignore_ascii_case(edge.trim()))
+    }
+
+    /// The edges this workflow counts, in the order the skill names them.
+    pub fn edges(&self) -> Vec<&'static str> {
+        self.loops.iter().map(|looped| looped.edge).collect()
     }
 
     /// The template as a caller reads it: what the stages are, and what the
@@ -177,8 +210,8 @@ struct State {
     runs: Vec<WorkflowRun>,
 }
 
-/// The durable ledger. Every method writes before it returns, so a caller that
-/// has an answer has it on disk.
+/// The durable ledger. Every successful write is on disk before the method
+/// returns, and a failed write is an error rather than a silent success.
 #[derive(Clone)]
 pub struct WorkflowStore {
     inner: Arc<Store>,
@@ -346,40 +379,52 @@ impl WorkflowStore {
         if task_id.is_empty() {
             return Err("a workflow run needs a task: which task it is walking".into());
         }
-        if let Some(existing) = self.of_task(task_id)
-            && !template_of(&existing).is_finished(&existing.stage)
-        {
-            return Err(format!(
-                "task `{task_id}` already has a run in `{}` ({}); advance or finish that one \
-                 instead of starting a second",
-                existing.stage, existing.id
-            ));
-        }
         let criteria = clean_criteria(&new.criteria);
         let note = clean_note(new.note);
-        let run = WorkflowRun {
-            id: format!("workflow-{}", crate::new_id()),
-            task_id: task_id.to_string(),
-            chat_id: new.chat_id,
-            workflow: template.id.to_string(),
-            stage: template.entry.to_string(),
-            criteria_frozen_at: (!criteria.is_empty()).then_some(now),
-            criteria,
-            loops: Default::default(),
-            history: vec![WorkflowStep {
-                from: None,
-                to: template.entry.to_string(),
-                edge: None,
-                note,
-                at: now,
-            }],
-            created_at: now,
-            updated_at: now,
-        };
-        Ok(self.update(move |state| {
+        let chat_id = new.chat_id;
+        self.update(move |state| {
+            // One task is one position, and one chat is one position: the run a
+            // read finds for a chat must be the run its agent was told about
+            // (a named `task` cannot sneak a second one in behind it).
+            if let Some(existing) = unfinished(state, |run| run.task_id == task_id) {
+                return Err(format!(
+                    "task `{task_id}` already has a run in `{}` ({}); advance or finish that one \
+                     instead of starting a second",
+                    existing.stage, existing.id
+                ));
+            }
+            if let Some(chat) = chat_id.as_deref()
+                && let Some(existing) =
+                    unfinished(state, |run| run.chat_id.as_deref() == Some(chat))
+            {
+                return Err(format!(
+                    "this chat already walks a run in `{}` ({}); advance or finish it before \
+                     starting another",
+                    existing.stage, existing.id
+                ));
+            }
+            let run = WorkflowRun {
+                id: format!("workflow-{}", crate::new_id()),
+                task_id: task_id.to_string(),
+                chat_id,
+                workflow: template.id.to_string(),
+                stage: template.entry.to_string(),
+                criteria_frozen_at: (!criteria.is_empty()).then_some(now),
+                criteria,
+                loops: Default::default(),
+                history: vec![WorkflowStep {
+                    from: None,
+                    to: template.entry.to_string(),
+                    edge: None,
+                    note,
+                    at: now,
+                }],
+                created_at: now,
+                updated_at: now,
+            };
             state.runs.push(run.clone());
-            run
-        }))
+            Ok(run)
+        })
     }
 
     /// Freeze the acceptance criteria. Write-once: a run whose criteria are
@@ -391,31 +436,32 @@ impl WorkflowStore {
         criteria: &[String],
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
-        let Some(run) = self.get(id) else {
-            return Err(format!("no such workflow run: {id}"));
-        };
-        if let Some(frozen_at) = run.criteria_frozen_at {
-            return Err(format!(
-                "workflow run {id} froze its acceptance criteria at {}: they are read-only \
-                 (a changed goal is a new task, not a rewrite of this one)",
-                frozen_at.to_rfc3339()
-            ));
-        }
         let frozen = clean_criteria(criteria);
-        if frozen.is_empty() {
-            return Err(
-                "frozen criteria need at least one item: what makes this task done, one per \
-                 item"
-                    .into(),
-            );
-        }
-        self.change(id, |run| {
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            if let Some(frozen_at) = run.criteria_frozen_at {
+                return Err(format!(
+                    "workflow run {id} froze its acceptance criteria at {}: they are read-only \
+                     (a changed goal is a new task, not a rewrite of this one)",
+                    frozen_at.to_rfc3339()
+                ));
+            }
+            if frozen.is_empty() {
+                return Err(
+                    "frozen criteria need at least one item: what makes this task done, one per \
+                     item"
+                        .into(),
+                );
+            }
             run.criteria = frozen;
             run.criteria_frozen_at = Some(now);
             run.updated_at = now;
+            Ok(run.clone())
         })
-        .and_then(|()| self.get(id))
-        .ok_or_else(|| format!("no such workflow run: {id}"))
     }
 
     /// Record a stage transition: the run moves to `to`, the edge it crossed
@@ -428,51 +474,64 @@ impl WorkflowStore {
         note: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
-        let Some(run) = self.get(id) else {
-            return Err(format!("no such workflow run: {id}"));
-        };
-        let template = template_of(&run);
-        let to = to.trim();
+        let to = to.trim().to_string();
         if to.is_empty() {
             return Err("advance needs the stage to move to".into());
-        }
-        let Some(stage) = template.stage_name(to) else {
-            return Err(format!(
-                "`{to}` is not a stage of the {} workflow: use {}",
-                template.id,
-                template.stages.join(", ")
-            ));
-        };
-        if template.is_finished(&run.stage) {
-            return Err(format!(
-                "workflow run {id} is in `{}`, which ends it: a finished run does not move \
-                 again",
-                run.stage
-            ));
-        }
-        if stage.eq_ignore_ascii_case(&run.stage) {
-            return Err(format!(
-                "workflow run {id} is already in `{}`: advance names the stage it moves to",
-                run.stage
-            ));
         }
         let edge = edge
             .map(str::trim)
             .filter(|edge| !edge.is_empty())
             .map(str::to_string);
         let note = clean_note(note.map(str::to_string));
-        let from = run.stage.clone();
-        let changed = self.change(id, |run| {
+        // The validation and the move happen under the ledger's one lock: two
+        // callers that both read `review` cannot both be told their move landed.
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let template = template_of(run);
+            let Some(stage) = template.stage_name(&to) else {
+                return Err(format!(
+                    "`{to}` is not a stage of the {} workflow: use {}",
+                    template.id,
+                    template.stages.join(", ")
+                ));
+            };
+            if template.is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {id} is in `{}`, which ends it: a finished run does not move \
+                     again",
+                    run.stage
+                ));
+            }
+            if stage.eq_ignore_ascii_case(&run.stage) {
+                return Err(format!(
+                    "workflow run {id} is already in `{}`: advance names the stage it moves to",
+                    run.stage
+                ));
+            }
+            if let Some(edge) = edge.as_deref()
+                && !template.knows_edge(edge)
+            {
+                return Err(format!(
+                    "`{edge}` is not an edge the {} workflow counts: use {}",
+                    template.id,
+                    template.edges().join(", ")
+                ));
+            }
+            let from = run.stage.clone();
             if let Some(edge) = edge.as_deref() {
-                let count = run.loops.get(edge).copied().unwrap_or(0);
+                let count = run.loop_count(edge);
                 run.loops.insert(edge.to_string(), count.saturating_add(1));
             }
             run.stage = stage.to_string();
             run.history.push(WorkflowStep {
-                from: Some(from.clone()),
+                from: Some(from),
                 to: stage.to_string(),
-                edge: edge.clone(),
-                note: note.clone(),
+                edge,
+                note,
                 at: now,
             });
             if run.history.len() > KEEP_STEPS {
@@ -480,35 +539,37 @@ impl WorkflowStore {
                 run.history.drain(..excess);
             }
             run.updated_at = now;
-        });
-        changed
-            .and_then(|()| self.get(id))
-            .ok_or_else(|| format!("no such workflow run: {id}"))
-    }
-
-    fn change(&self, id: &str, change: impl FnOnce(&mut WorkflowRun)) -> Option<()> {
-        self.update(|state| {
-            let run = state.runs.iter_mut().find(|run| run.id == id)?;
-            change(run);
-            Some(())
+            Ok(run.clone())
         })
     }
 
-    fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+    /// Apply a change under the ledger's one lock and write the whole state
+    /// before the next caller sees it. A refused change and a failed write both
+    /// leave the file and the in-memory rows as they were, so nobody is told a
+    /// move landed that a restart would not find.
+    fn update<T>(&self, change: impl FnOnce(&mut State) -> Result<T, String>) -> Result<T, String> {
         let mut state = lock(&self.inner.state);
-        let out = change(&mut state);
-        prune(&mut state);
-        let written = serde_json::to_vec(&*state)
+        let mut next = state.clone();
+        let out = change(&mut next)?;
+        prune(&mut next);
+        self.write(&next)?;
+        *state = next;
+        Ok(out)
+    }
+
+    fn write(&self, state: &State) -> Result<(), String> {
+        let path = &self.inner.path;
+        let written = serde_json::to_vec(state)
             .map_err(std::io::Error::other)
             .and_then(|bytes| {
-                let tmp = self.inner.path.with_extension("json.tmp");
+                let tmp = path.with_extension("json.tmp");
                 std::fs::write(&tmp, bytes)?;
-                std::fs::rename(&tmp, &self.inner.path)
+                std::fs::rename(&tmp, path)
             });
-        if let Err(error) = written {
+        written.map_err(|error| {
             tracing::error!(%error, "workflows weren't saved");
-        }
-        out
+            format!("the workflow ledger could not be saved: {error}")
+        })
     }
 }
 
@@ -527,6 +588,19 @@ fn clean_note(note: Option<String>) -> Option<String> {
     note.map(|note| note.trim().to_string())
         .filter(|note| !note.is_empty())
         .map(|note| note.chars().take(2_000).collect())
+}
+
+/// The first unfinished row a predicate matches, read straight from a state
+/// that is already locked (what `start` refuses by).
+fn unfinished<'a>(
+    state: &'a State,
+    matches: impl Fn(&WorkflowRun) -> bool,
+) -> Option<&'a WorkflowRun> {
+    state
+        .runs
+        .iter()
+        .filter(|run| matches(run) && !template_of(run).is_finished(&run.stage))
+        .next()
 }
 
 /// Keep the ledger bounded: unfinished runs always stay, finished ones go
@@ -664,6 +738,83 @@ mod tests {
         assert!(refused.contains("already has a run"), "{refused}");
         // Another task is another position.
         assert!(reopened.start(new_run("chat:t2", "t2"), now).is_ok());
+    }
+
+    #[test]
+    fn a_chat_walks_one_run_even_when_the_task_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        assert!(store.start(new_run("the invoice work", "t1"), now).is_ok());
+        // A different task id in the same chat is a second position a read could
+        // not tell apart: refused, so `of_chat` has one answer.
+        let refused = store
+            .start(new_run("another task entirely", "t1"), now)
+            .unwrap_err();
+        assert!(refused.contains("this chat already walks a run"), "{refused}");
+        // The same task in another chat is a second position for one task too.
+        let refused = store
+            .start(new_run("the invoice work", "t2"), now)
+            .unwrap_err();
+        assert!(refused.contains("already has a run"), "{refused}");
+    }
+
+    #[test]
+    fn an_edge_the_workflow_does_not_count_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let refused = store
+            .advance(&run.id, "review", Some("implement-reveiw"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("is not an edge"), "{refused}");
+        assert!(refused.contains("implement-review"), "{refused}");
+        // Nothing moved, and nothing was counted.
+        let unchanged = store.get(&run.id).unwrap();
+        assert_eq!(unchanged.stage, "implement");
+        assert!(unchanged.loops.is_empty());
+        // The declared edges are the skill's, and they all count.
+        let template = WorkflowTemplate::default_template();
+        for edge in template.edges() {
+            assert!(template.knows_edge(edge), "{edge}");
+        }
+    }
+
+    #[test]
+    fn two_writers_racing_out_of_one_stage_move_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let store = std::sync::Arc::new(store);
+        let moved = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut racers = Vec::new();
+        for _ in 0..8 {
+            let store = store.clone();
+            let moved = moved.clone();
+            let id = run.id.clone();
+            racers.push(std::thread::spawn(move || {
+                if store
+                    .advance(&id, "review", Some("implement-review"), None, now)
+                    .is_ok()
+                {
+                    moved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        for racer in racers {
+            racer.join().unwrap();
+        }
+        // Validation runs under the same lock as the move: exactly one caller
+        // was told the stage moved, and the ledger holds one step and one count.
+        assert_eq!(moved.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let run = store.get(&run.id).unwrap();
+        assert_eq!(run.stage, "review");
+        assert_eq!(run.loop_count("implement-review"), 1);
+        assert_eq!(run.history.len(), 2);
+        // And on disk, not only in memory.
+        assert!(WorkflowStore::open(dir.path()).get(&run.id).is_some());
     }
 
     #[test]

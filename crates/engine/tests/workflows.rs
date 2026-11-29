@@ -9,19 +9,96 @@
 //! client the tools use, so every assertion goes through the same path a bot's
 //! run does.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+use zeron_engine::bot_threads::Timing as ThreadTiming;
+use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::mock::MockHarness;
+use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
-use zeron_proto::{AgentEvent, DoneStatus, HarnessId};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 use zeron_rpc::methods;
+
+/// Records every prompt with the MCP environment its run was given, and answers
+/// `done: <first line of the prompt>`. The environment is what decides which
+/// tools a session is offered, so a test that builds an `Origin` by hand can
+/// never show whether a real thread gets `workflow_state` (the reviewer's
+/// finding on this issue): this harness reads the session's own marker.
+struct Recorder {
+    runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>,
+}
+
+#[async_trait]
+impl Harness for Recorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let env = request
+            .mcp
+            .as_ref()
+            .map(|server| server.env.clone())
+            .unwrap_or_default();
+        self.runs
+            .lock()
+            .unwrap()
+            .push((request.prompt.clone(), env));
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "done: the bot's answer".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("workflow".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
 
 struct Rig {
     core: EngineCore,
+    runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>,
     /// Kept alive for a rig that made its own directory; `None` for one on a
     /// directory the test owns (the same profile booted twice).
     _dir: Option<TempDir>,
@@ -41,24 +118,37 @@ impl Rig {
     /// second boot on the same profile is.
     fn at(path: &std::path::Path) -> Self {
         std::fs::create_dir_all(path).ok();
+        let runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>> = Arc::default();
         let registry = HarnessRegistry::new();
-        registry.register(Arc::new(MockHarness {
-            script: vec![
-                AgentEvent::TextDelta {
-                    text: "done: the bot's answer".into(),
-                },
-                AgentEvent::Done {
-                    status: DoneStatus::Completed,
-                    result: None,
-                    error: None,
-                    session_id: Some("workflow".into()),
-                },
-            ],
+        registry.register(Arc::new(Recorder {
+            runs: runs.clone(),
         }));
         let core = EngineCore::assemble(path, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
-        Self { core, _dir: None }
+        // A port, so the run is stamped with the engine's MCP server: which
+        // tools a session is offered is decided by that environment, and it is
+        // what this file's marker tests read. (Nothing dials it.)
+        core.sessions.set_ipc_port(27699);
+        // Seconds of default waiting would make a thread test slow; the
+        // machinery is the same, only tighter.
+        if let Some(turns) = core.doc_host.bot_turns() {
+            turns.set_timing(TurnTiming {
+                tick: Duration::from_millis(50),
+                retry: Duration::from_millis(20),
+            });
+        }
+        if let Some(threads) = core.doc_host.bot_threads() {
+            threads.set_timing(ThreadTiming {
+                tick: Duration::from_millis(50),
+                retry: Duration::from_millis(20),
+            });
+        }
+        Self {
+            core,
+            runs,
+            _dir: None,
+        }
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -71,6 +161,12 @@ impl Rig {
     /// The tools a bot's conversation runs with: the agent-scoped client the
     /// engine hands a real run, and the origin its harness is stamped with.
     fn tools(&self, chat: &str) -> Tools {
+        self.tools_as(chat, Some("ada"))
+    }
+
+    /// The same, from another chat that belongs to a bot: `bot` is `None` in a
+    /// thread (the marker that offers the workflow is not the bot's identity).
+    fn tools_as(&self, chat: &str, bot: Option<&str>) -> Tools {
         let client = zeron_rpc::memory_client(zeron_rpc::agent_service(
             self.core.rpc_service(),
             chat.to_owned(),
@@ -80,7 +176,8 @@ impl Rig {
             Origin {
                 chat_id: Some(chat.to_owned()),
                 device_id: Some(self.core.device_id.clone()),
-                bot_id: Some("ada".into()),
+                bot_id: bot.map(str::to_owned),
+                bot_workspace: true,
                 ..Default::default()
             },
         )))
@@ -125,6 +222,21 @@ impl Rig {
             .workflows()
             .expect("the workflow ledger is wired")
     }
+
+    /// Every run the harness started, with the MCP environment it was given.
+    fn runs(&self) -> Vec<(String, BTreeMap<String, String>)> {
+        self.runs.lock().unwrap().clone()
+    }
+
+    async fn wait_for(&self, what: &str, mut ready: impl FnMut(&Rig) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !ready(self) {
+            if tokio::time::Instant::now() >= deadline {
+                panic!("timed out waiting: {what}\nruns: {:?}", self.runs());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 async fn call(tools: &Tools, name: &str, args: Value) -> Value {
@@ -163,8 +275,14 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         for stage in ["implement", "review", "fix", "merge-proposal", "done"] {
             assert!(procedure.contains(stage), "the skill never says `{stage}`");
         }
+        let fix_loop = workflow["loops"]
+            .as_array()
+            .expect("the edges it counts")
+            .iter()
+            .find(|looped| looped["edge"] == "review-fix")
+            .expect("the fix loop is declared");
         assert_eq!(
-            workflow["loops"][0]["limit"], 3,
+            fix_loop["limit"], 3,
             "the fix loop's documented limit: {workflow}"
         );
 
@@ -360,4 +478,141 @@ async fn another_chats_session_cannot_read_or_move_the_run() {
     // The owner's run did not move.
     let unchanged = call(&tools, "workflow_state", json!({})).await;
     assert_eq!(unchanged["run"]["stage"], "implement");
+}
+
+/// The blocking finding on this PR: the tools must reach the session that does
+/// the work. A bot's thread carries the task marker on its own run (and not the
+/// bot's authority), walks the task's run by itself, and the conversation's
+/// session does not see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
+    let rig = Rig::new();
+    let chat_id = rig.chat("ada").await;
+    let spawned = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "fix the failing parser test in pond" }),
+        )
+        .await
+        .expect("spawnBotThread");
+    let thread = spawned["childChatId"]
+        .as_str()
+        .expect("a child chat")
+        .to_string();
+
+    // The thread is the bot's, and is not the bot's conversation.
+    let row = rig
+        .core
+        .workspace
+        .chat(&thread)
+        .unwrap()
+        .expect("the thread chat");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(row.parent_chat_id.as_deref(), Some(chat_id.as_str()));
+
+    // The run's session is stamped where the work happens — and only with that
+    // fact: the bot's identity still belongs to the conversation.
+    rig.wait_for("the thread ran", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("fix the failing parser test in pond"))
+    })
+    .await;
+    let (prompt, env) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("fix the failing parser test in pond"))
+        .expect("the thread's run");
+    assert!(prompt.contains("This is a thread you started"), "{prompt}");
+    assert_eq!(
+        env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str),
+        Some(thread.as_str()),
+        "env: {env:?}"
+    );
+    assert_eq!(
+        env.get(zeron_proto::McpServer::BOT_WORKSPACE_ENV)
+            .map(String::as_str),
+        Some("1"),
+        "the workflow is offered where the work is: {env:?}"
+    );
+    assert!(
+        env.get(zeron_proto::McpServer::BOT_ID_ENV).is_none(),
+        "a thread still sends as nobody: {env:?}"
+    );
+
+    // The conversation's own session keeps both markers: the bot's identity and
+    // the task marker (it walks a run for the work it does itself).
+    rig.wait_for("the bot answered the thread's result", |rig| {
+        rig.runs().iter().any(|(_, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(chat_id.as_str())
+        })
+    })
+    .await;
+    let (prompt, conversation_env) = rig
+        .runs()
+        .into_iter()
+        .find(|(_, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(chat_id.as_str())
+        })
+        .expect("the conversation's run");
+    assert!(prompt.contains("[result for"), "{prompt}");
+    assert_eq!(
+        conversation_env
+            .get(zeron_proto::McpServer::BOT_WORKSPACE_ENV)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        conversation_env
+            .get(zeron_proto::McpServer::BOT_ID_ENV)
+            .map(String::as_str),
+        Some("ada")
+    );
+
+    // The thread's own tools walk the task's run, and it is the thread's run.
+    let thread_tools = rig.tools_as(&thread, None);
+    for name in ["workflow_state", "advance", "workflow_criteria", "workflow_skill"] {
+        assert!(thread_tools.has(name), "a thread gets {name}");
+    }
+    assert!(
+        !thread_tools.has("create_thread"),
+        "and none of the bot's authority"
+    );
+    let started = call(
+        &thread_tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the parser test passes"] }),
+    )
+    .await;
+    assert_eq!(started["run"]["taskId"], format!("chat:{thread}"));
+    assert_eq!(started["run"]["chatId"], thread);
+    let moved = call(
+        &thread_tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review", "note": "the fix is in" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review");
+    assert_eq!(moved["run"]["loopsView"]["review-fix"]["count"], 0);
+    assert_eq!(moved["run"]["loopsView"]["review-fix"]["limit"], 3);
+
+    // The conversation's session has its own (empty) position: the thread's run
+    // is not visible as the bot's, and cannot be moved from there.
+    let conversation_tools = rig.tools(&chat_id);
+    let own = call(&conversation_tools, "workflow_state", json!({})).await;
+    assert!(own["run"].is_null(), "{own}");
+    let refusal = refused(
+        &conversation_tools,
+        "advance",
+        json!({ "stage": "merge-proposal" }),
+    )
+    .await;
+    assert!(refusal.contains("no workflow run"), "{refusal}");
+    // Still in review: the refused moves changed nothing.
+    let still = call(&thread_tools, "workflow_state", json!({})).await;
+    assert_eq!(still["run"]["stage"], "review");
 }

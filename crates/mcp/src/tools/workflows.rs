@@ -11,8 +11,10 @@
 //! stage by reading the skill, and every write is validated (a stage the
 //! workflow declares, a run that has not finished, criteria written once).
 //!
-//! The tools are the bot's own: the engine pins each call to the chat the agent
-//! is running in, so a session reads and moves only its own task.
+//! Where a bot works — its own conversation and the threads it started — the
+//! tools are offered (the engine marks such a session with
+//! `ZERON_BOT_WORKSPACE`), and each call is pinned to the chat the agent is
+//! running in: a session reads and moves only its own task.
 
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -58,6 +58,11 @@ pub struct Origin {
     /// reports back to it ([`crate::tools::CREATE_THREAD`]), and write to the
     /// other bots (`message_bot`).
     pub bot_id: Option<String>,
+    /// The chat a bot works in — its conversation or a thread it started
+    /// ([`zeron_proto::McpServer::BOT_WORKSPACE_ENV`]): where a task's workflow
+    /// is offered (issue #46, ADR 0021). Separate from [`Self::bot_id`], which
+    /// carries the bot's own authority and is a thread's to nobody.
+    pub bot_workspace: bool,
 }
 
 /// How an agent works with others (Settings → General).
@@ -111,6 +116,7 @@ impl Origin {
                 read(zeron_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
             ),
             bot_id: read(zeron_proto::McpServer::BOT_ID_ENV),
+            bot_workspace: read(zeron_proto::McpServer::BOT_WORKSPACE_ENV).as_deref() == Some("1"),
         }
     }
 }

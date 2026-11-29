@@ -8,10 +8,12 @@
 //! following the skill, and calls here to record it.
 //!
 //! The gate is the chat's own: an agent caller works as **the chat it is running
-//! in** — the thread a task's work happens in — and every read and write is
-//! scoped to that chat's runs, so one session can neither read nor move another
-//! task's position. The app and a peer device name the chat or the task
-//! themselves, which is how a sidepane asks "what is this task in".
+//! in**, and every read and write is scoped to that chat's runs, so one session
+//! can neither read nor move another task's position. Threads own the work
+//! (ADR 0020), so a bot's thread is where a task's run lives and is walked; the
+//! conversation starts and walks its own only for the work it does itself. The
+//! app and a peer device name the chat or the task themselves, which is how a
+//! sidepane asks "what is this task in".
 //!
 //! Writes are validated by the ledger (`crate::workflows`), not by the caller: a
 //! stage the workflow does not declare, a move out of a finished run, a move onto
@@ -297,24 +299,28 @@ impl EngineRpc {
         object.insert("finished".into(), template.is_finished(&run.stage).into());
         object.insert("summary".into(), run.summary().into());
         object.insert("template".into(), template.view());
-        object.insert(
-            "loopsView".into(),
-            run.loops
-                .iter()
-                .map(|(edge, count)| {
-                    let limit = template.loop_limit(edge);
-                    (
-                        edge.clone(),
-                        json!({
-                            "count": count,
-                            "limit": limit,
-                            "limitReached": limit.is_some_and(|limit| *count >= limit),
-                        }),
-                    )
-                })
-                .collect::<serde_json::Map<String, serde_json::Value>>()
-                .into(),
-        );
+        // Every edge the workflow counts, including the ones not yet crossed:
+        // a reader sees `review-fix` at 0 of 3 rather than a key that appears
+        // only after the first round.
+        let mut loops = serde_json::Map::new();
+        for looped in template.loops {
+            let count = run.loop_count(looped.edge);
+            loops.insert(
+                looped.edge.to_string(),
+                json!({
+                    "count": count,
+                    "limit": looped.limit,
+                    "limitReached": looped.limit.is_some_and(|limit| count >= limit),
+                }),
+            );
+        }
+        // A row written before an edge was declared keeps its count visible.
+        for (edge, count) in &run.loops {
+            loops.entry(edge.clone()).or_insert_with(|| {
+                json!({ "count": count, "limit": null, "limitReached": false })
+            });
+        }
+        object.insert("loopsView".into(), loops.into());
         object.insert(
             "nextStages".into(),
             if template.is_finished(&run.stage) {

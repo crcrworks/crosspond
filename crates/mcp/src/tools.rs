@@ -1225,12 +1225,12 @@ impl Tools {
                 // A commitment is a bot's own debt: only its conversation owes
                 // one (ADR 0018).
                 COMMITMENT | COMMITMENTS => self.bot_id().is_some(),
-                // A workflow position belongs to the chat walking the task: a
-                // bot's conversation starts one, and the thread it started
-                // (which carries the same bot id) records its stages
-                // (issue #46, ADR 0021).
+                // A workflow position belongs to the chat walking the task
+                // (ADR 0020: threads own the work): offered in a bot's own
+                // conversation and in a thread it started, which is where the
+                // task's stages are actually recorded (issue #46, ADR 0021).
                 WORKFLOW_STATE | WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_SKILL => {
-                    self.bot_id().is_some()
+                    self.bot_workspace()
                 }
                 // Making and configuring bots is the settings bot's job, not
                 // every bot's (design 3.9): offered only in its conversation,
@@ -1247,6 +1247,14 @@ impl Tools {
     /// conversation (the engine sets [`zeron_proto::McpServer::BOT_ID_ENV`]).
     fn bot_id(&self) -> Option<&str> {
         self.zeron.origin().bot_id.as_deref().filter(|bot| !bot.is_empty())
+    }
+
+    /// Whether this server's agent works in a chat that belongs to a bot — its
+    /// conversation, or a thread it started
+    /// ([`zeron_proto::McpServer::BOT_WORKSPACE_ENV`]): the task's workflow is
+    /// offered there, and nowhere else.
+    fn bot_workspace(&self) -> bool {
+        self.zeron.origin().bot_workspace
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -3257,8 +3265,9 @@ mod tests {
     }
 
     /// A task's workflow position: the three write tools and the skill reach
-    /// the engine methods, a bot's conversation is offered them, a plain chat
-    /// is not, and an advance without a stage refuses before it writes.
+    /// the engine methods, a bot's conversation and a thread it started are
+    /// offered them (the thread without the bot's authority), a plain chat is
+    /// not, and an advance without a stage refuses before it writes.
     #[tokio::test]
     async fn a_task_walks_its_workflow_through_the_tools() {
         let world = Arc::new(World::default());
@@ -3277,18 +3286,38 @@ mod tests {
                 .any(|def| def.name == WORKFLOW_STATE),
             "a workflow position belongs to the chat walking the task"
         );
+        // The bot's conversation.
         let tools = agent_tools(
             world.clone(),
             Origin {
                 bot_id: Some("ada".into()),
                 chat_id: Some("chat-ada".into()),
                 device_id: Some("dev-local".into()),
+                bot_workspace: true,
                 ..Default::default()
             },
         );
         for name in [WORKFLOW_STATE, WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL] {
             assert!(tools.list().iter().any(|def| def.name == name), "{name}");
         }
+        // A thread the bot started: no bot id (it sends as nobody, ADR 0008),
+        // but the work — and so the task's workflow — is there.
+        let thread = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-thread".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        for name in [WORKFLOW_STATE, WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL] {
+            assert!(thread.list().iter().any(|def| def.name == name), "{name}");
+        }
+        assert!(
+            !thread.list().iter().any(|def| def.name == CREATE_THREAD),
+            "a thread still starts none of its own: the workflow marker grants no authority"
+        );
 
         let read = tools
             .call(WORKFLOW_STATE, json!({}))

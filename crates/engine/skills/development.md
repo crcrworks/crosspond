@@ -9,6 +9,11 @@ around it.
 
 Stages: `implement` → `review` → `fix` (loop) → `merge-proposal` → `done`.
 
+The run belongs to the chat that does the work. If a bot handed you this task as
+a thread, the thread is the task: start the run here, and every move below is
+recorded here. A bot's own conversation walks a run only for the work it does
+itself — not for a thread's task.
+
 ## 1. Start, and freeze what "done" means
 
 1. `workflow_skill` (`development`) if you have not read this file in this task.
@@ -78,4 +83,7 @@ advance, and the run stays as the record of how the task went.
   silently reset.
 - Frozen criteria are read-only; the refusal is the reminder that the goal was
   agreed before the work started, not after it.
-- One run per task, one chat owns it. Another chat asking about it is refused.
+- One run per task, and one run per chat. Another chat asking about it is
+  refused; the app can read every task's stage.
+- A thread gets a task's workflow, not the bot's authority: `create_thread` and
+  `message_bot` belong to the bot's own conversation.
