@@ -1848,11 +1848,14 @@ local function Composer(): Node
 				return at + hold:get()
 			end,
 			-- (There while any thread of it is open: the strip takes its own
-			-- height as it lays out, and the page keeps clear by it.)
+			-- height as it lays out, and the page keeps clear by it. It takes
+			-- the whole of the conversation's width: the row above centres its
+			-- children, and the strip's words read from the pill's left edge.)
 			ui.show(function(): boolean
 				local id = session_id:get()
 				return not new_chat() and id ~= nil and #ChildStrip.open(id) > 0
 			end, ui.div {
+				grow = 1,
 				w_full = true,
 				max_w = function(): number
 					return prefs.conversation_width:get()

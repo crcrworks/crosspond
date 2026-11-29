@@ -1877,20 +1877,23 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
-			-- (A conversation's child threads, while any is open: over the
-			-- pill, as wide as it.)
-			-- (There while any thread of it is open: the strip takes its own
-			-- height as it lays out, and the page keeps clear by it.)
-			ui.show(function(): boolean
-				local id = session_id:get()
-				return not new_chat() and id ~= nil and #ChildStrip.open(id) > 0
-			end, ui.div {
+			-- (The pill and, over it while any thread of the conversation is
+			-- open, its strip of child threads: one column, as wide as the
+			-- conversation's own, so the two stand at the same edges. The row
+			-- above centres its children (and its y is the block's));
+			-- `Dock.Dock` below is told the two as one.)
+			ui.column {
+				id = "chat-composer-block",
 				w_full = true,
+				shrink = 0,
 				max_w = function(): number
 					return prefs.conversation_width:get()
 				end,
-				shrink = 0,
 				ChildStrip.ChildStrip {
+					open = function(): boolean
+						local id = session_id:get()
+						return not new_chat() and id ~= nil and #ChildStrip.open(id) > 0
+					end,
 					chat = function(): string?
 						return session_id:get()
 					end,
@@ -1903,7 +1906,6 @@ local function Composer(): Node
 					folds = shared.child_strip_folds,
 					height = shared.child_strip_h,
 				},
-			}),
 			ui.div {
 				id = "chat-composer",
 				hook = "chat.composer",
@@ -1937,6 +1939,7 @@ local function Composer(): Node
 				ui.show(function(): boolean
 					return not route.needs_project:get() and route.current:get().name ~= "plugin"
 				end, composer()),
+			},
 			},
 		},
 		-- Files carried over the chat (the page or the composer): all of it

@@ -83,7 +83,9 @@ local function chip(t: BotThreads.Thread, folded: () -> boolean, open: () -> ())
 		gap = GAP,
 		items = "start",
 		rounded = CHIP_RADIUS,
-		bg = "$surface.raised",
+		-- (No fill at rest: the row is words over the conversation, as the
+		-- chips under the pill are, and takes its wash only under the pointer.)
+		bg = "#00000000",
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
 		border = true,

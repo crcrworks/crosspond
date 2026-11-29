@@ -49,3 +49,13 @@ fn the_strip_holds_the_open_threads_and_folds_them() {
     assert!(shows(&mut app, "Fold the threads"));
     assert!(app.error().is_none(), "{:?}", app.error());
 }
+
+#[test]
+fn the_strip_stands_over_the_pill_at_its_edges() {
+    let mut app = chat();
+    let strip = app.bounds("#chat-child-strip");
+    let pill = app.bounds("#chat-composer");
+    eprintln!("STRIP {strip:?} PILL {pill:?}");
+    assert!((strip.x - pill.x).abs() < 2., "the strip starts at the pill's left edge: {strip:?} vs {pill:?}");
+    assert!((strip.width - pill.width).abs() < 2., "and is as wide: {strip:?} vs {pill:?}");
+}

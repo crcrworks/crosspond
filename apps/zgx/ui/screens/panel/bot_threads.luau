@@ -12,7 +12,7 @@
 -- (`account/bot_threads`), never on a timer.
 
 local ds = require("@ds")
-local Badge = require("@ds/badge")
+local badge = require("@ds/badge")
 local Icon = require("@ds/icon")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
@@ -52,7 +52,7 @@ local function state_word(t: BotThreadsStore.Thread): string
 	return locale.s("chat.child_strip.queued")
 end
 
-local function tone(t: BotThreadsStore.Thread): Badge.Tone
+local function tone(t: BotThreadsStore.Thread): badge.Tone
 	if t.status == "failed" then
 		return "danger"
 	elseif t.status == "awaitingInput" then
@@ -147,9 +147,14 @@ function M.BotThreads(props: Props): Node
 					},
 				},
 			},
-			Badge { function(): string
-				return state_word(t)
-			end, tone = tone(t), size = "sm", shape = "pill" },
+			badge.Badge {
+				function(): string
+					return state_word(t)
+				end,
+				tone = tone(t),
+				size = "sm",
+				shape = "pill",
+			},
 		}
 	end
 	return ui.column {

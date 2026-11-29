@@ -100,6 +100,10 @@ function M.seed(chat: string, list: { Thread })
 	for _, t in ipairs(list) do
 		table.insert(stamped, t)
 	end
+	-- (Oldest first, as a read keeps them: `of` and the archive read it so.)
+	table.sort(stamped, function(a: Thread, b: Thread): boolean
+		return a.created < b.created
+	end)
 	threads:set_key(chat, stamped)
 	asked[chat] = M.stamp(chat)
 end
