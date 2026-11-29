@@ -206,7 +206,12 @@ composer's model picker therefore binds to the bot in such a conversation: it
 reads the binding (never the chat's copy, which lags a turn in flight), shows
 the binding's pinned model, says *Agent default (…)* in words when the
 binding pins none (never a catalog default the turn would not run), writes a
-pick through `SetBotBinding`, and keeps no composer pick of its own. Ordinary
+pick through `SetBotBinding`, and keeps no composer pick of its own — a picked
+model carries its own agent with it, as a pick in an ordinary chat does, so a
+bot whose agent can't run it is repaired by picking another agent's model. The
+binding keeps the id its agent declares, however many `/` segments it has
+(Pi's `opencode-go/deepseek-v4.1-flash`), which is what the picker reads back
+and names from the binding's own agent. Ordinary
 chats are unchanged (issue #18,
 [ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md)).
 
