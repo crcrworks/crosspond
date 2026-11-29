@@ -41,7 +41,9 @@ use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD, MODEL_ENTRIES, REGISTER_MODE
 use commitments::{
     COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
 };
-use bots_admin::{CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL};
+use bots_admin::{
+    CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL, RENAME_BOT,
+};
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
     START_TASK, TASKS, UPDATE_TASK, StartTaskArgs, TasksArgs, UpdateTaskArgs,
@@ -563,6 +565,18 @@ fn catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: RENAME_BOT,
+            description: RENAME_BOT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot's id, a unique id prefix, or its exact name. Omit it for yourself (the settings bot)." },
+                    "name": { "type": "string", "description": "What the person will now call it: one or two words, as they said it. Its id and home stay." }
+                },
+                "required": ["name"]
+            }),
+        },
+        ToolDef {
             name: DELETE_BOT_TOOL,
             description: DELETE_BOT_DESCRIPTION,
             input_schema: json!({
@@ -692,6 +706,11 @@ Read or change the model a bot runs on: its harness, an optional model id, an op
 Without `harness` it only reads, and answers the current binding. A change applies to the bot and to \
 its conversation at once, so its next turn is the new one. Only what the harness declares is accepted \
 (see list_models): never guess a model id, and report a refusal as it is.";
+
+const RENAME_BOT_DESCRIPTION: &str = "\
+Rename a bot: what the person calls it, in the sidebar and in messages. Its id, its conversation and \
+its home folder stay as they are. Rename only a bot the person named, in their own words: a rename \
+changes nothing the bot does, so there is nothing to warn about unless they expected otherwise.";
 
 const DELETE_BOT_DESCRIPTION: &str = "\
 Delete a bot's row: its place in the sidebar goes, while its conversation and its home folder on disk \
@@ -1317,7 +1336,7 @@ impl Tools {
                 // Making and configuring bots is the settings bot's job, not
                 // every bot's (design 3.9): offered only in its conversation,
                 // and the engine refuses any other caller as well.
-                CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | DELETE_BOT_TOOL => {
+                CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | RENAME_BOT | DELETE_BOT_TOOL => {
                     self.bot_id() == Some(zeron_proto::SETTINGS_BOT_ID)
                 }
                 _ => true,
@@ -1393,6 +1412,7 @@ impl Tools {
             MESSAGE_BOT => self.message_bot(parse(args)?).await,
             CREATE_BOT_TOOL => self.create_bot(parse(args)?).await,
             CONFIGURE_BOT_MODEL => self.configure_bot_model(parse(args)?).await,
+            RENAME_BOT => self.rename_bot(parse(args)?).await,
             DELETE_BOT_TOOL => self.delete_bot(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
@@ -2880,6 +2900,13 @@ mod tests {
                         "projects": [],
                     }))
                 }
+                methods::RENAME_BOT => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": params["botId"],
+                        "name": params["name"],
+                    }))
+                }
                 methods::SET_BOT_BINDING => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({
@@ -3590,7 +3617,7 @@ mod tests {
     /// The settings bot's tools: offered only in its own conversation, and
     /// wired to the engine calls that gate on the same thing.
     #[tokio::test]
-    async fn the_settings_bot_makes_configures_and_deletes_bots_and_no_one_else_does() {
+    async fn the_settings_bot_makes_configures_renames_and_deletes_bots_and_no_one_else_does() {
         let world = Arc::new(World::default());
         // Every other bot's conversation, and a plain chat: not a settings
         // surface (the engine refuses those callers too).
@@ -3603,7 +3630,7 @@ mod tests {
             origin("chat-alpha-1"),
         ] {
             let tools = agent_tools(world.clone(), origin);
-            for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, DELETE_BOT_TOOL] {
+            for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, RENAME_BOT, DELETE_BOT_TOOL] {
                 assert!(!tools.has(name), "{name} is the settings bot's");
             }
         }
@@ -3616,7 +3643,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, DELETE_BOT_TOOL] {
+        for name in [CREATE_BOT_TOOL, CONFIGURE_BOT_MODEL, RENAME_BOT, DELETE_BOT_TOOL] {
             assert!(settings.has(name));
         }
 
@@ -3666,6 +3693,22 @@ mod tests {
             assert_eq!(params["botId"], "ada");
             assert_eq!(params["backend"]["model"], "mock-narrow");
         }
+
+        // Rename: by the id the read answered with, as the person said it.
+        let renamed = settings
+            .call(RENAME_BOT, json!({ "bot": "ada", "name": "Ada Lovelace" }))
+            .await
+            .unwrap();
+        assert_eq!(renamed["bot"]["name"], "Ada Lovelace", "{renamed}");
+        assert!(renamed["note"].as_str().unwrap().contains("Renamed"));
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::RENAME_BOT);
+            assert_eq!(params["botId"], "ada");
+            assert_eq!(params["name"], "Ada Lovelace");
+        }
+        assert!(settings.call(RENAME_BOT, json!({ "name": " " })).await.is_err());
 
         // Delete: refused for the settings bot itself before anything is
         // written, and otherwise the engine's delete.

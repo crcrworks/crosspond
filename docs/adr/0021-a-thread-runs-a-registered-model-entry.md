@@ -40,6 +40,10 @@ model this device no longer offers is refused rather than substituted — a thre
 silently running on another model is a lie about where the work went. An entry
 another bot registered for itself is not this bot's to name, and an agent can
 only register, retune or delete within its own scope (its own bot, or shared).
+The **settings bot is the exception**: it arranges every bot's entries, shared
+or one bot's own, as the person's app does — settings work is delegated to it
+and applied in bulk (ADR 0022), so the scopes the Bots page offers are scopes
+its `register_model` can name.
 That scope is read from the stored entry, not just from the request: naming
 another bot's `id` is refused rather than taken over, and an entry never moves
 between shared and a bot's own by being rewritten.

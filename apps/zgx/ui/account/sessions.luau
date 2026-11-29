@@ -227,6 +227,12 @@ function M.set_bot_binding(req: { bot: string, harness: string, model: string?, 
 	return ui.call("sessions.set_bot_binding", req)
 end
 
+-- The bot's name as its pane edits it (`RenameBot`): its row comes back
+-- through `WatchBots`, as everything of a bot does.
+function M.rename_bot(bot: string, name: string): any
+	return ui.call("sessions.rename_bot", { bot = bot, name = name })
+end
+
 function M.mention(chat: string, text: string, title: string?): any
 	return ui.call("sessions.mention", { chat = chat, text = text, title = title })
 end

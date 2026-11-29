@@ -12,6 +12,8 @@ ds.setup()
 
 local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
+local models = require("@account/models")
+local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
 
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`), so the
@@ -21,7 +23,7 @@ sessions.now:set(({
 	state = "ready",
 	here = "mac",
 	bots = {
-		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "acp.claude-code", model = "opus-4.5", reasoning = "high" } },
+		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" } },
 	},
 	devices = { { id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true } },
 	projects = {},
@@ -34,6 +36,20 @@ sessions.now:set(({
 	places = { pinned = {}, sections = {} },
 	places_ready = true,
 }) :: any)
+
+-- This device's models, as the pane's own picker reads them (`chat.catalog`),
+-- and the purpose labels Ada's threads may be started on (the registry).
+chat_store.catalog:set(({
+	state = "ready",
+	harnesses = { { id = "claude-code", label = "Claude Code" } },
+	models = {
+		{ value = "claude-code/opus-4.5", label = "Opus 4.5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
+		{ value = "claude-code/sonnet-5", label = "Sonnet 5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
+	},
+}) :: any)
+models.seed({
+	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+})
 
 -- Ada's two open threads (the strip's own rows, as the engine lists them).
 --

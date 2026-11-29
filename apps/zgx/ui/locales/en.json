@@ -1715,6 +1715,49 @@
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
       }
     },
+    "bots": {
+      "title": "Bots",
+      "description": "Every bot this profile knows: the model its own turns run, and the models its threads may be started on.",
+      "terms": "bots agents models threads settings",
+      "table": {
+        "title": "All bots",
+        "description": "One bot's own turns run its model; its threads run the model their spawn names, and the bot's model otherwise.",
+        "terms": "model agent bot picker bulk",
+        "hint": "Pick a bot to change its model; pick several to set one model on all of them."
+      },
+      "selected": "{n} selected",
+      "select_all": "Select every bot",
+      "select": "Select {name}",
+      "model": {
+        "label": "Model",
+        "none": "Agent default",
+        "for_selected": "Model for the selected",
+        "failed": "The model wasn't changed"
+      },
+      "threads": {
+        "none": "No thread models"
+      },
+      "everyone": "Every bot",
+      "none": "Nothing here yet.",
+      "thread_models": {
+        "title": "Thread models",
+        "description": "The purpose labels a bot's threads may be named by: a shared one is every bot's, a bot's own wins over a shared one of the same label.",
+        "terms": "registry purpose labels implementation review japanese spawn",
+        "failed": "The thread model wasn't changed",
+        "remove": "Delete {label}"
+      },
+      "add": {
+        "title": "Add a thread model",
+        "description": "A label in your words, and the model its threads run.",
+        "label": "Purpose",
+        "placeholder": "implementation",
+        "model": "Model",
+        "choose": "Pick a model",
+        "scope": "For",
+        "action": "Add",
+        "failed": "The thread model wasn't added"
+      }
+    },
     "devices": {
       "title": "Devices",
       "terms": "machines computers remote this device other devices rename remove delete forget",
@@ -3640,7 +3683,8 @@
         "mcp": "MCP servers",
         "skills": "Skills",
         "memory": "Memory",
-        "automations": "Automations"
+        "automations": "Automations",
+        "threads": "Thread models"
       },
       "field": {
         "device": "Device",
@@ -3648,11 +3692,12 @@
         "instructions_note": "Where it behaves from: BOTS.md in the bot's home.",
         "agent": "Agent",
         "model": "Model",
-        "effort": "Effort"
+        "effort": "Effort",
+        "name": "Name"
       },
       "model": {
         "none": "Not pinned",
-        "by_purpose": "A model per kind of thread arrives with the per-purpose registry."
+        "failed": "The model wasn't changed"
       },
       "mcp": {
         "summary": "{connected} of {total} connected",
@@ -3666,6 +3711,15 @@
       },
       "memory": {
         "note": "MEMORY.md is the index; the topics live in memory/, one file each."
+      },
+      "name": {
+        "placeholder": "The bot's name",
+        "save": "Save",
+        "failed": "The name wasn't changed"
+      },
+      "threads": {
+        "empty": "No thread models yet: its threads start on the model above.",
+        "note": "The purpose labels its threads may be named. Edited in Settings → Bots."
       }
     }
   },

@@ -33,6 +33,9 @@ local AutomationsStore = require("@account/automations")
 local AutomationsSection = require("@app/screens/panel/automations")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
+local BotModels = require("@account/models")
+local chat_store = require("@app/screens/chat/store")
+local toast = require("@ds/toast")
 
 local M = {}
 
@@ -152,6 +155,106 @@ local function agent_name(harness: string?): string?
 	return (string.gsub(harness, "^acp%.", ""))
 end
 
+-- The bot's row as it now reads (`WatchBots` moves it).
+local function live_bot(id: string): sessions.Bot?
+	for _, b in sessions.bots:get() do
+		if b.id == id then
+			return b
+		end
+	end
+	return nil
+end
+
+local function binding_of(id: string): sessions.BotBinding?
+	local b = live_bot(id)
+	return if b and type(b.backend) == "table" then b.backend else nil
+end
+
+-- A model as the agent declares it: the picker's spelling is `<agent>/<id>`,
+-- and only the agent's own prefix comes off — a model's id may hold a `/` of
+-- its own (Pi's `opencode-go/deepseek-v4.1-flash`).
+local function declared_id(harness: string?, model: string?): string?
+	if type(model) ~= "string" or model == "" then
+		return nil
+	end
+	if type(harness) == "string" and harness ~= "" and string.sub(model, 1, #harness + 1) == harness .. "/" then
+		return string.sub(model, #harness + 2)
+	end
+	return model
+end
+
+-- A binding as its picker reads it: "" where it pins no model (the agent's
+-- own default is what runs).
+local function wired(binding: sessions.BotBinding?): string
+	if binding == nil or type(binding.model) ~= "string" or binding.model == "" then
+		return ""
+	end
+	local harness = if type(binding.harness) == "string" then binding.harness else ""
+	local model = declared_id(harness, binding.model) or binding.model
+	return if harness == "" then model else `{harness}/{model}`
+end
+
+-- This device's catalog (`chat.catalog`, as the composer reads it): the models
+-- a bot's binding may name.
+local function catalog_model(value: string): any
+	for _, m in chat_store.catalog:get().models or {} do
+		if m.value == value then
+			return m
+		end
+	end
+	return nil
+end
+
+local function model_options(): { any }
+	local out: { any } = {}
+	for _, m in chat_store.catalog:get().models or {} do
+		local group = m.harness
+		for _, h in chat_store.catalog:get().harnesses or {} do
+			if h.id == m.harness then
+				group = h.label
+			end
+		end
+		table.insert(out, { value = m.value, label = m.label, group = group })
+	end
+	return out
+end
+
+local function level_options(value: string): { any }
+	local m = catalog_model(value)
+	local out: { any } = {}
+	for _, level in (if m then m.efforts else nil) or {} do
+		table.insert(out, { value = level.value, label = level.label })
+	end
+	return out
+end
+
+-- Write the bot's binding (`SetBotBinding`, the one write the composer's
+-- picker and Settings → Bots make too): a model of another agent takes that
+-- agent with it, and an effort the model does not declare is let go rather
+-- than refused.
+local function write_binding(id: string, value: string, reasoning: string?)
+	local now = binding_of(id)
+	local harness = if now and type(now.harness) == "string" then now.harness else ""
+	local model: string? = nil
+	if value ~= "" then
+		local m = catalog_model(value)
+		if m then
+			harness = m.harness or harness
+			model = declared_id(harness, value)
+		else
+			harness = string.match(value, "^([^/]+)/") or harness
+			model = declared_id(harness, value)
+		end
+	end
+	sessions.set_bot_binding({ bot = id, harness = harness, model = model, reasoning = reasoning }):after(function() end, function(err: any)
+		toast.show {
+			title = locale.s("panel.bot_info.model.failed"),
+			body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+			tone = "danger",
+		}
+	end)
+end
+
 -- A settings group: its title row (a chevron, the title, a summary at its
 -- end) and, open, its rows under it. Its open state is kept for the pane
 -- (per conversation), so a group left open stays open.
@@ -247,6 +350,183 @@ local function nothing(id: string, words: string): Node
 		py = "$space.2",
 		ui.text { words, wrap = true, text_size = "$font.size.sm" },
 	}
+end
+
+-- What the binding keeps of an effort: "" where none is pinned.
+local function effort_of(binding: sessions.BotBinding?): string
+	if binding and type(binding.reasoning) == "string" then
+		return binding.reasoning
+	end
+	return ""
+end
+
+-- The bot's name, editable here (`RenameBot`): the field holds what is
+-- being typed, and follows the bot's row whenever it is not being typed in
+-- (a name changed from Settings → Bots, or by the settings bot).
+local function name_field(id: string): Node
+	return ui.component(function(): Node
+		local b = live_bot(id)
+		local typed = ui.use_state(if b then b.name else "")
+		local focused = ui.use_state(false)
+		ui.effect(function()
+			local now = live_bot(id)
+			local name = if now then now.name else ""
+			if not focused:peek() and name ~= typed:peek() then
+				typed:set(name)
+			end
+		end)
+		local function trimmed(): string
+			return (string.gsub(typed:get(), "^%s*(.-)%s*$", "%1"))
+		end
+		local function save()
+			local name = trimmed()
+			if name == "" then
+				return
+			end
+			sessions.rename_bot(id, name):after(function() end, function(err: any)
+				toast.show {
+					title = locale.t("panel.bot_info.name.failed"),
+					body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+					tone = "danger",
+				}
+			end)
+		end
+		return ui.row {
+			w_full = true,
+			gap = "$space.2",
+			items = "end",
+			ui.div {
+				id = "panel-bot-info-name",
+				grow = 1,
+				min_w = 0,
+				ds.TextField {
+					value = typed,
+					label = locale.t("panel.bot_info.field.name"),
+					placeholder = locale.t("panel.bot_info.name.placeholder"),
+					size = "sm",
+					on_focus_change = function(on: boolean)
+						focused:set(on)
+					end,
+					on_commit = save,
+				},
+			},
+			ds.Button {
+				id = "panel-bot-info-name-save",
+				locale.t("panel.bot_info.name.save"),
+				tone = "secondary",
+				size = "sm",
+				disabled = function(): boolean
+					return trimmed() == ""
+				end,
+				on_click = save,
+			},
+		}
+	end)({})
+end
+
+-- The purpose labels a bot's threads may be started on, read from the
+-- registry as it stands: a label set in Settings → Bots (or by the bot's own
+-- `register_model`) shows here without the pane rebuilding.
+local ThreadModels = ui.component(function(props: { bot: string }): Node
+	local entries = BotModels.of_bot(props.bot)
+	if #entries == 0 then
+		return nothing("panel-bot-info-threads-empty", locale.s("panel.bot_info.threads.empty"))
+	end
+	local rows: { Node } = {}
+	for _, e in entries do
+		table.insert(rows, field(e.label, BotModels.describe(e)))
+	end
+	table.insert(rows, ui.text {
+		locale.t("panel.bot_info.threads.note"),
+		w_full = true,
+		wrap = true,
+		py = "$space.1",
+		text_size = SUB,
+		color = "$text.tertiary",
+	})
+	return ui.column { w_full = true, table.unpack(rows) }
+end)
+
+-- The bot's model and effort as the composer picks them for it: the binding
+-- it runs, written through `SetBotBinding` — the one write the composer's
+-- picker and Settings → Bots make too. The picker follows the binding once
+-- `WatchBots` has it (and not while a choice is being made).
+local function model_fields(id: string): Node
+	return ui.component(function(): Node
+		local current = ui.use_state(wired(binding_of(id)))
+		local effort = ui.use_state(effort_of(binding_of(id)))
+		ui.effect(function()
+			local now = wired(binding_of(id))
+			if now ~= current:peek() then
+				current:set(now)
+			end
+			local level = effort_of(binding_of(id))
+			if level ~= effort:peek() then
+				effort:set(level)
+			end
+		end)
+		local function levels(value: string): { any }
+			return level_options(value)
+		end
+		local function pick(v: string)
+			-- (An effort the new model does not declare is let go here, as
+			-- the engine would refuse it.)
+			local kept = effort:peek()
+			local found = false
+			for _, level in levels(v) do
+				if level.value == kept then
+					found = true
+				end
+			end
+			write_binding(id, v, if found then kept else nil)
+		end
+		local effort_select = ui.div {
+			id = "panel-bot-info-effort",
+			w_full = true,
+			ds.Select {
+				value = effort,
+				name = locale.t("panel.bot_info.field.effort"),
+				size = "sm",
+				w_full = true,
+				placeholder = locale.t("panel.bot_info.model.none"),
+				options = function(): { any }
+					local out: { any } = { { value = "", label = locale.s("panel.bot_info.model.none") } }
+					for _, level in levels(current:get()) do
+						table.insert(out, level)
+					end
+					return out
+				end,
+				on_change = function(v: string)
+					write_binding(id, current:get(), if v == "" then nil else v)
+				end,
+			},
+		}
+		return ui.column {
+			w_full = true,
+			gap = "$space.2",
+			ui.div {
+				id = "panel-bot-info-model",
+				w_full = true,
+				ds.Select {
+					value = current,
+					name = locale.t("panel.bot_info.field.model"),
+					size = "sm",
+					w_full = true,
+					options = function(): { any }
+						local out: { any } = { { value = "", label = locale.s("panel.bot_info.model.none") } }
+						for _, o in model_options() do
+							table.insert(out, o)
+						end
+						return out
+					end,
+					on_change = pick,
+				},
+			},
+			ui.show(function(): boolean
+				return #levels(current:get()) > 0
+			end, effort_select),
+		}
+	end)({})
 end
 
 local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, title: string) -> ()): Node
@@ -388,6 +668,20 @@ function M.Pane(props: Props): Node
 		end
 		view:set_key({ id }, v)
 	end
+	-- This device's models, for the bot's own model picker (the catalog the
+	-- composer reads), and its thread models (the registry Settings → Bots
+	-- edits): each read once while the pane is up, never on a timer.
+	ui.effect(function()
+		if props.showing and not props.showing() then
+			return
+		end
+		if chat_store.catalog:get().state == "looking" then
+			pcall(chat_store.load_catalog)
+		end
+		if BotModels.now:get().state ~= "ready" then
+			pcall(BotModels.load)
+		end
+	end)
 	-- The MCP servers, read once while the pane is up (the account's, as
 	-- Settings → MCP lists them).
 	ui.effect(function()
@@ -716,18 +1010,17 @@ function M.Pane(props: Props): Node
 							size = 20,
 							label = if bot then bot.name else "",
 						},
-						ui.text { function(): string
-							return if bot then bot.name else ""
-						end, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
 						ui.text {
 							function(): string
 								return if bot then `@{bot.handle}` else ""
 							end,
+							grow = 1,
+							min_w = 0,
 							truncate = true,
-							text_size = SUB,
-							color = "$text.tertiary",
+							text_size = "$font.size.sm",
 						},
 					},
+					if bot then name_field(bot.id) else nil,
 					field(locale.s("panel.bot_info.field.device"), (if bot then (device_name(bot.device) or bot.device) else "")),
 					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
 				}
@@ -739,19 +1032,16 @@ function M.Pane(props: Props): Node
 				return ui.column {
 					w_full = true,
 					field(locale.s("panel.bot_info.field.agent"), agent_name(harness) or locale.s("panel.bot_info.model.none")),
-					field(locale.s("panel.bot_info.field.model"), (if bot and bot.backend and bot.backend.model then bot.backend.model else locale.s("panel.bot_info.model.none"))),
-					field(locale.s("panel.bot_info.field.effort"), (if bot and bot.backend and bot.backend.reasoning then bot.backend.reasoning else locale.s("panel.bot_info.model.none"))),
-					-- (By purpose, once #33 lands: the registry the bot picks a
-					-- model from for each kind of thread.)
-					ui.text {
-						locale.t("panel.bot_info.model.by_purpose"),
-						w_full = true,
-						wrap = true,
-						py = "$space.1",
-						text_size = SUB,
-						color = "$text.tertiary",
-					},
+					if bot then model_fields(bot.id) else nil,
 				}
+			end),
+			-- The purpose labels its threads may be started on (the model
+			-- registry, ADR 0021): read here, edited in Settings → Bots, where
+			-- they are listed across bots.
+			group(id, "threads", locale.s("panel.bot_info.group.threads"), function(): string
+				return tostring(if bot then #BotModels.of_bot(bot.id) else 0)
+			end, function(): Node
+				return if bot then ThreadModels { bot = bot.id } else nil
 			end),
 			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
 				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })

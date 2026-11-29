@@ -1,5 +1,5 @@
-//! The settings bot's own tools: make a bot, read or change its binding, delete
-//! one.
+//! The settings bot's own tools: make a bot, read or change its binding, rename
+//! one, delete one.
 //!
 //! Bot creation is a conversation, not a form (design 3.9, issue 39): the engine
 //! ships one bot — Settings — and this is how it makes the others. Two things
@@ -24,6 +24,7 @@ use super::Tools;
 
 pub(super) const CREATE_BOT: &str = "create_bot";
 pub(super) const CONFIGURE_BOT_MODEL: &str = "configure_bot_model";
+pub(super) const RENAME_BOT: &str = "rename_bot";
 pub(super) const DELETE_BOT: &str = "delete_bot";
 
 #[derive(Deserialize)]
@@ -50,6 +51,14 @@ pub(super) struct ConfigureBotModelArgs {
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RenameBotArgs {
+    /// A bot's name or id; omitted means the settings bot itself.
+    bot: Option<String>,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +151,39 @@ impl Tools {
             "bot": updated,
             "previous": current,
             "note": "Applied to the bot and to its conversation: its next turn runs the new binding. A turn already running finishes on the old one.",
+        }))
+    }
+
+    /// Rename a bot's row. The engine keeps the id and the home: the name is
+    /// what the person calls it, and what the sidebar and messages show.
+    pub(super) async fn rename_bot(&self, args: RenameBotArgs) -> anyhow::Result<Value> {
+        let name = args.name.trim();
+        anyhow::ensure!(!name.is_empty(), "a bot needs a name");
+        let current = self
+            .zeron
+            .call(methods::BOT_SETTINGS, json!({ "bot": args.bot }))
+            .await?;
+        let bot_id = current["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("BotSettings answered without an id"))?
+            .to_string();
+        let renamed = self
+            .zeron
+            .call_rpc(
+                methods::RENAME_BOT,
+                json!({ "botId": bot_id, "name": name }),
+            )
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to rename bots: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "bot": renamed,
+            "previous": current,
+            "note": "Renamed. Its id, its conversation and its home folder are unchanged.",
         }))
     }
 

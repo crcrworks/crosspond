@@ -7,9 +7,14 @@
 //! creates its two open threads in an order that is not their titles', so a
 //! list left in creation order reads differently from one reversed.
 
-use std::path::PathBuf;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-use zgx_script::{ScriptHost, testing::TestApp};
+use zgx_script::{ScriptHost, Value, testing::TestApp};
+
+/// What the host was asked: the action's name and its arguments, in order
+/// (the pane's own writes — its model picker and its name field — are host
+/// calls, as the composer's are).
+type Calls = Rc<RefCell<Vec<(String, String)>>>;
 
 fn ui_dir() -> PathBuf {
     std::env::var_os("ZERON_ZGX_TEST_UI")
@@ -18,18 +23,41 @@ fn ui_dir() -> PathBuf {
 }
 
 fn pane() -> TestApp {
+    pane_with_calls().0
+}
+
+fn pane_with_calls() -> (TestApp, Calls) {
     let path = ui_dir().join("bot_pane_fixture.luau");
-    let app = TestApp::new(|runtime| {
-        let host = ScriptHost::new(runtime, path);
+    let calls: Calls = Rc::default();
+    let seen = calls.clone();
+    let app = TestApp::new(move |runtime| {
+        let host = ScriptHost::new(runtime, path.clone());
         // (A thread's row opens a lane tab, whose own chat the host would
         // watch: here nothing is watched, the pane being what this looks at.)
         host.action("chat.open_lane", |_| {});
+        for name in ["sessions.set_bot_binding", "sessions.rename_bot"] {
+            let seen = seen.clone();
+            host.async_action(name, move |arg: Value| {
+                seen.borrow_mut().push((name.to_owned(), arg.to_json()));
+                async move { Ok(arg) }
+            });
+        }
         host
     });
     app.ui.scene.borrow_mut().resize(900., 800.);
     app.frames(30);
     assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
-    app
+    (app, calls)
+}
+
+/// The arguments of every `name` call, in order.
+fn called(calls: &Calls, name: &str) -> Vec<serde_json::Value> {
+    calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == name)
+        .map(|(_, json)| serde_json::from_str(json).expect("a call's arguments are JSON"))
+        .collect()
 }
 
 fn shows(app: &mut TestApp, text: &str) -> bool {
@@ -148,6 +176,54 @@ fn a_shut_bot_pane_keeps_its_strip_out_of_tab() {
         strip_hidden(&mut app, "#panel-strip"),
         "a shut bot pane left its strip reachable by Tab: {tree}"
     );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
+    let (mut app, calls) = pane_with_calls();
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    let tree = app.tree();
+    // Its own model, in its picker (the binding's, in the picker's spelling),
+    // and the effort that model declares.
+    assert!(tree.contains("Opus 4.5"), "{tree}");
+    assert!(tree.contains("High"), "{tree}");
+    // The purpose labels its threads may be started on — read here, edited in
+    // Settings → Bots, where they are listed across bots.
+    assert!(tree.contains("Thread models"), "{tree}");
+    assert!(tree.contains("implementation"), "{tree}");
+
+    // A pick writes the binding (the one write the composer's picker makes).
+    app.click("#panel-bot-info-model");
+    app.frames(20);
+    app.click("role:menuitem \"Sonnet 5\"");
+    app.frames(20);
+    assert!(
+        app.wait_until(|_| called(&calls, "sessions.set_bot_binding").len() >= 1),
+        "no binding written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    // (The effort it ran, still declared by the model picked.)
+    assert_eq!(wrote[0]["reasoning"], "high");
+
+    // Its name, from the field beside it.
+    app.fill("role:textbox \"Name\"", "Adah");
+    app.frames(5);
+    app.click("#panel-bot-info-name-save");
+    app.frames(20);
+    assert!(
+        app.wait_until(|_| called(&calls, "sessions.rename_bot").len() >= 1),
+        "no rename written: {:?}",
+        calls.borrow()
+    );
+    let renamed = called(&calls, "sessions.rename_bot");
+    assert_eq!(renamed[0]["bot"], "Ada");
+    assert_eq!(renamed[0]["name"], "Adah");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

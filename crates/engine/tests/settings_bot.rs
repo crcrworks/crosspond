@@ -236,7 +236,10 @@ async fn a_fresh_profile_is_seeded_with_the_settings_bot() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), skill.body, "{}", skill.name);
     }
     let names: Vec<&str> = settings_bot::SKILLS.iter().map(|s| s.name).collect();
-    assert_eq!(names, vec!["create-bot", "configure-model", "delete-bot"]);
+    assert_eq!(
+        names,
+        vec!["create-bot", "configure-model", "rename-bot", "delete-bot"]
+    );
 
     // A second start finds the bot it made and adds nothing.
     rig.core.shutdown().await;
@@ -471,6 +474,17 @@ async fn only_the_settings_conversation_makes_bots() {
             assert!(error.contains("settings bot"), "{chat} -> {target}: {error}");
         }
 
+        // `rename-bot`: another bot's name is not an agent's to change.
+        let error = rig
+            .as_agent(
+                chat,
+                methods::RENAME_BOT,
+                json!({ "botId": ada_id, "name": "Sneaky" }),
+            )
+            .await
+            .expect_err("only Settings renames bots");
+        assert!(error.contains("settings bot"), "{chat}: {error}");
+
         // `delete-bot`: an ordinary bot does not remove another bot's row.
         let error = rig
             .as_agent(chat, methods::DELETE_BOT, json!({ "botId": ada_id }))
@@ -482,6 +496,7 @@ async fn only_the_settings_conversation_makes_bots() {
         // Nothing moved: Ada's binding is what Settings gave her, and both
         // bots are still here.
         let ada = rig.core.workspace.bot(&ada_id).unwrap().unwrap();
+        assert_eq!(ada.name, "Ada", "no bot renamed Ada");
         assert_eq!(ada.backend.model, None, "no bot repointed Ada");
         let settings = rig.core.workspace.bot("settings").unwrap().unwrap();
         assert_eq!(settings.backend.model, None, "no bot repointed Settings");
@@ -580,6 +595,81 @@ async fn the_settings_bot_reads_and_changes_a_binding() {
         .expect("botSettings");
     assert_eq!(own["settings"], json!(true));
     assert_eq!(own["id"], json!("settings"));
+    rig.core.shutdown().await;
+}
+
+/// The settings bot arranges every bot's models, as the person's app does: a
+/// label in another bot's scope — the cross-bot scope the Bots page offers — is
+/// written and deleted through the same call `register_model` makes, while an
+/// ordinary bot's conversation stays inside its own scope (ADR 0022).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_bot_arranges_another_bot_s_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let ada = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot");
+    let ada_id = ada["id"].as_str().unwrap().to_string();
+    let ada_chat = ada["conversationChatId"].as_str().unwrap().to_string();
+
+    // Written by the settings bot into Ada's own scope.
+    let written = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": {
+                "label": "review",
+                "botId": ada_id,
+                "harness": "mock",
+                "model": "mock-1",
+            } }),
+        )
+        .await
+        .expect("the settings bot arranges another bot's models");
+    assert_eq!(written["botId"], json!(ada_id));
+
+    // Deleted by naming the same scope, by label.
+    let removed = rig
+        .as_agent(
+            &settings_chat,
+            methods::DELETE_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": "review", "botId": ada_id }),
+        )
+        .await
+        .expect("deleteModelRegistryEntry");
+    assert_eq!(removed["id"], written["id"]);
+    let listed = rig
+        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+        .await
+        .expect("listModelRegistry");
+    assert_eq!(listed["entries"].as_array().map(Vec::len), Some(0));
+
+    // An ordinary bot's conversation may not do either for another bot.
+    let error = rig
+        .as_agent(
+            &ada_chat,
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": { "label": "mine", "botId": "settings", "harness": "mock" } }),
+        )
+        .await
+        .expect_err("an agent does not arrange another bot");
+    assert!(error.contains("settings"), "{error}");
+    let error = rig
+        .as_agent(
+            &ada_chat,
+            methods::DELETE_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": "mine", "botId": "settings" }),
+        )
+        .await
+        .expect_err("an agent does not delete another bot's entry");
+    assert!(error.contains("settings"), "{error}");
+
     rig.core.shutdown().await;
 }
 

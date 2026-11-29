@@ -15,7 +15,10 @@
 //! agent registers shared entries or its own bot's; it cannot create, retune or
 //! delete an entry *for another bot*, and the scope of an update is read from
 //! the stored entry, not just from the parameter — naming another bot's `id` is
-//! refused rather than taking it over.
+//! refused rather than taking it over. The **settings bot is the exception**
+//! (ADR 0022): it arranges every bot's entries, shared or any bot's own, exactly
+//! as the person's app does, so the two surfaces' cross-bot scope has a tool
+//! behind it.
 
 use zeron_proto::ModelRegistryEntry;
 use zeron_rpc::{RpcError, RpcReply};
@@ -32,12 +35,17 @@ impl EngineRpc {
 
     /// The bot whose entry an agent may write, if the caller is one: a bot
     /// arranges models for itself or for everyone (a shared preset), never for
-    /// another bot.
+    /// another bot — except the settings bot, which arranges every bot's as the
+    /// person's app does (ADR 0022).
     fn registry_scope(&self, named: Option<&str>) -> Result<Option<String>, RpcError> {
         let Some(calling) = super::bot_threads::calling_chat() else {
             // The app, or a peer device: it arranges anything on this device.
             return Ok(named.filter(|id| !id.trim().is_empty()).map(str::to_string));
         };
+        if self.settings_writer().is_ok() {
+            // The settings bot: the scope it names, or shared, as the app.
+            return Ok(named.filter(|id| !id.trim().is_empty()).map(str::to_string));
+        }
         let bot = self.bot_conversation(&calling)?;
         match named.filter(|id| !id.trim().is_empty()) {
             Some(id) if id != bot => Err(RpcError::Failed(format!(
@@ -139,6 +147,10 @@ impl EngineRpc {
     /// one by id, a unique id prefix, or its label (in the caller's scope).
     /// Threads already started keep running what they were started on; only a
     /// later spawn naming this entry is refused.
+    ///
+    /// An agent deletes within its own scope (shared entries, and its own
+    /// bot's), naming another bot's refused by name; the settings bot names a
+    /// scope as the app does — any bot's, or none for the shared entries.
     pub(super) fn delete_model_registry_entry(
         &self,
         params: serde_json::Value,
@@ -152,12 +164,26 @@ impl EngineRpc {
         }
         let p: Params = super::parse_params(params)?;
         // An agent deletes within its own scope (shared entries, and its own
-        // bot's): it cannot name another bot's entry, so the scope comes from
-        // the calling conversation, not from the params. The app names a scope
-        // (`botId`), or none for the shared entries.
+        // bot's): it cannot name another bot's entry. The settings bot and the
+        // app name a scope (`botId`), or none for the shared entries (ADR 0022).
+        let named = p.bot_id.filter(|id| !id.trim().is_empty());
         let scope = match super::bot_threads::calling_chat() {
-            Some(calling) => Some(self.bot_conversation(&calling)?),
-            None => p.bot_id.filter(|id| !id.trim().is_empty()),
+            None => named,
+            Some(_) if self.settings_writer().is_ok() => named,
+            Some(calling) => {
+                let own = self.bot_conversation(&calling)?;
+                match named {
+                    Some(id) if id != own => {
+                        return Err(RpcError::Failed(format!(
+                            "a bot deletes the model entries it registered ({own}) or shared \
+                             ones, not {id}'s"
+                        )))
+                    }
+                    // Shared entries answer too when this bot has none of that
+                    // label, the scope the old own-bot read had.
+                    _ => Some(own),
+                }
+            }
         };
         let removed = self
             .model_registry()?
