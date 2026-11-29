@@ -1144,6 +1144,9 @@ impl Supervisor {
             &run.chat_id,
             &body,
             Some(&title),
+            // An automation's thread runs what its bot runs: the standing
+            // wiring names a prompt, not a model of its own.
+            None,
         ) {
             Ok(thread) => thread,
             Err(error) => {

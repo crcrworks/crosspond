@@ -63,6 +63,12 @@ export type Session = {
 	model: string?,
 	-- Its model's name: its catalog's, else its id (chat.rs `session_value`).
 	model_label: string?,
+	-- The bot whose row this chat carries: its own conversation, or a thread it
+	-- started (both are badged with it).
+	bot: string?,
+	-- This chat is a *thread* a bot started, not the bot's own conversation: it
+	-- runs its own config, so its model picker is an ordinary chat's (issue #33).
+	bot_thread: boolean?,
 	effort: string?,
 	fast: boolean?,
 	-- The choices made of the model's options (option id to choice id).

@@ -79,6 +79,10 @@ local META: { [string]: any } = {
 	-- they were: its binding pins no model, so its chat config names none —
 	-- pi's own default decides what the turn runs, as reported in issue #18.)
 	z1 = { title = "Ada's conversation", project = "atlas", agent = "pi", harness = "pi", bot = "Ada", access = "edits", plan = false },
+	-- A thread Ada started: it carries the bot's id (the sidebar badge) but is
+	-- not the conversation, so it runs its own chat config and its picker is an
+	-- ordinary chat's (issue #33). The host says which it is (`bot_thread`).
+	z2 = { title = "Ada's thread", project = "atlas", agent = "claude-code", harness = "claude-code", model = "opus", effort = "high", bot = "Ada", bot_thread = true, access = "edits", plan = false },
 }
 
 -- What the page asked of the host, in order (`calls`).
@@ -2588,7 +2592,7 @@ ui.command {
 		require("@app/screens/chat/shared").mention_chat("s1")
 	end,
 }
-for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "z1" } do
+for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "z1", "z2" } do
 	ui.command {
 		id = `go_{id}`,
 		title = `Open {id}`,
