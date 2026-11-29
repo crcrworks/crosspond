@@ -107,7 +107,9 @@ local messages = ui.computed(function(): { any }
 			at = if live then nil else "9:05 AM",
 			copy = if live then nil else REPLY,
 			speaker = { kind = "bot", id = "Ada" },
-			turn = "p1",
+			-- (The wake (n1) is the row that opened this turn: `publish_messages`
+			-- takes the turn from the newest user-role entry, and a wake is one.)
+			turn = "n1",
 		},
 		{
 			id = "p2",
