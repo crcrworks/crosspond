@@ -1,10 +1,9 @@
 --!strict
--- A bot's row in the sidebar: who it is, how it stands, and how full its
--- conversation's context is. The bots sit at the top of the sidebar, above
--- the person's sessions (ADR 0009): one row each, drawn as a session's row
+-- A bot's row in the sidebar: who it is, how it stands, and how many of
+-- its threads run. The bots sit at the top of the sidebar, above the
+-- person's sessions (ADR 0009): one row each, drawn as a session's row
 -- is — its avatar placeholder in the leading slot, its name, its corner —
--- with its state badge and, when the engine reports one, the context ring
--- standing where a session's time stands.
+-- with its state badge and the pill of its running threads.
 --
 -- One line tall, as an activity row is (issue #22): its `@handle` rides
 -- beside its name rather than under it, and its content sits across the
@@ -13,10 +12,9 @@
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool? }
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
--- context?, subagents? }`. `status` is the conversation's own state as the
--- sidebar already knows it ("working", "waiting", "input", "approval", "failed",
--- "done": the engine's own reading, never a clock of this row's), `context`
--- is `{ tokens, window }` once that conversation's host has reported one, and
+-- subagents? }`. `status` is the conversation's own state as the sidebar
+-- already knows it ("working", "waiting", "input", "approval", "failed",
+-- "done": the engine's own reading, never a clock of this row's), and
 -- `subagents` is how many threads of its conversation run now (its subagents
 -- and its working side chats, the count an activity row's pill carries:
 -- issue #24). A bot with no conversation, or one on a device that is not
@@ -27,7 +25,6 @@ local badge = require("@self/badge")
 local FadeText = require("@self/fade_text")
 local Icon = require("@self/icon")
 local SessionRow = require("@self/session_row")
-local context_usage = require("@self/context_usage")
 local locale = require("@self/locale")
 local status = require("@self/status")
 
@@ -41,7 +38,6 @@ export type Bot = {
 	device: string?,
 	here: boolean?,
 	status: status.Kind?,
-	context: { tokens: number?, window: number? }?,
 	-- (Its conversation's threads running now: its subagents and its working
 	-- side chats. Its row's pill says so, as an activity row's does.)
 	subagents: number?,
@@ -88,35 +84,20 @@ local function state_badge(bot: () -> Bot): Node
 	end)
 end
 
--- What stands in its corner: the context ring while the conversation has
--- reported one (a number the session row already carries, so it costs no
--- call of its own), else the state's glyph.
+-- What stands in its corner: the state's glyph, and nothing while it has
+-- no state. Not its context: the ring read as noise in a row already dense
+-- with the bot's name, handle, state and running threads (issue #59), so the
+-- bot's context shows only where context has a surface of its own.
 local function corner(bot: () -> Bot): Node
 	local function corner_build(kind: string): Node
-		if kind == "context" then
-			return ui.row {
-				h = SessionRow.SLOT,
-				px = "$zeron.space.tight",
-				items = "center",
-				label = locale.t("ds.bot_row.context"),
-				tooltip = context_usage.Card { usage = function(): context_usage.Usage?
-					return bot().context
-				end },
-				context_usage.Ring { fraction = function(): number
-					return context_usage.fraction(bot().context) or 0
-				end },
-			}
-		elseif kind == "state" then
+		if kind == "state" then
 			local now = bot().status or "working"
 			return ui.row { h = SessionRow.SLOT, items = "center", status.StatusIcon { kind = now, size = 14 } }
 		end
 		return ui.div { w = 0, h = SessionRow.SLOT }
 	end
 	return ui.presence(function(): string
-		local b = bot()
-		if b.context and context_usage.fraction(b.context) then
-			return "context"
-		elseif b.status == nil then
+		if bot().status == nil then
 			return "none"
 		end
 		return "state"

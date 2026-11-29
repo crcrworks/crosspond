@@ -937,7 +937,6 @@ return {
 	["ds.mention_launcher.placeholder"] = "Search files, chats, attachments",
 	["ds.bot_row.bots"] = "Bots",
 	["ds.bot_row.a_bot"] = "A bot",
-	["ds.bot_row.context"] = "Context used",
 	["common.loading"] = "Loading…",
 	["common.something_went_wrong"] = "Something went wrong.",
 	["common.open"] = "Open",

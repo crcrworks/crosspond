@@ -589,6 +589,34 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "fixture.sora_context",
+	title = "Fixture: Sora's conversation reported its context",
+	run = function()
+		-- (The open conversation's own session, as the chat's row carries it:
+		-- the numbers a bot's row once drew a ring from, issue #59.)
+		local now = table.clone(fixture_chats:peek())
+		now["bot-sora"] = {
+			session = {
+				id = "bot-sora",
+				state = "ready",
+				harness = "claude-code",
+				model = "claude/sonnet-5",
+				effort = "medium",
+				access = "edits",
+				project = "atlas",
+				device = "mac",
+				branch = "main",
+				cwd = "/proj/atlas",
+				running = false,
+				steers = true,
+				context_tokens = 152000,
+				context_window = 200000,
+			},
+		}
+		fixture_chats:set(now)
+	end,
+}
+ui.command {
 	id = "fixture.cloud_machines",
 	title = "Fixture: Cloud sessions' machines among the devices",
 	run = function()
