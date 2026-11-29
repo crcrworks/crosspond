@@ -577,7 +577,16 @@ async fn the_settings_prompt_carries_its_instructions_and_skills() {
     let voice_at = prompt.find("## Your voice").expect("the voice");
     let instructions_at = prompt.find("## Your instructions").expect("the instructions");
     assert!(voice_at < instructions_at, "{prompt}");
-    assert!(prompt.contains("You are the\nway bots get made") || prompt.contains("you make it with your tools"));
+    // It describes itself as the settings surface first, with bot creation as
+    // one of the settings jobs it exposes (ADR 0017).
+    assert!(
+        prompt.contains("You are Settings, the settings surface for Crosspond"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Bot creation is one of those settings jobs, not your identity"),
+        "{prompt}"
+    );
 
     // The skills are files in the folder the turn runs in
     // (`.agents/skills/<name>/SKILL.md`, the shared convention every harness
