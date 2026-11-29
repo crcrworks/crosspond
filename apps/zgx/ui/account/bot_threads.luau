@@ -1,7 +1,8 @@
 -- A conversation's bot child threads, as the engine has them
 -- (`ListBotThreads`: crates/engine/src/rpc/bot_threads.rs, ADR 0006), kept
--- here for the chat that shows them: its strip above the composer, and its
--- archive in the right sidebar.
+-- here for what shows them: the composer's native subagents tray (a thread's
+-- child chat is a running row while its thread is open, screens/chat/lanes)
+-- and the right sidebar's archive (ADR 0013).
 --
 --   bot_threads.of(chat)             a chat's threads, oldest first (a read)
 --   bot_threads.follow(chat, stamp)  read them once now, and again whenever
@@ -9,10 +10,11 @@
 --                                    its children move) changes: the engine
 --                                    has no stream for threads, and a timer
 --                                    would be the polling this UI doesn't do
---   bot_threads.active(chat)         the ones still open (queued, running,
---                                    or asking): what the strip shows, since
---                                    a settled one's result is in the chat
---   bot_threads.settled(chat)        the rest, newest first: the archive's
+--   bot_threads.is_open(t)           a thread whose turn has not settled it
+--                                    (queued, running, or asking): its child
+--                                    chat is one of the tray's open rows
+--   bot_threads.active(chat)         the ones still open, in order
+--   bot_threads.settled(chat)        the rest, newest first
 --
 -- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
 -- harness?, model?, created, updated, settled, result? }` (`chat`: the child

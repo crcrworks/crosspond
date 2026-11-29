@@ -66,6 +66,32 @@ fn the_native_subagents_pill_holds_the_open_threads_and_lists_them() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+/// A thread the engine has spawned but not yet sent the brief of (its child
+/// chat's session row has no status yet, `BotThreadStatus::Queued`) is still
+/// the person's: the tray lists it, and opening it opens its chat. The strip
+/// this change removes covered that window; the tray must too (ADR 0013).
+#[test]
+fn a_queued_thread_is_a_running_row_too() {
+    let mut app = TestApp::new(move |runtime| ScriptHost::new(runtime, ui_dir().join("chat_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.frames(25);
+    assert!(app.host.run_command("go_z1"), "no command go_z1");
+    app.frames(30);
+    assert!(app.host.run_command("bot_threads_queued"), "no command bot_threads_queued");
+    app.frames(30);
+    // (Nothing of the child's own row says it works: only its thread's row.
+    // z1 is a bot's own conversation, so the tray says Threads.)
+    assert!(shows(&mut app, "Open Threads"), "the pill is up from the spawn: {}", app.tree());
+    app.click("role:button \"Open Threads\"");
+    app.frames(30);
+    assert!(shows(&mut app, "Sweep the flaky tests"), "the queued thread is a row: {}", app.tree());
+    app.click("role:button \"Open Sweep the flaky tests\"");
+    app.frames(10);
+    let said = state(&app, "calls");
+    assert!(said.contains("open_lane:z1:side_chat:k13"), "{said}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 /// No strip of the shell's own stands over the pill: the block is the pill.
 #[test]
 fn no_custom_strip_stands_over_the_pill() {

@@ -257,6 +257,43 @@ do
 			})
 		end,
 	}
+	-- Ada's own conversation (z1) with a thread the supervisor has not sent the
+	-- brief of yet: the child chat exists as the engine's spawn leaves it but
+	-- its row carries no status (`SpawnBotThread` has answered and the
+	-- supervisor's next look has not come, crates/engine/src/bot_threads.rs),
+	-- and the thread's own row says `queued`. The tray lists it while the
+	-- thread is open, though no session row says it works (ADR 0013).
+	ui.command {
+		id = "bot_threads_queued",
+		title = "Ada's conversation started a thread that is queued",
+		run = function()
+			local bot_threads = require("@account/bot_threads")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.z1 = {
+				{ id = "k13", parent = "z1", title = "Sweep the flaky tests", device = "mac", bot = "Ada", child_kind = "subagent", updated = at, created = at },
+			}
+			now.children = children
+			sessions.now:set(now)
+			bot_threads.seed("z1", {
+				{
+					id = "bt5",
+					bot = "Ada",
+					chat = "k13",
+					parent = "z1",
+					turn = "t2",
+					title = "Sweep the flaky tests",
+					brief = "Run the long suite twice and list the tests that fail once.",
+					device = "mac",
+					status = "queued",
+					created = at,
+					updated = at,
+					settled = 0,
+				},
+			})
+		end,
+	}
 	-- s2's child chats, as the host lists them: a subagent and a side chat a
 	-- Crosspond chat started (through Crosspond's tools: `child_kind`), working and
 	-- at rest, and a side chat the person started.

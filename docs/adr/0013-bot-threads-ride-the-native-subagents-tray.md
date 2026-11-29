@@ -42,18 +42,31 @@ parent, stop — while the strip showed titles and nothing else.
    `waiting` or `input` is a running row of the tray. A bot's main
    conversation is the parent by construction (the engine refuses a thread
    started anywhere else), so the pill is up for bot threads alone, in the
-   bot's own conversation — no path only the strip covered is left. The
-   lanes details card stays off (`lanes.enabled`, false): it is a separate,
-   unshipped surface, and the tray does not depend on it.
+   bot's own conversation. The lanes details card stays off
+   (`lanes.enabled`, false): it is a separate, unshipped surface, and the
+   tray does not depend on it.
+
+   **The queued window is covered too.** `SpawnBotThread` answers before the
+   supervisor has sent the brief (`crates/engine/src/bot_threads.rs`: the
+   supervisor's next look, 5 s plus a retry's backoff), and a quiet or
+   restarted device leaves a child's session row without a status — the row
+   lags the thread. The strip listed such a thread because it read the
+   thread's own row (`status not in {completed, failed, cancelled}`, which
+   `queued` is in), so the tray does the same: `lanes.tasks` takes the
+   conversation's `BotThreads` and counts a child whose thread is open as a
+   running row when the child's row says nothing, so the pill is up from the
+   moment the spawn answers. A child whose row did report `done` or `failed`
+   is finished as ever (the thread settles with it).
 
 3. **The tray says *Threads* in a bot's conversation.** Crosspond's
    vocabulary for the work a bot hands out is *thread*, not *subagent*, so
    `ds.ComposerDock` takes `tasks_word` and the composer answers `"threads"`
-   when the open chat's row carries a bot id (`bot_of`): the tab's title,
-   its open button and its finished fold read *Threads*, *1 thread*.; an
-   ordinary chat's agents tab is unchanged (*Subagents*). This is cosmetic:
-   the rows, their glyphs, their actions and the pill's count are the
-   native ones.
+   when the open chat's row carries a bot id (`bot_of`): the agents tab's
+   title and its open button read *Threads* ("Open Threads"), where an
+   ordinary chat's read *Subagents*. The count stays the native numeral
+   (*Threads 1*) and what finished still folds under the native *N finished*
+   row; the rows, their glyphs, their actions and the pill's count are the
+   native ones. This is cosmetic.
 
 ## Consequences
 
@@ -68,6 +81,8 @@ parent, stop — while the strip showed titles and nothing else.
   the docked composer's height alone.
 - `chat_fixture`'s `bot_threads` now seeds the threads' child chats (with
   `child_kind`, `bot`, and a status) as the engine's spawn leaves them, so
-  the tests check the native pill rather than a strip.
+  the tests check the native pill rather than a strip; `bot_threads_queued`
+  seeds the queued window a spawn opens with (a child chat, no status yet),
+  and `a_queued_thread_is_a_running_row_too` pins it.
 - Crosspond v2's copy of the composer keeps step
   (`ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step`).
