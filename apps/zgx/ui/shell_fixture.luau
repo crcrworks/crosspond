@@ -574,6 +574,21 @@ for _, word in { "working", "input", "done" } do
 	}
 end
 ui.command {
+	id = "fixture.sora_threads",
+	title = "Fixture: Sora's conversation runs three threads",
+	run = function()
+		-- (Its subagents and its working side chats, as the chat row counts
+		-- them: what the bot's row pill shows, issue #24.)
+		local c = find("bot-sora")
+		if c then
+			c.running_subagents = 2
+			c.working_side_chats = 1
+			c.side_chats = 1
+		end
+		publish()
+	end,
+}
+ui.command {
 	id = "fixture.cloud_machines",
 	title = "Fixture: Cloud sessions' machines among the devices",
 	run = function()

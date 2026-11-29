@@ -16,6 +16,14 @@
 //! - Progress, task ids and commit hashes belong in threads and git, not in
 //!   `MEMORY.md`; the memory file holds durable knowledge.
 //!
+//! `MEMORY.md` is the *index*, not the store (issue 28). The whole file goes
+//! into every turn's prompt, so it stays small — decisions and why, the
+//! person's preferences, where things live, lessons and gotchas — and the
+//! knowledge bodies live in `memory/` beside it, one topic per file, which the
+//! bot reads, writes and greps like any other file. The engine's only stake in
+//! that folder is the search index over it ([`crate::bot_memory`]), a
+//! disposable derivative the bot reaches through `memory_search`.
+//!
 //! Prompt assembly is deliberately the engine's, not a backend's: a driver
 //! translates protocol, it does not decide who the agent is (the same reason
 //! `zeron_proto::invocation::harness_prompt` exists).
@@ -64,25 +72,45 @@ How this bot behaves. Written by its person and by the bot itself.
 Replace this text with what the bot should do.
 ";
 
-/// What a fresh `MEMORY.md` says: the discipline, not a memory — plus the one
-/// fixed topic that keeps a bot's home from drifting between contexts.
+/// The folder in a bot's home where the knowledge bodies live.
+pub use crate::bot_memory::MEMORY_DIR;
+
+/// What a fresh `MEMORY.md` says: the discipline, not a memory.
+///
+/// It is the index of what this bot knows — injected whole on every turn, so it
+/// stays short. The knowledge itself goes in `memory/`, one topic per file.
+///
+/// It also carries the one fixed topic that keeps a bot's home from drifting
+/// between contexts (design 3.6): the home is the folder the bot works in, so
+/// where it laid things out is durable knowledge of the "where things live"
+/// kind, listed in the index like any other.
 const MEMORY_TEMPLATE: &str = "\
 # Memory
 
-Durable knowledge this bot carries between turns: people, projects,
-decisions, how things work here.
+This file is the index of what this bot knows, not the knowledge itself: it
+is read in full on every turn, so it stays short. The bodies live in the
+`memory/` folder beside it — one topic per file — and `memory_search` finds
+them by topic.
 
-- Keep it by topic, and rewrite a topic rather than appending to it.
-- Replace outdated facts; delete status lines once they are settled.
-- Never put progress, task ids or commit hashes here — those live in threads
-  and git.
+Keep here only:
+
+- decisions and the reason for them,
+- the person's preferences,
+- where things live (repositories, servers, accounts, the file that holds a
+  topic),
+- lessons and gotchas.
+
+Write a topic body as `memory/<topic>.md`, and list it below so a future turn
+knows it exists. Rewrite a topic rather than appending to it; replace what a
+later decision superseded. Progress, task ids and commit hashes never go here
+— those live in threads and git. Delete a topic file when it is no longer
+true, and its line here.
 
 ## This home
 
-Your home folder is your working folder and the only place that outlives
-you: anything you keep outside it is forgotten. Keep a short note here on how
-you have laid the home out and what each part is for, and rewrite it when the
-layout changes, so a fresh context starts from the same structure.
+This folder is where you work, not a scratch pad: what you keep outside it is
+forgotten. Keep two or three lines here on how you have laid the home out and
+what each part is for, and rewrite them when the layout changes.
 ";
 
 /// The chat config a bot's conversation runs with: the bot's binding, and no
@@ -142,12 +170,18 @@ impl BotStore {
         )
     }
 
-    /// The home directory, created with a starter `BOTS.md` / `MEMORY.md` when
-    /// absent. Idempotent: an existing file is never overwritten, so a bot's
-    /// instructions survive a restart, an update, or a re-created row.
+    /// The home directory, created with a starter `BOTS.md` / `MEMORY.md` and
+    /// an (empty) `memory/` folder when absent. Idempotent: an existing file is
+    /// never overwritten, so a bot's instructions survive a restart, an update,
+    /// or a re-created row.
+    ///
+    /// `memory/` is not engine-reserved beyond its name: it is an ordinary
+    /// folder the bot writes with its own file tools, and the search index over
+    /// it is a derivative of what is there.
     pub fn ensure_home(&self, bot_id: &str) -> Result<PathBuf, EngineError> {
         let home = self.home(bot_id);
         std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(home.join(MEMORY_DIR))?;
         for (name, template) in [
             (INSTRUCTIONS_FILE, INSTRUCTIONS_TEMPLATE),
             (MEMORY_FILE, MEMORY_TEMPLATE),
@@ -257,23 +291,51 @@ impl BotStore {
         if !memory.trim().is_empty() {
             out.push_str(&format!("\n## Your memory\n\n{}\n", memory.trim()));
         }
-        out.push_str(&format!(
-            "\n## Memory\n\n\
-             Your durable knowledge lives in `{memory_path}`. Add what a future turn would \
-             need to know; keep it by topic and rewrite rather than append. Progress, task ids \
-             and commit hashes do not go there — they live in threads and git.\n\
+        let topics = topics_of(&home.join(MEMORY_DIR));
+        if topics.is_empty() {
+            out.push_str(&format!(
+                "\n## Memory\n\n\
+                 Knowledge that outlives this turn goes in the `memory/` folder beside \
+                 `{memory_path}`: one topic per file, plain markdown, written with your \
+                 ordinary file tools. `memory_search` finds a topic by its words; \
+                 `{memory_path}` stays the short index (decisions, preferences, where \
+                 things live, lessons) and never the knowledge itself. Empty for now.\n",
+                memory_path = home.join(MEMORY_FILE).display(),
+            ));
+        } else {
+            let mut listing = String::new();
+            for topic in &topics {
+                listing.push_str(&format!("- `{}`\n", topic));
+            }
+            out.push_str(&format!(
+                "\n## Memory\n\n\
+                 `{memory_path}` is the index of what you know, not the knowledge: it is read \
+                 in full every turn, so it stays short. The bodies live in `memory/` beside it, \
+                 one topic per file:\n\n{listing}\n\
+                 Read one with your file tools when you need the whole thing, or call \
+                 `memory_search` to find the topic a question is about; keep `{memory_path}` \
+                 listing what each file holds, and write new knowledge as a new topic file.\n",
+                memory_path = home.join(MEMORY_FILE).display(),
+            ));
+        }
+        // The home is the folder the work happens in (design 3.6), in either
+        // kind of conversation: a thread shares it, so what one leaves is what
+        // the next finds.
+        out.push_str(
+            "\n## Your home\n\n\
              This folder is also where you work: your home is your working folder, so what you \
              leave there is what a later turn — or a thread you start — still finds.\n",
-            memory_path = home.join(MEMORY_FILE).display(),
-        ));
+        );
         out.push_str(&format!(
             "\n## Answering\n\n\
              Anything you write outside your message to the person is a private scratchpad: \
              they read your answer, not your working notes. Answer from the result, briefly.\n\
-             Your instructions are in `{instructions_path}` and your memory in `{memory_path}`; \
+             Your instructions are in `{instructions_path}` and your memory in `{memory_path}` \
+             (the topics in `{memory_dir}`); \
              edit them when they should change.\n",
             instructions_path = home.join(INSTRUCTIONS_FILE).display(),
             memory_path = home.join(MEMORY_FILE).display(),
+            memory_dir = home.join(MEMORY_DIR).display(),
         ));
         // How it hands work to its own threads: the bot is the one delegating,
         // so only its main conversation is taught the brief discipline.
@@ -334,6 +396,28 @@ changed or what you found, not with a plan — and do not message the bot to \
 report, it hears from you when your turn ends."
 }
 
+/// The topic files a bot's `memory/` folder holds, relative and `/`-separated,
+/// in path order. A folder that is not there yet is simply empty.
+pub fn topics_of(dir: &Path) -> Vec<String> {
+    let mut topics: Vec<String> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return topics;
+    };
+    for entry in entries.flatten() {
+        let is_file = entry.file_type().map(|kind| kind.is_file()).unwrap_or(false);
+        if !is_file {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        topics.push(name);
+    }
+    topics.sort();
+    topics
+}
+
 /// The home file a caller may name: the two markdown files, nothing else (no
 /// paths, no traversal).
 fn file_name(name: &str) -> Result<&'static str, EngineError> {
@@ -350,10 +434,17 @@ fn file_name(name: &str) -> Result<&'static str, EngineError> {
 /// to be total, harmless (no separators, no `.`/`..`) and one-to-one — two bots
 /// that share a directory would read and write each other's `BOTS.md`.
 ///
-/// A plain `[a-z0-9_-]` character stands for itself; anything else (uppercase
-/// included, so `Ada` and `ada` stay two bots on a case-insensitive
-/// filesystem) is written `~<lowercase hex>~`. `~` is never passed through, so
-/// an escape can never be mistaken for literal text and the map is injective.
+/// [`home_dir_name`] is the same mapping for the rest of the engine (the memory
+/// index keys its rows by the directory a home is stored under).
+pub fn home_dir_name(id: &str) -> String {
+    sanitize(id)
+}
+
+/// A plain `[a-z0-9_-]` character stands for itself in a home's directory name;
+/// anything else (uppercase included, so `Ada` and `ada` stay two bots on a
+/// case-insensitive filesystem) is written `~<lowercase hex>~`. `~` is never
+/// passed through, so an escape can never be mistaken for literal text and the
+/// map is injective.
 fn sanitize(id: &str) -> String {
     if id.is_empty() {
         // No id at all: one fallback home, and ids are never empty in practice.
@@ -404,6 +495,12 @@ mod tests {
         let store = BotStore::new(dir.path());
         let home = store.ensure_home("ada").unwrap();
         assert!(home.join(INSTRUCTIONS_FILE).exists());
+        assert!(
+            home.join(MEMORY_DIR).is_dir(),
+            "the knowledge folder comes with the home, not with the first topic"
+        );
+        // A topic the bot wrote with its own tools survives a later ensure.
+        std::fs::write(home.join(MEMORY_DIR).join("pond.md"), "brackish").unwrap();
         store
             .write_file("ada", INSTRUCTIONS_FILE, "be terse")
             .unwrap();
@@ -412,6 +509,32 @@ mod tests {
             store.read_file("ada", INSTRUCTIONS_FILE).unwrap(),
             "be terse"
         );
+        assert!(home.join(MEMORY_DIR).join("pond.md").is_file());
+    }
+
+    #[test]
+    fn the_prompt_lists_the_memory_topics_it_can_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let bot = bot("ada");
+        // Nothing written yet: the prompt says the folder is empty rather than
+        // pretending there is nothing to search.
+        let empty = store.prompt(&bot, true).unwrap();
+        assert!(empty.contains("## Memory"), "{empty}");
+        assert!(empty.contains("Empty for now"), "{empty}");
+
+        std::fs::write(home.join(MEMORY_DIR).join("pond.md"), "the pond is at 51.5N").unwrap();
+        std::fs::write(home.join(MEMORY_DIR).join("deploys.md"), "the gate runs Tuesdays").unwrap();
+        let prompt = store.prompt(&bot, true).unwrap();
+        assert!(prompt.contains("- `deploys.md`"), "{prompt}");
+        assert!(prompt.contains("- `pond.md`"), "{prompt}");
+        assert!(
+            !prompt.contains("the pond is at 51.5N"),
+            "the bodies stay out of the prompt: it is the index, not the store"
+        );
+        assert!(prompt.contains("memory_search"), "{prompt}");
+        assert!(prompt.contains(MEMORY_DIR), "{prompt}");
     }
 
     #[test]
@@ -456,7 +579,10 @@ mod tests {
         let memory = std::fs::read_to_string(home.join(MEMORY_FILE)).unwrap();
         assert!(memory.starts_with("# Memory"));
         assert!(memory.contains("## This home"), "{memory}");
-        assert!(memory.contains("working folder"), "{memory}");
+        // The home's layout is durable "where things live" knowledge: the
+        // template names it, without inventing a structure of its own.
+        assert!(memory.contains("where you work"), "{memory}");
+        assert!(memory.contains("laid the home out"), "{memory}");
         // Both conversations are told the home is the folder they work in.
         let bot = bot("ada");
         for main in [true, false] {

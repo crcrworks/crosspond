@@ -7068,6 +7068,11 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("agent", s(&config["harness"])),
         ("model", model),
         ("model_label", model_label),
+        // The bot whose own conversation this is (`botId`), when it is one: a
+        // bot's conversation runs its *binding*, not this chat's config, so
+        // the composer's model picker reads and writes that instead
+        // (issue #18).
+        ("bot", s(&chat["botId"])),
         ("effort", s(&config["reasoning"])),
         ("fast", Value::Bool(fast)),
         ("options", options),
@@ -8302,6 +8307,25 @@ mod tests {
         );
         assert_eq!(agent(&chats).as_deref(), Some("codex"));
         assert!(matches!(session_value(&chats, &open, false).field("model"), None | Some(Value::Nil)));
+    }
+
+    /// A bot's own conversation says whose it is (`bot`) on what the composer
+    /// reads: its picker follows the bot's binding rather than this chat's
+    /// config, which the binding overwrites (issue #18). An ordinary chat
+    /// names no bot.
+    #[test]
+    fn a_bot_conversation_names_its_bot() {
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let bot = |chats: &Chats| session_value(chats, &open, false).field("bot").map(text).filter(|b| !b.is_empty());
+        assert_eq!(bot(&chats), None);
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "config": { "harness": "pi" } }),
+        );
+        assert_eq!(bot(&chats).as_deref(), Some("ada"));
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "deviceId": "mac", "config": { "harness": "pi" } }));
+        assert_eq!(bot(&chats), None);
     }
 
     /// A new chat shows the agent and model it was sent with from its first

@@ -37,6 +37,7 @@ pub fn build_id() -> &'static str {
 }
 pub mod auth;
 pub mod bot_mentions;
+pub mod bot_memory;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
@@ -357,6 +358,25 @@ impl EngineCore {
         // Bots' home directories (`{data_dir}/bots/<id>`): plain markdown the
         // person and the bot edit, read into each of its turns' prompts.
         doc_host.set_bots(bots::BotStore::new(data_dir));
+        // The search index over each bot's `memory/` folder: a disposable
+        // derivative of plain files (issue 28). Files are the truth, so a
+        // leftover index from an older build is not trusted — the first sweep
+        // is what makes the two agree.
+        match bot_memory::MemoryIndex::open(
+            &data_dir.join("memory-index.sqlite3"),
+            &bots::BotStore::new(data_dir).root().to_path_buf(),
+        ) {
+            Ok(index) => {
+                if let Err(error) = index.sync() {
+                    tracing::warn!(%error, "bot memory index could not be built at boot");
+                }
+                doc_host.set_memory_index(index.clone());
+                index.watch(&doc_host);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "bot memory index is unavailable; memory_search will say so");
+            }
+        }
         sessions.follow_chat_deletions(workspace.watch_chats());
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());

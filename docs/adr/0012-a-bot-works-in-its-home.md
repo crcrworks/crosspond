@@ -1,4 +1,4 @@
-# ADR 0011: A bot works in its home, and its threads share it
+# ADR 0012: A bot works in its home, and its threads share it
 
 - Status: Accepted
 - Date: 2026-11-29

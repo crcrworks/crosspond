@@ -109,6 +109,17 @@ Three questions had no answer in the code:
    `sessions.open_bot`. Both are the app's, not an agent's: nothing here is
    added to the agent token's allow-list.
 
+   *(Amended, issue #24: a row also carries how many of its conversation's
+   threads run now — its subagents and its working side chats, the same
+   count an activity row's pill shows (`SessionRow.subagents`), fed from the
+   conversation's chat row the shell already has. And a bot's conversation
+   is **not** listed as a chat of its own: the bots' section is where a bot
+   is, so the lists of chats (the grouped view, the Activity view, the
+   pinned list's source) leave the conversations of the bots in
+   `sessions.bots` out. A thread a bot started stays an ordinary chat — the
+   child strip and the right sidebar's archive are what it appears in, and
+   a person's own chats are untouched.)*
+
 7. **Crosspond v2 keeps step.** `ds/sidebar`, `screens/chat/composer` and
    `screens/panel/init` are files v2 replaces, so v2's copies got the same
    change (the section, the strip's block, the archive's tab) and

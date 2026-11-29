@@ -25,12 +25,14 @@ use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Cross
 
 mod bot_threads;
 mod commands;
+mod memory;
 mod delegation;
 mod mcp_servers;
 mod plugins;
 mod themes;
 pub use plugins::ListedTool;
 use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD};
+use memory::{MEMORY_SEARCH, MemorySearchArgs};
 pub(crate) use plugins::is_plugin_tool_name;
 
 /// Default and ceiling for the blocking waits.
@@ -99,6 +101,12 @@ fn device_schema() -> Value {
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
 /// the brief discipline the engine states in the bot's prompt.
+/// A bot's own tool: ranked search over its `memory/` topic files. Offered only
+/// in a bot's conversation (there is no bot whose memory a plain chat would
+/// search), and described with the division the prompt states: `MEMORY.md` is
+/// the index, the topic files are the knowledge.
+const MEMORY_SEARCH_DESCRIPTION: &str = "Search your own memory: the topic files under your home's `memory/` folder, ranked, with the file each passage came from. `MEMORY.md` is the index of what you know and stays short — the bodies live in `memory/`, one topic per file. This only reads: write and rewrite the topic files with your ordinary file tools (and list them in `MEMORY.md`), then they are searchable at once. Read the whole file when the snippet is not enough.";
+
 const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {
@@ -261,6 +269,18 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: chat_key_schema(json!({
                 "archived": { "type": "boolean", "default": true }
             })),
+        },
+        ToolDef {
+            name: MEMORY_SEARCH,
+            description: MEMORY_SEARCH_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words to look for in your memory topics; quoted phrases match as a phrase." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "How many passages to return (default 10)." }
+                },
+                "required": ["query"]
+            }),
         },
         ToolDef {
             name: "create_thread",
@@ -975,7 +995,7 @@ impl Tools {
                 WAIT_ON_BACKGROUND => waits,
                 // A thread reports back to a bot: only a bot's own
                 // conversation can start one (ADR 0006).
-                CREATE_THREAD | BOT_THREAD_STATUS => self.bot_id().is_some(),
+                CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => self.bot_id().is_some(),
                 _ => true,
             })
             .collect()
@@ -1000,6 +1020,7 @@ impl Tools {
             "whoami" => self.whoami().await,
             CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
             BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
+            MEMORY_SEARCH => Box::pin(self.memory_search(parse::<MemorySearchArgs>(args)?)).await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
@@ -2439,6 +2460,19 @@ mod tests {
                     self.handed.lock().unwrap().push(params.clone());
                     RpcReply::Value(json!({ "ok": true }))
                 }
+                methods::MEMORY_SEARCH => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "hits": [{
+                            "botId": params["botId"],
+                            "path": "pond.md",
+                            "file": "/home/ada/memory/pond.md",
+                            "snippet": "It lives in ~/dev/pond.",
+                            "score": -1.5,
+                        }],
+                        "topics": ["deploys.md", "pond.md"],
+                    }))
+                }
                 methods::LIST_BOTS => RpcReply::Value(json!({ "bots": [
                     { "id": "ada", "name": "Ada", "archived": false, "deviceId": "dev-local", "local": true },
                     { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
@@ -3496,6 +3530,46 @@ mod tests {
         assert!(other.has("create_thread"), "the flag is the engine's, honoured here");
         let empty = other.call("create_thread", json!({ "brief": "  " })).await;
         assert!(empty.unwrap_err().contains("needs a brief"));
+    }
+
+    #[tokio::test]
+    async fn a_bot_searches_its_own_memory_and_a_plain_chat_has_no_memory() {
+        let world = Arc::new(World::default());
+        // A person's chat is nobody's bot: no memory/, nothing to search.
+        let plain = tools_from(&world, "chat-beta-2");
+        assert!(!plain.has(MEMORY_SEARCH));
+        assert!(plain.call(MEMORY_SEARCH, json!({ "query": "pond" })).await.is_err());
+
+        let ada = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        assert!(ada.has(MEMORY_SEARCH));
+        let found = ada
+            .call(MEMORY_SEARCH, json!({ "query": " the pond " }))
+            .await
+            .expect("a bot's own memory is searchable");
+        assert_eq!(found["hits"][0]["path"], "pond.md");
+        assert!(found["hits"][0]["snippet"].as_str().unwrap().contains("~/dev/pond"));
+        assert_eq!(found["topics"], json!(["deploys.md", "pond.md"]));
+        assert!(found["note"].as_str().unwrap().contains("file tools"));
+        // The engine is asked with the trimmed words and no bot: it reads the
+        // bot from the calling conversation (the guard pins it there).
+        let reads = world.reads.lock().unwrap();
+        let (_, params) = reads
+            .iter()
+            .find(|(method, _)| method == methods::MEMORY_SEARCH)
+            .expect("MemorySearch");
+        assert_eq!(params["query"], "the pond");
+        assert!(params.get("botId").is_none(), "{params}");
+        drop(reads);
+
+        let empty = ada.call(MEMORY_SEARCH, json!({ "query": "   " })).await;
+        assert!(empty.unwrap_err().contains("needs a query"));
     }
 
     #[tokio::test]

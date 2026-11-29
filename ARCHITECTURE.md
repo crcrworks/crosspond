@@ -121,6 +121,28 @@ Loose, natural-language, asynchronous conversation between bots is first-class (
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the conversation's strip and the archive read.
 
+### A bot's memory: `MEMORY.md` is the index, `memory/` is the store
+A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
+home is the *index*: decisions and their reasons, the person's preferences,
+where things live, lessons and gotchas — it is injected whole into every turn's
+prompt, so it stays short. The knowledge bodies are plain markdown files under
+`memory/`, one topic per file, written **only** by the bot with its ordinary
+file tools (`BotStore` makes the folder with the home; nothing in the engine
+writes memory). One topic per file also keeps concurrent writes rare, so the
+worst case is one file's write.
+
+The engine's only stake in the folder is a derivative: `crates/engine/src/bot_memory.rs`
+keeps a SQLite FTS5 index (one row per file, replaced whole when the file
+changes) in `{data_dir}/memory-index.sqlite3`, watched through the shared
+`FsWatchHub` on the bots root, debounced, swept on a 60 s tick as well, and
+rebuilt from a walk at any time — the files are the truth, so deleting the index
+costs a rebuild and nothing else. Bots reach it through `MemorySearch
+{botId?, query, limit?}` (the `memory_search` MCP tool, offered only where the
+engine stamps `ZERON_BOT_ID`), which sweeps first and answers with ranked
+passages, their topic path and their file; the engine scopes an agent caller to
+the bot whose own conversation is calling. Reading and grepping the files stays
+legitimate and remains the fallback truth.
+
 ### The bots' place in the sidebar
 The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
@@ -147,9 +169,22 @@ it with `control.value` into one computed and the rows loop that, never the prop
 itself — the shell hands in a `ui.computed`, a state userdata that a `for … in`
 over errors (issue #17, [ADR 0010](docs/adr/0010-read-a-sidebar-prop-with-control-value.md)).
 
-### A bot's working folder is its home (ADR 0011)
+### A bot's working folder is its home (ADR 0012)
 
-A bot's home (`{data}/bots/<botId>`, ADR 0004) is the bot's only permanent place, so it is also where the bot works (ADR 0011, design 3.6). A bot conversation's chat row stores the cwd home-relative (`~/.zeron/bots/<botId>`), exactly as a projectless chat stores a scratch folder, and the host resolves it under its own data dir and creates it when the run spawns (`repos::resolve_chat_cwd`) — so a staging or isolated profile gets its own `bots/` tree rather than `~/.zeron`. Both creation paths carry it: `create_chat_hosted` (a client's `createChat`, and `OpenBotConversation`'s chat) and `claim_chat` (a run that outran its `createChat`), keyed on the bot row naming that chat as its `conversationChatId` — a child thread carries the same `botId` but is not the conversation, so it inherits its parent's cwd like any other child, and with no project that cwd is the home (threads share the home; there is no `home/threads`). A pair created the other way round — the chat first, the bot row after — is repaired when the row lands (`attach_conversation`): a conversation that still runs in a scratch folder or `~` is moved to the home, one that already has a folder of its own keeps it. Ordinary chats keep the scratch folder unchanged. Because the home is stored home-relative but lives under the host's data dir, `repos::resolve_chat_cwd` resolves `~/.zeron/bots/<name>[/…]` under `{data}/bots` (every run, warm start, terminal cwd, file search and workspace-files root goes through it), and `chat_image_folder` admits the home by its existing rule (it refuses a folder that holds the data dir or the home, not one below them), applied to the canonical folder and strictly below `{data}/bots` — a cwd-text test would let `~/.zeron/bots/ada/../..` canonicalize to the data dir itself. `BotStore::MEMORY_TEMPLATE` carries the other half of the convention: a fixed `## This home` topic where the bot records the layout and its intent, so a fresh context does not drift the structure.
+A bot's home (`{data}/bots/<botId>`, ADR 0004) is the bot's only permanent place, so it is also where the bot works (ADR 0012, design 3.6). A bot conversation's chat row stores the cwd home-relative (`~/.zeron/bots/<botId>`), exactly as a projectless chat stores a scratch folder, and the host resolves it under its own data dir and creates it when the run spawns (`repos::resolve_chat_cwd`) — so a staging or isolated profile gets its own `bots/` tree rather than `~/.zeron`. Both creation paths carry it: `create_chat_hosted` (a client's `createChat`, and `OpenBotConversation`'s chat) and `claim_chat` (a run that outran its `createChat`), keyed on the bot row naming that chat as its `conversationChatId` — a child thread carries the same `botId` but is not the conversation, so it inherits its parent's cwd like any other child, and with no project that cwd is the home (threads share the home; there is no `home/threads`). A pair created the other way round — the chat first, the bot row after — is repaired when the row lands (`attach_conversation`): a conversation that still runs in a scratch folder or `~` is moved to the home, one that already has a folder of its own keeps it. Ordinary chats keep the scratch folder unchanged. Because the home is stored home-relative but lives under the host's data dir, `repos::resolve_chat_cwd` resolves `~/.zeron/bots/<name>[/…]` under `{data}/bots` (every run, warm start, terminal cwd, file search and workspace-files root goes through it), and `chat_image_folder` admits the home by its existing rule (it refuses a folder that holds the data dir or the home, not one below them), applied to the canonical folder and strictly below `{data}/bots` — a cwd-text test would let `~/.zeron/bots/ada/../..` canonicalize to the data dir itself. `BotStore::MEMORY_TEMPLATE` carries the other half of the convention: a fixed `## This home` topic where the bot records the layout and its intent, so a fresh context does not drift the structure.
+
+A conversation run by a bot is an ordinary chat whose row carries the bot's id
+(`botId`), and what its turns run is the **bot's binding**, not that chat's
+config — the engine re-asserts the binding on the chat at creation and on every
+`SetBotBinding`, and refreshes that copy only between turns
+(`crates/engine/src/bots.rs::conversation_config`). The
+composer's model picker therefore binds to the bot in such a conversation: it
+reads the binding (never the chat's copy, which lags a turn in flight), shows
+the binding's pinned model, says *Agent default (…)* in words when the
+binding pins none (never a catalog default the turn would not run), writes a
+pick through `SetBotBinding`, and keeps no composer pick of its own. Ordinary
+chats are unchanged (issue #18,
+[ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md)).
 
 ### Naming a bot: `@handle`
 

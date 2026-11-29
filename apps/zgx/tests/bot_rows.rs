@@ -205,3 +205,57 @@ fn a_rows_state_is_its_conversations() {
         app.tree()
     );
 }
+
+#[test]
+fn a_bot_row_carries_how_many_threads_run() {
+    let mut app = shell_with_bots();
+    // (Issue #24. The count an activity row's pill carries: the bot's
+    // conversation's subagents and its working side chats.)
+    let sora = "#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"";
+    assert!(app.find(&format!("{sora} >> \"Subagent running\"")).is_none(), "nothing runs yet:\n{}", app.tree());
+    assert!(app.host.run_command("fixture.sora_threads"), "no command fixture.sora_threads");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    assert!(
+        app.find(&format!("{sora} >> \"3 subagents running\"")).is_some(),
+        "the bot's running threads, beside its state:\n{}",
+        app.tree()
+    );
+    // (Umi's conversation runs nothing: its row carries no pill.)
+    assert!(
+        app.find("#shell-sidebar >> #sidebar-bots >> role:button \"Umi\" >> \"Subagent running\"").is_none(),
+        "only the bot with threads:\n{}",
+        app.tree()
+    );
+    // (The badge stays inside the row, not over its corner.)
+    let row_at = row(&mut app, "Sora").expect("Sora's row");
+    let badge = app.bounds(&format!("{sora} >> \"3 subagents running\""));
+    assert!(badge.x >= row_at.x && badge.x + badge.width <= row_at.x + row_at.width + 1., "the pill sits in the row: {badge:?} vs {row_at:?}");
+}
+
+#[test]
+fn a_bot_conversation_is_not_a_chat_of_the_activity_list() {
+    // (Issue #24: its own row in the bots' section already is it, so the
+    // Activity list leaves it out; the person's chats stay.)
+    let mut app = shell_with_bots();
+    app.host
+        .set_state("screens/shell/activity.luau::shell_sidebar_activity", Value::Bool(true))
+        .expect("the activity view's state");
+    app.frames(40);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let sidebar = "#shell-sidebar";
+    for gone in ["Sora's conversation", "Umi's conversation"] {
+        assert!(
+            app.find(&format!("{sidebar} >> role:button \"{gone}\"")).is_none(),
+            "{gone} belongs to its bot's row only:\n{}",
+            app.tree()
+        );
+    }
+    // (The bots' own rows are there, and so is every ordinary chat.)
+    assert!(row(&mut app, "Sora").is_some(), "{}", app.tree());
+    assert!(
+        app.find(&format!("{sidebar} >> role:button \"Write the docs\"")).is_some(),
+        "the person's chats are untouched:\n{}",
+        app.tree()
+    );
+}

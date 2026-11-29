@@ -323,6 +323,65 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "path": path.to_string_lossy() }))
     }
 
+    /// `MemorySearch {botId?, query, limit?}` → `{hits}`: ranked passages from
+    /// a bot's `memory/` topic files.
+    ///
+    /// The index is swept first, so a file the bot wrote a moment ago (with its
+    /// own file tools — the engine does not write memory) is searchable at
+    /// once; the watch and the periodic sweep are what keep it current the rest
+    /// of the time. A derivative index that is unavailable costs the call, not
+    /// the bot's memory: the files are still there to be read and grepped.
+    pub(super) fn memory_search(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot_id: Option<String>,
+            query: String,
+            #[serde(default)]
+            limit: Option<u16>,
+        }
+        let mut p: Params = super::parse_params(params)?;
+        // An agent searches its own memory: the bot is read from the calling
+        // conversation, so a caller cannot read another bot's topics by asking.
+        if let Some(calling) = super::bot_threads::calling_chat() {
+            p.bot_id = Some(self.bot_conversation(&calling)?);
+        }
+        let bot_id = p
+            .bot_id
+            .ok_or_else(|| RpcError::BadParams("memory search needs a botId".into()))?;
+        let bot = self
+            .workspace
+            .bot(&bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+        let Some(index) = self.doc_host.memory_index() else {
+            return Err(RpcError::Failed(
+                "this engine has no bot memory index; read the bot's memory/ files directly"
+                    .into(),
+            ));
+        };
+        // Files are the truth: look at them before answering, so the answer is
+        // never older than the folder by more than the stat it cost.
+        if let Err(error) = index.sync() {
+            return Err(RpcError::Failed(format!("memory index: {error}")));
+        }
+        let hits = index
+            .search(
+                Some(&crate::bots::home_dir_name(&bot.id)),
+                &p.query,
+                p.limit.map(usize::from),
+            )
+            .map_err(failed)?;
+        // The listing goes with the hits: a bot that has not written a topic
+        // yet should hear that the folder is empty, not that nothing matched.
+        let topics = index.topics(&bot.id).unwrap_or_default();
+        RpcReply::value(&serde_json::json!({ "hits": hits, "topics": topics }))
+    }
+
     /// `SetBotBinding {botId, backend}`: pin (or clear) the model and effort a
     /// bot runs with, refusing anything the backend does not declare.
     pub(super) async fn set_bot_binding(

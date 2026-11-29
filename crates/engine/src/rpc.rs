@@ -2914,6 +2914,10 @@ fn forwardable(method: &str) -> bool {
             | methods::SEARCH_WORKSPACE_FILES
             | methods::WARM_WORKSPACE_SEARCH
             | methods::SEARCH_WORKSPACE_CONTENT
+            // A bot's memory files are on the device that runs its turns; a
+            // search aimed at that device is forwarded to it like any other
+            // read of its own folders.
+            | methods::MEMORY_SEARCH
             | methods::READ_WORKSPACE_IMAGE
             | methods::READ_WORKSPACE_FILE
             | methods::DELETE_WORKSPACE_ENTRY
@@ -4833,6 +4837,7 @@ impl RpcService for EngineRpc {
             methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),
             methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),
+            methods::MEMORY_SEARCH => self.memory_search(params),
             methods::WAKE_BOT => self.wake_bot(params),
             methods::LIST_BOT_TURNS => self.list_bot_turns(params),
             methods::SPAWN_BOT_THREAD => self.spawn_bot_thread(params),
