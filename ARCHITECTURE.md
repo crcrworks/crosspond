@@ -142,6 +142,11 @@ first, with its state and when it moved. Both read
 `sessions.bot_threads` action once per change of the conversation's row or its
 children (a stamp), never on a timer: the engine has no thread stream yet.
 
+`bots` is a `control.Live` (a list, a state or a function): `ds.Sidebar` reads
+it with `control.value` into one computed and the rows loop that, never the prop
+itself — the shell hands in a `ui.computed`, a state userdata that a `for … in`
+over errors (issue #17, [ADR 0010](docs/adr/0010-read-a-sidebar-prop-with-control-value.md)).
+
 ### Naming a bot: `@handle`
 
 A person pulls a bot into any conversation by typing `@handle` in its composer

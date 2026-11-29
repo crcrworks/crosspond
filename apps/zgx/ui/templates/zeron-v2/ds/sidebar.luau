@@ -53,6 +53,9 @@ local locale = require("@self/locale")
 -- A session's row, its corner, its group's header and pager: shared with
 -- every other list of sessions (the panel home's).
 local SessionRow = require("@self/session_row")
+-- (A prop read as it stands, whichever of a value, a state or a function it
+-- is: `control.value`.)
+local control = require("@self/control")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
 -- A bot's row (the bots' section at its top: ds/bot_row).
@@ -5162,19 +5165,21 @@ fn layer(input:LayerInput)->vec4<f32> {
 	if props.bots and not is_island then
 		local bots = props.bots
 		local bots_open = ui.use_state(true)
+		-- The list itself, as a plain table: read once, here, so that the rows
+		-- below never see the prop's own shape. The shell hands in a computed
+		-- (a state userdata, which a `for … in` over is an error, not a list),
+		-- and the same prop may be a state or a plain list (`control.Live`).
 		local function listed_bots(): { any }
-			if type(bots) == "function" then
-				return (bots :: any)()
-			elseif type(bots) == "table" and (getmetatable(bots :: any) ~= nil or (bots :: any).get ~= nil) then
-				return (bots :: any):get()
-			end
-			return bots :: any
+			local v = control.value(bots)
+			return if type(v) == "table" then v :: { any } else {}
 		end
 		-- (A computed: the rows follow the list as it changes in place.)
 		local bot_list = ui.computed(listed_bots)
 		local function bot_row(b: any): Node
 			local function cur(): any
-				for _, now in listed_bots() do
+				-- (Followed: the row's state moves as the bot's conversation does.
+				-- Read from `bot_list`, the plain table, never the prop itself.)
+				for _, now in bot_list:get() do
 					if now.id == b.id then
 						return now
 					end
