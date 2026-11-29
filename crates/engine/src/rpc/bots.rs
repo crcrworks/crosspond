@@ -15,7 +15,7 @@
 //!   and its id is kept on the row. Opening it is idempotent, so a client that
 //!   retries after a dropped reply gets the same chat rather than a second one.
 
-use zeron_proto::{Bot, BotBinding, ChatConfig, ReasoningLevel, TurnLabel};
+use zeron_proto::{Bot, BotBinding, ChatConfig, ReasoningLevel, Space, TurnLabel};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -43,6 +43,7 @@ impl EngineRpc {
             home: None,
             backend: binding,
             conversation_chat_id,
+            projects: Vec::new(),
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -228,6 +229,254 @@ impl EngineRpc {
             .set_chat_cwd(chat_id, &crate::bots::BotStore::home_cwd(&bot.id))
             .map_err(failed)?;
         Ok(())
+    }
+
+    /// `LinkBotProject {botId, project | projectId | name, role?}` → the bot
+    /// row: this bot may start threads in that project's checkout.
+    ///
+    /// The link is part of the bot's row (written whole, so LWW is the whole
+    /// list) and points at an existing project — the checkout, its branch and
+    /// its worktrees stay the project's. A project on another device is linked
+    /// like any other (the link is a row fact, and the project may move here
+    /// later); whether a *thread* can run there is decided at spawn, where the
+    /// answer matters. Everything else that cannot work is refused by name: an
+    /// unknown or archived bot, a project that does not exist, one that fits
+    /// several, and one already linked.
+    pub(super) fn link_bot_project(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            project: Option<String>,
+            #[serde(default)]
+            project_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+            #[serde(default)]
+            role: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_links(&p.bot_id)?;
+        let project = self.resolve_project(
+            p.project.as_deref().or(p.project_id.as_deref()),
+            p.name.as_deref(),
+        )?;
+        if bot.links_project(&project.id) {
+            return Err(RpcError::Failed(format!(
+                "{} is already linked to {}: link it once, with the role it should have",
+                bot.id, project_name(&project)
+            )));
+        }
+        let mut projects = bot.projects.clone();
+        projects.push(zeron_proto::BotProject {
+            space_id: project.id.clone(),
+            role: Bot::normalized_role(p.role.as_deref()),
+            linked_at: chrono::Utc::now(),
+        });
+        self.workspace
+            .set_bot_projects(&bot.id, &projects)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `UnlinkBotProject {botId, project | projectId | name}` → the bot row.
+    /// Threads already running keep the folder they were started in (their row
+    /// records it); only the next spawn loses the choice.
+    pub(super) fn unlink_bot_project(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            project: Option<String>,
+            #[serde(default)]
+            project_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_links(&p.bot_id)?;
+        // Unlinking a project the bot no longer has linked (its row was
+        // tombstoned while the link stayed, say) is still a legitimate request:
+        // resolve the name against the bot's links first, then against the
+        // projects, so a caller can always take the link away.
+        let key = p
+            .project
+            .as_deref()
+            .or(p.project_id.as_deref())
+            .or(p.name.as_deref());
+        let linked = self.linked_project(&bot, key, p.name.as_deref())?;
+        let remaining: Vec<zeron_proto::BotProject> = bot
+            .projects
+            .iter()
+            .filter(|link| link.space_id != linked.space_id)
+            .cloned()
+            .collect();
+        self.workspace
+            .set_bot_projects(&bot.id, &remaining)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// The bot whose links a call edits, refusing what cannot be edited.
+    fn bot_for_links(&self, bot_id: &str) -> Result<Bot, RpcError> {
+        let bot = self
+            .workspace
+            .bot(bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+        if bot.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: its projects do not change",
+                bot.id
+            )));
+        }
+        Ok(bot)
+    }
+
+    /// The project a link call names: an id, a unique id prefix, else an exact
+    /// name — the app's own three spellings, so a person can name a project the
+    /// way they see it. Ambiguity is refused rather than guessed.
+    fn resolve_project(
+        &self,
+        project: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<Space, RpcError> {
+        let spaces = self.workspace.read_spaces().map_err(failed)?;
+        let key = project.map(str::trim).filter(|k| !k.is_empty());
+        if let Some(key) = key {
+            if let Some(found) = spaces.iter().find(|space| space.id == key) {
+                return Ok(found.clone());
+            }
+            let prefix: Vec<&Space> = spaces
+                .iter()
+                .filter(|space| space.id.starts_with(key))
+                .collect();
+            match prefix.as_slice() {
+                [one] => return Ok((**one).clone()),
+                [] if name.is_none() => {}
+                [] => {}
+                several => {
+                    return Err(RpcError::BadParams(format!(
+                        "{key} fits {} projects: {} — name one by its full id",
+                        several.len(),
+                        several
+                            .iter()
+                            .map(|space| space.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
+            }
+        }
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        let Some(name) = name else {
+            return Err(RpcError::BadParams(
+                "a link names a project (project, projectId or name)".into(),
+            ));
+        };
+        let named: Vec<&Space> = spaces
+            .iter()
+            .filter(|space| space.display_name() == name)
+            .collect();
+        match named.as_slice() {
+            [one] => Ok((**one).clone()),
+            [] => Err(RpcError::Failed(format!("no such project: {name}"))),
+            several => Err(RpcError::BadParams(format!(
+                "{name} names {} projects: {} — use the id",
+                several.len(),
+                several
+                    .iter()
+                    .map(|space| space.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// A project the bot has linked, named the way a link call names it: by id
+    /// or prefix, by the project's name, or by the role the bot holds there.
+    fn linked_project(
+        &self,
+        bot: &Bot,
+        key: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<zeron_proto::BotProject, RpcError> {
+        let key = key.map(str::trim).filter(|k| !k.is_empty());
+        match key {
+            Some(key) => {
+                if let Some(link) = bot.project_link(key) {
+                    return Ok(link.clone());
+                }
+                let prefix: Vec<&zeron_proto::BotProject> = bot
+                    .projects
+                    .iter()
+                    .filter(|link| link.space_id.starts_with(key))
+                    .collect();
+                match prefix.as_slice() {
+                    [one] => return Ok((*one).clone()),
+                    [] => {}
+                    several => {
+                        return Err(RpcError::BadParams(format!(
+                            "{key} fits {} of {}'s projects: {} — name one by its full id",
+                            several.len(),
+                            bot.id,
+                            several
+                                .iter()
+                                .map(|link| link.space_id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )));
+                    }
+                }
+            }
+            None => {}
+        }
+        // By name: the project's display name, else what the bot is to it.
+        let spaces = self.workspace.read_spaces().map_err(failed)?;
+        let wanted = key.or(name.map(str::trim).filter(|n| !n.is_empty()));
+        let Some(wanted) = wanted else {
+            return Err(RpcError::BadParams(
+                "an unlink names a project (project, projectId or name)".into(),
+            ));
+        };
+        let matching: Vec<&zeron_proto::BotProject> = bot
+            .projects
+            .iter()
+            .filter(|link| {
+                spaces
+                    .iter()
+                    .find(|space| space.id == link.space_id)
+                    .is_some_and(|space| {
+                        space.display_name() == wanted
+                            || link.role.as_deref() == Some(wanted)
+                    })
+            })
+            .collect();
+        match matching.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(RpcError::Failed(format!(
+                "{} is not linked to {wanted}",
+                bot.id
+            ))),
+            several => Err(RpcError::BadParams(format!(
+                "{wanted} fits {} of {}'s projects: {} — use the id",
+                several.len(),
+                bot.id,
+                several
+                    .iter()
+                    .map(|link| link.space_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
     }
 
     /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
@@ -967,6 +1216,11 @@ fn display_name(bot: &Bot) -> String {
     } else {
         name.to_string()
     }
+}
+
+/// The project's name in a refusal: its own, else its folder's basename.
+fn project_name(space: &Space) -> &str {
+    space.display_name()
 }
 
 fn failed(error: EngineError) -> RpcError {

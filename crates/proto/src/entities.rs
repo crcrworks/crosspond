@@ -418,6 +418,14 @@ pub struct Bot {
     /// conversation has not been created yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_chat_id: Option<String>,
+    /// The projects this bot may work in (design 3.6's linked project
+    /// workspaces): the checkouts a thread it starts can be given instead of
+    /// the home. Written whole (`set_bot_projects`), so two devices editing
+    /// the list at once resolve last-writer-wins instead of merging into
+    /// something neither of them chose. Empty on every row written before the
+    /// link existed, which reads as "this bot works in its home".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<BotProject>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
@@ -433,12 +441,64 @@ impl Bot {
         format!("bot:{}", self.id)
     }
 
+    /// Whether `project_id` is one of the projects this bot may work in.
+    pub fn links_project(&self, project_id: &str) -> bool {
+        self.projects
+            .iter()
+            .any(|link| link.space_id == project_id)
+    }
+
+    /// The link for `project_id`, when the bot has one.
+    pub fn project_link(&self, project_id: &str) -> Option<&BotProject> {
+        self.projects
+            .iter()
+            .find(|link| link.space_id == project_id)
+    }
+
+    /// The longest role a link may carry. A role is one short line — what the
+    /// bot is to that project ("the site", "the engine") — not a description.
+    pub const MAX_ROLE_BYTES: usize = 120;
+
+    /// The role as stored: trimmed, one line, bounded. `None` when nothing is
+    /// left (a link without a role is a link with no explanation needed).
+    pub fn normalized_role(role: Option<&str>) -> Option<String> {
+        let role = role?.trim();
+        if role.is_empty() {
+            return None;
+        }
+        let flat = role.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(flat.chars().take(Self::MAX_ROLE_BYTES).collect())
+    }
+
     /// Whether it is archived: its row, home and conversation stay, but its
     /// turns run without it (no identity, `BOTS.md` or `MEMORY.md`) until it
     /// is unarchived.
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
     }
+}
+
+/// One project a bot is linked to (design 3.6's linked project workspaces):
+/// an existing project of the app (a `Space`: a folder on a device), and what
+/// the bot is to it.
+///
+/// The link is deliberately this small. The checkout, its branch, its
+/// worktrees and its diffs stay the project's — nothing here is a second
+/// project model, so a thread that names a linked project runs in exactly the
+/// checkout any other chat of that project runs in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotProject {
+    /// The project's id (a `Space` row). Never a path: the path is the
+    /// project's and may move on its device without the link changing.
+    pub space_id: String,
+    /// What the bot is to this project, in its own words and one short line
+    /// ("the site", "the engine and its tests"). Listed in the bot's prompt
+    /// so it can choose where a piece of work belongs; absent when the
+    /// project's own name says enough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub linked_at: DateTime<Utc>,
 }
 
 /// A child chat's relation to its parent ([`Chat::child_kind`]).

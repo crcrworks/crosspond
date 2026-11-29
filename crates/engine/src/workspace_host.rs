@@ -883,6 +883,17 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_conversation(bot_id, chat_id))?)
     }
 
+    /// The projects a bot may work in, written whole (`LinkBotProject` /
+    /// `UnlinkBotProject`): last writer wins, so two devices editing the list
+    /// at once end on one of their lists rather than on a merge.
+    pub fn set_bot_projects(
+        &self,
+        bot_id: &str,
+        projects: &[zeron_proto::BotProject],
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_projects(bot_id, projects))?)
+    }
+
     pub fn set_bot_home(&self, bot_id: &str, home: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_bot_home(bot_id, home))?)
     }

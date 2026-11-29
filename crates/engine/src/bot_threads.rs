@@ -669,6 +669,7 @@ mod tests {
             brief: "fix the failing test".into(),
             harness: HarnessId::Mock,
             model: None,
+            workspace: None,
             status: BotThreadStatus::Queued,
             message_id: "m-1".into(),
             sent_at: None,

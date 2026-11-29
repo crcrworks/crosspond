@@ -186,6 +186,39 @@ pick through `SetBotBinding`, and keeps no composer pick of its own. Ordinary
 chats are unchanged (issue #18,
 [ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md)).
 
+### A bot's threads work in a home, or in a linked project (ADR 0013)
+
+Design 3.6's chain has one override: a thread with a repository runs in that
+checkout, one without inherits the bot's home (ADR 0012). The projects a bot may
+work in are a small list on its row — `Bot::projects`, each `BotProject
+{spaceId, role?, linkedAt}` — pointing at the app's existing projects (`Space`:
+a folder on a device) and never a second checkout model, so a thread started in
+one is an ordinary chat of that project and the worktree, branch, diff and
+change-request machinery apply unchanged. The list is written whole
+(`set_bot_projects`, LWW), so two devices editing it end on one of their lists;
+`LinkBotProject {botId, project | projectId | name, role?}` and
+`UnlinkBotProject {botId, project | projectId | name}` are the IPC — an app call,
+not an agent one, because a link widens where a bot's threads run. A project is
+named by id, a unique id prefix or its exact name, and what cannot work is
+refused by name: an unknown or archived bot, no such project, one that fits
+several, one already linked.
+
+`SpawnBotThread {botId, brief, title?, project?}` takes one of those links: the
+child chat is created with that project's `spaceId` and folder, so it runs in
+the checkout rather than in the home. A project the bot is not linked to — or
+one whose row is gone — is refused by name with a pointer to `LinkBotProject`,
+never silently replaced by the home, and a project whose folder is on another
+device is refused because a thread runs where the bot (its parent conversation)
+does. The row records where it ran: `BotThread::workspace`
+(`BotThreadWorkspace {spaceId, name, path?}`) is a snapshot — the project may be
+renamed, moved or unlinked, and what the thread did still happened there — and
+`None` means it inherited its parent's folder, which is what every row written
+before the field reads as. So `ListBotThreads` says which workspace each thread
+ran in. The bot's own conversation's prompt lists the linked projects (name,
+role, folder, one per line) so it can choose where a piece of work belongs; a
+thread lists none, and is told where it stands when it was started in one.
+
+
 ### Naming a bot: `@handle`
 
 A person pulls a bot into any conversation by typing `@handle` in its composer

@@ -842,6 +842,10 @@ pub(crate) struct RawBot {
     backend: zeron_proto::BotBinding,
     #[serde(default)]
     conversation_chat_id: Option<String>,
+    /// Absent on rows written before the link existed (and on every row of a
+    /// peer that does not know it): the bot works in its home.
+    #[serde(default)]
+    projects: Vec<zeron_proto::BotProject>,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -859,6 +863,7 @@ impl From<RawBot> for Bot {
             home: raw.home,
             backend: raw.backend,
             conversation_chat_id: raw.conversation_chat_id,
+            projects: raw.projects,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),
             archived_at: raw.archived_at.map(dt),
