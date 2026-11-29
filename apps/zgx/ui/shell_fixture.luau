@@ -271,6 +271,10 @@ local model = {
 		{ id = "z1", title = "Old experiment", project = "atlas", device = "mac", updated = NOW - 48 * HOUR, created = NOW - 50 * HOUR, agent = "claude" },
 	} :: { any },
 	places = { pinned = {}, sections = {} } :: any,
+	-- (The registry's bots, as `WatchBots` lists them: none until a command
+	-- says the engine has some. A bot made while the app runs is added
+	-- later.)
+	bots = {} :: { any },
 }
 
 -- (`fixture.sessions_loading`: an engine that hasn't answered yet, nothing heard.)
@@ -302,6 +306,9 @@ local function publish()
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
 		children = (model :: any).children,
+		-- (The bots above the sessions: ADR 0009's section, as `WatchBots`
+		-- streams them.)
+		bots = model.bots,
 	} :: any)
 end
 
@@ -524,6 +531,48 @@ ui.command {
 		publish()
 	end,
 }
+-- The registry's bots, as `WatchBots` streams them at start: two, each with
+-- its own conversation (one working, one asking).
+ui.command {
+	id = "fixture.bots",
+	title = "Fixture: two bots, from the engine's WatchBots",
+	run = function()
+		model.bots = {
+			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora" },
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+		}
+		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude" })
+		table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", status = "input", updated = NOW, created = NOW, agent = "claude" })
+		publish()
+	end,
+}
+-- A bot made while the app runs, as `CreateBot` + `OpenBotConversation`
+-- leave it on the bots' list (working at once).
+ui.command {
+	id = "fixture.new_bot",
+	title = "Fixture: a bot made while the app runs",
+	run = function()
+		table.insert(model.bots, { id = "kite", name = "Kite", handle = "kite", device = "mac", here = true, conversation = "bot-kite" })
+		table.insert(model.chats, { id = "bot-kite", title = "Kite's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude" })
+		publish()
+	end,
+}
+-- One of those bots' conversations moving, as its chat's row does.
+for _, word in { "working", "input", "done" } do
+	ui.command {
+		id = `fixture.sora_{word}`,
+		title = `Fixture: Sora's conversation is {word}`,
+		run = function()
+			local c = find("bot-sora")
+			if not c then
+				table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = word, updated = NOW, created = NOW, agent = "claude" })
+			else
+				c.status = word
+			end
+			publish()
+		end,
+	}
+end
 ui.command {
 	id = "fixture.cloud_machines",
 	title = "Fixture: Cloud sessions' machines among the devices",
