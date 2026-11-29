@@ -3512,6 +3512,17 @@ impl Inner {
         (!bot.is_archived() && bot.conversation_chat_id.as_deref() == Some(chat_id)).then_some(bot)
     }
 
+    /// The bot a chat belongs to — its conversation, or a thread it started
+    /// (the thread row carries the bot's id): the wider question, and only for
+    /// where a task's workflow is offered. The bot's own authority stays with
+    /// [`Self::bot_of_conversation`].
+    fn bot_of_chat(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        (!bot.is_archived()).then_some(bot)
+    }
+
     /// A message the user already sent follows the turn that is ending
     /// (see [`crate::doc_host::ChatDocHandle::continues_with_sent_message`]).
     fn continues_with_sent_message(&self, chat_id: &str) -> bool {
@@ -3647,6 +3658,17 @@ impl Inner {
                 bot.id.clone(),
             );
         }
+        // Where a bot's work happens — its own conversation and the threads it
+        // started (ADR 0020: threads own the work) — a task's workflow is
+        // offered. The marker says only that: a thread keeps sending as
+        // nobody, because `BOT_ID_ENV` above is still the conversation's.
+        let bot_workspace = self.bot_of_chat(chat_id).is_some();
+        if bot_workspace {
+            env.insert(
+                zeron_proto::McpServer::BOT_WORKSPACE_ENV.to_owned(),
+                "1".to_owned(),
+            );
+        }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
             let origin = zeron_mcp::Origin {
@@ -3656,6 +3678,7 @@ impl Inner {
                 waits_on_background: waits,
                 delegation,
                 bot_id: bot.as_ref().map(|bot| bot.id.clone()),
+                bot_workspace,
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {

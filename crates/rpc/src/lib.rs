@@ -333,6 +333,47 @@ pub mod methods {
     /// closed. A closed row is not closed twice (the record of how it ended is
     /// not rewritten).
     pub const CLOSE_COMMITMENT: &str = "CloseCommitment";
+    /// `StartWorkflow {task?, chatId?, workflow?, criteria?, note?}` → the run:
+    /// open the thin machine layer under a skill-driven procedure (issue #46,
+    /// ADR 0021).
+    ///
+    /// The run is written at the workflow's entry stage, and the acceptance
+    /// criteria it was given are **frozen** with it — a later
+    /// [`Self::SET_WORKFLOW_CRITERIA`] is refused, because the goal was agreed
+    /// before the work started. There is no YAML and no transition graph: the
+    /// bot follows the bundled skill and records each move, and the ledger keeps
+    /// the position, the loop counts and the criteria. A task has one unfinished
+    /// run; starting a second is refused by name.
+    ///
+    /// An agent may start a run only for the chat it is running in: the engine
+    /// replaces `chatId` with that chat and derives the task id from it unless
+    /// the caller named one.
+    pub const START_WORKFLOW: &str = "StartWorkflow";
+    /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when the task
+    /// has none): the stage a task is in, its loop counts, whether a loop's
+    /// documented limit is reached, and the frozen criteria. How a sidepane
+    /// reads "this task is in review" without a stream.
+    pub const GET_WORKFLOW_STATE: &str = "GetWorkflowState";
+    /// `AdvanceWorkflow {run? | task?, stage, edge?, note?}` → the run: record a
+    /// stage transition. The machine validates the write — a stage the workflow
+    /// declares, a run that has not finished, a stage it is not already in — and
+    /// counts the named loop edge up, monotonically. The bot decides where to
+    /// go; the engine only remembers it went there.
+    pub const ADVANCE_WORKFLOW: &str = "AdvanceWorkflow";
+    /// `SetWorkflowCriteria {run? | task?, criteria}` → the run: freeze the
+    /// acceptance criteria. Accepted once (a run started without them), then
+    /// refused by name: frozen criteria are never rewritten.
+    pub const SET_WORKFLOW_CRITERIA: &str = "SetWorkflowCriteria";
+    /// `ListWorkflowRuns {chatId?, active?}` → `{runs}`: every run, newest first,
+    /// optionally only the unfinished ones — what a sidepane or a person's audit
+    /// reads.
+    pub const LIST_WORKFLOW_RUNS: &str = "ListWorkflowRuns";
+    /// `GetWorkflowSkill {workflow?}` → the template itself — `{id, title,
+    /// entry, terminal, stages, loops, skill}`: a bundled workflow's procedure
+    /// as data, and the stage names it will accept. `development` is the one
+    /// this engine ships (implement → review → fix loop → merge-proposal →
+    /// done).
+    pub const GET_WORKFLOW_SKILL: &str = "GetWorkflowSkill";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -1155,6 +1196,17 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_COMMITMENTS
             | methods::UPDATE_COMMITMENT
             | methods::CLOSE_COMMITMENT
+            // A task's workflow position: the bot that walks it records its
+            // stages and loop rounds from the chat it is running in (issue #46,
+            // ADR 0021). The engine pins every call to that chat's runs, so one
+            // session can neither read nor move another task's position, and a
+            // write only says where the bot decided to go next.
+            | methods::START_WORKFLOW
+            | methods::GET_WORKFLOW_STATE
+            | methods::ADVANCE_WORKFLOW
+            | methods::SET_WORKFLOW_CRITERIA
+            | methods::LIST_WORKFLOW_RUNS
+            | methods::GET_WORKFLOW_SKILL
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the

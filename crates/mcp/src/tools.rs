@@ -33,6 +33,7 @@ mod delegation;
 mod mcp_servers;
 mod plugins;
 mod themes;
+mod workflows;
 pub use plugins::ListedTool;
 use automations::{AUTOMATION, AUTOMATION_RUNS, AUTOMATIONS};
 use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD};
@@ -41,6 +42,10 @@ use commitments::{
 };
 use bots_admin::{CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL};
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
+use workflows::{
+    WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL, WORKFLOW_STATE, WorkflowAdvanceArgs,
+    WorkflowCriteriaArgs, WorkflowSkillArgs, WorkflowStateArgs,
+};
 pub(crate) use plugins::is_plugin_tool_name;
 
 /// Default and ceiling for the blocking waits.
@@ -121,6 +126,17 @@ const AUTOMATION_RUNS_DESCRIPTION: &str = "What one automation actually did: one
 const COMMITMENT_DESCRIPTION: &str = "A durable obligation you still owe, kept in the engine's ledger rather than in prose. Bots do not make bare promises: when future work has a shape, use that object — an `automation` for a future run, `create_thread` for work to do now, a task or a decision — and do not write a commitment for it. Create one only for an otherwise unstructured obligation that would otherwise be forgotten: `create` with `title`, optional `description`, `checkAt` (RFC 3339, when the watchdog should look; an hour from now if omitted) and typed `refs` to what it depends on (a thread, an automation, a task, a chat, a turn, a message, or an external reference). When a check comes due and nothing is closing it, the engine wakes you with an `[owed]` turn carrying its facts. `update` moves `checkAt` or says `waitingUser` (you cannot move without the person); `close` needs a resolution — `done`, `cancelled`, or `superseded` when another object now carries it.";
 
 const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the engine's ledger, soonest check first — each with its status (pending, inProgress, waitingUser), check time, whether it is due, what it depends on, and how many `[owed]` wakes it has raised. Closed rows are shown only with `includeClosed`.";
+
+/// The thin machine layer under a skill-driven procedure (issue #46, ADR 0021):
+/// behaviour is the skill's, position is the engine's. The description says the
+/// division so a bot never treats the stage as something it remembers.
+const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, how many times each loop edge was crossed, and the acceptance criteria frozen when the run started — so a restart reads it back instead of you reconstructing it. `action: get` answers with the stage, the run's history, `loopsView` (each loop edge against the workflow's documented limit) and the frozen criteria. `action: start` opens a run at the workflow's entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (at most three rounds) → merge-proposal → done). Start once per task: a task already running is refused by name. Read the procedure itself with `workflow_skill` and record every move with `advance` — the stage is never something you merely remember.";
+
+const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. The machine counts loop traversals (name the edge, e.g. `review-fix`, so a fix round is never reset by a restart) and validates the write: the stage must be one the workflow declares, the run must not be finished, and it must not already be there. It does not judge the move — the skill does, so advance only when that stage is really done. `note` is one line for the run's history: what you did, or what the review found.";
+
+const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen when this task's run started. They are the standard of done for every stage, so read them before judging. `action: set` freezes them, for a run that started without any: the engine accepts that write once and refuses it afterwards, because a changed goal is a new task, not a rewrite of this one.";
+
+const WORKFLOW_SKILL_DESCRIPTION: &str = "A bundled workflow's procedure, as markdown: the stages, what each one requires, the fix-round limit and what to do when it is reached. `development` ships with this engine (implement → review → fix loop → merge-proposal → done). Read it before the first move of a task, then follow it stage by stage, recording each move with `advance`.";
 
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
@@ -379,6 +395,54 @@ fn catalog() -> Vec<ToolDef> {
                     "status": { "type": "string", "enum": ["pending", "inProgress", "waitingUser", "done", "cancelled"], "description": "Only rows in this state." },
                     "includeClosed": { "type": "boolean", "description": "Include rows already closed (done/cancelled), newest check first." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "How many rows to return (default 50)." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_STATE,
+            description: WORKFLOW_STATE_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "start"], "description": "`get` (default): the stage this task is in, its loop counts and its frozen criteria. `start`: open a run — the engine writes it at the workflow's entry stage and freezes the criteria you pass." },
+                    "workflow": { "type": "string", "description": "For start: the bundled workflow, `development` (implement → review → fix loop → merge-proposal → done) when omitted." },
+                    "criteria": { "type": "array", "items": { "type": "string" }, "description": "For start: the task's acceptance criteria as the person stated them, one item each. They are frozen with the run and never rewritten." },
+                    "task": { "type": "string", "description": "For start: a task name of your own. Omit it and the task is this chat." },
+                    "note": { "type": "string", "description": "For start: one line about why the work starts now." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_ADVANCE,
+            description: WORKFLOW_ADVANCE_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "stage": { "type": "string", "description": "The stage it moves to: one the workflow declares (see `workflow_state` → `nextStages`, or `workflow_skill`)." },
+                    "edge": { "type": "string", "description": "The loop edge the move crosses (`review-fix`, `fix-review`, …): this is what the machine counts, so a fix round survives a restart. Omit it for a straight move." },
+                    "note": { "type": "string", "description": "One line about why it moved — what was done, what the review found. Kept in the run's history." }
+                },
+                "required": ["stage"]
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_CRITERIA,
+            description: WORKFLOW_CRITERIA_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["read", "set"], "description": "`read` (default): the criteria this run froze. `set`: freeze them now, when the run started without any — accepted once." },
+                    "criteria": { "type": "array", "items": { "type": "string" }, "description": "For set: what makes this task done, one item each." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_SKILL,
+            description: WORKFLOW_SKILL_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "workflow": { "type": "string", "description": "The workflow's id (`development` when omitted)." }
                 }
             }),
         },
@@ -1161,6 +1225,13 @@ impl Tools {
                 // A commitment is a bot's own debt: only its conversation owes
                 // one (ADR 0018).
                 COMMITMENT | COMMITMENTS => self.bot_id().is_some(),
+                // A workflow position belongs to the chat walking the task
+                // (ADR 0020: threads own the work): offered in a bot's own
+                // conversation and in a thread it started, which is where the
+                // task's stages are actually recorded (issue #46, ADR 0021).
+                WORKFLOW_STATE | WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_SKILL => {
+                    self.bot_workspace()
+                }
                 // Making and configuring bots is the settings bot's job, not
                 // every bot's (design 3.9): offered only in its conversation,
                 // and the engine refuses any other caller as well.
@@ -1176,6 +1247,14 @@ impl Tools {
     /// conversation (the engine sets [`zeron_proto::McpServer::BOT_ID_ENV`]).
     fn bot_id(&self) -> Option<&str> {
         self.zeron.origin().bot_id.as_deref().filter(|bot| !bot.is_empty())
+    }
+
+    /// Whether this server's agent works in a chat that belongs to a bot — its
+    /// conversation, or a thread it started
+    /// ([`zeron_proto::McpServer::BOT_WORKSPACE_ENV`]): the task's workflow is
+    /// offered there, and nowhere else.
+    fn bot_workspace(&self) -> bool {
+        self.zeron.origin().bot_workspace
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -1199,6 +1278,14 @@ impl Tools {
             AUTOMATION_RUNS => Box::pin(self.automation_runs(parse(args)?)).await,
             COMMITMENT => Box::pin(self.commitment(parse::<CommitmentArgs>(args)?)).await,
             COMMITMENTS => Box::pin(self.list_commitments(parse::<CommitmentListArgs>(args)?)).await,
+            WORKFLOW_STATE => Box::pin(self.workflow_state(parse::<WorkflowStateArgs>(args)?)).await,
+            WORKFLOW_ADVANCE => {
+                Box::pin(self.advance_workflow(parse::<WorkflowAdvanceArgs>(args)?)).await
+            }
+            WORKFLOW_CRITERIA => {
+                Box::pin(self.workflow_criteria(parse::<WorkflowCriteriaArgs>(args)?)).await
+            }
+            WORKFLOW_SKILL => Box::pin(self.workflow_skill(parse::<WorkflowSkillArgs>(args)?)).await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
@@ -2846,6 +2933,42 @@ mod tests {
                         "updatedAt": "2026-12-01T07:00:00Z",
                     }))
                 }
+                methods::GET_WORKFLOW_STATE | methods::GET_WORKFLOW_SKILL => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    if method == methods::GET_WORKFLOW_SKILL {
+                        RpcReply::Value(json!({
+                            "id": "development",
+                            "stages": ["implement", "review", "fix", "merge-proposal", "done"],
+                            "skill": "# Development workflow",
+                        }))
+                    } else {
+                        RpcReply::Value(json!({ "run": serde_json::Value::Null }))
+                    }
+                }
+                methods::START_WORKFLOW
+                | methods::ADVANCE_WORKFLOW
+                | methods::SET_WORKFLOW_CRITERIA => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "workflow-1",
+                        "taskId": "chat:chat-ada",
+                        "chatId": "chat-ada",
+                        "workflow": "development",
+                        "stage": match method {
+                            methods::ADVANCE_WORKFLOW => params["stage"].clone(),
+                            _ => json!("implement"),
+                        },
+                        "criteria": params["criteria"].clone(),
+                        "createdAt": "2026-12-01T07:00:00Z",
+                        "updatedAt": "2026-12-01T07:00:00Z",
+                    }))
+                }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
         }
@@ -3138,6 +3261,137 @@ mod tests {
                 .expect("the read")
                 ["includeClosed"],
             json!(false)
+        );
+    }
+
+    /// A task's workflow position: the three write tools and the skill reach
+    /// the engine methods, a bot's conversation and a thread it started are
+    /// offered them (the thread without the bot's authority), a plain chat is
+    /// not, and an advance without a stage refuses before it writes.
+    #[tokio::test]
+    async fn a_task_walks_its_workflow_through_the_tools() {
+        let world = Arc::new(World::default());
+        let plain = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-plain".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !plain
+                .list()
+                .iter()
+                .any(|def| def.name == WORKFLOW_STATE),
+            "a workflow position belongs to the chat walking the task"
+        );
+        // The bot's conversation.
+        let tools = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        for name in [WORKFLOW_STATE, WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL] {
+            assert!(tools.list().iter().any(|def| def.name == name), "{name}");
+        }
+        // A thread the bot started: no bot id (it sends as nobody, ADR 0008),
+        // but the work — and so the task's workflow — is there.
+        let thread = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-thread".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        for name in [WORKFLOW_STATE, WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL] {
+            assert!(thread.list().iter().any(|def| def.name == name), "{name}");
+        }
+        assert!(
+            !thread.list().iter().any(|def| def.name == CREATE_THREAD),
+            "a thread still starts none of its own: the workflow marker grants no authority"
+        );
+
+        let read = tools
+            .call(WORKFLOW_STATE, json!({}))
+            .await
+            .expect("the state");
+        assert!(read["run"].is_null(), "{read}");
+        assert!(
+            read["note"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("no workflow run"),
+            "{read}"
+        );
+
+        let started = tools
+            .call(
+                WORKFLOW_STATE,
+                json!({ "action": "start", "criteria": ["tests pass"] }),
+            )
+            .await
+            .expect("start");
+        assert_eq!(started["run"]["stage"], "implement", "{started}");
+
+        let advanced = tools
+            .call(
+                WORKFLOW_ADVANCE,
+                json!({ "stage": "review", "edge": "implement-review", "note": "done" }),
+            )
+            .await
+            .expect("advance");
+        assert_eq!(advanced["run"]["stage"], "review", "{advanced}");
+
+        let refused = tools
+            .call(WORKFLOW_ADVANCE, json!({}))
+            .await
+            .expect_err("advance needs a stage");
+        assert!(refused.to_string().contains("stage"), "{refused}");
+
+        let criteria = tools
+            .call(WORKFLOW_CRITERIA, json!({}))
+            .await
+            .expect("criteria");
+        assert!(criteria["criteria"].is_array(), "{criteria}");
+        tools
+            .call(WORKFLOW_CRITERIA, json!({ "action": "set", "criteria": ["tests pass"] }))
+            .await
+            .expect("freeze");
+
+        let skill = tools.call(WORKFLOW_SKILL, json!({})).await.expect("skill");
+        assert_eq!(skill["workflow"]["stages"][0], "implement", "{skill}");
+
+        let writes = world.writes.lock().unwrap().clone();
+        let by_method = |method: &str| {
+            writes
+                .iter()
+                .find(|(name, _)| name == method)
+                .map(|(_, params)| params.clone())
+                .unwrap_or_else(|| panic!("no {method} call: {writes:?}"))
+        };
+        assert_eq!(by_method(methods::START_WORKFLOW)["criteria"][0], "tests pass");
+        assert_eq!(by_method(methods::ADVANCE_WORKFLOW)["stage"], "review");
+        assert_eq!(
+            by_method(methods::ADVANCE_WORKFLOW)["edge"],
+            "implement-review"
+        );
+        assert_eq!(by_method(methods::SET_WORKFLOW_CRITERIA)["criteria"][0], "tests pass");
+        let reads = world.reads.lock().unwrap();
+        assert!(
+            reads.iter().any(|(method, _)| method == methods::GET_WORKFLOW_STATE),
+            "it read the state: {reads:?}"
+        );
+        assert!(
+            reads.iter().any(|(method, _)| method == methods::GET_WORKFLOW_SKILL),
+            "it read the bundled skill: {reads:?}"
         );
     }
 

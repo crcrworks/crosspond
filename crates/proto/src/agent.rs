@@ -844,6 +844,16 @@ impl McpServer {
     /// so it sends as nobody ([ADR 0008](../adr/0008-bot-to-bot-mail.md)).
     pub const BOT_ID_ENV: &'static str = "ZERON_BOT_ID";
 
+    /// Set to `1` on Crosspond's own server for a chat a bot works in: its own
+    /// conversation, and a thread it started (a thread row carries the bot's
+    /// id). Only a task's workflow is offered there — `workflow_state`,
+    /// `advance`, `workflow_criteria`, `workflow_skill` (issue #46, ADR 0021) —
+    /// which is why the marker says where the work happens rather than whose
+    /// authority the agent holds: `create_thread` and `message_bot` still need
+    /// [`Self::BOT_ID_ENV`], which a thread never gets
+    /// ([ADR 0008](../adr/0008-bot-to-bot-mail.md)).
+    pub const BOT_WORKSPACE_ENV: &'static str = "ZERON_BOT_WORKSPACE";
+
     /// Set to `1` on Crosspond's own server for a chat's run when the runtime
     /// brings its agent back on its own as background work ends: only then
     /// is the agent offered `wait_on_background` (anywhere else a turn that
@@ -857,6 +867,17 @@ impl McpServer {
             && self
                 .env
                 .get(Self::WAITS_ON_BACKGROUND_ENV)
+                .is_some_and(|value| value == "1")
+    }
+
+    /// Whether this is Crosspond's server for a chat a bot works in (its
+    /// conversation or a thread it started): where a task's workflow is
+    /// offered.
+    pub fn bot_workspace(&self) -> bool {
+        self.env.get(Self::CHAT_ID_ENV).is_some_and(|id| !id.is_empty())
+            && self
+                .env
+                .get(Self::BOT_WORKSPACE_ENV)
                 .is_some_and(|value| value == "1")
     }
 }
