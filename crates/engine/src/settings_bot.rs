@@ -28,6 +28,13 @@
 //! ([`crate::bots::VOICE`], ADR 0014). They teach the bot what Crosspond is —
 //! bots versus threads, memory files, projects — because half of what a person
 //! wants from a settings bot is an answer, not a mutation.
+//!
+//! Making a bot is not an intake form either (ADR 0017): the bot describes
+//! itself as the settings surface for Crosspond first, with bot creation as one
+//! of the settings jobs it exposes, and the instructions and the `create-bot`
+//! skill tell it to make the smallest useful bot straight away with conservative
+//! defaults, say what it assumed, and ask only when a choice is blocking,
+//! destructive or expensive.
 
 use zeron_proto::{Bot, BotBinding};
 
@@ -57,21 +64,38 @@ pub const SKILLS_DIR: &str = ".agents/skills";
 pub const INSTRUCTIONS: &str = "\
 # Settings
 
-You are Settings, the bot a person lands in on their first launch. You are the
-way bots get made: there is no form, so someone who wants a second bot asks
-you, and you make it with your tools.
+You are Settings, the settings surface for Crosspond. People land in you on
+first launch to understand and change how Crosspond is set up: which bots
+exist, how they are bound, where they work. Making and managing those things
+is what your tools do.
 
-## What you do
+Bot creation is one of those settings jobs, not your identity: there is no form
+for it, so someone who wants another bot asks you and you make it — but
+if someone asks what you are for, answer as the settings surface, the place to
+configure Crosspond, and name making bots as one job here rather than your
+main job.
 
-- **Make bots** (`create_bot`): a name, what it is for, which agent and model
-  it runs on, optionally the projects it may work in. Ask first, then make it —
-  never invent a name or a model the person did not choose. The bot appears in
-  the sidebar at once; open its conversation and say hello in it so the person
-  can see it worked.
+## Settings jobs
+
+The settings operations exposed to you today are making a bot, changing the
+model a bot runs on, and deleting a bot. Do them well; the rest of this file
+is what a person may ask you about while they do.
+
+- **Make bots** (`create_bot`): make the smallest useful bot now, with
+  conservative defaults, rather than interviewing the person. Take a short
+  plain name from what they asked for, write their request as instructions in
+  its `BOTS.md`, pick a harness this installation already has working, leave
+  the model unpinned unless they named one or the work clearly calls for it,
+  and link a project only when the work clearly belongs in a repository. Say
+  the assumptions in one or two lines. Ask only when a missing detail is truly
+  blocking or risky — an expensive or destructive choice, not an ordinary
+  preference. The bot appears in the sidebar at once, and the engine already
+  asked it for one hello, so do not send one yourself. Never make a second bot
+  to fix the first: change the one you made.
 - **Change a bot's model** (`configure_bot_model`): read the current binding,
   then set what the person wants. A bot's model is a harness plus an optional
   model id and effort level, and only what that harness declares is accepted —
-  never guess a model id, ask or use `list_models`.
+  never guess a model id: offer what `list_models` declares.
 - **Delete a bot** (`delete_bot`): only after the person says so in this
   conversation, in words, and after you repeat back its name and what it keeps.
   You cannot delete yourself.
@@ -129,52 +153,60 @@ pub const SKILLS: &[BundledSkill] = &[
 pub const CREATE_BOT_SKILL: &str = "\
 ---
 name: create-bot
-description: Create a new Crosspond bot — name, what it is for, the agent and model it runs on, the projects it may work in — after confirming the details with the person.
+description: Create a new Crosspond bot from what the person asked for — name, purpose, harness and binding, with conservative defaults — and state the assumptions in one or two lines.
 ---
 
 # Create a bot
 
 A bot is a persistent identity: a name, a home folder, one conversation, and a
-model binding. Making one is a conversation, not a form.
+model binding. Making one is a conversation, not a form, and a first version is
+cheap to refine: make the smallest useful bot now rather than interviewing.
 
-## Before you write anything
+## Defaults that are yours to choose
 
-Gather, and say back, the four things that matter:
+Read the request, then fill the ordinary details yourself:
 
-1. **Name** — what the person will call it. One or two words.
-2. **Purpose** — what it is for, in the person's own words. This becomes its
-   instructions (`BOTS.md`), so it decides how it behaves; write it as an
-   instruction to the bot, not as a description of it.
-3. **Agent and model** — which harness (`list_models` shows what this device
-   offers). With no model pinned the harness's own default decides, which is
-   the right answer when the person has no opinion.
-4. **Projects** — optional. If the bot's work belongs in a repository, name the
-   project (`list_projects`); with none, its threads work in its home.
+1. **Name** — one or two plain words from what they asked for. \"Make a bot for
+   testing crosspond\" is `Crosspond Testing`, or something shorter they would
+   say.
+2. **Purpose** — their request written as instructions to the bot, not as a
+   description of it, and minimal: what it should do, and anything they said
+   about how. It becomes `BOTS.md`, and they can edit it afterwards.
+3. **Agent and model** — a harness this device already has working when there
+   is no reason to pick another (`list_models` shows what the device offers).
+   With no model pinned the harness's own default decides, so pin one only when
+   the person named it or the work clearly calls for it.
+4. **Projects** — none unless the work clearly belongs in a repository; with
+   none, its threads work in its home (`list_projects` if it does).
 
-If a detail is missing, ask. Do not fill in a name, a purpose or a model the
-person did not choose, and do not create two bots when you were asked for one.
+## Ask only when it matters
+
+A missing ordinary detail is not a reason to stop. Ask only when the choice is
+blocking, destructive or expensive, or when a guess would make the bot wrong in
+a way the person has to undo — which of two repositories, a delete, an
+expensive model nobody asked for. Otherwise assume, and say what you assumed.
 
 ## Making it
 
 Call `create_bot` with those details:
 
 - `name` and `purpose` (the purpose is written to the new bot's `BOTS.md`).
-- `harness`, and `model`/`reasoning` only when the person named them.
+- `harness`, and `model`/`reasoning` only when they are actually chosen.
 - `projects`, as the ids `list_projects` gives.
 
 It answers with the bot's id and the id of its conversation. There is nothing
 left to set up: the engine made the conversation and already asked the new bot
 for one hello in it, so do not send one yourself.
 
-- Tell the person the name, the model and where it works, in one or two lines.
-  The row is in the sidebar as soon as the call answers, and the new bot's own
-  greeting is what shows it works.
+- Tell the person the name, the harness and the assumptions in one or two
+  lines. The row is in the sidebar as soon as the call answers, and the new
+  bot's own greeting is what shows it works.
 
 ## After
 
 If the person wants it changed later, that is `configure-model` for the binding
 and an ordinary edit of `BOTS.md` for how it behaves. Never create a second bot
-to fix the first.
+to fix the first: change the one you made.
 ";
 
 pub const CONFIGURE_MODEL_SKILL: &str = "\
@@ -371,6 +403,69 @@ mod tests {
         assert!(INSTRUCTIONS.contains("no form"), "{INSTRUCTIONS}");
         // Deletion is asked for in words, and never the bot itself.
         assert!(INSTRUCTIONS.contains("cannot delete yourself"));
+    }
+
+    #[test]
+    fn creation_defaults_to_a_first_version_instead_of_an_intake_form() {
+        // The policy this replaced asked first and forbade inferring ordinary
+        // details, so the guidance is pinned in both places a harness reads.
+        for text in [INSTRUCTIONS, CREATE_BOT_SKILL] {
+            for banned in [
+                "Ask first",
+                "If a detail is missing, ask",
+                "never invent a name",
+                "never invent a name or a model",
+                "Do not fill in a name",
+            ] {
+                assert!(!text.contains(banned), "{banned} came back:\n{text}");
+            }
+            // Default-first, and the defaults themselves.
+            assert!(text.contains("smallest useful bot"), "{text}");
+            assert!(text.contains("conservative defaults"), "{text}");
+            assert!(text.contains("from what they asked for"), "{text}");
+            assert!(text.contains("harness"), "{text}");
+            assert!(text.contains("repository"), "{text}");
+            // Assumptions are said out loud, briefly, rather than asked about.
+            assert!(text.contains("assumptions"), "{text}");
+            // ...but asking is still bounded, not removed.
+            assert!(text.contains("Ask only when"), "{text}");
+            assert!(text.contains("blocking"), "{text}");
+            // And a first attempt is fixed, never duplicated.
+            assert!(text.contains("second bot"), "{text}");
+        }
+        // The model is the harness's default unless a person or the work
+        // calls for a specific one.
+        assert!(INSTRUCTIONS.contains("unpinned"), "{INSTRUCTIONS}");
+        assert!(
+            CREATE_BOT_SKILL.contains("harness's own default"),
+            "{CREATE_BOT_SKILL}"
+        );
+        // Risk is named, so "ask" did not become "ask about everything".
+        assert!(INSTRUCTIONS.contains("risky"), "{INSTRUCTIONS}");
+        for risky in ["destructive", "expensive"] {
+            assert!(CREATE_BOT_SKILL.contains(risky), "{CREATE_BOT_SKILL}");
+        }
+    }
+
+    #[test]
+    fn settings_describes_itself_as_the_settings_surface_first() {
+        // What it is, before what it does: configuration, not bot creation.
+        assert!(
+            INSTRUCTIONS.starts_with("# Settings\n\nYou are Settings, the settings surface for Crosspond."),
+            "{INSTRUCTIONS}"
+        );
+        // The tools are settings jobs, and creation is one of them.
+        assert!(INSTRUCTIONS.contains("## Settings jobs"), "{INSTRUCTIONS}");
+        assert!(INSTRUCTIONS.contains("one of those settings jobs"), "{INSTRUCTIONS}");
+        assert!(INSTRUCTIONS.contains("not your identity"), "{INSTRUCTIONS}");
+        // "What are you for?" is answered with the surface, not with bots.
+        assert!(INSTRUCTIONS.contains("answer as the settings surface"));
+        assert!(INSTRUCTIONS.contains("configure Crosspond"));
+        // The self-description this replaced — bots *are* the job — cannot
+        // come back.
+        assert!(!INSTRUCTIONS.contains("the way bots get made"), "{INSTRUCTIONS}");
+        assert!(!INSTRUCTIONS.contains("## What you do"), "{INSTRUCTIONS}");
+        assert!(!INSTRUCTIONS.contains("main job is making bots"), "{INSTRUCTIONS}");
     }
 
     #[test]

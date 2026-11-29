@@ -293,6 +293,18 @@ reach for every bot; the app's own caller keeps `SetBotBinding` (the composer's
 model picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers `create_bot`,
 `configure_bot_model` and `delete_bot` in that conversation alone.
 
+Making one is not an intake form (ADR 0017). Settings describes itself as the
+settings surface for Crosspond first — the place to understand and change how
+it is set up — and bot creation is one settings job it exposes, not its
+identity. `INSTRUCTIONS` and the
+`create-bot` skill tell Settings to make the smallest useful bot now with
+conservative defaults — a short plain name taken from the purpose, the request
+written as the new bot's instructions, a harness this installation already has
+working, no model pinned so the harness's default decides, and no project
+unless the work belongs in a repository — and to say those assumptions in one
+or two lines afterwards. It asks only when a missing detail is blocking,
+destructive or expensive, and never makes a second bot to fix the first.
+
 Its skills are the existing skill format, not a second one: `create-bot`,
 `configure-model` and `delete-bot` live at `<home>/.agents/skills/<name>/SKILL.md`
 — the shared convention every harness scans from its turn's cwd, which for a bot

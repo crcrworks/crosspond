@@ -11,8 +11,9 @@
 //!
 //! The skills the settings bot ships with (`create-bot`, `configure-model`,
 //! `delete-bot`, under its home's `.agents/skills/`) are where the *discipline*
-//! lives — ask before writing, never guess a model id, confirm a delete in the
-//! person's words. These descriptions only say what the tool does.
+//! lives — make a first version and say what you assumed, never guess a model
+//! id, confirm a delete in the person's words. These descriptions only say what
+//! the tool does.
 
 use anyhow::anyhow;
 use serde::Deserialize;
