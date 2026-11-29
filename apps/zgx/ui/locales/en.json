@@ -3233,6 +3233,8 @@
     },
     "composer": {
       "no_such_bot": "No bot by {names} — it went nowhere",
+      "harness_default": "Agent default ({agent})",
+      "binding_not_set": "Couldn't change what the bot runs — nothing was changed",
       "account_not_switched": "Couldn't switch accounts",
       "placeholder": "Ask anything, @ to mention…",
       "comments": "{n, plural, one {# comment} other {# comments}}",

@@ -914,6 +914,28 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("OpenBotConversation", params).await?;
         Ok(Value::from(answer["chatId"].as_str().unwrap_or_default()))
     });
+    // A bot's own conversation runs the bot's *binding*, not the chat's config
+    // (crates/engine/src/bots.rs `conversation_config`), so a model picked in
+    // it is written to the binding (`SetBotBinding`): the engine validates it
+    // against what the harness declares and lands it on the conversation's
+    // row too, which is why this stays the one write. `model` and `reasoning`
+    // are sent as they are — an absent one means *not pinned here*, never a
+    // guess of another model (issue #18).
+    host.async_action("sessions.set_bot_binding", move |args| async move {
+        let mut backend = serde_json::Map::new();
+        backend.insert("harness".into(), Json::from(args.field("harness").map(text).unwrap_or_default()));
+        for key in ["model", "reasoning"] {
+            if let Some(v) = args.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+                backend.insert(key.into(), Json::from(v));
+            }
+        }
+        let params = json!({
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+            "backend": Json::Object(backend),
+        });
+        let answer = engine::get().call("SetBotBinding", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
     for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
         let a = s.clone();
         host.async_action(name, move |id| {
@@ -1535,6 +1557,12 @@ impl Sessions {
                         "conversation",
                         b["conversationChatId"].as_str().map_or(Value::Nil, Value::from),
                     ),
+                    // What the bot's turns run (`BotBinding`: its harness, and
+                    // the model and effort it pins — absent meaning *not
+                    // pinned*, so the composer says so rather than naming one).
+                    // A bot's conversation runs this, not its chat's config,
+                    // and its model picker writes it (issue #18).
+                    ("backend", Value::from_json(&b["backend"].to_string()).unwrap_or(Value::Nil)),
                 ])
             })
             .collect();

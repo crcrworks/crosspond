@@ -3233,6 +3233,8 @@
     },
     "composer": {
       "no_such_bot": "没有名为 {names} 的 bot —— 这条没有送到",
+      "harness_default": "Agent 默认（{agent}）",
+      "binding_not_set": "无法更改 bot 运行的模型 —— 没有做任何更改",
       "account_not_switched": "无法切换账号",
       "placeholder": "随便问，用 @ 提及…",
       "comments": "{n, plural, other {# 条评论}}",
