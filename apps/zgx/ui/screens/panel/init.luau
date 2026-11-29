@@ -80,6 +80,11 @@ local state = require("@app/screens/panel/state")
 -- Lanes seen as their tabs come to the front (the panel home's done checks).
 require("@app/screens/panel/lanes_seen")
 local Files = require("@app/screens/files")
+-- A bot's child threads (ADR 0009): the conversation's strip above its
+-- composer, and the archive tab here. The store is the account's; the view
+-- is this panel's.
+local Threads = require("@account/bot_threads")
+local ThreadsView = require("@app/screens/panel/bot_threads")
 local FilePaths = require("@app/screens/files/paths")
 -- The shell's layout (whether a session's panel is expanded), if it's there
 -- (a fixture mounts the panel alone).
@@ -641,6 +646,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 		return Lanes.title(tab), false
 	end
+	if tab.kind == "bot_threads" then
+		return ui.t("panel.tab.bot_threads"):get(), false
+	end
 	if tab.kind == "plugin" then
 		return tab.title or ui.t("panel.tab.plugin"):get(), false
 	end
@@ -850,6 +858,7 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
+			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				-- (A file tab's file by its name; none yet, "": by the file,
@@ -1340,6 +1349,12 @@ M.Panel = ui.component(function(props: Props): Node
 			key = k,
 			session = sid,
 			showing = visible,
+			-- (A conversation whose bot started threads: the archive this
+			-- panel keeps for it — open ones and what came back.)
+			has_threads = function(): boolean
+				local listed = if sid then Threads.all(sid) else {}
+				return #listed > 0
+			end,
 			-- (Under the card's edge and its strip.)
 			above = BAND_H + CARD_EDGE,
 			open_kind = function(kind: string)
@@ -1375,6 +1390,24 @@ M.Panel = ui.component(function(props: Props): Node
 	local function body(k: string, tab: Tab): Node
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
+		end
+		if tab.kind == "bot_threads" then
+			-- (Its threads read again as the conversation moves: the reading
+			-- is the store's, and its stamp the chat's own row.)
+			local chat = if props.session then read(session) else nil
+			if chat then
+				Threads.follow(chat, Threads.stamp(chat))
+			end
+			return ThreadsView.BotThreads {
+				session = function(): string?
+					return chat
+				end,
+				opening = function(child: string, title: string)
+					if chat then
+						M.open_lane_tab(chat, { kind = "subagent", id = child, title = title, data = { parent = chat } })
+					end
+				end,
+			}
 		end
 		if tab.kind == "plugin" then
 			-- What its plugin fills, by selector (`.plugin-tab`): until then,

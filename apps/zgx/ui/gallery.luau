@@ -703,6 +703,15 @@ local GROUPS: { Group } = {
 							pinned = pinned,
 							projects = projects_for(lots == true),
 							user = MARA,
+							-- (The bots above the sessions: ADR 0009's section,
+							-- shown here so a change to its row is seen.)
+							bots = {
+								{ id = "ada", name = "Ada Lovelace", handle = "ada-lovelace", here = true, status = "working", context = { tokens = 96000, window = 200000 } },
+								{ id = "pond", name = "Pond", handle = "pond", here = true, status = "input" },
+							},
+							on_bot = function()
+								chosen:set(nil)
+							end,
 							top = TITLE_H,
 							on_new = function()
 								chosen:set(nil)

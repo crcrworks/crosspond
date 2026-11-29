@@ -145,6 +145,61 @@ do
 		note(`open_lane:{session}:{lane.kind}:{lane.id}`)
 		open_lane(session, lane)
 	end
+	-- s2's bot's child threads (`ListBotThreads`), beyond any chat row: one
+	-- running with a short brief, one asking, and one long settled — the
+	-- strip shows the open two, the right sidebar's archive all three.
+	ui.command {
+		id = "bot_threads",
+		title = "s2's bot started threads: two open, one settled",
+		run = function()
+			local bot_threads = require("@account/bot_threads")
+			local at = os.time()
+			bot_threads.seed("s2", {
+				{
+					id = "bt1",
+					bot = "ada",
+					chat = "k9",
+					parent = "s2",
+					turn = "t1",
+					title = "Audit the parser's fuzz targets",
+					brief = "Add a fuzz target for the parser and report what it finds in a day's run.",
+					device = "mac",
+					status = "running",
+					created = at - 900,
+					updated = at - 30,
+					settled = 0,
+				},
+				{
+					id = "bt2",
+					bot = "ada",
+					chat = "k10",
+					parent = "s2",
+					turn = "t1",
+					title = "Check the release notes",
+					brief = "Read the draft release notes and say which claims the changelog doesn't back.",
+					device = "mac",
+					status = "awaitingInput",
+					created = at - 600,
+					updated = at - 60,
+					settled = 0,
+				},
+				{
+					id = "bt3",
+					bot = "ada",
+					chat = "k11",
+					parent = "s2",
+					turn = "t0",
+					title = "Measure the transcript's layout",
+					brief = "Time a long reply's layout and write down where it goes.",
+					device = "mac",
+					status = "completed",
+					created = at - 7200,
+					updated = at - 7000,
+					settled = at - 7000,
+				},
+			})
+		end,
+	}
 	-- s2's child chats, as the host lists them: a subagent and a side chat a
 	-- Crosspond chat started (through Crosspond's tools: `child_kind`), working and
 	-- at rest, and a side chat the person started.

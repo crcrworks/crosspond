@@ -57,6 +57,8 @@ local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
+-- A bot's row (the bots' section at its top: ds/bot_row).
+local BotRow = require("@self/bot_row")
 
 -- The page's split chats (screens/shell/split, which keeps these):
 -- the chats side by side now, each row of theirs selected; and whether a
@@ -283,6 +285,15 @@ export type Props = {
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
 	-- A project group's menu, on its header (Rename…, Remove…), by its id.
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
+	-- The bots, as a section of its own at the top (ADR 0009): each a row
+	-- (ds/bot_row) whose state is its conversation's, from the engine's own
+	-- reading. None, the section isn't there at all (an installation with no
+	-- bots has an ordinary sidebar).
+	bots: Live<{ any }>?,
+	-- A bot's row clicked (opening its conversation), and whether it is the
+	-- one open now (its row reads chosen).
+	on_bot: ((bot: any) -> ())?,
+	bot_selected: ((bot: any) -> boolean)?,
 }
 
 -- Widths: Crosspond's default, the inset either side, and the leading slot (a
@@ -5212,6 +5223,81 @@ fn layer(input:LayerInput)->vec4<f32> {
 		gap = "$space.2",
 		top,
 	}
+	-- The bots, above the person's sessions: one row each, its own section, a
+	-- click opening the bot's conversation (a bot is where its work is talked
+	-- about, not a second surface). The rail shows none of it: a bot's row is
+	-- its name, its state and its context, none of which an icon says.
+	if props.bots and not is_island then
+		local bots = props.bots
+		local bots_open = ui.use_state(true)
+		local function listed_bots(): { any }
+			if type(bots) == "function" then
+				return (bots :: any)()
+			elseif type(bots) == "table" and (getmetatable(bots :: any) ~= nil or (bots :: any).get ~= nil) then
+				return (bots :: any):get()
+			end
+			return bots :: any
+		end
+		-- (A computed: the rows follow the list as it changes in place.)
+		local bot_list = ui.computed(listed_bots)
+		local function bot_row(b: any): Node
+			local function cur(): any
+				-- (Followed: the row's state moves as the bot's conversation does.)
+				for _, now in listed_bots() do
+					if now.id == b.id then
+						return now
+					end
+				end
+				return b
+			end
+			return BotRow.BotRow {
+				bot = cur,
+				compact = function(): boolean
+					return compact:get()
+				end :: any,
+				selected = if props.bot_selected
+					then function(): boolean
+						return (props.bot_selected :: any)(cur())
+					end
+					else nil,
+				on_click = if props.on_bot
+					then function()
+						(props.on_bot :: any)(cur())
+					end
+					else nil,
+			}
+		end
+		table.insert(body, ui.column {
+			id = "sidebar-bots",
+			w_full = true,
+			shrink = 0,
+			gap = "$zeron.list.gap",
+			ui.show(function(): boolean
+				return #bot_list:get() > 0
+			end, SessionRow.Section {
+				title = locale.t("ds.bot_row.bots"),
+				open = function(): boolean
+					return bots_open:get()
+				end,
+				count = function(): number
+					return #bot_list:get()
+				end,
+				on_toggle = function()
+					bots_open:set(not bots_open:peek())
+				end,
+			}),
+			ui.show(function(): boolean
+				return bots_open:get()
+			end, ui.each(bot_list, bot_row, {
+				key = function(b: any): string
+					return b.id
+				end,
+				w_full = true,
+				gap = "$zeron.list.gap",
+				animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
+			})),
+		})
+	end
 	if props.notice then
 		table.insert(body, props.notice)
 	end

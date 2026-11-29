@@ -53,6 +53,8 @@ local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 -- composer lines up with the conversation over it (its edges on the
 -- column's).
 local Dock = require("@app/screens/chat/dock")
+-- A conversation's open child threads, as the strip over its pill (ADR 0009).
+local ChildStrip = require("@app/screens/chat/child_strip")
 local FOOT = Dock.GAP
 
 -- What a new chat starts with: what was last chosen on the new-chat page
@@ -1833,7 +1835,9 @@ local function Composer(): Node
 			id = "chat-composer-dock",
 			y = function(): number
 				if not new_chat() then
-					return place:get()
+					-- (An open conversation's child threads stand over the pill:
+					-- the strip and the pill are one block at the page's foot.)
+					return place:get() - shared.child_strip_h:get()
 				end
 				local tall = presented_height()
 				if tall <= 0 then
@@ -1843,6 +1847,31 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
+			-- (There while any thread of it is open: the strip takes its own
+			-- height as it lays out, and the page keeps clear by it.)
+			ui.show(function(): boolean
+				local id = session_id:get()
+				return not new_chat() and id ~= nil and #ChildStrip.open(id) > 0
+			end, ui.div {
+				w_full = true,
+				max_w = function(): number
+					return prefs.conversation_width:get()
+				end,
+				shrink = 0,
+				ChildStrip.ChildStrip {
+					chat = function(): string?
+						return session_id:get()
+					end,
+					opening = function(child: string, title: string)
+						local id = session_id:peek()
+						if id then
+							lanes.open(id, { kind = "side_chat", id = child, title = title })
+						end
+					end,
+					folds = shared.child_strip_folds,
+					height = shared.child_strip_h,
+				},
+			}),
 			ui.div {
 				id = "chat-composer",
 				hook = "chat.composer",

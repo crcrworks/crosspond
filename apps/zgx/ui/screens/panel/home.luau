@@ -170,6 +170,9 @@ export type Props = {
 	subagents: (() -> { any })?,
 	open_side: ((session: string, child: any) -> ())?,
 	open_subagent: ((session: string, sub: any) -> ())?,
+	-- Whether this conversation's bot started threads (the archive's row is
+	-- offered once there is something to archive).
+	has_threads: (() -> boolean)?,
 	-- A web address in a browser tab of the session's panel (a port's).
 	open_url: ((session: string, url: string) -> ())?,
 	showing: () -> boolean,
@@ -1236,6 +1239,14 @@ M.Page = ui.component(function(props: Props): Node
 	-- (A new chat with no project: no folder for a file viewer to show.)
 	if props.key == "no-project" then
 		table.remove(choices, 2)
+	end
+	if sid and props.has_threads and props.has_threads() then
+		-- (A conversation whose bot started threads: the archive this panel
+		-- keeps for it — open ones and what came back. One with none yet
+		-- has no archive to open, so it offers no row for one.)
+		table.insert(choices, { id = "panel-open-bot-threads", icon = "side-chat", label = "panel.empty.bot_threads", key = "A", run = function()
+			props.open_kind("bot_threads")
+		end })
 	end
 	if sid and props.new_side_chat and props.fork then
 		local new_side, fork = props.new_side_chat, props.fork

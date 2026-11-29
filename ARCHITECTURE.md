@@ -121,6 +121,24 @@ Loose, natural-language, asynchronous conversation between bots is first-class (
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the conversation's strip and the archive read.
 
+### The bots' place in the sidebar
+The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
+of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
+session row's frame with the bot's avatar placeholder, its `@handle`, a badge of
+its **conversation's** state (the chat row's own `status`, so nothing is polled)
+and, for the conversation open in this window, its context ring; a click opens
+that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
+and the rail shows none. A conversation's open child threads stand as a strip
+over its composer (`ui/screens/chat/child_strip.luau`): a chip each, folded to
+one line, opened to the head of each brief, opening the child's chat — and a
+settled thread leaves it at once, its result already a turn in the conversation.
+The right sidebar keeps the archive as a panel tab of its own
+(`ui/screens/panel/bot_threads.luau`): every thread the bot started, newest
+first, with its state and when it moved. Both read
+`ui/account/bot_threads.luau`, which reads `ListBotThreads` through the app's
+`sessions.bot_threads` action once per change of the conversation's row or its
+children (a stamp), never on a timer: the engine has no thread stream yet.
+
 ### Naming a bot: `@handle`
 
 A person pulls a bot into any conversation by typing `@handle` in its composer

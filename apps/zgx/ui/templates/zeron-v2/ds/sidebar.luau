@@ -55,6 +55,8 @@ local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
+-- A bot's row (the bots' section at its top: ds/bot_row).
+local BotRow = require("@self/bot_row")
 
 export type Session = {
 	id: string,
@@ -257,6 +259,11 @@ export type Props = {
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
 	-- A project group's menu, on its header (Rename…, Remove…), by its id.
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
+	-- The bots, as a section of its own at the top (ADR 0009): each a row
+	-- (ds/bot_row) whose state is its conversation's. None, no section.
+	bots: Live<{ any }>?,
+	on_bot: ((bot: any) -> ())?,
+	bot_selected: ((bot: any) -> boolean)?,
 }
 
 -- Widths: Crosspond's default, the inset either side, and the leading slot (a
@@ -5141,6 +5148,75 @@ fn layer(input:LayerInput)->vec4<f32> {
 	}
 	if props.notice then
 		table.insert(body, props.notice)
+	end
+	-- The bots, above the person's sessions (ADR 0009): one row each, its own
+	-- section, a click opening the bot's conversation. (The rail shows none:
+	-- a bot's row is its name, its state and its context.)
+	if props.bots and not is_island then
+		local bots = props.bots
+		local bots_open = ui.use_state(true)
+		local function listed_bots(): { any }
+			if type(bots) == "function" then
+				return (bots :: any)()
+			elseif type(bots) == "table" and (getmetatable(bots :: any) ~= nil or (bots :: any).get ~= nil) then
+				return (bots :: any):get()
+			end
+			return bots :: any
+		end
+		-- (A computed: the rows follow the list as it changes in place.)
+		local bot_list = ui.computed(listed_bots)
+		local function bot_row(b: any): Node
+			local function cur(): any
+				for _, now in listed_bots() do
+					if now.id == b.id then
+						return now
+					end
+				end
+				return b
+			end
+			return BotRow.BotRow {
+				bot = cur,
+				selected = if props.bot_selected
+					then function(): boolean
+						return (props.bot_selected :: any)(cur())
+					end
+					else nil,
+				on_click = if props.on_bot
+					then function()
+						(props.on_bot :: any)(cur())
+					end
+					else nil,
+			}
+		end
+		table.insert(body, ui.column {
+			id = "sidebar-bots",
+			w_full = true,
+			shrink = 0,
+			gap = "$zeron.list.gap",
+			ui.show(function(): boolean
+				return #bot_list:get() > 0
+			end, SessionRow.Section {
+				title = locale.t("ds.bot_row.bots"),
+				open = function(): boolean
+					return bots_open:get()
+				end,
+				count = function(): number
+					return #bot_list:get()
+				end,
+				on_toggle = function()
+					bots_open:set(not bots_open:peek())
+				end,
+			}),
+			ui.show(function(): boolean
+				return bots_open:get()
+			end, ui.each(bot_list, bot_row, {
+				key = function(b: any): string
+					return b.id
+				end,
+				w_full = true,
+				gap = "$zeron.list.gap",
+			})),
+		})
 	end
 	-- (The list's region: what plugins place in the sidebar by, and its
 	-- sessions, in order, under them.)
