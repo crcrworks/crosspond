@@ -361,7 +361,7 @@ struct DocHostInner {
     memory_index: OnceLock<crate::bot_memory::MemoryIndex>,
     bot_mentions: OnceLock<crate::bot_mentions::BotMentions>,
     /// Automations (engine assembly): the ledger an automation is written to
-    /// and the tick that fires it (issue #31, ADR 0013).
+    /// and the tick that fires it (issue #31, ADR 0015).
     automations: OnceLock<crate::automations::AutomationStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
@@ -1831,7 +1831,42 @@ impl DocHost {
             return None;
         }
         let main_conversation = bot.conversation_chat_id.as_deref() == Some(chat_id);
-        let (prompt, problems) = bots.prompt_with_problems(&bot, main_conversation);
+        // The projects the bot may work in, resolved from their rows: the bot's
+        // row holds ids, the prompt prints names and folders. A project whose
+        // row is gone costs its line, not the prompt.
+        let mut projects: Vec<crate::bots::LinkedProject> = bot
+            .projects
+            .iter()
+            .filter_map(|link| match workspace.space(&link.space_id) {
+                Ok(Some(space)) => Some(crate::bots::LinkedProject {
+                    name: space.display_name().to_string(),
+                    path: space.path.clone(),
+                    space_id: space.id.clone(),
+                    role: link.role.clone(),
+                }),
+                Ok(None) => {
+                    tracing::warn!(
+                        bot = %bot.id,
+                        project = %link.space_id,
+                        "a linked project's row is gone; its line is missing from the prompt"
+                    );
+                    None
+                }
+                Err(_) => None,
+            })
+            .collect();
+        projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.space_id.cmp(&b.space_id)));
+        // Where this conversation stands: its own space, when it has one. The
+        // bot's own conversation works in the home, so it passes none.
+        let standing = if main_conversation {
+            None
+        } else {
+            chat.space_id
+                .as_deref()
+                .and_then(|id| projects.iter().find(|project| project.space_id == id))
+        };
+        let (prompt, problems) =
+            bots.prompt_with_links(&bot, main_conversation, &projects, standing);
         for path in problems {
             // One unreadable home file costs its section, not the bot: the
             // identity and the rest still go out, and this is the only trace

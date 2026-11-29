@@ -5,7 +5,7 @@
 //! automation whose source and filters match fires — but **never twice for the
 //! same event**, and never as a second execution while the first is still
 //! running: an event that arrives mid-run is folded into that run's reason, so
-//! the run covers both and the bot is woken once (issue #31, ADR 0013).
+//! the run covers both and the bot is woken once (issue #31, ADR 0015).
 //!
 //! Dedupe is by the event's own id when the sender gives one, and otherwise by
 //! a hash of its fields: the same delivery retried (a webhook's at-least-once

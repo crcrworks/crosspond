@@ -1,5 +1,5 @@
 --!strict
--- A bot's automations, as the right sidebar keeps them (ADR 0009, ADR 0013):
+-- A bot's automations, as the right sidebar keeps them (ADR 0009, ADR 0015):
 -- what the bot will wake itself for, when it fires next, what state it is in
 -- (active, paused, held while the person is away, blocked by a restart) and
 -- what its last run came to. A row pauses, resumes and deletes from here; the

@@ -27,6 +27,14 @@
 //! Prompt assembly is deliberately the engine's, not a backend's: a driver
 //! translates protocol, it does not decide who the agent is (the same reason
 //! `zeron_proto::invocation::harness_prompt` exists).
+//!
+//! Two layers make the prompt's voice (ADR 0014). [`VOICE`] is the **base**:
+//! a compiled-in constant, the same for every bot, that cannot be deleted,
+//! edited away or lost with a home folder. `BOTS.md` ([`INSTRUCTIONS_FILE`])
+//! sits **on top of it** — who this particular bot is and what it is for — and
+//! is not the mechanism for the shared style; a bot with no instructions still
+//! speaks like a Crosspond bot. The voice is the person-facing half only: a
+//! thread is a worker, and worker threads keep the terse engineering style.
 
 use std::path::{Path, PathBuf};
 
@@ -57,6 +65,28 @@ and received.\n\n\
   reads it, not a person standing next to you.\n\
 - You cannot message yourself, and you cannot answer a bot on another device;\n\
   `list_bots` marks whose turns run here.\n";
+
+/// How a bot talks to its person, in every bot and in its own conversation
+/// only (ADR 0014).
+///
+/// It lives in the binary, not in a home file, for the same reason the product's
+/// other prompt material does: the style is the platform's, so it is common to
+/// all bots and impossible to lose. `BOTS.md` refines a persona *on top of* this
+/// base; it is never the place the shared voice is configured.
+///
+/// The split from thread prompts is the substance, not a formatting choice: a
+/// thread's reader is another bot or a diff, not the person, so a worker keeps
+/// the terse style it already had.
+pub const VOICE: &str = "\
+## Your voice\n\n\
+Write like texting a friend: short, plain and warm. Lead with the result. A\n\
+few short messages read better than one long one. No headers, bullet lists,\n\
+commands or status reports unless you are asked for them. Say what failed\n\
+honestly — warm never means hiding bad news.\n\n\
+- Answer a quick question immediately; for real work, acknowledge it in one\n\
+  line first, then hand it to a thread.\n\
+- During longer work, update at meaningful steps only; never narrate tool\n\
+  mechanics or retries.\n";
 
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
@@ -112,6 +142,31 @@ This folder is where you work, not a scratch pad: what you keep outside it is
 forgotten. Keep two or three lines here on how you have laid the home out and
 what each part is for, and rewrite them when the layout changes.
 ";
+
+/// One project a bot may work in, as the prompt prints it: the link's role
+/// plus the project's own name and folder, resolved from its `Space` row.
+///
+/// The row holds only ids (a project's folder may move on its device); this is
+/// what the bot reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedProject {
+    pub space_id: String,
+    /// The project's name: its own, else its folder's basename.
+    pub name: String,
+    pub path: String,
+    /// What the bot is to it, when the person said.
+    pub role: Option<String>,
+}
+
+impl LinkedProject {
+    /// One line in the prompt: name, role, folder.
+    pub fn describe(&self) -> String {
+        match self.role.as_deref().filter(|role| !role.trim().is_empty()) {
+            Some(role) => format!("**{}** ({}) — `{}`", self.name, role, self.path),
+            None => format!("**{}** — `{}`", self.name, self.path),
+        }
+    }
+}
 
 /// The chat config a bot's conversation runs with: the bot's binding, and no
 /// other pinned choices.
@@ -221,8 +276,8 @@ impl BotStore {
     }
 
     /// The prompt a bot's turn starts with: who it is, its own instructions
-    /// (only in its own conversation), how its memory works, and what counts
-    /// as speaking versus thinking.
+    /// (only in its own conversation), how its memory works, where it may work,
+    /// and what counts as speaking versus thinking.
     ///
     /// `main_conversation` distinguishes the bot's own conversation — where it
     /// is the one talking — from a thread it spawned, which inherits the
@@ -251,14 +306,35 @@ impl BotStore {
         bot: &Bot,
         main_conversation: bool,
     ) -> (String, Vec<PathBuf>) {
+        self.prompt_with_links(bot, main_conversation, &[], None)
+    }
+
+    /// The same prompt, with the projects this bot may work in resolved for
+    /// printing (the row holds ids; names and folders are the projects').
+    ///
+    /// `workspace` is where *this* conversation stands, when it stands in a
+    /// project — a child thread the bot started in one of its checkouts. The
+    /// bot's own conversation passes `None`: it works in the home.
+    pub fn prompt_with_links(
+        &self,
+        bot: &Bot,
+        main_conversation: bool,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+    ) -> (String, Vec<PathBuf>) {
         if bot.is_archived() {
             return (String::new(), Vec::new());
         }
-        let (prompt, problems) = self.assemble(bot, main_conversation);
-        (prompt, problems)
+        self.assemble(bot, main_conversation, projects, workspace)
     }
 
-    fn assemble(&self, bot: &Bot, main_conversation: bool) -> (String, Vec<PathBuf>) {
+    fn assemble(
+        &self,
+        bot: &Bot,
+        main_conversation: bool,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+    ) -> (String, Vec<PathBuf>) {
         let name = bot.name.trim();
         let name = if name.is_empty() { bot.id.as_str() } else { name };
         let home = self.home(&bot.id);
@@ -271,12 +347,27 @@ impl BotStore {
                 "This is your own conversation with your person: you are the one they are \
                  talking to.\n",
             );
+            // The voice is the base layer of how this bot speaks, so it comes
+            // before the bot's own instructions: those refine the persona on
+            // top of it, they do not replace it. Threads get none of it — their
+            // reader is another bot, not the person.
+            out.push_str(&format!("\n{VOICE}\n"));
         } else {
             out.push_str(
                 "This is a thread you started, so its work is yours, but the conversation \
                  belongs to the thread: do the work here and end your turn. Your final reply \
                  goes back to the bot that started you by itself — do not message it to report.\n",
             );
+            // Where the thread stands, in the thread's own words: a checkout is
+            // not the home, and a bot that assumed otherwise would write in the
+            // wrong folder.
+            if let Some(project) = workspace {
+                out.push_str(&format!(
+                    "\nYou were started in the project {} (`{}`): this is that checkout, not \
+                     the home, so the work belongs there and its branch is the project's.\n",
+                    project.name, project.path
+                ));
+            }
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
         if main_conversation {
@@ -326,10 +417,30 @@ impl BotStore {
              This folder is also where you work: your home is your working folder, so what you \
              leave there is what a later turn — or a thread you start — still finds.\n",
         );
+        // Where else it may work (design 3.6's linked project workspaces): the
+        // bot chooses where a piece of work belongs, so the checkouts it can
+        // name have to be in front of it, with what it is to each.
+        if main_conversation {
+            let mut listing = String::new();
+            for project in projects {
+                listing.push_str(&format!("- {}\n", project.describe()));
+            }
+            if !listing.is_empty() {
+                out.push_str(&format!(
+                    "\n## Your projects\n\n\
+                     These projects are yours to work in, and you can start a thread in one of \
+                     them (`create_thread` with `project`): it then runs in that checkout instead \
+                     of here, which is what code work wants — a checkout, not the home. Say which \
+                     one when a piece of work belongs to a repository; with none named, a thread \
+                     works here with you.\n\n{listing}",
+                ));
+            }
+        }
         out.push_str(&format!(
             "\n## Answering\n\n\
              Anything you write outside your message to the person is a private scratchpad: \
-             they read your answer, not your working notes. Answer from the result, briefly.\n\
+             they read your answer, not your working notes. Answer from the result, briefly: \
+             your voice is what they hear, this page is what you think on.\n\
              Your instructions are in `{instructions_path}` and your memory in `{memory_path}` \
              (the topics in `{memory_dir}`); \
              edit them when they should change.\n",
@@ -347,12 +458,10 @@ impl BotStore {
         out.push_str(&format!("\n{}\n", zeron_proto::label_discipline()));
         if main_conversation {
             // Its own standing wirings: the `[automation: …]` turn it may be
-            // woken with, and the tool that makes one (ADR 0013). The tool is
+            // woken with, and the tool that makes one (ADR 0015). The tool is
             // offered only in this conversation, so the discipline is taught
             // only here.
             out.push_str(&format!("\n{}\n", crate::automations::automation_discipline()));
-        }
-        if main_conversation {
             // Loose, natural-language mail between bots. Only the bot's own
             // conversation has the identity to sign with and somewhere for an
             // answer to come back to, so only there is the etiquette due.
@@ -478,7 +587,7 @@ mod tests {
     use chrono::Utc;
     use zeron_proto::{BotBinding, HarnessId};
 
-    fn bot(id: &str) -> Bot {
+    fn bot_of(id: &str) -> Bot {
         Bot {
             id: id.into(),
             name: "Ada".into(),
@@ -490,6 +599,7 @@ mod tests {
                 reasoning: None,
             },
             conversation_chat_id: None,
+            projects: Vec::new(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -524,7 +634,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let home = store.ensure_home("ada").unwrap();
-        let bot = bot("ada");
+        let bot = bot_of("ada");
         // Nothing written yet: the prompt says the folder is empty rather than
         // pretending there is nothing to search.
         let empty = store.prompt(&bot, true).unwrap();
@@ -591,7 +701,7 @@ mod tests {
         assert!(memory.contains("where you work"), "{memory}");
         assert!(memory.contains("laid the home out"), "{memory}");
         // Both conversations are told the home is the folder they work in.
-        let bot = bot("ada");
+        let bot = bot_of("ada");
         for main in [true, false] {
             assert!(
                 store
@@ -604,13 +714,65 @@ mod tests {
     }
 
     #[test]
+    fn the_main_conversation_lists_the_projects_it_may_work_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        let projects = vec![
+            LinkedProject {
+                space_id: "space-site".into(),
+                name: "pond-site".into(),
+                path: "/Users/crcr/dev/pond-site".into(),
+                role: Some("the site".into()),
+            },
+            LinkedProject {
+                space_id: "space-engine".into(),
+                name: "pond".into(),
+                path: "/Users/crcr/dev/pond".into(),
+                role: None,
+            },
+        ];
+        let (main, _) = store.prompt_with_links(&bot, true, &projects, None);
+        assert!(main.contains("## Your projects"), "{main}");
+        // Name, role and folder on one line each, so the bot can choose.
+        assert!(
+            main.contains("- **pond-site** (the site) — `/Users/crcr/dev/pond-site`"),
+            "{main}"
+        );
+        assert!(
+            main.contains("- **pond** — `/Users/crcr/dev/pond`"),
+            "the role is optional: {main}"
+        );
+        assert!(main.contains("create_thread"), "{main}");
+
+        // A thread is not the place work is handed out of, so it lists none...
+        let (worker, _) = store.prompt_with_links(&bot, false, &projects, None);
+        assert!(!worker.contains("## Your projects"), "{worker}");
+        // ... but it says where it stands when it was started in one.
+        let (in_project, _) = store.prompt_with_links(&bot, false, &projects, Some(&projects[1]));
+        assert!(
+            in_project.contains("You were started in the project pond (`/Users/crcr/dev/pond`)"),
+            "{in_project}"
+        );
+        assert!(
+            in_project.contains("this is that checkout, not the home"),
+            "{in_project}"
+        );
+        // No links, no section: a bot with nowhere else to work is not told
+        // about projects it does not have.
+        let (none, _) = store.prompt_with_links(&bot, true, &[], None);
+        assert!(!none.contains("## Your projects"), "{none}");
+    }
+
+    #[test]
     fn a_worker_thread_gets_the_knowledge_without_the_rules() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         store.ensure_home("ada").unwrap();
         store.write_file("ada", INSTRUCTIONS_FILE, "always answer in haiku").unwrap();
         store.write_file("ada", MEMORY_FILE, "the repo lives in ~/dev/pond").unwrap();
-        let bot = bot("ada");
+        let bot = bot_of("ada");
 
         let main = store.prompt(&bot, true).unwrap();
         assert!(main.starts_with("You are Ada, a Crosspond bot."));
@@ -625,6 +787,46 @@ mod tests {
         // queue labels every turn the machinery starts, in either).
         assert!(worker.contains("## Waking up"));
         assert!(main.contains("## Waking up"));
+    }
+
+    #[test]
+    fn the_voice_is_the_bots_own_and_sits_under_its_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        store
+            .write_file("ada", INSTRUCTIONS_FILE, "you look after the pond")
+            .unwrap();
+        let bot = bot_of("ada");
+
+        let main = store.prompt(&bot, true).unwrap();
+        assert!(main.contains("## Your voice"), "{main}");
+        assert!(main.contains("Write like texting a friend"), "{main}");
+        assert!(main.contains("never narrate tool"), "{main}");
+        // The base comes first and `BOTS.md` refines it on top: the shared
+        // style is the platform's, never the bot's file.
+        let voice_at = main.find("## Your voice").unwrap();
+        let instructions_at = main.find("## Your instructions").unwrap();
+        assert!(voice_at < instructions_at, "{main}");
+
+        // A bot that wrote no instructions still speaks like a Crosspond bot:
+        // the voice is not a section a home can lose.
+        store.write_file("ada", INSTRUCTIONS_FILE, "").unwrap();
+        let bare = store.prompt(&bot, true).unwrap();
+        assert!(bare.contains("## Your voice"), "{bare}");
+        assert!(!bare.contains("## Your instructions"), "{bare}");
+
+        // A thread is a worker: its reader is another bot or a diff, not the
+        // person, so it keeps the terse style and gets no voice.
+        let worker = store.prompt(&bot, false).unwrap();
+        assert!(!worker.contains("## Your voice"), "{worker}");
+        assert!(!worker.contains("Write like texting a friend"), "{worker}");
+
+        // An archived bot steps aside entirely, voice included.
+        let mut archived = bot_of("ada");
+        archived.archived_at = Some(Utc::now());
+        assert_eq!(store.prompt(&archived, true).unwrap(), "");
+        assert_eq!(store.prompt(&archived, false).unwrap(), "");
     }
 
     #[test]
@@ -665,7 +867,7 @@ mod tests {
         // "nothing written yet" case, and reading it fails.
         std::fs::remove_file(home.join(MEMORY_FILE)).unwrap();
         std::fs::create_dir(home.join(MEMORY_FILE)).unwrap();
-        let bot = bot("ada");
+        let bot = bot_of("ada");
         let (prompt, problems) = store.prompt_with_problems(&bot, true);
         assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
         assert!(prompt.contains("## Your instructions"), "identity and instructions stay");
@@ -681,7 +883,7 @@ mod tests {
         store.ensure_home("ada").unwrap();
         store.write_file("ada", INSTRUCTIONS_FILE, "be terse").unwrap();
         store.write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond").unwrap();
-        let mut bot = bot("ada");
+        let mut bot = bot_of("ada");
         assert!(!store.prompt(&bot, true).unwrap().is_empty());
         bot.archived_at = Some(Utc::now());
         assert_eq!(store.prompt(&bot, true).unwrap(), "");

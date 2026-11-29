@@ -115,7 +115,7 @@ const AUTOMATIONS_DESCRIPTION: &str = "The automations you hold: what each fires
 
 const AUTOMATION_RUNS_DESCRIPTION: &str = "What one automation actually did: one execution each, newest first, with the reason it fired (as facts: the slot, whether it was late, what a catch-up covers), its status and its outcome.";
 
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -341,7 +341,8 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "brief": { "type": "string", "description": "The whole task, one paragraph: what to achieve and how you will know it is done. Link existing state instead of copying it." },
-                    "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." }
+                    "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." },
+                    "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the thread then works in that checkout instead of your home. Code work belongs in a checkout; leave it out to work here." }
                 },
                 "required": ["brief"]
             }),
@@ -1049,7 +1050,7 @@ impl Tools {
                 // conversation can start one (ADR 0006).
                 CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => self.bot_id().is_some(),
                 // An automation wakes a bot: only a bot's own conversation
-                // holds them (ADR 0013).
+                // holds them (ADR 0015).
                 AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS => self.bot_id().is_some(),
                 _ => true,
             })

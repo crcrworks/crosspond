@@ -1,4 +1,4 @@
-# ADR 0013: An automation is one entity, and firing is only an enqueue
+# ADR 0015: An automation is one entity, and firing is only an enqueue
 
 - Status: Accepted (implemented: the ledger, the tick, the boot settle, the away
   guard, the event intake, the IPC surface, the bot tools and the right

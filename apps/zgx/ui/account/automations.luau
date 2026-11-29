@@ -1,5 +1,5 @@
 -- A bot's automations, as the engine has them (`ListAutomations`:
--- crates/engine/src/rpc/automations.rs, ADR 0013), kept here for the right
+-- crates/engine/src/rpc/automations.rs, ADR 0015), kept here for the right
 -- sidebar's section and for the conversation card that says one was made.
 --
 --   automations.of(bot)               a bot's rows, oldest first (a read)

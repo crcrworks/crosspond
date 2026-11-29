@@ -50,6 +50,20 @@ pub(crate) fn spawn_thread(
         .map(|title| title.chars().take(120).collect::<String>())
         .unwrap_or_else(|| derived_title(brief));
     let child_chat_id = crate::new_id();
+    // What the parent works in, inherited (ADR 0012): a child of a conversation
+    // that lives in a project *is* a chat of that project, so its row records
+    // where it ran.
+    let inherited = match parent.space_id.as_deref() {
+        Some(space_id) => workspace.space(space_id)?,
+        None => None,
+    };
+    let child_workspace = inherited.as_ref().map(|space| {
+        zeron_proto::bot_thread::BotThreadWorkspace {
+            space_id: space.id.clone(),
+            name: space.display_name().to_string(),
+            path: parent.cwd.clone(),
+        }
+    });
     // The child is the bot's: its binding is the child's config (native
     // parity: a model the backend does not offer is refused when the run
     // starts, not guessed at), its folder is the conversation's, and its parent
@@ -80,6 +94,7 @@ pub(crate) fn spawn_thread(
         brief: brief.to_string(),
         harness: bot.backend.harness,
         model: bot.backend.model.clone(),
+        workspace: child_workspace,
         status: BotThreadStatus::Queued,
         // The message the supervisor sends under: its id is the transcript's
         // record that the brief went out, so a restart sends it once.

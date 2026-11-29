@@ -1,4 +1,4 @@
--- A bot's automations in the right sidebar (ADR 0013, issue #31): each row
+-- A bot's automations in the right sidebar (ADR 0015, issue #31): each row
 -- says what fires when, its state (active, paused, held), when it fires next
 -- or what came of the last run; the pause and delete it carries act on the
 -- engine's row.
