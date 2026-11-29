@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use zeron_proto::{Bot, BotBinding, Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
+use zeron_proto::{Bot, BotBinding, BotProject, Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
 
 use crate::schema::DocError;
 use crate::workspace::{DeletedSpace, WorkspaceState};
@@ -1450,6 +1450,9 @@ impl RegistryDoc {
                 "conversationChatId",
                 opt_str(bot.conversation_chat_id.as_deref()),
             ),
+            // Whole, empty lists included: an upsert re-asserts the row, so a
+            // bot with no links must not keep an old peer's links alive.
+            ("projects", serde_json::to_value(&bot.projects)?),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -1524,6 +1527,30 @@ impl RegistryDoc {
             OpKind::Update,
             fields([
                 ("conversationChatId", json!(chat_id)),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The projects a bot may work in, written whole (one list, LWW): linking
+    /// and unlinking are the same write, so two devices editing at once end on
+    /// one of their lists rather than on a merge neither chose. `false` when
+    /// no such row.
+    pub fn set_bot_projects(
+        &mut self,
+        id: &str,
+        projects: &[BotProject],
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("projects", serde_json::to_value(projects)?),
                 ("updatedAt", json!(Self::now_ms())),
             ]),
         );

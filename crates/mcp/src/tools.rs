@@ -107,7 +107,7 @@ fn device_schema() -> Value {
 /// the index, the topic files are the knowledge.
 const MEMORY_SEARCH_DESCRIPTION: &str = "Search your own memory: the topic files under your home's `memory/` folder, ranked, with the file each passage came from. `MEMORY.md` is the index of what you know and stays short — the bodies live in `memory/`, one topic per file. This only reads: write and rewrite the topic files with your ordinary file tools (and list them in `MEMORY.md`), then they are searchable at once. Read the whole file when the snippet is not enough.";
 
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -289,7 +289,8 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "brief": { "type": "string", "description": "The whole task, one paragraph: what to achieve and how you will know it is done. Link existing state instead of copying it." },
-                    "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." }
+                    "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." },
+                    "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the thread then works in that checkout instead of your home. Code work belongs in a checkout; leave it out to work here." }
                 },
                 "required": ["brief"]
             }),

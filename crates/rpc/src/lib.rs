@@ -206,6 +206,26 @@ pub mod methods {
     /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
     /// persistent conversation, made on first open.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
+    /// `LinkBotProject {botId, project | projectId | name, role?}` → the bot
+    /// row: link one of the app's existing projects to a bot, so a thread it
+    /// starts can run in that checkout instead of the home (design 3.6's
+    /// linked project workspaces). `project` is a project id, a unique id
+    /// prefix, or its exact name.
+    ///
+    /// Idempotent like the rest of the bot surface: linking an already-linked
+    /// project updates its `role` in place (a retried call, or a changed role,
+    /// needs no unlink first). Refused by name: an unknown bot, an archived
+    /// one, a project that does not exist here, and one that fits two (an
+    /// ambiguous prefix or name). A project on another device links like any
+    /// other — the link is a row fact, and the project may move here later —
+    /// while a *thread* can only run where the bot runs, which `SpawnBotThread`
+    /// decides and says. The link is part of the bot's row, so it syncs with it;
+    /// the checkout itself stays the project's — no new checkout logic.
+    pub const LINK_BOT_PROJECT: &str = "LinkBotProject";
+    /// `UnlinkBotProject {botId, project | projectId | name}` → the bot row.
+    /// Threads already running in that project keep their folder and their
+    /// recorded workspace; only new threads lose the choice.
+    pub const UNLINK_BOT_PROJECT: &str = "UnlinkBotProject";
     /// `MemorySearch {botId?, query, limit?}` → `{hits}`: the ranked passages
     /// from a bot's `memory/` topic files ([`zeron_proto::MemoryHit`]-shaped:
     /// `botId`, `path`, `file`, `snippet`, `score`).
@@ -227,13 +247,18 @@ pub mod methods {
     /// first — what the queue owes a bot (a restart, a busy chat, an engine
     /// that was down when the turn was written).
     pub const LIST_BOT_TURNS: &str = "ListBotTurns";
-    /// `SpawnBotThread {botId, brief, title?}` → the thread row: start a child
-    /// thread of a bot's conversation. The child is an ordinary chat on the
-    /// bot's device, carrying `botId` (identity and `MEMORY.md`, never
+    /// `SpawnBotThread {botId, brief, title?, project?}` → the thread row: start
+    /// a child thread of a bot's conversation. The child is an ordinary chat on
+    /// the bot's device, carrying `botId` (identity and `MEMORY.md`, never
     /// `BOTS.md`), configured with the bot's binding, parented by the bot's
-    /// conversation. Written down before it is sent, so an engine that stops in
-    /// between sends the brief once on its next start, and its result comes
-    /// back as a `[result for …]` turn. Bounded: a few per turn, a few open.
+    /// conversation. `project` names one of the bot's linked projects (id, a
+    /// unique id prefix, or its exact name): the thread then runs in that
+    /// checkout, and the row records the workspace; with no project it inherits
+    /// the parent's folder, which for a bot's conversation is its home. An
+    /// unlinked project is refused by name. Written down before it is sent, so
+    /// an engine that stops in between sends the brief once on its next start,
+    /// and its result comes back as a `[result for …]` turn. Bounded: a few per
+    /// turn, a few open.
     pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
     /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
     /// started, with their state — what its conversation's strip shows running
@@ -1299,6 +1324,19 @@ mod tests {
         // bot's rows are the app's (there is no agent verb for either).
         for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS, methods::CREATE_BOT] {
             assert!(!agent_allowed(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn a_bots_projects_are_linked_by_the_app_not_by_the_bot() {
+        // A link widens where a bot's threads run, so it is the person's (the
+        // app's) to make: an agent token cannot add a project to its own bot,
+        // or remove one and quietly lose the folder its work belonged in. The
+        // bot reads the list in its prompt instead.
+        for method in [methods::LINK_BOT_PROJECT, methods::UNLINK_BOT_PROJECT] {
+            assert!(!agent_allowed(method), "{method}");
+            // The link is a row on the bot, which syncs: a peer's app edits it.
+            assert!(!local_only(method), "{method}");
         }
     }
 
