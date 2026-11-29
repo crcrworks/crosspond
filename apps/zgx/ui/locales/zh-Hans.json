@@ -3119,6 +3119,27 @@
     },
     "get_started": "开始使用"
   },
+  "automations": {
+    "empty_title": "还没有自动化",
+    "empty_body": "向你的 bot 要一个：“明天 8 点提醒我”，或每天早上的汇报。它建好这一行，这个列表替你留住它。",
+    "active": "运行中",
+    "paused": "已暂停",
+    "held": "已暂挂",
+    "blocked": "受阻",
+    "pause": "暂停",
+    "resume": "恢复",
+    "delete": "删除",
+    "ran": "已运行",
+    "waiting": "等待中",
+    "in": "{age}后",
+    "card": {
+      "made": "{name} 会唤醒 {bot}",
+      "label": "自动化 {name}",
+      "paused": "已暂停",
+      "delete": "删除自动化",
+      "create_failed": "自动化没能建成"
+    }
+  },
   "chat": {
     "init": {
       "couldnt_show": "无法显示{what}",

@@ -173,6 +173,9 @@ export type Props = {
 	-- Whether this conversation's bot started threads (the archive's row is
 	-- offered once there is something to archive).
 	has_threads: (() -> boolean)?,
+	-- (A conversation whose bot holds automations: whether to offer the
+	-- section that lists them.)
+	has_automations: (() -> boolean)?,
 	-- A web address in a browser tab of the session's panel (a port's).
 	open_url: ((session: string, url: string) -> ())?,
 	showing: () -> boolean,
@@ -1246,6 +1249,13 @@ M.Page = ui.component(function(props: Props): Node
 		-- has no archive to open, so it offers no row for one.)
 		table.insert(choices, { id = "panel-open-bot-threads", icon = "side-chat", label = "panel.empty.bot_threads", key = "A", run = function()
 			props.open_kind("bot_threads")
+		end })
+	end
+	if sid and props.has_automations and props.has_automations() then
+		-- (A conversation whose bot holds automations: what will wake it, and
+		-- what came of the last run — the list lives in the right sidebar.)
+		table.insert(choices, { id = "panel-open-automations", icon = "clock", label = "panel.empty.automations", key = "M", run = function()
+			props.open_kind("automations")
 		end })
 	end
 	if sid and props.new_side_chat and props.fork then

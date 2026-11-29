@@ -58,6 +58,9 @@ local ds = require("@ds")
 -- bot started some. The store is the account's; the view is this panel's.
 local Threads = require("@account/bot_threads")
 local ThreadsView = require("@app/screens/panel/bot_threads")
+local Automations = require("@account/automations")
+local AutomationsView = require("@app/screens/panel/automations")
+local session_store = require("@account/sessions")
 local control = require("@ds/control")
 local token = require("@ds/token")
 local motion = require("@ds/motion")
@@ -578,6 +581,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 		return Lanes.title(tab), false
 	end
+	if tab.kind == "automations" then
+		return ui.t("panel.tab.automations"):get(), false
+	end
 	if tab.kind == "plugin" then
 		return tab.title or ui.t("panel.tab.plugin"):get(), false
 	end
@@ -751,6 +757,7 @@ M.Panel = ui.component(function(props: Props): Node
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
+			elseif tab.kind == "automations" then Icon { name = "clock", size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				-- (A file tab's file by its name; none yet, "": by the file,
@@ -1213,6 +1220,15 @@ M.Panel = ui.component(function(props: Props): Node
 	-- runs, its project's actions, what can open here (each with its key,
 	-- heard wherever the keyboard is but in a text field: `M.home_key`), and
 	-- its side chats and subagents.
+	-- The bot whose conversation `chat` is, when it is one's.
+	local function bot_of(chat: string): string?
+		for _, b in session_store.bots:get() do
+			if b.conversation == chat then
+				return b.id
+			end
+		end
+		return nil
+	end
 	local function open_kind(kind: state.Kind)
 		local k = key:peek()
 		if k then
@@ -1238,6 +1254,12 @@ M.Panel = ui.component(function(props: Props): Node
 			-- panel keeps for it — open ones and what came back.)
 			has_threads = function(): boolean
 				local listed = if sid then Threads.all(sid) else {}
+				return #listed > 0
+			end,
+			-- (A conversation whose bot holds automations: the section that
+			-- lists them, next to the archive.)
+			has_automations = function(): boolean
+				local listed = if sid then Automations.of(bot_of(sid)) else {}
 				return #listed > 0
 			end,
 			open_kind = function(kind: string)
@@ -1273,6 +1295,23 @@ M.Panel = ui.component(function(props: Props): Node
 	local function body(k: string, tab: Tab): Node
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
+		end
+		if tab.kind == "automations" then
+			-- (Its rows read again as the conversation moves: the reading is
+			-- the store's, and its stamp the chat's own row.)
+			local chat = read(session)
+			local bot: () -> string? = function()
+				return if chat then bot_of(chat) else nil
+			end
+			if chat then
+				Automations.follow(bot(), Automations.stamp(chat))
+			end
+			return AutomationsView.Automations {
+				bot = bot,
+				session = function(): string?
+					return chat
+				end,
+			}
 		end
 		if tab.kind == "bot_threads" then
 			-- (Its threads read again as the conversation moves: the reading

@@ -664,10 +664,16 @@ fn plainly_has_row(entry: &Json) -> bool {
     match entry["role"].as_str() {
         Some("user") => true,
         // A bot's answer posted back into a conversation that named it: a row
-        // with words in it (an empty one would be nothing to read).
+        // with words in it (an empty one would be nothing to read). An
+        // automation's card says a name and a trigger, so it is one too.
         Some("system") => entry["parts"].as_array().into_iter().flatten().any(|part| {
-            part["kind"].as_str() == Some("botReply")
-                && !part["text"].as_str().unwrap_or_default().trim().is_empty()
+            match part["kind"].as_str() {
+                Some("botReply") => {
+                    !part["text"].as_str().unwrap_or_default().trim().is_empty()
+                }
+                Some("automation") => !part["name"].as_str().unwrap_or_default().trim().is_empty(),
+                _ => false,
+            }
         }),
         // As `blocks_of`: a tool that isn't its output alone, or a thought with words.
         Some("assistant") => entry["parts"].as_array().into_iter().flatten().any(|part| match part["kind"].as_str() {
@@ -5826,6 +5832,37 @@ pub(crate) fn message_in(
                         ]),
                     ),
                     ("copy", copy_value(text)),
+                    ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+                ]));
+            }
+            // An automation's card (issue #31): a row of its own saying what
+            // fires when — nobody in this conversation said it, and it is not
+            // prose the agent wrote.
+            if let Some(part) = entry["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["kind"].as_str() == Some("automation"))
+            {
+                let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("automation")),
+                    ("text", Value::from(part["name"].as_str().unwrap_or_default())),
+                    (
+                        "automation",
+                        Value::record([
+                            ("id", Value::from(part["automationId"].as_str().unwrap_or_default())),
+                            ("bot", Value::from(part["botId"].as_str().unwrap_or_default())),
+                            ("name", Value::from(part["name"].as_str().unwrap_or_default())),
+                            (
+                                "trigger",
+                                Value::from(part["automationTrigger"].as_str().unwrap_or_default()),
+                            ),
+                            ("card", Value::from(part["automationCard"].as_str().unwrap_or_default())),
+                        ]),
+                    ),
+                    ("bot_name", Value::from(part["botName"].as_str().unwrap_or_default())),
                     ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ]));
             }
