@@ -936,9 +936,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("SetBotBinding", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
-    // A bot renamed from its own settings (`RenameBot`): the sidebar row and
-    // its conversation's title follow it (the app's call, not an agent's — the
-    // settings bot changes bots through its own tools).
+    // A bot renamed from its own settings (`RenameBot`): the sidebar row
+    // follows it (the app's call, not an agent's — the settings bot changes
+    // bots through its own tools). The bot's conversation is a chat of its
+    // own, and its tab shows the chat's title: a rename does not touch it.
     host.async_action("sessions.rename_bot", move |args| async move {
         let params = json!({
             "botId": args.field("bot").map(text).unwrap_or_default(),

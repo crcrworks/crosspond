@@ -32,7 +32,8 @@ use crate::settings_bot;
 
 impl EngineRpc {
     /// The caller's own conversation, when it is the settings bot's: the gate
-    /// `NewBot` and `BotSettings` pass through.
+    /// `NewBot`, `BotSettings`, `SetBotBinding`, `RenameBot`, `DeleteBot` and
+    /// the model registry's writes pass through.
     ///
     /// `Ok` is the settings bot's id. The app (`Caller::Local`) and a peer
     /// device are not the settings bot: they have `CreateBot` already, and are

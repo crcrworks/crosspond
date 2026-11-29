@@ -165,6 +165,9 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
     app.click("#settings-bots-select-Umi");
     app.frames(20);
     assert!(app.tree().contains("2 selected"), "{}", app.tree());
+    // The trail picker is idle: the placeholder, not a model it would claim
+    // for the bots ("Agent default" is a real choice of its own).
+    assert!(app.tree().contains("Model for the selected"), "{}", app.tree());
     app.click("#settings-bots-bulk");
     app.frames(20);
     // Pi's model: the pick takes Pi with it for both, and Ada's effort (High,

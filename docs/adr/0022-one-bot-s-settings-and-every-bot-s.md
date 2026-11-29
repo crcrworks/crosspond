@@ -43,6 +43,12 @@ the row that lists it. A pick of another agent's model takes that agent with
 it, and an effort the picked model does not declare is let go rather than
 refused (the composer's rule); the engine checks the model against the device.
 
+**The settings bot may name any bot's scope, as the app does.** A label added to
+or deleted from another bot's scope is a tool call, not a page-only act: the
+settings bot names `botId` in `register_model` (with `remove` to delete), and
+the engine admits it to every scope the page offers while every other agent
+stays inside its own (ADR 0021's rule, its settings-bot exception spelled there).
+
 **The pane edits only what is that bot's.** In a bot's settings pane
 (ADR 0016, `screens/panel/bot_info.luau`), the profile group's name is a field
 writing `RenameBot`, and the model group's picker and effort write
@@ -67,8 +73,12 @@ The engine keeps its person-only refusal for every other agent.
 
 - Every operation either surface performs is reachable over IPC/MCP:
   `configure_bot_model` (its read is the same call without a harness),
-  `rename_bot`, `register_model` with `remove` and `botId`, `model_entries`,
-  and `list_models` for the catalog. There is no UI-only setting.
+  `rename_bot`, `register_model` with `remove` and `botId` (any bot's scope for
+  the settings bot, as the app), `model_entries`, and `list_models` for the
+  catalog. There is no UI-only setting.
+- The reference's 権限 (permissions) group has no crosspond counterpart: there
+  is no per-bot permission model, so the pane does not invent one. The group
+  list follows the model where one exists.
 - A bulk change is N calls, one per selected bot, in the page — the same
   sequence a settings bot makes; the page does not invent a batch RPC.
 - Two editors never own one field: the pane renames and repins, the page picks

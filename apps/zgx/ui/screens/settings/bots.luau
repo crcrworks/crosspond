@@ -34,9 +34,11 @@ search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 
 -- Which bots are selected for a bulk change, by id (nothing: none).
 local selected = ui.state("settings_bots_selected", {} :: { [string]: boolean })
--- What the bulk row's picker shows: "" between picks (the placeholder), so a
--- choice is made again rather than the row reading as the bots' model.
-local bulk = ui.state("settings_bots_bulk", "")
+-- What the bulk row's picker shows: an idle value no option carries (so the
+-- placeholder shows), set again after a pick rather than reading as the bots'
+-- model. (`""` is the picker's "Agent default", a real choice.)
+local BULK_IDLE = "__the_selected_bots"
+local bulk = ui.state("settings_bots_bulk", BULK_IDLE)
 -- The add form's fields: a purpose, the model it means, and whose it is
 -- ("" every bot's).
 local new_label = ui.state("settings_bots_new_label", "")
@@ -337,7 +339,7 @@ local function trail(): Node
 							pick(b.id, v)
 						end
 					end
-					bulk:set("")
+					bulk:set(BULK_IDLE)
 				end,
 			},
 		},

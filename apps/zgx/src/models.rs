@@ -2,15 +2,17 @@
 //! issue #33): the purpose labels a bot's threads may be started on.
 //!
 //!   models.list                        `{ entries }` (shared and per-bot)
-//!   models.set { id?, label, bot?, harness, model?, reasoning? }
+//!   models.set { id?, label, botId, harness, model?, reasoning? }
 //!                                      the stored entry
-//!   models.remove { entry, bot? }      the entry that went
+//!   models.remove { entry, botId? }    the entry that went
 //!
-//! The engine is the one that checks an entry: a harness it does not run, or
-//! a model or effort that harness does not declare, is refused by name
-//! (`SetModelRegistryEntry`), and its words are what the page shows. A bot's
-//! own entry wins over a shared one with the same label, so `bot` names whose
-//! arrangement is written (none: a shared preset every bot may name).
+//! (The Luau store spells the scope `bot` and translates it to the engine's
+//! `botId` here.) The engine is the one that checks an entry: a harness it
+//! does not run, or a model or effort that harness does not declare, is
+//! refused by name (`SetModelRegistryEntry`), and its words are what the page
+//! shows. A bot's own entry wins over a shared one with the same label, so the
+//! scope names whose arrangement is written (none: a shared preset every bot
+//! may name).
 //!
 //! This is the app's door to the same calls a bot makes with `register_model`
 //! (`crates/mcp/src/tools.rs`): everything Settings → Bots does is on the IPC

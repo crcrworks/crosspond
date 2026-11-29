@@ -232,7 +232,8 @@ rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the
 same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
 `DeleteModelRegistryEntry`), so nothing they do is UI-only: the settings bot's
 `rename_bot`, `configure_bot_model`, `register_model` and `model_entries`
-cover the same ground over IPC/MCP (ADR 0022).
+cover the same ground over IPC/MCP, a label in any bot's scope included —
+`register_model` names `botId` there as the page does (ADR 0022).
 
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the registry computed,

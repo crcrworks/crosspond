@@ -58,7 +58,8 @@ pub(super) struct RegisterModelArgs {
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
     /// Whose arrangement this is: omitted is a shared preset every bot may name;
-    /// a bot may only name itself.
+    /// a bot may only name itself — the settings bot, which arranges every
+    /// bot's models as the app does, names any (ADR 0022).
     bot_id: Option<String>,
     /// Delete the entry instead of writing one.
     #[serde(default)]
