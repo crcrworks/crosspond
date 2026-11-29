@@ -6,6 +6,10 @@
 -- with its state badge and, when the engine reports one, the context ring
 -- standing where a session's time stands.
 --
+-- One line tall, as an activity row is (issue #22): its `@handle` rides
+-- beside its name rather than under it, and its content sits across the
+-- row's middle rather than at its top.
+--
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool? }
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
@@ -137,29 +141,29 @@ function M.BotRow(props: Props): Node
 			items = "center",
 			gap = "$zeron.space.tight",
 			ui.div { grow = 1, min_w = 0, SessionRow.label(name, strong) },
-			if compact then nil else state_badge(bot),
-			corner(bot),
-		},
-		if compact
-			then nil
-			else ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$zeron.space.tight",
-				FadeText {
-					text = function(): string
+			if compact
+				then nil
+				-- (Its handle beside its name rather than under it: the
+				-- second line was mostly the name again, lowercased, and
+				-- cost the row a whole line of height.)
+				else FadeText {
+					function(): string
 						return `@{bot().handle}`
 					end,
-					grow = 1,
+					shrink = 1,
 					text_size = "$font.size.xs",
 					color = "$text.tertiary",
 				},
-				-- (Where it runs, when it isn't here: the row says so rather
-				-- than offering a conversation it cannot open.)
-				ui.show(function(): boolean
+			-- (Where it runs, when it isn't here: the row says so rather
+			-- than offering a conversation it cannot open.)
+			if compact
+				then nil
+				else ui.show(function(): boolean
 					return bot().here == false
 				end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
-			},
+			if compact then nil else state_badge(bot),
+			corner(bot),
+		},
 	}
 	return SessionRow.Frame {
 		name = name,
@@ -168,9 +172,14 @@ function M.BotRow(props: Props): Node
 		end,
 		lead = M.avatar(bot().id, bot().name),
 		words = words,
+		-- (One line, as an activity row: the handle rides beside the name
+		-- instead of under it, so the row no longer needs a second line.)
 		h = function(): number
-			return if compact then SessionRow.SLOT else SessionRow.TALL
+			return SessionRow.SLOT
 		end,
+		-- (Across the row's middle, not hugging its top: what the row holds
+		-- is no taller than its leading slot.)
+		center = true,
 		selected = props.selected,
 		on_click = props.on_click,
 		class = "bot-row",
