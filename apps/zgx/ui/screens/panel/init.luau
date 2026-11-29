@@ -85,6 +85,11 @@ local Files = require("@app/screens/files")
 -- is this panel's.
 local Threads = require("@account/bot_threads")
 local ThreadsView = require("@app/screens/panel/bot_threads")
+-- A bot's own surface here (ADR 0013, issue #38): its conversation's panel
+-- shows who it is, what its threads are doing, its automations, the way
+-- into its archive, and (behind the gear) its settings — not the panel's
+-- home, and with no tabs in front of them.
+local BotInfo = require("@app/screens/panel/bot_info")
 local FilePaths = require("@app/screens/files/paths")
 -- The shell's layout (whether a session's panel is expanded), if it's there
 -- (a fixture mounts the panel alone).
@@ -1349,12 +1354,6 @@ M.Panel = ui.component(function(props: Props): Node
 			key = k,
 			session = sid,
 			showing = visible,
-			-- (A conversation whose bot started threads: the archive this
-			-- panel keeps for it — open ones and what came back.)
-			has_threads = function(): boolean
-				local listed = if sid then Threads.all(sid) else {}
-				return #listed > 0
-			end,
 			-- (Under the card's edge and its strip.)
 			above = BAND_H + CARD_EDGE,
 			open_kind = function(kind: string)
@@ -1528,6 +1527,46 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 	end)
 
+	-- A session's chat id out of a panel key (`chat:<id>`).
+	local function chat_of_key(k: string): string?
+		if string.sub(k, 1, 5) == "chat:" then
+			return string.sub(k, 6)
+		end
+		return nil
+	end
+	-- The bot whose surface `k` shows, if it is one's: its conversation, or a
+	-- thread a bot started (ADR 0013).
+	local function bot_context(k: string?): BotInfo.Context?
+		if not k then
+			return nil
+		end
+		return BotInfo.context(chat_of_key(k))
+	end
+	-- A bot's pane: who it is, its threads, its automations, its archive, and
+	-- (behind the gear) its settings. Its rows open the child's chat as the
+	-- archive's do; the archive row shows this panel's archive, and its own
+	-- tools open tabs here.
+	local function bot_pane(k: string, visible: () -> boolean): Node
+		return BotInfo.Pane {
+			chat = function(): string?
+				local now = key:get()
+				return if now then chat_of_key(now) else nil
+			end,
+			showing = visible,
+			opening = function(child: string, title: string)
+				local sid = chat_of_key(k)
+				if sid then
+					M.open_lane_tab(sid, { kind = "subagent", id = child, title = title, data = { parent = sid } })
+				end
+			end,
+			archive = function()
+				state.open(k, "bot_threads")
+			end,
+			open_kind = function(kind: string)
+				open_kind(kind :: state.Kind)
+			end,
+		}
+	end
 	local content = ui.presence(function(): string
 		local k = key:get()
 		if not k then
@@ -1544,6 +1583,10 @@ M.Panel = ui.component(function(props: Props): Node
 		-- shut, as above.)
 		if closed() then
 			return "shut"
+		end
+		-- (A bot's conversation is the bot's surface, not the home's.)
+		if bot_context(k) then
+			return `{k}\0bot`
 		end
 		return `{k}\0empty`
 	end, function(which: string): Node
@@ -1567,6 +1610,10 @@ M.Panel = ui.component(function(props: Props): Node
 			tab = h.tab
 		end
 		if not tab then
+			-- (A bot's conversation, its own threads: the bot's pane.)
+			if which == `{k}\0bot` then
+				return bot_pane(k, showing)
+			end
 			return empty_page(k, showing)
 		end
 		local ok, built = pcall(body, k, tab)
@@ -1718,7 +1765,19 @@ M.Panel = ui.component(function(props: Props): Node
 		w_full = true,
 		grow = 1,
 		min_h = 0,
-		ui.column { w_full = true, shrink = 0, hidden = closed, strip_row },
+		ui.column {
+			w_full = true,
+			shrink = 0,
+			hidden = function(): boolean
+				-- (A bot's pane has no tab bar until a tab is open on it: no
+				-- tabs means no mode to switch between, ADR 0013.)
+				if bot_context(key:get()) then
+					return #tabs() == 0
+				end
+				return closed()
+			end,
+			strip_row,
+		},
 		panes,
 	}
 	for k, v in props.content or {} do

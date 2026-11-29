@@ -164,6 +164,27 @@ first, with its state and when it moved. Both read
 `sessions.bot_threads` action once per change of the conversation's row or its
 children (a stamp), never on a timer: the engine has no thread stream yet.
 
+### A bot's conversation owns the right sidebar (ADR 0013)
+In a bot's context — its own conversation, or a thread it started, both rows
+carrying the bot's `bot` id — the right sidebar is the bot's information
+surface (`ui/screens/panel/bot_info.luau`) rather than the panel's home, and it
+has no tab bar while no tab is open on it (ADR 0013, issue #38). Its
+operational view is who the bot is (avatar, name, `bot` badge, `@handle`,
+device, its conversation's state dot), its tools as icons alone (browser,
+terminal, files) with what its turns run (its binding's harness) at the row's
+end, then **Running** (its open threads, newest first, each with a state glyph,
+when it moved and a badge, a click opening the child's chat), **Automations**
+(a standing empty state until the engine has them, issue #31) and the **All
+threads** row with every thread it ever started counted, which opens the
+archive tab. The gear at the pane's top right swaps the same pane to the bot's
+settings — collapsible groups of profile, model (its binding; a model per
+purpose comes with issue #33), MCP servers, skills (the agent's own list for
+this conversation, through `chat.invocations`), memory and automations — and
+the gear or the back control returns. Narrow first: every value wraps under
+its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
+chat's panel is unchanged, and a tab in front still covers the pane: the bot's
+tools open real tabs there, and that is the only strip a bot's panel shows.
+
 `bots` is a `control.Live` (a list, a state or a function): `ds.Sidebar` reads
 it with `control.value` into one computed and the rows loop that, never the prop
 itself — the shell hands in a `ui.computed`, a state userdata that a `for … in`

@@ -1,0 +1,107 @@
+//! The right sidebar in a bot's context (ADR 0013, issue #38): a bot's
+//! conversation shows the bot's own surface — who it is, its running
+//! threads, its automations, the way into its archive, and (behind the gear)
+//! its settings — where an ordinary conversation keeps the panel's home.
+//!
+//! `ui/tests/bot_pane.test.luau` has the same checks from the scripts' side.
+
+use std::path::PathBuf;
+
+use zgx_script::{ScriptHost, testing::TestApp};
+
+fn ui_dir() -> PathBuf {
+    std::env::var_os("ZERON_ZGX_TEST_UI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
+}
+
+fn pane() -> TestApp {
+    let path = ui_dir().join("bot_pane_fixture.luau");
+    let app = TestApp::new(|runtime| {
+        let host = ScriptHost::new(runtime, path);
+        // (A thread's row opens a lane tab, whose own chat the host would
+        // watch: here nothing is watched, the pane being what this looks at.)
+        host.action("chat.open_lane", |_| {});
+        host
+    });
+    app.ui.scene.borrow_mut().resize(900., 800.);
+    app.frames(30);
+    assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
+    app
+}
+
+fn shows(app: &mut TestApp, text: &str) -> bool {
+    app.tree().contains(text)
+}
+
+#[test]
+fn a_bot_conversation_shows_the_bot_s_pane() {
+    let mut app = pane();
+    let tree = app.tree();
+    // Who it is: its name, its handle and where it runs.
+    assert!(tree.contains("Ada"), "{tree}");
+    assert!(tree.contains("@ada"), "{tree}");
+    // Its threads, newest first, and only the open ones.
+    assert!(shows(&mut app, "Audit the parser's fuzz targets"), "{tree}");
+    assert!(shows(&mut app, "Check the release notes"), "{}", app.tree());
+    assert!(!shows(&mut app, "Measure the transcript's layout"), "{}", app.tree());
+    // The automations section stands, empty (the engine's automations are a
+    // change of their own): it says so rather than vanishing.
+    assert!(shows(&mut app, "No automations yet."), "{}", app.tree());
+    // The way into the archive, with every thread it started counted.
+    assert!(shows(&mut app, "All threads"), "{}", app.tree());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn the_gear_swaps_the_pane_to_the_bot_s_settings_and_back() {
+    let mut app = pane();
+    assert!(!shows(&mut app, "Profile"), "the settings stood in front at start: {}", app.tree());
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    // A group per part of the bot's own settings, folded to its summary.
+    assert!(shows(&mut app, "Profile"), "{}", app.tree());
+    assert!(shows(&mut app, "MCP servers"), "{}", app.tree());
+    assert!(shows(&mut app, "Skills"), "{}", app.tree());
+    // Its running threads gave the view up to them.
+    assert!(!shows(&mut app, "Audit the parser's fuzz targets"), "{}", app.tree());
+    app.click("#panel-bot-info-back");
+    app.frames(30);
+    assert!(shows(&mut app, "Audit the parser's fuzz targets"), "{}", app.tree());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn a_thread_row_opens_the_child_chat() {
+    let mut app = pane();
+    app.click("#bot-info-thread-bt1");
+    app.frames(30);
+    // (The pane's row opens a lane tab of the conversation's panel: a tab,
+    // and the tab bar with it.)
+    let tree = app.tree();
+    assert!(tree.contains("Audit the parser's fuzz targets"), "{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn an_ordinary_chat_keeps_the_panel_s_home() {
+    let mut app = pane();
+    assert!(app.host.run_command("test.bot_pane_s2"), "no command test.bot_pane_s2");
+    app.frames(30);
+    let tree = app.tree();
+    // The panel's own page, not the bot's: what can open here.
+    assert!(tree.contains("Open a tab") || tree.contains("File viewer"), "{tree}");
+    assert!(!tree.contains("No automations yet."), "{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn the_bot_s_actions_open_its_own_tools() {
+    let mut app = pane();
+    // Its browser, a tab of the conversation's panel.
+    app.click("role:button \"Browser\"");
+    app.frames(30);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    // (A tab is open: the strip is back, and the tab bar with it.)
+    assert!(app.find("#panel-strip").is_some(), "{}", app.tree());
+}
