@@ -67,6 +67,7 @@ mod commitments;
 mod device_stats;
 mod remote_plugins;
 mod settings_bot;
+mod workflows;
 mod voice_chat;
 mod voice_remote;
 use async_trait::async_trait;
@@ -4873,6 +4874,12 @@ impl RpcService for EngineRpc {
             methods::LIST_COMMITMENTS => self.list_commitments(params),
             methods::UPDATE_COMMITMENT => self.update_commitment(params),
             methods::CLOSE_COMMITMENT => self.close_commitment(params),
+            methods::START_WORKFLOW => self.start_workflow(params),
+            methods::GET_WORKFLOW_STATE => self.get_workflow_state(params),
+            methods::ADVANCE_WORKFLOW => self.advance_workflow(params),
+            methods::SET_WORKFLOW_CRITERIA => self.set_workflow_criteria(params),
+            methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
+            methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),

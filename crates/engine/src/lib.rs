@@ -101,6 +101,7 @@ mod transcript_history;
 mod update_trial;
 pub mod uploads;
 pub mod voice;
+pub mod workflows;
 pub mod workspace_files;
 pub mod workspace_host;
 pub mod workspace_search;
@@ -540,6 +541,12 @@ impl EngineCore {
             sessions: sessions.clone(),
         }
         .spawn();
+        // Workflows: the thin machine layer under a skill-driven procedure
+        // (issue #46, ADR 0021). No supervisor and no driver: the bot follows
+        // the bundled skill and records each move through `advance`, and the
+        // ledger is what a restart reads back.
+        let workflows = workflows::WorkflowStore::open(profile.store_root());
+        doc_host.set_workflows(workflows);
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());

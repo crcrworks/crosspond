@@ -406,6 +406,51 @@ next look, typed `refs` to what it depends on, and how its last wake went.
   The app's own connection reads all of them — the surface a later sidepane will
   show as "who is waiting on what".
 
+### A task's stage: the skill walks, the engine only records (ADR 0021)
+
+A bot building something already follows a procedure in prose. Issue #43 sketched
+the heavy form for it — a YAML workflow compiler and a transition graph — which
+puts judgement in the engine; v1 inverts that. The **procedure is a bundled
+skill** (`crates/engine/skills/development.md`: implement → review → fix, three
+rounds at most, then a merge proposal, then done), and the engine keeps only the
+**machine layer**: which stage a task is in, how many times each loop edge ran,
+and the acceptance criteria it started with. Nothing in the engine decides a
+move.
+
+- **One run, one row, one file.** `zeron_proto::WorkflowRun`
+  (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, workflow, stage,
+  criteria, criteriaFrozenAt?, loops, history, createdAt, updatedAt`; history is
+  `WorkflowStep` rows (`from, to, edge?, note?, at`), the entry into the first
+  stage included. `crates/engine/src/workflows.rs` keeps them in
+  `workflows.json` under the profile's store root, beside `commitments.json`,
+  written atomically (ADR 0011). The task is the chat walking the run
+  (`chat:<id>`); one task has one unfinished run — a second start is refused by
+  name — and a restart reopens the ledger as it was.
+- **The templates are data beside the skill.** `development` is entry
+  `implement`, stages `implement, review, fix, merge-proposal, done`, terminal
+  `done`, and one loop edge `review-fix` capped at 3. A unit test reads the
+  markdown and fails if a template stage is never named, so the bundled skill and
+  the machine cannot drift apart silently. The skill is served at runtime by
+  `GetWorkflowSkill`; the engine never parses it.
+- **Criteria freeze with the run.** `criteria` is written once — at start, or by
+  `workflow_criteria` if the run began without them — and a later write is
+  refused ("read-only"). The engine cannot check a criterion; it only keeps the
+  agreed words from becoming easier halfway through.
+- **Only shape is validated.** `advance` refuses an undeclared stage, the stage
+  the run is already in, and any move out of a terminal stage; it increments the
+  edge it was named monotonically (counts never go down, an unnamed edge counts
+  nothing), appends the step, and prunes history to the last 100 steps and
+  finished runs to the last 500. Whether `implement` is really done is the
+  skill's business, and a bot that lies leaves that in its history.
+- **Tools and boundary.** `workflow_state` (read or `action: start`),
+  `advance`, `workflow_criteria` (read or `action: set`) and `workflow_skill`
+  are offered only where a bot's `botId` is in scope — its conversation and the
+  threads it started — and the IPC calls resolve the run from the *calling*
+  chat, so a session cannot read or move another task's position. The app's own
+  connection can name a run and reads `ListWorkflowRuns`: the current stage per
+  task, with loop counts and whether it finished — a sidepane's read, not a
+  stream.
+
 ### Making a bot: there is one, and it makes the rest (ADR 0015)
 
 A person does not create bots in a form. The engine ships exactly one —

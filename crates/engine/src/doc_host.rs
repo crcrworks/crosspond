@@ -366,6 +366,10 @@ struct DocHostInner {
     /// Commitments (engine assembly): the durable ledger of open obligations,
     /// and the watchdog that raises them (issue #63, ADR 0018).
     commitments: OnceLock<crate::commitments::CommitmentStore>,
+    /// Workflows (engine assembly): the thin ledger of where a task stands in a
+    /// skill-driven procedure — its stage, its loop counts and its frozen
+    /// acceptance criteria (issue #46, ADR 0021).
+    workflows: OnceLock<crate::workflows::WorkflowStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1418,6 +1422,7 @@ impl DocHost {
                 bot_mentions: OnceLock::new(),
                 automations: OnceLock::new(),
                 commitments: OnceLock::new(),
+                workflows: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1826,6 +1831,17 @@ impl DocHost {
     /// The commitments ledger, when this assembly has one.
     pub fn commitments(&self) -> Option<crate::commitments::CommitmentStore> {
         self.inner.commitments.get().cloned()
+    }
+
+    /// Wire the workflow ledger (engine assembly): the `workflow_state`,
+    /// `advance` and `workflow_criteria` calls read and write it.
+    pub fn set_workflows(&self, workflows: crate::workflows::WorkflowStore) {
+        let _ = self.inner.workflows.set(workflows);
+    }
+
+    /// The workflow ledger, when this assembly has one.
+    pub fn workflows(&self) -> Option<crate::workflows::WorkflowStore> {
+        self.inner.workflows.get().cloned()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:

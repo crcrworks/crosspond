@@ -33,6 +33,7 @@ pub mod run_errors;
 pub mod sidebar_pins;
 pub mod view;
 pub mod voice;
+pub mod workflow;
 pub mod workspace;
 
 pub use agent::*;
@@ -51,6 +52,7 @@ pub use mcp::*;
 pub use preview::*;
 pub use program_status::*;
 pub use sidebar_pins::*;
+pub use workflow::{WorkflowRun, WorkflowStep};
 pub use workspace::*;
 
 /// Parse "0.2.12" (tolerating a `-suffix`/`+build` tail on the last part)
