@@ -149,6 +149,24 @@ topic listing the prompt carries. The engine scopes an agent caller to
 the bot whose own conversation is calling. Reading and grepping the files stays
 legitimate and remains the fallback truth.
 
+When memory gets written is its own decision (ADR 0019, issue 34). The main line
+is the bot's judgement **at the moment knowledge is created**: `BotStore::assemble`
+adds the write-timing block to the `## Memory` section of every bot turn — a
+decision with its reason when it is made, a lesson when it is learned, one small
+write into the topic file that owns it, written before the bot says it is
+written — and names what never goes to memory (progress, plans and next steps,
+task/thread/turn ids, commit hashes, status; those live in threads, tasks and
+git). The one deterministic hook is **thread completion**, on the
+`[result for …]` path that already exists: the bot's own conversation is told
+the duty (`RESULT_EXTRACTION_DUTY`), and
+`zeron_proto::bot_thread::result_body` appends the nudge to the turn itself, so a
+bot banked what a thread taught before it answers its person. No scheduler, no
+queue, no new event. Compaction stays memory-free: nothing in the engine ties
+memory to a context boundary, to how full a context is, or to idle time (a bulk
+dump at the end is low quality, and a compaction hook cannot promise a turn
+before it); recovery after compaction is the commitments layer's job, and
+`dream` consolidation is the safety net for what was never written.
+
 ### The bots' place in the sidebar
 The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
