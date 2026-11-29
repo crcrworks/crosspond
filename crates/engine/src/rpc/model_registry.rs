@@ -9,12 +9,13 @@
 //! Nothing is guessed and nothing is substituted: a refusal names the entry and
 //! what the harness offers instead.
 //!
-//! **Registration is open to the person and to bots.** The app writes through
-//! the same calls a bot's run does (settings work is delegated to a settings bot
-//! and applied in bulk), so this surface is never UI-only. An agent registers
-//! shared entries or its own bot's; it cannot create or delete an entry *for
-//! another bot* — that would be arranging a bot it is not, and the engine
-//! refuses it by name rather than rewriting `botId`.
+//! **Registration is open to the person and to bots.** An app can drive the
+//! same calls a bot's `register_model` tool uses (settings work is delegated to
+//! a settings bot and applied in bulk), so this surface is never UI-only. An
+//! agent registers shared entries or its own bot's; it cannot create, retune or
+//! delete an entry *for another bot*, and the scope of an update is read from
+//! the stored entry, not just from the parameter — naming another bot's `id` is
+//! refused rather than taking it over.
 
 use zeron_proto::ModelRegistryEntry;
 use zeron_rpc::{RpcError, RpcReply};
@@ -90,6 +91,21 @@ impl EngineRpc {
             reasoning: Option<zeron_proto::ReasoningLevel>,
         }
         let p: Params = super::parse_params(params)?;
+        // A label is stored as it will be named later, so one that would be
+        // shortened is refused rather than stored under a different name.
+        let flat = p
+            .entry
+            .label
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if flat.len() > ModelRegistryEntry::MAX_LABEL_BYTES {
+            return Err(RpcError::BadParams(format!(
+                "a model entry label is at most {} bytes; this one is {}: {flat}",
+                ModelRegistryEntry::MAX_LABEL_BYTES,
+                flat.len()
+            )));
+        }
         let label = ModelRegistryEntry::normalized_label(&p.entry.label);
         if label.is_empty() {
             return Err(RpcError::BadParams("a model entry needs a label".into()));
@@ -115,7 +131,7 @@ impl EngineRpc {
         // Native parity: only what the harness on this device actually offers is
         // registered, so the closed choice set is a verifiable one.
         self.check_binding(&entry.binding()).await?;
-        let saved = self.model_registry()?.upsert(entry);
+        let saved = self.model_registry()?.upsert(entry).map_err(failed)?;
         RpcReply::value(&saved)
     }
 

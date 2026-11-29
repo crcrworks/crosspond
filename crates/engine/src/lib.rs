@@ -53,6 +53,7 @@ pub mod cloud_client;
 pub mod cloud_disk;
 pub mod commands;
 pub mod commit_credit;
+pub mod commitments;
 pub mod delegation;
 pub mod orchestration;
 pub mod credentials;
@@ -529,6 +530,19 @@ impl EngineCore {
             sessions: sessions.clone(),
             data_dir: data_dir.to_path_buf(),
             viewport_focus: viewport_focus.clone(),
+        }
+        .spawn();
+        // Commitments: the durable obligations a bot still owes (issue #63,
+        // ADR 0018). The calls write the ledger; the watchdog wakes an owner
+        // with an `[owed]` turn when a check comes due and nothing is closing
+        // it. It runs after the turn queue, because a wake is one of its turns.
+        let commitments = commitments::CommitmentStore::open(profile.store_root());
+        doc_host.set_commitments(commitments.clone());
+        commitments::Supervisor {
+            commitments: commitments.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+            sessions: sessions.clone(),
         }
         .spawn();
         let commands = commands::Commands::default();

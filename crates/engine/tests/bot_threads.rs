@@ -335,6 +335,12 @@ async fn a_bot_thread_runs_and_its_result_comes_back_once() {
         "the bot's own turn is not its result: {result_prompt}"
     );
     assert!(result_prompt.contains("Answer your person"));
+    // The completion hook rides the path that already exists (issue 34): the
+    // bot is asked to bank what the thread taught before it answers.
+    assert!(
+        result_prompt.contains("bank what outlives this thread"),
+        "the extraction nudge rides the result turn: {result_prompt}"
+    );
 
     // Exactly once: one thread run, one result turn.
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -1234,5 +1240,78 @@ async fn an_entry_registered_for_another_bot_is_not_this_bot_s() {
         .expect_err("an agent does not arrange another bot");
     assert!(error.contains("bo"), "{error}");
 
+    rig.core.shutdown().await;
+}
+
+/// An agent cannot take over another bot's entry by naming its id: a write is
+/// scoped by the stored row's owner, not only by the `botId` parameter. Without
+/// this, naming Bo's id with no scope would rewrite his entry in place and make
+/// it shared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_cannot_be_rewritten_by_its_id_from_another_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada = rig.bot("ada").await;
+    rig.bot("bo").await;
+    let bo = rig
+        .register("review", Some("bo"), Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+    let bo_id = bo["id"].as_str().unwrap().to_string();
+
+    let error = rig
+        .as_agent(
+            &ada,
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": {
+                "id": bo_id,
+                "label": "hijacked",
+                "harness": "mock",
+                "model": "mock-1",
+            } }),
+        )
+        .await
+        .expect_err("an agent does not rewrite another bot's entry");
+    assert!(error.contains("bo"), "{error}");
+
+    // Bo's entry is untouched: same id, same scope, same label.
+    let listed = rig
+        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+        .await
+        .expect("listModelRegistry");
+    let entries = listed["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["id"], bo_id);
+    assert_eq!(entries[0]["botId"], "bo");
+    assert_eq!(entries[0]["label"], "review");
+
+    // And Bo still runs on it.
+    rig.spawn_on("bo", "read the diff", "review")
+        .await
+        .expect("bo's own entry");
+
+    rig.core.shutdown().await;
+}
+
+/// A label that would be shortened is refused rather than stored under a
+/// different name a later spawn could not find.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_over_long_label_is_refused_not_shortened() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    let long = "x".repeat(70);
+    let error = rig
+        .rpc(
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": { "label": long, "harness": "mock" } }),
+        )
+        .await
+        .expect_err("a label longer than the stored form is refused");
+    assert!(error.contains("at most"), "{error}");
+    let listed = rig
+        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+        .await
+        .expect("listModelRegistry");
+    assert_eq!(listed["entries"].as_array().map(Vec::len), Some(0));
     rig.core.shutdown().await;
 }

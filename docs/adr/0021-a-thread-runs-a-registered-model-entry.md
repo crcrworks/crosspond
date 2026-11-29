@@ -1,4 +1,4 @@
-# 0019 — A thread runs a registered model entry, and the picker stays the chat's
+# 0021 — A thread runs a registered model entry, and the picker stays the chat's
 
 Date: 2026-12-06
 Status: accepted
@@ -39,7 +39,10 @@ not hold is **refused by name**, never read as a model id, and an entry whose
 model this device no longer offers is refused rather than substituted — a thread
 silently running on another model is a lie about where the work went. An entry
 another bot registered for itself is not this bot's to name, and an agent can
-only register or delete within its own scope (its own bot, or shared).
+only register, retune or delete within its own scope (its own bot, or shared).
+That scope is read from the stored entry, not just from the request: naming
+another bot's `id` is refused rather than taken over, and an entry never moves
+between shared and a bot's own by being rewritten.
 
 **The picker stays the chat's, per chat kind.** The session frame now says
 whether a chat is a bot's *conversation* or a *thread* it started

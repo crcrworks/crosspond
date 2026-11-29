@@ -149,6 +149,24 @@ topic listing the prompt carries. The engine scopes an agent caller to
 the bot whose own conversation is calling. Reading and grepping the files stays
 legitimate and remains the fallback truth.
 
+When memory gets written is its own decision (ADR 0019, issue 34). The main line
+is the bot's judgement **at the moment knowledge is created**: `BotStore::assemble`
+adds the write-timing block to the `## Memory` section of every bot turn — a
+decision with its reason when it is made, a lesson when it is learned, one small
+write into the topic file that owns it, written before the bot says it is
+written — and names what never goes to memory (progress, plans and next steps,
+task/thread/turn ids, commit hashes, status; those live in threads, tasks and
+git). The one deterministic hook is **thread completion**, on the
+`[result for …]` path that already exists: the bot's own conversation is told
+the duty (`RESULT_EXTRACTION_DUTY`), and
+`zeron_proto::bot_thread::result_body` appends the nudge to the turn itself, so a
+bot banked what a thread taught before it answers its person. No scheduler, no
+queue, no new event. Compaction stays memory-free: nothing in the engine ties
+memory to a context boundary, to how full a context is, or to idle time (a bulk
+dump at the end is low quality, and a compaction hook cannot promise a turn
+before it); recovery after compaction is the commitments layer's job, and
+`dream` consolidation is the safety net for what was never written.
+
 ### The bots' place in the sidebar
 The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
@@ -225,15 +243,15 @@ thread's pick cannot re-point the bot). Ordinary chats are unchanged (issue #18,
 [ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md),
 issue #33).
 
-### A thread runs a registered model entry (ADR 0019)
+### A thread runs a registered model entry (ADR 0021)
 
 A thread inherits the bot's binding unless the spawn names a **model entry**: a
 free-form purpose label (`implementation`, `review`, `japanese`) the engine
 never interprets, plus a harness, an optional model and an optional effort.
 Entries live in a device-local registry (`model-registry.json`,
 `crates/engine/src/model_registry.rs`), written by `SetModelRegistryEntry`
-(deleting by `DeleteModelRegistryEntry`, listed by `ListModelRegistry`; the app
-and a bot's `register_model` tool write through the same calls) and either
+(deleting by `DeleteModelRegistryEntry`, listed by `ListModelRegistry`; an app
+can drive the same calls a bot's `register_model` tool uses) and either
 **shared** (no `botId`: every bot may name it) or one bot's own (it wins over a
 shared entry with that label). The registry is a choice set over the harness
 catalog, never a second catalog: registration checks the harness, model and
@@ -244,7 +262,7 @@ because a thread silently running on another model is a lie about where the
 work went. The chosen binding becomes the child's chat config and its row
 (`harness`, `model`, `reasoning`, `label`); the bot's own binding is untouched,
 and an agent may only register or delete within its own bot's scope or the
-shared one ([ADR 0019](docs/adr/0019-a-thread-runs-a-registered-model-entry.md)).
+shared one ([ADR 0021](docs/adr/0021-a-thread-runs-a-registered-model-entry.md)).
 
 ### A bot's threads work in a home, or in a linked project (ADR 0013)
 
@@ -263,7 +281,7 @@ named by id, a unique id prefix or its exact name, and what cannot work is
 refused by name: an unknown or archived bot, no such project, one that fits
 several; linking again updates the role in place.
 
-`SpawnBotThread {botId, brief, title?, project?, model?}` takes one of those links (`model` is its model entry, ADR 0019): the
+`SpawnBotThread {botId, brief, title?, project?, model?}` takes one of those links (`model` is its model entry, ADR 0021): the
 child chat is created with that project's `spaceId` and folder, so it runs in
 the checkout rather than in the home; with no project it inherits everything its
 parent works in (the parent's `spaceId` and cwd — the home, for a bot's
@@ -297,6 +315,29 @@ change, not advice to edit a file. The speaking/thinking split the voice leans o
 is prompt guidance only (`## Answering`: the person reads the message, the rest
 is the bot's working page) — Jaz's tool-level separation is a follow-up, and the
 voice does not wait on it.
+
+### Coordination is thread-first: the conversation talks, threads work (ADR 0020)
+
+A bot walks the same line every turn: speak to the person, or hand the work to a
+thread. `crates/engine/src/bots.rs::WORK_BOUNDARY` names both sides of it in the
+prompt of the bot's **own conversation only**, right after `VOICE`. The
+conversation keeps quick factual answers and clarifying questions, decisions and
+preference questions, thinking a choice through with the person, coordination
+with the person and the other bots, and auditing and synthesising what threads
+return before passing it on. A thread (`create_thread`) owns code or file
+changes; repository, source or multi-file investigation and diagnosis even when
+brief; command execution and verification (tests, logs, builds); creating or
+changing an artifact; research beyond a quick factual lookup; and anything
+long-running or potentially long-running. One thread per independent task: not
+one per step, and not the conversation itself. The bot acknowledges work in one
+line, starts the thread, and ends its turn; the result comes back as a
+`[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
+(`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
+discipline (one paragraph, usually under 100 words, links over copied state, the
+approach belongs to the thread). Worker threads are unchanged: `VOICE` and
+`WORK_BOUNDARY` are not in the thread prompt, because a thread is the worker and
+has no threads of its own. The split is prompt and tool-contract text only — no
+scheduling, ledger or telemetry rides on it.
 
 ### A bot's automations: one entity, and firing is only an enqueue (ADR 0017)
 
@@ -353,6 +394,42 @@ it, stays the bot's.
   none. The pane reads them as it shows, once per chat stamp, as it reads the
   threads — the read belongs where the section is, so no tab and no panel row can
   gate it out of reach.
+
+### What a bot still owes: a ledger row and an `[owed]` watchdog (ADR 0018)
+
+A bot does not make bare promises: future work becomes an automation (ADR 0017),
+a thread (ADR 0006), a task or a decision whenever one fits. Underneath those
+objects sits the thin safety net for the obligation that has no other shape — one
+row, `zeron_proto::Commitment` (`crates/proto/src/commitment.rs`): the owning
+bot, where it was raised, title and description, a status, a `check_at` for the
+next look, typed `refs` to what it depends on, and how its last wake went.
+
+- **Five statuses, closed rows keep their disposition.** `pending`,
+  `inProgress`, `waitingUser`, `done`, `cancelled` — `waitingUser` is the one
+  that matters: the bot cannot move without the person, which is not a bot-owned
+  row in progress. Closing is not a status: `close` needs a resolution
+  (`done`, `cancelled` or `superseded` when an automation, thread or task now
+  carries it), kept with a note as the audit trail, and a closed row never
+  reopens.
+- **The ledger is one device-local file** (`commitments.json`, beside
+  `automations.json`, `crates/engine/src/commitments.rs`), written atomically;
+  closed rows are pruned to the recent 2000, open rows never.
+- **Firing is only an enqueue, once per window, and only when nobody is on it.**
+  One tick enqueues a `[owed]` turn onto the owner's durable bot turn queue whose
+  body is facts (status, how overdue, refs, wake count, how to close). The wake
+  moves `check_at` out by `recheck` (30 min) and counts itself, so the same row
+  raises one turn per window rather than one per tick; nothing is raised while
+  the owner's conversation or a referenced chat has live activity, or while the
+  previous wake's turn has not been delivered. The engine performs no work of
+  its own: what a due obligation means stays with the bot.
+- **Refs are data.** `CommitmentRef` is a tagged set — thread, automation, task,
+  chat, turn, message, or an external reference the bot recorded — read by the
+  wake, never scraped from the transcript.
+- **Tools and boundary.** `commitment` (create/update/close) and `commitments`
+  (list) are offered only in a bot's own conversation, and the IPC calls behind
+  them pin an agent to that bot: it cannot read, move or close another's rows.
+  The app's own connection reads all of them — the surface a later sidepane will
+  show as "who is waiting on what".
 
 ### Making a bot: there is one, and it makes the rest (ADR 0015)
 

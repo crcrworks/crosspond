@@ -63,6 +63,7 @@ mod agent_gate;
 mod automations;
 mod bot_threads;
 mod bots;
+mod commitments;
 mod device_stats;
 mod model_registry;
 mod remote_plugins;
@@ -4874,6 +4875,10 @@ impl RpcService for EngineRpc {
             methods::DELETE_AUTOMATION => self.delete_automation(params),
             methods::LIST_AUTOMATION_RUNS => self.list_automation_runs(params),
             methods::POST_AUTOMATION_EVENT => self.post_automation_event(params),
+            methods::CREATE_COMMITMENT => self.create_commitment(params),
+            methods::LIST_COMMITMENTS => self.list_commitments(params),
+            methods::UPDATE_COMMITMENT => self.update_commitment(params),
+            methods::CLOSE_COMMITMENT => self.close_commitment(params),
             methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),

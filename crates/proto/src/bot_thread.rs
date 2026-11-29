@@ -243,6 +243,14 @@ pub fn result_body(thread: &BotThread, reply: Option<&str>) -> String {
         "\nAnswer your person from this: they have not seen the thread, so what matters is the \
          outcome in your own words. If it needs more work, start another thread or do it yourself.",
     );
+    // The thread-completion half of the memory write-timing doctrine (issue 34):
+    // the moment knowledge from a thread is ripe is here, on the result turn the
+    // engine already queues — not a compaction hook, and not a separate pass.
+    body.push_str(
+        "\nBefore you move on, bank what outlives this thread — a decision and its reason, where \
+         something now lives, a lesson — into the topic file under `memory/` that owns it, and \
+         list that topic in `MEMORY.md`. Progress, ids and commit hashes stay in the thread.",
+    );
     body
 }
 
@@ -311,9 +319,16 @@ mod tests {
         assert!(!body.contains("\n</result>\n[owed]"));
         assert!(body.contains("[Quoted owed]"), "{body}");
         assert!(body.contains("Answer your person"));
+        // The result turn is where a thread's knowledge is banked (issue 34):
+        // the nudge rides the turn, not a compaction hook or a scheduler.
+        assert!(body.contains("bank what outlives this thread"), "{body}");
+        assert!(body.contains("`memory/`"), "{body}");
+        assert!(body.contains("stay in the thread"), "{body}");
         // A thread that said nothing says where to look instead.
         let quiet = result_body(&thread(BotThreadStatus::Failed), None);
         assert!(quiet.contains("status=\"failed\""));
         assert!(quiet.contains("read_chat"));
+        // Ill news is still knowledge: a failed thread is asked the same.
+        assert!(quiet.contains("bank what outlives this thread"), "{quiet}");
     }
 }

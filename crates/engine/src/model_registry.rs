@@ -106,21 +106,46 @@ impl ModelRegistry {
     /// Write an entry, upserting by id (when it names one) or else by its scope
     /// and label, so re-registering "review" retunes it instead of adding a
     /// second one. The engine mints the id when the caller named none.
-    pub fn upsert(&self, entry: ModelRegistryEntry) -> ModelRegistryEntry {
+    ///
+    /// An id names an entry, never a way around its scope: a write may only
+    /// rewrite an entry that is already in the caller's scope (the `bot_id` the
+    /// caller was allowed to write), so an agent naming another bot's entry by
+    /// its id is refused rather than taking it over, and an entry cannot be
+    /// moved from shared to a bot or back. The id's owner comes from the stored
+    /// row, not from the write.
+    pub fn upsert(&self, entry: ModelRegistryEntry) -> Result<ModelRegistryEntry, EngineError> {
         let now = Utc::now();
         // The label is read the way it is stored before it is matched: "review",
         // " review " and "Review" are one label, so a re-registration retunes.
         let mut entry = entry;
         entry.label = ModelRegistryEntry::normalized_label(&entry.label);
         self.update(|state| {
-            let existing = state
-                .entries
-                .iter()
-                .position(|saved| {
-                    (!entry.id.is_empty() && saved.id == entry.id)
-                        || (saved.bot_id == entry.bot_id
-                            && saved.label.eq_ignore_ascii_case(&entry.label))
-                });
+            let by_id = (!entry.id.is_empty())
+                .then(|| state.entries.iter().position(|saved| saved.id == entry.id))
+                .flatten();
+            if let Some(index) = by_id {
+                let saved = &state.entries[index];
+                if saved.bot_id != entry.bot_id {
+                    return Err(EngineError::Other(match saved.bot_id.as_deref() {
+                        Some(owner) => format!(
+                            "the model entry {} belongs to {owner} — it is not {}'s to rewrite",
+                            saved.label,
+                            entry.bot_id.as_deref().unwrap_or("this caller")
+                        ),
+                        None => format!(
+                            "the model entry {} is shared — a shared entry does not become \
+                             a bot's own",
+                            saved.label
+                        ),
+                    }));
+                }
+            }
+            let existing = by_id.or_else(|| {
+                state.entries.iter().position(|saved| {
+                    saved.bot_id == entry.bot_id
+                        && saved.label.eq_ignore_ascii_case(&entry.label)
+                })
+            });
             match existing {
                 Some(index) => {
                     let created_at = state.entries[index].created_at;
@@ -131,15 +156,15 @@ impl ModelRegistry {
                     state.entries[index] = entry.clone();
                 }
                 None => {
-                    if entry.id.is_empty() {
-                        entry.id = crate::new_id();
-                    }
+                    // Ids are the engine's: a caller naming one that is not here
+                    // gets a minted one rather than choosing an id of its own.
+                    entry.id = crate::new_id();
                     entry.created_at = now;
                     entry.updated_at = None;
                     state.entries.push(entry.clone());
                 }
             }
-            entry
+            Ok(entry)
         })
     }
 
@@ -297,18 +322,18 @@ mod tests {
     fn register_retunes_by_label_and_scopes_to_a_bot() {
         let dir = tempfile::tempdir().unwrap();
         let registry = ModelRegistry::open(dir.path());
-        let shared = registry.upsert(entry("Review", None, "mock-1"));
+        let shared = registry.upsert(entry("Review", None, "mock-1")).unwrap();
         assert_eq!(shared.label, "Review");
         assert!(!shared.id.is_empty());
         // The same label again retunes the one entry (its id stays), and a
         // name written differently is the same label.
-        let retuned = registry.upsert(entry(" review ", None, "mock-2"));
+        let retuned = registry.upsert(entry(" review ", None, "mock-2")).unwrap();
         assert_eq!(retuned.id, shared.id);
         assert_eq!(retuned.model.as_deref(), Some("mock-2"));
         assert_eq!(registry.list().len(), 1);
         // One bot's own entry of the same label is a second entry, and it wins
         // for that bot only.
-        registry.upsert(entry("review", Some("ada"), "mock-3"));
+        registry.upsert(entry("review", Some("ada"), "mock-3")).unwrap();
         assert_eq!(registry.list().len(), 2);
         assert_eq!(registry.resolve("ada", "review").unwrap().model.as_deref(), Some("mock-3"));
         assert_eq!(registry.resolve("bo", "review").unwrap().model.as_deref(), Some("mock-2"));
@@ -319,7 +344,7 @@ mod tests {
         let refused = registry.resolve("bo", &id[..8]).unwrap_err().to_string();
         assert!(refused.contains("ada"), "{refused}");
         // Another bot's own entry is refused by name, not read.
-        registry.upsert(entry("review-only-ada", Some("ada"), "mock-3"));
+        registry.upsert(entry("review-only-ada", Some("ada"), "mock-3")).unwrap();
         let refused = registry.resolve("bo", "review-only-ada").unwrap_err().to_string();
         assert!(refused.contains("ada"), "{refused}");
         // Nothing registered says what is.
@@ -328,10 +353,37 @@ mod tests {
     }
 
     #[test]
+    fn an_id_never_takes_an_entry_out_of_its_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ModelRegistry::open(dir.path());
+        let bo = registry.upsert(entry("review", Some("bo"), "mock-1")).unwrap();
+        // Ada names Bo's entry by its id, with no scope of her own: without the
+        // refusal this would rewrite Bo's entry in place and make it shared.
+        let mut hijack = entry("hijacked", None, "mock-1");
+        hijack.id = bo.id.clone();
+        let refused = registry.upsert(hijack).unwrap_err().to_string();
+        assert!(refused.contains("bo"), "{refused}");
+        // Bo's entry is Bo's, exactly as it was.
+        let stored = registry.resolve("bo", "review").unwrap();
+        assert_eq!(stored.id, bo.id);
+        assert_eq!(stored.bot_id.as_deref(), Some("bo"));
+        // A shared entry does not become a bot's own by naming its id.
+        let shared = registry.upsert(entry("ours", None, "mock-1")).unwrap();
+        let mut move_it = entry("ours", Some("ada"), "mock-1");
+        move_it.id = shared.id.clone();
+        let refused = registry.upsert(move_it).unwrap_err().to_string();
+        assert!(refused.contains("shared"), "{refused}");
+        // An id that names nothing here gets the engine's id, not the caller's.
+        let mut stray = entry("fresh", None, "mock-1");
+        stray.id = "chosen-by-the-caller".into();
+        assert_ne!(registry.upsert(stray).unwrap().id, "chosen-by-the-caller");
+    }
+
+    #[test]
     fn an_entry_is_the_binding_a_thread_runs() {
         let dir = tempfile::tempdir().unwrap();
         let registry = ModelRegistry::open(dir.path());
-        let saved = registry.upsert(entry("implementation", None, "mock-1"));
+        let saved = registry.upsert(entry("implementation", None, "mock-1")).unwrap();
         assert_eq!(
             saved.binding(),
             BotBinding {
