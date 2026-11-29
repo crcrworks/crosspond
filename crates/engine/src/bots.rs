@@ -131,9 +131,10 @@ Keep here only:
 - lessons and gotchas.
 
 Write a topic body as `memory/<topic>.md`, and list it below so a future turn
-knows it exists. Rewrite a topic rather than appending to it; replace what a
-later decision superseded. Progress, task ids and commit hashes never go here
-— those live in threads and git. Delete a topic file when it is no longer
+knows it exists. Write it when the thing is decided or learned, not in a batch
+at the end of the work. Rewrite a topic rather than appending to it; replace
+what a later decision superseded. Progress, task ids and commit hashes never go
+here — those live in threads and git. Delete a topic file when it is no longer
 true, and its line here.
 
 ## This home
@@ -141,6 +142,45 @@ true, and its line here.
 This folder is where you work, not a scratch pad: what you keep outside it is
 forgotten. Keep two or three lines here on how you have laid the home out and
 what each part is for, and rewrite them when the layout changes.
+";
+
+/// When a bot writes memory, stated in the `## Memory` section of its prompt
+/// (issue 34).
+///
+/// The main line is the bot's own judgement, at the moment knowledge is created:
+/// a decision is written with its reason while it is being made, a lesson when it
+/// is learned. The one deterministic hook is a thread's result turn, which
+/// repeats the duty in the turn itself ([`RESULT_EXTRACTION_DUTY`] where the bot
+/// reads it, [`zeron_proto::bot_thread::result_body`] in the turn).
+///
+/// Deliberately nothing here rides compaction or how full a context is: a bulk
+/// dump at the end is low quality, and a compaction hook cannot promise that a
+/// turn runs before it. State recovery after compaction is the commitments
+/// layer's job; memory holds prose knowledge only.
+const MEMORY_WRITE_TIMING: &str = "\
+**Write while you work.** A decision goes in the moment it is made, with the
+reason for it — the reason is the part a later turn cannot reconstruct. A lesson
+goes in the moment you learn it. Write it before you say it is written, and as
+one small write into the topic file that owns the fact: a memory that waits for
+a quiet moment is lost with the context.
+
+Never into memory: progress, plans or next steps, task, thread or turn ids,
+commit hashes, status. Those live in threads, tasks and git — memory is prose
+knowledge, and state belongs where a machine reads it.
+";
+
+/// The thread-completion half of the write-timing doctrine (issue 34), in the
+/// bot's own conversation only: a thread starts no threads, so only the bot
+/// owes a result turn.
+///
+/// It is a duty, not a scheduler: the moment is the `[result for …]` turn the
+/// engine already queues when a child thread closes (`crate::bot_threads::report`),
+/// and the same nudge rides that turn's body.
+const RESULT_EXTRACTION_DUTY: &str = "\
+**When a thread you started finishes**, its result comes back as a
+`[result for …]` turn: before you answer your person, bank what it taught you —
+a decision and its reason, where something now lives, a lesson — into the topic
+file that owns it, listed in your memory index.
 ";
 
 /// One project a bot may work in, as the prompt prints it: the link's role
@@ -430,6 +470,13 @@ impl BotStore {
                  listing what each file holds, and write new knowledge as a new topic file.\n",
                 memory_path = home.join(MEMORY_FILE).display(),
             ));
+        }
+        // When memory gets written (issue 34): the bot's own judgement at the
+        // moment knowledge is created, and — in its own conversation, where
+        // result turns land — the thread-completion extraction duty.
+        out.push_str(&format!("\n{MEMORY_WRITE_TIMING}\n"));
+        if main_conversation {
+            out.push_str(&format!("\n{RESULT_EXTRACTION_DUTY}\n"));
         }
         // The home is the folder the work happens in (design 3.6), in either
         // kind of conversation: a thread shares it, so what one leaves is what
@@ -743,6 +790,35 @@ mod tests {
                 "main={main}"
             );
         }
+    }
+
+    #[test]
+    fn the_prompt_says_when_memory_gets_written_and_what_never_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        let main = store.prompt(&bot, true).unwrap();
+        // The moment knowledge is created, not a batch at the end of the work
+        // (issue 34: no compaction-time flush, no fill-rate turn).
+        assert!(main.contains("Write while you work"), "{main}");
+        assert!(main.contains("the moment it is made"), "{main}");
+        assert!(main.contains("before you say it is written"), "{main}");
+        // What is state, not knowledge, is named where the bot writes.
+        for never in ["task, thread or turn ids", "commit hashes"] {
+            assert!(main.contains(never), "{never}: {main}");
+        }
+        // Nothing ties memory to compaction or to how full a context is.
+        assert!(!main.to_lowercase().contains("compaction"), "{main}");
+        // Its threads close into `[result for …]` turns, so only the bot's own
+        // conversation is given the extraction duty.
+        assert!(main.contains("bank what it taught you"), "{main}");
+        let worker = store.prompt(&bot, false).unwrap();
+        assert!(worker.contains("Write while you work"), "{worker}");
+        assert!(
+            !worker.contains("bank what it taught you"),
+            "a thread starts no threads: {worker}"
+        );
     }
 
     #[test]
