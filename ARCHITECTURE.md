@@ -126,20 +126,26 @@ A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
 home is the *index*: decisions and their reasons, the person's preferences,
 where things live, lessons and gotchas — it is injected whole into every turn's
 prompt, so it stays short. The knowledge bodies are plain markdown files under
-`memory/`, one topic per file, written **only** by the bot with its ordinary
+`memory/`, one topic per file — at any depth (a `memory/projects/gateway.md` is a
+walked topic), written **only** by the bot with its ordinary
 file tools (`BotStore` makes the folder with the home; nothing in the engine
 writes memory). One topic per file also keeps concurrent writes rare, so the
-worst case is one file's write.
+worst case is one file's write. The prompt's `## Memory` listing comes from the
+same walk as the index (`bot_memory::topics_under`), so the bot is told about
+exactly the files `memory_search` can find.
 
 The engine's only stake in the folder is a derivative: `crates/engine/src/bot_memory.rs`
 keeps a SQLite FTS5 index (one row per file, replaced whole when the file
 changes) in `{data_dir}/memory-index.sqlite3`, watched through the shared
-`FsWatchHub` on the bots root, debounced, swept on a 60 s tick as well, and
+`FsWatchHub` on the bots root, debounced, swept on a 60 s tick as well (the
+watch's dirty flag is taken with each sweep, so an idle folder waits the tick
+rather than re-walking), and
 rebuilt from a walk at any time — the files are the truth, so deleting the index
 costs a rebuild and nothing else. Bots reach it through `MemorySearch
 {botId?, query, limit?}` (the `memory_search` MCP tool, offered only where the
-engine stamps `ZERON_BOT_ID`), which sweeps first and answers with ranked
-passages, their topic path and their file; the engine scopes an agent caller to
+engine stamps `ZERON_BOT_ID`), which sweeps first and answers with `{hits,
+topics}`: ranked passages with their topic path and their file, and the same
+topic listing the prompt carries. The engine scopes an agent caller to
 the bot whose own conversation is calling. Reading and grepping the files stays
 legitimate and remains the fallback truth.
 

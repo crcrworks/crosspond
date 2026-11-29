@@ -76,6 +76,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// One topic file the walk found: where it sits inside `memory/`, the file
+/// itself, and the stat that tells a sweep whether it moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicFile {
+    /// The file, relative to the bot's `memory/` folder, `/`-separated: what a
+    /// bot passes to its own file tools when it wants the whole topic.
+    pub path: String,
+    /// Absolute path of the same file.
+    pub file: PathBuf,
+    pub mtime: i64,
+    pub size: i64,
+}
+
 /// One indexed file: what the walk found, and enough of it to tell whether the
 /// file changed since the last sweep.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,12 +110,17 @@ struct Inner {
     db: Mutex<Connection>,
     /// The bots root (`{data_dir}/bots`) whose homes this index covers.
     root: PathBuf,
-    /// Set by the watch: the next look has something to do.
+    /// Set by the watch: the next look has something to do. The worker takes
+    /// it with the sweep (`swap(false)`), so an idle engine stops looking.
     dirty: AtomicBool,
     changed: tokio::sync::watch::Sender<u64>,
     timing: Mutex<Timing>,
     /// Keeps the filesystem watch alive while the index is.
     watch: Mutex<Option<crate::fs_watch::FsWatch>>,
+    /// How many sweeps this index has run. The idle-pacing test counts them;
+    /// nothing in the engine reads it.
+    #[cfg(test)]
+    sweeps: std::sync::atomic::AtomicUsize,
 }
 
 /// How the worker paces itself (tests shorten it).
@@ -173,6 +191,8 @@ impl MemoryIndex {
                 changed: tokio::sync::watch::channel(0).0,
                 timing: Mutex::new(Timing::default()),
                 watch: Mutex::new(None),
+                #[cfg(test)]
+                sweeps: std::sync::atomic::AtomicUsize::new(0),
             }),
         })
     }
@@ -266,6 +286,11 @@ impl MemoryIndex {
                 }
                 () = tokio::time::sleep(wait) => {}
             }
+            // The sweep is due: take the flag with it, so an engine with no
+            // events left waits the whole `tick` instead of sweeping every
+            // `debounce` forever (issue 32). An event that lands during the
+            // sweep sets it again, and the next pass follows at once.
+            self.inner.dirty.swap(false, Ordering::SeqCst);
             if let Err(error) = self.sync() {
                 tracing::warn!(%error, "bot memory index could not be brought up to date");
             }
@@ -276,6 +301,8 @@ impl MemoryIndex {
     /// forget what is gone. Cheap enough for every tick (it stats each file and
     /// writes only what moved).
     pub fn sync(&self) -> Result<(), EngineError> {
+        #[cfg(test)]
+        self.inner.sweeps.fetch_add(1, Ordering::SeqCst);
         let entries = self.walk();
         let known = self.indexed()?;
         let mut db = lock(&self.inner.db);
@@ -443,45 +470,73 @@ impl MemoryIndex {
             // The index is keyed by the home directory's name, which is how the
             // bot id is spelled on disk.
             let home_name = home.file_name().to_string_lossy().into_owned();
-            let dir = dir_of(&home.path());
-            let mut pending = vec![dir.clone()];
-            while let Some(folder) = pending.pop() {
-                let Ok(children) = std::fs::read_dir(&folder) else {
-                    continue;
-                };
-                for child in children.flatten() {
-                    let Ok(kind) = child.file_type() else { continue };
-                    if kind.is_dir() {
-                        pending.push(child.path());
-                        continue;
-                    }
-                    if !kind.is_file() {
-                        continue;
-                    }
-                    let path = child.path();
-                    let Ok(meta) = child.metadata() else { continue };
-                    if meta.len() > MAX_FILE_BYTES {
-                        continue;
-                    }
-                    let Ok(relative) = path.strip_prefix(&dir) else { continue };
-                    let relative = relative
-                        .components()
-                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join("/");
-                    out.push(Entry {
-                        bot_id: home_name.clone(),
-                        path: relative,
-                        file: path,
-                        mtime: mtime_ms(&meta),
-                        size: meta.len() as i64,
-                    });
-                }
+            for topic in topics_under(&dir_of(&home.path())) {
+                out.push(Entry {
+                    bot_id: home_name.clone(),
+                    path: topic.path,
+                    file: topic.file,
+                    mtime: topic.mtime,
+                    size: topic.size,
+                });
             }
         }
         out.sort_by(|a, b| (&a.bot_id, &a.path).cmp(&(&b.bot_id, &b.path)));
         out
     }
+}
+
+/// Every topic file under one `memory/` folder, all the way down, in path
+/// order.
+///
+/// This is the one walk the index and the prompt's listing share (issue 32):
+/// [`BotStore::assemble`](crate::bots::BotStore) names exactly the files
+/// `memory_search` can find, including the ones in sub-folders. Memory is
+/// prose, so a hidden entry (a `.git`, an editor's swap file) is not a topic
+/// and a file over [`MAX_FILE_BYTES`] is not indexed. A folder that is not
+/// there yet is simply empty — the normal case for a bot that has written
+/// nothing.
+pub fn topics_under(dir: &Path) -> Vec<TopicFile> {
+    let mut out = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(children) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let Ok(kind) = child.file_type() else { continue };
+            if child.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if kind.is_dir() {
+                pending.push(child.path());
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let path = child.path();
+            let Ok(meta) = child.metadata() else { continue };
+            if meta.len() > MAX_FILE_BYTES {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(dir) else {
+                continue;
+            };
+            let relative = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push(TopicFile {
+                path: relative,
+                file: path,
+                mtime: mtime_ms(&meta),
+                size: meta.len() as i64,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }
 
 fn read_body(path: &Path) -> Option<String> {
@@ -607,5 +662,56 @@ mod tests {
         index.sync().unwrap();
         assert!(index.search(Some("ada"), "anything", None).unwrap().is_empty());
         assert!(index.topics("ada").unwrap().is_empty());
+    }
+
+    #[test]
+    fn nested_topics_are_indexed_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        write(dir.path(), "ada", "projects/gateway.md", "the gateway lives in ~/dev/gateway");
+        index.sync().unwrap();
+        let hits = index.search(Some("ada"), "gateway", None).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].path, "projects/gateway.md");
+        assert_eq!(
+            index.topics("ada").unwrap(),
+            vec!["projects/gateway.md".to_string()]
+        );
+    }
+
+    /// Issue 32: the watch flag used to be taken and never given back, so once
+    /// anything had touched the folder the worker re-walked it every
+    /// `debounce` forever instead of the 60 s tick. One event, then silence.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_index_sweeps_on_the_tick_not_the_debounce() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        index.set_timing(Timing {
+            debounce: Duration::from_millis(20),
+            max: Duration::from_millis(60),
+            tick: Duration::from_secs(60),
+        });
+        let sweeps = || index.inner.sweeps.load(Ordering::SeqCst);
+        let worker = tokio::spawn(index.clone().run());
+        tokio::task::yield_now().await;
+        // What the watch does for one burst: raise the flag, bump the channel.
+        index.inner.dirty.store(true, Ordering::SeqCst);
+        index.inner.changed.send_modify(|n| *n += 1);
+
+        // The burst settles into one sweep.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let after_burst = sweeps();
+        assert_eq!(after_burst, 1, "one burst, one sweep");
+
+        // Then nothing: ten virtual seconds of silence cost no walk (before the
+        // fix this was a sweep every 20 ms).
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(sweeps(), after_burst, "an idle index does not re-walk");
+
+        // And the tick still lands, which is the whole mechanism where no
+        // watcher exists.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(sweeps(), after_burst + 1, "the 60 s tick still sweeps");
+        worker.abort();
     }
 }

@@ -32,8 +32,10 @@ and would put the bot's knowledge somewhere the person cannot see it.
    deleted. Its body text never goes into the file.
 
 2. **The bodies are files under `memory/` in the bot's home.** One topic per
-   file (`memory/pond.md`, `memory/projects/gateway.md` — sub-folders are walked),
-   plain markdown, written **only** by the bot with its ordinary file tools. The
+   file (`memory/pond.md`, `memory/projects/gateway.md` — sub-folders are walked,
+   by the index and by the prompt's listing, so a bot is told about exactly the
+   files it can search), plain markdown, written **only** by the bot with its
+   ordinary file tools. The
    engine gains no write machinery for memory: no `SetBotMemoryTopic`, no
    round-trip through a doc. `MEMORY.md` carries the catalogue of what each file
    holds, so a bot knows what it can search without reading any of it.
@@ -53,15 +55,20 @@ and would put the bot's knowledge somewhere the person cannot see it.
    Currency comes from the filesystem: the shared `FsWatchHub` watches the bots
    root recursively (one registration for every home), a change is debounced
    (`DEBOUNCE` 300 ms, `DEBOUNCE_MAX` 2 s), and a sweep stats each file and
-   rewrites only what moved. A 60 s tick sweeps anyway, which is also the whole
+   rewrites only what moved. The worker takes the watch's dirty flag as it
+   sweeps, so a folder with no events costs the 60 s tick and nothing in
+   between. A 60 s tick sweeps anyway, which is also the whole
    mechanism on a host where no watcher could be installed. `MemorySearch` sweeps
    before it answers, so a file the bot wrote a moment ago is searchable at once.
 
 4. **Bots reach it through one surface, ranked.** `memory_search(query, limit?)`
-   (MCP tool) → `MemorySearch {botId?, query, limit?}` → FTS5 `bm25` over the
-   calling bot's files. Hits carry the topic path, the absolute file, and the
-   matching passage. A query FTS5 cannot parse is retried as one quoted literal,
-   so `results[0]` finds the file that mentions it.
+   (MCP tool) → `MemorySearch {botId?, query, limit?}` → `{hits, topics}`: FTS5
+   `bm25` over the calling bot's files, and the same topic listing the prompt
+   carries. Hits carry the topic path, the absolute file, and the matching
+   passage. A query FTS5 cannot parse is retried as one quoted literal, so
+   `results[0]` finds the file that mentions it. A query with no words is
+   refused by the tool, by the RPC and by the index alike: it would rank
+   nothing, and on a forwarded caller it would otherwise mean the whole folder.
 
    The engine scopes an agent caller to the bot whose **own conversation** is
    calling (`EngineRpc::bot_conversation`, the same reading `SpawnBotThread`
