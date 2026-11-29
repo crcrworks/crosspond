@@ -49,6 +49,14 @@ Three questions had no answer in the code:
    none: a bot's row is its name, its state and its context, and an icon
    says none of the three.
 
+   *(Amended, issue #22: a row is one line tall, as an activity row is, and
+   its `@handle` rides beside the name rather than on a second line under
+   it — the handle is usually the name lowercased, so the second line
+   repeated what the first said and cost the row the height the person
+   asked it not to take. `ds.SessionRow.Frame` takes `center`, so a bot's
+   slot and words sit across its middle; a session's row keeps theirs at
+   the top, where its second line grows.)*
+
 2. **A bot's state is its conversation's, from the engine's own reading.**
    The row reads the chat row the sidebar already has (`status`,
    `context_tokens`, `context_window` of the open chat): working, waiting on

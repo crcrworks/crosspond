@@ -727,6 +727,10 @@ export type FrameProps = {
 	on_click: (() -> ())?,
 	-- How far in it starts (under a group, past its tree's gutter).
 	indent: (() -> number)?,
+	-- Its content's across-the-row alignment: centred (a bot's row, whose
+	-- slot and words are shorter than it), else at its top (a session's,
+	-- whose second line grows under the first).
+	center: boolean?,
 	class: string?,
 	id: string?,
 	provide: { [string]: any }?,
@@ -796,7 +800,7 @@ function M.Frame(r: FrameProps): Node
 		shrink = 0,
 		border = 0,
 		overflow = "hidden",
-		ui.row { w_full = true, h_full = true, items = "start", table.unpack(content) },
+		ui.row { w_full = true, h_full = true, items = if r.center then "center" else "start", table.unpack(content) },
 	}
 end
 

@@ -55,6 +55,23 @@ fn row(app: &mut TestApp, name: &str) -> Option<zgx::scene::Rect> {
     Some(app.bounds(&target))
 }
 
+/// Every text node under `root`, in the tree's own order: the words and
+/// where they were laid out.
+fn texts(app: &mut TestApp, root: zgx::scene::NodeId) -> Vec<(String, zgx::scene::Rect)> {
+    let scene = app.ui.scene.borrow();
+    let mut out = vec![];
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if let zgx::scene::NodeKind::Text { text, .. } = scene.kind(id)
+            && let Some(at) = scene.visible_bounds(id)
+        {
+            out.push((text.to_string(), at));
+        }
+        stack.extend(scene.children(id).iter().copied());
+    }
+    out
+}
+
 /// The route's session, as `screens/shell/route` keeps it.
 fn route_session(app: &TestApp) -> Option<String> {
     app.host
@@ -78,7 +95,7 @@ fn the_bots_there_at_start_are_rows_in_the_bots_section() {
         "the section's heading:\n{}",
         app.tree()
     );
-    // One row per bot, each showing its name (and its handle under it).
+    // One row per bot, each showing its name (and its handle beside it).
     for name in ["Sora", "Umi"] {
         let at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
         assert!(at.height > 0., "{name}'s row has no height: {at:?}");
@@ -90,6 +107,45 @@ fn the_bots_there_at_start_are_rows_in_the_bots_section() {
     let list = app.bounds("#shell-sidebar >> #sidebar");
     let umi = row(&mut app, "Umi").expect("Umi's row");
     assert!(umi.y + umi.height <= list.y, "the bots sit above the sessions: {umi:?} vs {list:?}");
+}
+
+#[test]
+fn a_bot_row_is_one_line_tall_with_its_content_centred() {
+    let mut app = shell_with_bots();
+    // (Issue #22. A bot's row is an activity row's height, not a session's
+    // two-line one, and what it holds — its name, its handle beside it, its
+    // state badge, its corner — sits across its middle rather than at its
+    // top.)
+    for (name, handle) in [("Sora", "@sora"), ("Umi", "@umi")] {
+        let at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
+        let row_id = app
+            .find(&format!("#shell-sidebar >> #sidebar-bots >> role:button \"{name}\""))
+            .unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
+        assert!((at.height - 30.).abs() < 1.,"{name}'s row is one line tall, not {at:?}");
+        let middle = at.y + at.height / 2.;
+        let words = texts(&mut app, row_id);
+        let (_handle, handle_at) = words
+            .iter()
+            .find(|(words, _)| words == handle)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}'s handle beside its name:\n{}", app.tree()));
+        // (Its handle beside its name, one line for both.)
+        assert!(handle_at.height < 20., "{name}'s handle is one line: {handle_at:?}");
+        assert!(
+            (handle_at.y + handle_at.height / 2. - middle).abs() < 4.,
+            "{name}'s handle sits on its row's middle ({middle}), not {handle_at:?}"
+        );
+        // (And so does its name.)
+        let (_words, name_at) = words
+            .iter()
+            .find(|(words, _)| words == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}'s name:\n{}", app.tree()));
+        assert!(
+            (name_at.y + name_at.height / 2. - middle).abs() < 4.,
+            "{name}'s name sits on its row's middle ({middle}), not {name_at:?}"
+        );
+    }
 }
 
 #[test]
