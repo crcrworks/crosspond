@@ -31,7 +31,7 @@ use super::EngineRpc;
 
 impl EngineRpc {
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
-    /// project?}` → `{task, thread, run}`.
+    /// project?, model?}` → `{task, thread, run}`.
     ///
     /// Starts one thread with the brief and writes the task that holds it, in
     /// one call: a task without its thread is a note, and a thread without its
@@ -40,7 +40,15 @@ impl EngineRpc {
     /// run — so the stages and the agreed goal belong to this piece of work from
     /// its first moment. A workflow this engine does not bundle, and a workflow
     /// task with no criteria, are refused before any work exists.
-    pub(super) fn start_task(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    ///
+    /// `model` is the same per-thread override `SpawnBotThread` takes (issue
+    /// #33): a task's thread is an ordinary thread, so it may run a registry
+    /// entry instead of the bot's binding. Leaving it out would make the two
+    /// doors into a thread differ in what they can choose.
+    pub(super) async fn start_task(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -54,6 +62,8 @@ impl EngineRpc {
             criteria: Option<Vec<String>>,
             #[serde(default)]
             project: Option<String>,
+            #[serde(default)]
+            model: Option<String>,
             #[serde(default, alias = "chatId")]
             parent_chat_id: Option<String>,
         }
@@ -92,13 +102,16 @@ impl EngineRpc {
         let prepared = tasks::prepare(&new).map_err(RpcError::Failed)?;
         // The work: an ordinary thread, written down durably, sent by its
         // supervisor. The task adopts it below.
-        let thread = self.start_thread(
-            &bot,
-            &parent,
-            p.brief,
-            Some(prepared.title.clone()),
-            p.project,
-        )?;
+        let thread = self
+            .start_thread(
+                &bot,
+                &parent,
+                p.brief,
+                Some(prepared.title.clone()),
+                p.project,
+                p.model,
+            )
+            .await?;
         // The machine layer, when the task walks a workflow: one run, whose task
         // id is this task's.
         let run = match prepared.workflow {
@@ -202,17 +215,17 @@ impl EngineRpc {
         }
         let p: Params = super::parse_params(params)?;
         let store = self.task_store()?;
-        let task = store.resolve(&p.task).map_err(RpcError::Failed)?;
-        // An agent moves only its own bot's tasks.
-        if let Some(calling) = super::bot_threads::calling_chat() {
-            let bot = self.bot_conversation(&calling)?;
-            if task.bot_id != bot {
-                return Err(RpcError::Failed(format!(
-                    "task {} is {}'s work, not this conversation's",
-                    task.task_id, task.bot_id
-                )));
-            }
-        }
+        // An agent moves only its own bot's tasks — resolved inside that bot's
+        // rows, so a title another bot also uses is unambiguous, and a task of
+        // another bot is "no such task" rather than a row it cannot touch.
+        let calling = super::bot_threads::calling_chat();
+        let scope = match &calling {
+            Some(chat) => Some(self.bot_conversation(chat)?),
+            None => None,
+        };
+        let task = store
+            .resolve(&p.task, scope.as_deref())
+            .map_err(RpcError::Failed)?;
         let status = TaskStatus::parse(&p.status).ok_or_else(|| {
             RpcError::BadParams(format!(
                 "`{}` is not a task status: use open, inProgress, waitingUser, done or cancelled",

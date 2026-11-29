@@ -98,6 +98,17 @@ pub struct BotThread {
     pub harness: HarnessId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The registry entry the spawn named, if any: the purpose label the thread
+    /// was started as ("review", "implementation"). Kept so the thread's row
+    /// says *why* it runs that model, and so a person reading the list sees the
+    /// arrangement, not just the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The effort the thread runs with, when it was given its own (a registry
+    /// entry that pins one). Absent: the model's or the harness's default, the
+    /// same reading `BotBinding::reasoning` has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<crate::ReasoningLevel>,
     /// Where it ran: the checkout it worked in (design 3.6's override) — the
     /// project the bot named, or the one it inherited from its parent
     /// conversation. `None` means it inherited a parent with no project of its
@@ -260,6 +271,8 @@ mod tests {
             brief: "fix the failing test".into(),
             harness: HarnessId::Mock,
             model: None,
+            label: None,
+            reasoning: None,
             workspace: None,
             status,
             message_id: "m-1".into(),

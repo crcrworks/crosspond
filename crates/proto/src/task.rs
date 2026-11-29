@@ -56,7 +56,9 @@ pub struct TaskThread {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskStatus {
-    /// Written down; its first thread is on its way.
+    /// Written down, before the work starts: `StartTask` creates a task whose
+    /// thread is already started, so a fresh task is `inProgress`, and `open` is
+    /// where `SetTaskStatus` puts work the bot records but has not begun.
     Open,
     /// Work is in flight.
     InProgress,

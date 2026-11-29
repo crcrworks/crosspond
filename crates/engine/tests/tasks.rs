@@ -509,7 +509,10 @@ async fn another_bots_conversation_cannot_read_or_move_a_task() {
         json!({ "task": task_id.clone(), "status": "done" }),
     )
     .await;
-    assert!(refusal.contains("not this conversation's"), "{refusal}");
+    assert!(
+        refusal.contains("no such task"),
+        "ada's task is not even a name grace can resolve: {refusal}"
+    );
 
     // Ada's task did not move.
     let after = call(&tools, "tasks", json!({ "task": task_id.clone() })).await;

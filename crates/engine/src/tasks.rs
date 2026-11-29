@@ -8,8 +8,10 @@
 //! and it stands there*.
 //!
 //! One file, one lock, one atomic write (`tasks.json` under the profile's store
-//! root, beside `bot-threads.json` and `workflows.json`): a successful write is
-//! on disk before the method returns, and a refused write leaves both the file
+//! root, beside `bot-threads.json` and `workflows.json`): a write is a rename of
+//! a complete file, so a reader finds either the old rows or the new ones and
+//! never half of each (durability across a power cut is the same best effort the
+//! neighbouring ledgers make — no `fsync`), and a refused write leaves both the file
 //! and the in-memory rows as they were, so nobody is told a task moved that a
 //! restart would not find.
 //!
@@ -171,18 +173,31 @@ impl TaskStore {
 
     /// One task by id, a unique id prefix, or its exact title (a bot that knows
     /// what it called the work should not have to have kept the id).
-    pub fn resolve(&self, named: &str) -> Result<Task, String> {
+    ///
+    /// `bot` narrows the search to one bot's tasks: the ledger holds every bot's
+    /// containers, and a bot naming its own work must not resolve to — or be
+    /// told about the ambiguity of — a row it cannot touch. Titles are the reason
+    /// it matters: two bots may each have a task called "fix the importer", and
+    /// each reads only its own.
+    pub fn resolve(&self, named: &str, bot: Option<&str>) -> Result<Task, String> {
         let named = named.trim();
         if named.is_empty() {
             return Err("name the task: its id, a unique id prefix, or its title".into());
         }
         let tasks = lock(&self.inner.state);
-        if let Some(task) = tasks.tasks.iter().find(|task| task.task_id == named) {
+        let mine = |task: &&Task| bot.map_or(true, |bot| task.bot_id == bot);
+        if let Some(task) = tasks
+            .tasks
+            .iter()
+            .filter(mine)
+            .find(|task| task.task_id == named)
+        {
             return Ok(task.clone());
         }
         let by_prefix: Vec<&Task> = tasks
             .tasks
             .iter()
+            .filter(mine)
             .filter(|task| task.task_id.starts_with(named))
             .collect();
         match by_prefix.as_slice() {
@@ -198,6 +213,7 @@ impl TaskStore {
         let by_title: Vec<&Task> = tasks
             .tasks
             .iter()
+            .filter(mine)
             .filter(|task| task.title.eq_ignore_ascii_case(named))
             .collect();
         match by_title.as_slice() {
@@ -230,6 +246,10 @@ impl TaskStore {
         let parent_chat_id = new.parent_chat_id.trim().to_string();
         let title = prepared.title;
         let workflow = prepared.workflow.map(str::to_string);
+        // Frozen only when a workflow is attached: a plain task's criteria are a
+        // note the bot may refine, and it has no stages to hold them to. The
+        // workflow's goal is the one that cannot be rewritten.
+        let frozen_at = workflow.is_some().then_some(now);
         let criteria = prepared.criteria;
         let mut threads = new.threads.clone();
         if threads.is_empty() {
@@ -256,7 +276,7 @@ impl TaskStore {
             status: TaskStatus::InProgress,
             workflow,
             workflow_run_id: new.workflow_run_id,
-            criteria_frozen_at: (!criteria.is_empty()).then_some(now),
+            criteria_frozen_at: frozen_at,
             criteria,
             threads,
             created_at: now,
@@ -679,17 +699,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = TaskStore::open(dir.path());
         let task = store.create(new_task("fix the invoice import"), Utc::now()).unwrap();
-        assert_eq!(store.resolve(&task.task_id).unwrap().task_id, task.task_id);
+        assert_eq!(store.resolve(&task.task_id, None).unwrap().task_id, task.task_id);
         assert_eq!(
-            store.resolve(&task.task_id[..12]).unwrap().task_id,
+            store.resolve(&task.task_id[..12], None).unwrap().task_id,
             task.task_id
         );
         assert_eq!(
-            store.resolve("Fix the Invoice Import").unwrap().task_id,
+            store.resolve("Fix the Invoice Import", None).unwrap().task_id,
             task.task_id
         );
-        assert!(store.resolve("nothing like it").is_err());
-        assert!(store.resolve("").is_err());
+        assert!(store.resolve("nothing like it", None).is_err());
+        assert!(store.resolve("", None).is_err());
+
+        // A second bot's task of the same name is not this bot's, and does not
+        // make the name ambiguous for either of them (issue #47 review).
+        let mut other = new_task("fix the invoice import");
+        other.bot_id = "bee".into();
+        other.parent_chat_id = "bee-chat".into();
+        other.threads = vec![thread("child-9")];
+        let bee = store.create(other, Utc::now()).unwrap();
+        assert_eq!(store.resolve("fix the invoice import", Some("ada")).unwrap().task_id, task.task_id);
+        assert_eq!(store.resolve("fix the invoice import", Some("bee")).unwrap().task_id, bee.task_id);
+        assert!(store.resolve(&bee.task_id, Some("ada")).is_err(), "not this bot's id either");
+        assert_eq!(store.resolve(&bee.task_id, None).unwrap().task_id, bee.task_id);
     }
 
     #[test]

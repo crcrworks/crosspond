@@ -45,6 +45,9 @@ pub(super) struct StartTaskArgs {
     criteria: Option<Vec<String>>,
     /// One of the bot's linked projects (id, unique id prefix, or its name).
     project: Option<String>,
+    /// The registered model entry the task's thread runs instead of the bot's
+    /// binding (its label or id), the same choice `create_thread` takes.
+    model: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -94,6 +97,7 @@ impl Tools {
                     "workflow": args.workflow,
                     "criteria": args.criteria,
                     "project": args.project,
+                    "model": args.model,
                 }),
             )
             .await?;

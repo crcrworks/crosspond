@@ -119,7 +119,7 @@ A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn
 Loose, natural-language, asynchronous conversation between bots is first-class (ADR 0008). A bot writes with `MessageBot {bot|botId|name, text, reply?, fromChatId?}`, which resolves the recipient (id, unique id prefix, else exact name), refuses by name what cannot land (unknown, archived, an ambiguous name, a conversation archived or hosted elsewhere, a sender that is not a bot's own conversation), and **enqueues a turn** in the recipient's queue rather than delivering it: the sender's call returns at once and never waits. The recipient is woken with `[message from <name>]`; its own answer, sent with `reply: true`, arrives in the sender's conversation as `[reply from <name>]`. A message whose recipient goes away between the send and the delivery comes back as `[undelivered to <name>]` in the sender's conversation, never a silent drop. `ListBots` is the address book an agent reads; both methods are on the agent-scoped allow-list, and the engine signs the message with the calling chat's bot (`ZERON_BOT_ID`, set only for a bot's own conversation, never for a thread it spawned). The app shows a bot's mail as a bubble with the sender named over it, the label itself hidden — only in a chat whose row carries a `botId` (a bot's own conversation; transcript entries never name a bot), never in the person's own text that happens to start alike.
 
 ### A bot's child threads
-A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
+A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?, project?, model?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
 
 ### A bot's memory: `MEMORY.md` is the index, `memory/` is the store
 A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
@@ -235,9 +235,34 @@ model carries its own agent with it, as a pick in an ordinary chat does, so a
 bot whose agent can't run it is repaired by picking another agent's model. The
 binding keeps the id its agent declares, however many `/` segments it has
 (Pi's `opencode-go/deepseek-v4.1-flash`), which is what the picker reads back
-and names from the binding's own agent. Ordinary
-chats are unchanged (issue #18,
-[ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md)).
+and names from the binding's own agent. A **thread** a bot starts carries the
+bot's id too, but it is not the conversation: its picker is an ordinary chat's,
+reading and writing that thread's own config, and the bot's binding is never
+written from it (the host's session frame says which it is, `bot_thread`, so a
+thread's pick cannot re-point the bot). Ordinary chats are unchanged (issue #18,
+[ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md),
+issue #33).
+
+### A thread runs a registered model entry (ADR 0021)
+
+A thread inherits the bot's binding unless the spawn names a **model entry**: a
+free-form purpose label (`implementation`, `review`, `japanese`) the engine
+never interprets, plus a harness, an optional model and an optional effort.
+Entries live in a device-local registry (`model-registry.json`,
+`crates/engine/src/model_registry.rs`), written by `SetModelRegistryEntry`
+(deleting by `DeleteModelRegistryEntry`, listed by `ListModelRegistry`; an app
+can drive the same calls a bot's `register_model` tool uses) and either
+**shared** (no `botId`: every bot may name it) or one bot's own (it wins over a
+shared entry with that label). The registry is a choice set over the harness
+catalog, never a second catalog: registration checks the harness, model and
+effort against what this device offers, and `SpawnBotThread {model}` checks
+again — naming an entry that is not registered, a model the harness has since
+dropped, or another bot's own entry is refused by name rather than substituted,
+because a thread silently running on another model is a lie about where the
+work went. The chosen binding becomes the child's chat config and its row
+(`harness`, `model`, `reasoning`, `label`); the bot's own binding is untouched,
+and an agent may only register or delete within its own bot's scope or the
+shared one ([ADR 0021](docs/adr/0021-a-thread-runs-a-registered-model-entry.md)).
 
 ### A bot's threads work in a home, or in a linked project (ADR 0013)
 
@@ -256,7 +281,7 @@ named by id, a unique id prefix or its exact name, and what cannot work is
 refused by name: an unknown or archived bot, no such project, one that fits
 several; linking again updates the role in place.
 
-`SpawnBotThread {botId, brief, title?, project?}` takes one of those links: the
+`SpawnBotThread {botId, brief, title?, project?, model?}` takes one of those links (`model` is its model entry, ADR 0021): the
 child chat is created with that project's `spaceId` and folder, so it runs in
 the checkout rather than in the home; with no project it inherits everything its
 parent works in (the parent's `spaceId` and cwd — the home, for a bot's

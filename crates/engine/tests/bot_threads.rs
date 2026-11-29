@@ -1010,3 +1010,308 @@ async fn a_thread_without_a_project_inherits_its_parents_project() {
 
     rig.core.shutdown().await;
 }
+
+/// The bot's binding, as its row carries it (`Bot.backend`): what a thread
+/// inherits when the spawn names no model entry.
+fn backend(rig: &Rig, bot_id: &str) -> zeron_proto::BotBinding {
+    rig.core
+        .workspace
+        .bot(bot_id)
+        .unwrap()
+        .expect("the bot's row")
+        .backend
+}
+
+impl Rig {
+    /// Register a model entry as the app does (`SetModelRegistryEntry`):
+    /// `bot_id` absent is a shared preset every bot may name.
+    async fn register(
+        &self,
+        label: &str,
+        bot_id: Option<&str>,
+        model: Option<&str>,
+        reasoning: Option<ReasoningLevel>,
+    ) -> serde_json::Value {
+        self.rpc(
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": {
+                "label": label,
+                "botId": bot_id,
+                "harness": "mock",
+                "model": model,
+                "reasoning": reasoning,
+            } }),
+        )
+        .await
+        .expect("setModelRegistryEntry")
+    }
+
+    async fn spawn_on(
+        &self,
+        bot_id: &str,
+        brief: &str,
+        model: &str,
+    ) -> Result<serde_json::Value, String> {
+        self.rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": bot_id, "brief": brief, "model": model }),
+        )
+        .await
+    }
+}
+
+/// A registered entry is what the thread runs, and the bot's binding is not
+/// touched: the bot keeps answering its own conversation on its own model
+/// (issue #33). The entry differs from the binding only in effort here — the
+/// mock catalog offers one model — which is enough to say which one the child
+/// took, since both are checked against the same catalog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_runs_the_entry_it_was_started_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    let before = backend(&rig, "ada");
+    assert_eq!(before.reasoning, Some(ReasoningLevel::High));
+
+    // The shared preset every bot may name, registered by the person.
+    rig.register("review", None, Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+
+    let spawned = rig
+        .spawn_on("ada", "read the diff", "review")
+        .await
+        .expect("a registered entry is a choice");
+    assert_eq!(spawned["label"], "review");
+    assert_eq!(spawned["model"], "mock-1");
+    assert_eq!(spawned["reasoning"], "minimal");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    let config = row.config.expect("a config");
+    assert_eq!(config.harness, HarnessId::Mock);
+    assert_eq!(config.model.as_deref(), Some("mock-1"));
+    assert_eq!(
+        config.reasoning,
+        Some(ReasoningLevel::Minimal),
+        "the entry's effort, not the bot's"
+    );
+
+    // The bot's own binding is where it was: a thread's model is the thread's.
+    assert_eq!(backend(&rig, "ada"), before);
+
+    // It runs, on the child's config.
+    rig.wait_for("the thread ran", |rig| {
+        rig.ran_containing("read the diff") == 1
+    })
+    .await;
+    rig.core.shutdown().await;
+}
+
+/// A spawn naming something the registry does not hold is refused by name: the
+/// choice set is closed, and an unregistered word is never read as a model id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unregistered_entry_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    rig.register("review", None, Some("mock-1"), None).await;
+
+    let error = rig
+        .spawn_on("ada", "read the diff", "implementation")
+        .await
+        .expect_err("an unregistered label is refused");
+    assert!(error.contains("implementation"), "{error}");
+    // Nothing started: no thread row, and no run.
+    assert!(rig.threads(&chat_id).await.is_empty(), "{:?}", rig.threads(&chat_id).await);
+    assert_eq!(rig.ran_containing("read the diff"), 0);
+
+    // A prefix that fits one entry names it; one that fits none is refused the
+    // same way, and a model id is not a label.
+    let entry = rig.register("review", None, Some("mock-1"), None).await;
+    let id = entry["id"].as_str().unwrap().to_string();
+    let prefix = &id[..8];
+    rig.spawn_on("ada", "by id prefix", prefix)
+        .await
+        .expect("a unique id prefix names the entry");
+    let error = rig
+        .spawn_on("ada", "by model id", "mock-1")
+        .await
+        .expect_err("a model id is not a label");
+    assert!(error.contains("mock-1"), "{error}");
+
+    rig.core.shutdown().await;
+}
+
+/// An entry naming a model this device's harness does not offer is refused
+/// rather than substituted — the entry was checked when it was written, and
+/// checked again when a spawn names it, because catalogs change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_whose_model_left_the_catalog_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    // Where this engine keeps its registry: found through a live one, then
+    // written behind the RPC's back — as a registry file from an older catalog
+    // would be — and read again by the next boot.
+    let path = {
+        let rig = Rig::new(dir.path());
+        let path = rig
+            .core
+            .doc_host
+            .model_registry()
+            .expect("a registry")
+            .path()
+            .to_path_buf();
+        rig.core.shutdown().await;
+        path
+    };
+    std::fs::write(
+        &path,
+        json!({ "entries": [{
+            "id": "gone", "label": "review",
+            "harness": "mock", "model": "mock-9",
+            "createdAt": "2026-01-01T00:00:00Z",
+        }] })
+        .to_string(),
+    )
+    .unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let error = rig
+        .spawn_on("ada", "read the diff", "review")
+        .await
+        .expect_err("a model the harness no longer offers is refused");
+    assert!(error.contains("mock-9"), "{error}");
+    assert!(rig.threads(&chat_id).await.is_empty());
+
+    // The same refusal when it is written: registration is the same check.
+    let error = rig
+        .rpc(
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": { "label": "deploy", "harness": "mock", "model": "mock-9" } }),
+        )
+        .await
+        .expect_err("registration checks the catalog");
+    assert!(error.contains("mock-9"), "{error}");
+
+    rig.core.shutdown().await;
+}
+
+/// Scope: a bot names the shared presets and its own entries, never another
+/// bot's — and an agent registers only for itself or for everyone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_registered_for_another_bot_is_not_this_bot_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada = rig.bot("ada").await;
+    rig.bot("bo").await;
+    // Bo's own arrangement, written by the person.
+    rig.register("review", Some("bo"), Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+
+    let error = rig
+        .spawn_on("ada", "read the diff", "review")
+        .await
+        .expect_err("bo's entry is not ada's to name");
+    assert!(error.contains("review"), "{error}");
+    assert!(rig.threads(&ada).await.is_empty());
+
+    // Ada's own "review" wins over the shared one with that label, and Bo's is
+    // untouched: a per-bot entry is an arrangement, not a rename.
+    rig.register("review", None, Some("mock-1"), Some(ReasoningLevel::High))
+        .await;
+    rig.register("review", Some("ada"), Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+    let spawned = rig
+        .spawn_on("ada", "read the diff", "review")
+        .await
+        .expect("ada's own entry");
+    assert_eq!(spawned["reasoning"], "minimal");
+
+    // An agent may register for itself and for everyone, never for another bot.
+    let as_ada = |params: serde_json::Value| {
+        rig.as_agent(&ada, methods::SET_MODEL_REGISTRY_ENTRY, json!({ "entry": params }))
+    };
+    as_ada(json!({ "label": "mine", "harness": "mock" }))
+        .await
+        .expect("an agent registers for its own bot");
+    as_ada(json!({ "label": "ours", "harness": "mock" }))
+        .await
+        .expect("an agent registers a shared preset");
+    let error = as_ada(json!({ "label": "bo's", "harness": "mock", "botId": "bo" }))
+        .await
+        .expect_err("an agent does not arrange another bot");
+    assert!(error.contains("bo"), "{error}");
+
+    rig.core.shutdown().await;
+}
+
+/// An agent cannot take over another bot's entry by naming its id: a write is
+/// scoped by the stored row's owner, not only by the `botId` parameter. Without
+/// this, naming Bo's id with no scope would rewrite his entry in place and make
+/// it shared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_cannot_be_rewritten_by_its_id_from_another_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada = rig.bot("ada").await;
+    rig.bot("bo").await;
+    let bo = rig
+        .register("review", Some("bo"), Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+    let bo_id = bo["id"].as_str().unwrap().to_string();
+
+    let error = rig
+        .as_agent(
+            &ada,
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": {
+                "id": bo_id,
+                "label": "hijacked",
+                "harness": "mock",
+                "model": "mock-1",
+            } }),
+        )
+        .await
+        .expect_err("an agent does not rewrite another bot's entry");
+    assert!(error.contains("bo"), "{error}");
+
+    // Bo's entry is untouched: same id, same scope, same label.
+    let listed = rig
+        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+        .await
+        .expect("listModelRegistry");
+    let entries = listed["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["id"], bo_id);
+    assert_eq!(entries[0]["botId"], "bo");
+    assert_eq!(entries[0]["label"], "review");
+
+    // And Bo still runs on it.
+    rig.spawn_on("bo", "read the diff", "review")
+        .await
+        .expect("bo's own entry");
+
+    rig.core.shutdown().await;
+}
+
+/// A label that would be shortened is refused rather than stored under a
+/// different name a later spawn could not find.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_over_long_label_is_refused_not_shortened() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    let long = "x".repeat(70);
+    let error = rig
+        .rpc(
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": { "label": long, "harness": "mock" } }),
+        )
+        .await
+        .expect_err("a label longer than the stored form is refused");
+    assert!(error.contains("at most"), "{error}");
+    let listed = rig
+        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+        .await
+        .expect("listModelRegistry");
+    assert_eq!(listed["entries"].as_array().map(Vec::len), Some(0));
+    rig.core.shutdown().await;
+}

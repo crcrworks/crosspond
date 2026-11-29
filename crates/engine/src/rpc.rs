@@ -65,6 +65,7 @@ mod bot_threads;
 mod bots;
 mod commitments;
 mod device_stats;
+mod model_registry;
 mod remote_plugins;
 mod settings_bot;
 mod tasks;
@@ -4853,11 +4854,16 @@ impl RpcService for EngineRpc {
             methods::MEMORY_SEARCH => self.memory_search(params),
             methods::WAKE_BOT => self.wake_bot(params),
             methods::LIST_BOT_TURNS => self.list_bot_turns(params),
-            methods::SPAWN_BOT_THREAD => self.spawn_bot_thread(params),
+            methods::SPAWN_BOT_THREAD => Box::pin(self.spawn_bot_thread(params)).await,
             methods::LIST_BOT_THREADS => self.list_bot_threads(params),
-            methods::START_TASK => self.start_task(params),
+            methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),
             methods::SET_TASK_STATUS => self.set_task_status(params),
+            methods::LIST_MODEL_REGISTRY => self.list_model_registry(params),
+            methods::SET_MODEL_REGISTRY_ENTRY => {
+                Box::pin(self.set_model_registry_entry(params)).await
+            }
+            methods::DELETE_MODEL_REGISTRY_ENTRY => self.delete_model_registry_entry(params),
             methods::LIST_BOTS => self.list_bots(params),
             methods::NEW_BOT => {
                 self.settings_caller()?;

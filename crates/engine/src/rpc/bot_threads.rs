@@ -51,7 +51,7 @@ impl EngineRpc {
     /// bot's home — and the row records none. A project the bot is not linked
     /// to is refused by name (widening where a bot may work is the person's
     /// call, `LinkBotProject`).
-    pub(super) fn spawn_bot_thread(
+    pub(super) async fn spawn_bot_thread(
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
@@ -65,6 +65,12 @@ impl EngineRpc {
             title: Option<String>,
             #[serde(default)]
             project: Option<String>,
+            // The purpose-labelled model this thread runs instead of the bot's
+            // binding (design 3.7.5, issue #33): one of the registry's entries,
+            // named by id, a unique id prefix, or its label. Absent inherits
+            // the bot's binding, which is the birth-time default.
+            #[serde(default)]
+            model: Option<String>,
             #[serde(default, alias = "chatId")]
             parent_chat_id: Option<String>,
         }
@@ -79,7 +85,9 @@ impl EngineRpc {
             p.parent_chat_id = Some(calling);
         }
         let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
-        let thread = self.start_thread(&bot, &parent, p.brief, p.title, p.project)?;
+        let thread = self
+            .start_thread(&bot, &parent, p.brief, p.title, p.project, p.model)
+            .await?;
         RpcReply::value(&thread)
     }
 
@@ -140,15 +148,20 @@ impl EngineRpc {
     /// and the durable row the supervisor sends.
     ///
     /// `StartTask` starts its thread through this too, so a task's thread is an
-    /// ordinary thread — the same limits, the same send, the same result turn —
-    /// and the task adds only the container around it.
-    pub(super) fn start_thread(
+    /// ordinary thread — the same limits, the same send, the same model choice,
+    /// the same result turn — and the task adds only the container around it.
+    ///
+    /// `model` is the per-thread override #33 added (a registry entry's label or
+    /// id): `None` runs the bot's own binding, and a name the registry does not
+    /// hold is refused here, before any row exists.
+    pub(super) async fn start_thread(
         &self,
         bot: &Bot,
         parent: &zeron_proto::Chat,
         brief: String,
         title: Option<String>,
         project: Option<String>,
+        model: Option<String>,
     ) -> Result<BotThread, RpcError> {
         if brief.trim().is_empty() {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
@@ -223,14 +236,34 @@ impl EngineRpc {
             }
             (None, None) => None,
         };
+        // What it runs (issue #33): the bot's own binding, or the registry entry
+        // the caller named for this thread. The choice set is closed — an entry
+        // that is not registered is refused by name (never treated as a model
+        // id) — and what the entry names is checked against this device's
+        // catalog again, because a model can leave a harness's catalog after it
+        // was registered. Refusing is the whole point: a thread silently running
+        // on something else would be a lie about where the work went.
+        let (binding, label) = match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            Some(named) => {
+                let Some(registry) = self.doc_host.model_registry() else {
+                    return Err(RpcError::Failed(
+                        "this engine has no model registry wired: start the thread on the bot's binding (omit `model`)"
+                            .into(),
+                    ));
+                };
+                let entry = registry.resolve(&bot.id, named).map_err(failed)?;
+                self.check_binding(&entry.binding()).await?;
+                let label = entry.label.clone();
+                (entry.binding(), Some(label))
+            }
+            None => (bot.backend.clone(), None),
+        };
         let child_chat_id = crate::new_id();
-        // The child is the bot's: its binding is the child's config (native
-        // parity: a model the backend does not offer is refused when the run
-        // starts, not guessed at), its folder is the project's checkout (the
-        // named one, else the parent's — the home, unless the parent works in a
-        // project), and its parent is the conversation so the tree reads where
-        // it came from.
-        let config = crate::bots::conversation_config(&bot.backend);
+        // The child is the bot's: that binding is the child's config, its folder
+        // is the project's checkout (the named one, else the parent's — the
+        // home, unless the parent works in a project), and its parent is the
+        // conversation so the tree reads where it came from.
+        let config = crate::bots::conversation_config(&binding);
         self.workspace
             .create_chat_hosted(
                 &child_chat_id,
@@ -259,8 +292,10 @@ impl EngineRpc {
             device_id: parent.device_id.clone(),
             title,
             brief,
-            harness: bot.backend.harness,
-            model: bot.backend.model.clone(),
+            harness: binding.harness,
+            model: binding.model.clone(),
+            label,
+            reasoning: binding.reasoning,
             workspace,
             status: BotThreadStatus::Queued,
             // The message the supervisor sends under: its id is the transcript's

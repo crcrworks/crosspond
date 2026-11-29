@@ -4,7 +4,7 @@
   the `tasks.json` ledger, `StartTask`/`ListTasks`/`SetTaskStatus`, the
   `start_task`/`tasks`/`update_task` tools, and the frozen criteria a workflow
   task carries).
-- Date: 2026-12-07
+- Date: 2026-11-30
 - Issue: [#47](https://github.com/crcrworks/crosspond/issues/47)
 - Builds on: ADRs [0020](0020-thread-first-bot-coordination.md) (threads do the
   work) and [0021](0021-lightweight-workflows.md) (the run records a stage).
@@ -109,6 +109,14 @@ them.
 - A task holds threads, not chats: a thread that is reopened is a new row, and
   moving a chat between tasks is not a thing the ledger can express. Fan-out is
   bounded to twelve threads per task, which is why the limit is refused by name
-  rather than silently truncated.
+  rather than silently truncated. `StartTask` is the only IPC path that adds a
+  thread to a task today, so a task holds exactly the one it started with; the
+  store already takes later threads (`attach_thread`, `set_workflow_run`) and
+  the limit exists for the fan-out a follow-up tool will expose.
+- Criteria freeze only with a workflow attachment. A plain task's `criteria` are
+  a note the bot may refine — there are no stages to hold them to — so
+  `criteriaFrozenAt` is set only when the task walks a workflow.
+- A task is resolved inside its bot's rows: titles are the bot's own words, and
+  two bots may each have a task called "fix the importer".
 - Criteria are frozen per task, so two tasks walking the same workflow with
   different goals are two rows, not one row edited twice.
