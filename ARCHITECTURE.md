@@ -150,9 +150,11 @@ over errors (issue #17, [ADR 0010](docs/adr/0010-read-a-sidebar-prop-with-contro
 A conversation run by a bot is an ordinary chat whose row carries the bot's id
 (`botId`), and what its turns run is the **bot's binding**, not that chat's
 config — the engine re-asserts the binding on the chat at creation and on every
-`SetBotBinding` (`crates/engine/src/bots.rs::conversation_config`). The
+`SetBotBinding`, and refreshes that copy only between turns
+(`crates/engine/src/bots.rs::conversation_config`). The
 composer's model picker therefore binds to the bot in such a conversation: it
-shows the binding's pinned model, says *Agent default (…)* in words when the
+reads the binding (never the chat's copy, which lags a turn in flight), shows
+the binding's pinned model, says *Agent default (…)* in words when the
 binding pins none (never a catalog default the turn would not run), writes a
 pick through `SetBotBinding`, and keeps no composer pick of its own. Ordinary
 chats are unchanged (issue #18,

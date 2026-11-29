@@ -717,9 +717,27 @@ do
 		note(`stop:{id}`)
 		return settled(nil)
 	end
-	-- (A bot's binding written, as the host would: `SetBotBinding`.)
+	-- (A bot's binding written, as the host would: `SetBotBinding`. The bot's
+	-- row moves; the conversation's chat config does not — the engine refreshes
+	-- that copy only between turns, so a fixture that moved both would hide a
+	-- picker that read the copy instead of the binding (issue #18).)
 	children_stub.set_bot_binding = function(req: any): any
 		note(`set_bot_binding:{req.bot}:{req.model or ""}:{req.reasoning or ""}`)
+		local now = table.clone(sessions.now:peek() :: any)
+		local bots: { any } = {}
+		for _, b in now.bots or {} do
+			local row = table.clone(b)
+			if row.id == req.bot and type(row.backend) == "table" then
+				local backend = table.clone(row.backend)
+				backend.harness = req.harness
+				backend.model = req.model
+				backend.reasoning = req.reasoning
+				row.backend = backend
+			end
+			table.insert(bots, row)
+		end
+		now.bots = bots
+		sessions.now:set(now)
 		return settled(nil)
 	end
 end

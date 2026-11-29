@@ -16,10 +16,14 @@ turns run is the **bot's binding** (`BotBinding { harness, model?,
 reasoning? }`), and the engine re-asserts that binding on the conversation's
 chat config at creation and on every `SetBotBinding`
 (`crates/engine/src/bots.rs::conversation_config`, `rpc/bots.rs::set_bot_binding`,
-`workspace_host.rs::create_chat_hosted`). So the chat config is a *copy*, and
-picking a model through the ordinary composer path (`chat.configure` →
-`setChatConfig`) would be overwritten on the next turn — the picker would lie
-twice: about what runs now, and about what a pick would do.
+`workspace_host.rs::create_chat_hosted`). So the chat config is a *copy* — and a
+copy the engine deliberately leaves stale: `SetBotBinding` writes the binding row
+unconditionally but refreshes the chat config only when no turn is in flight
+(`rpc/bots.rs::set_bot_binding`, `attach_conversation`). Picking a model through
+the ordinary composer path (`chat.configure` → `setChatConfig`) would be
+overwritten on the next turn — the picker would lie twice: about what runs now,
+and about what a pick would do. Reading the copy would lie too, in the one
+situation picks are made in: during a turn.
 
 Two display paths made the current lie:
 
@@ -63,16 +67,24 @@ untouched.
    model writes nothing; leaving the model at "agent default" pins none.
    A write in flight is not repeated (the row is the display's source), and a
    refusal shows a notice — nothing was changed.
-5. **A bot's conversation keeps no composer pick.** It runs the binding, so
+5. **What the picker reads is the binding, never the conversation's chat
+   config.** The config's copy lags a turn in flight (above), so reading it
+   would make the composer write the stale value back — clearing a pick made
+   during a running turn. `model` and `effort` in a bot's conversation come
+   from the bot's row (`binding_model` / the binding's `reasoning`); the
+   config's copy is read for nothing the picker decides.
+6. **A bot's conversation keeps no composer pick.** It runs the binding, so
    `shared.picks` carries nothing for it (a leftovers from before is dropped),
    and no message sent there can smuggle a different model past the binding.
-6. **Ordinary chats are unchanged.**
+7. **Ordinary chats are unchanged.**
 
 ## Consequences
 
 - The picker in a bot's conversation now names what the turn runs, and a pick
   there changes it for every following turn (and for the bot's other
-  conversations and threads, which also run the binding).
+  conversations and threads, which also run the binding). A pick made while a
+  turn runs survives that turn: the conversation's own copy catching up later
+  is not read back as a change.
 - The engine's binding validation is the only validator: a model the harness
   does not declare is refused with a notice, never swapped for another.
 - The account row is absent while the model is unknown. When the binding pins

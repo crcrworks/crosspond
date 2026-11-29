@@ -141,6 +141,24 @@ fn choosing_a_model_in_a_bot_conversation_writes_the_bots_binding() {
         "with the model, in the binding's spelling: {said}"
     );
     assert!(!said.contains("chat.configure"), "never the chat config: {said}");
+    // The turn it was picked during goes on republishing the conversation
+    // (its status, its queue): the conversation's chat config still names no
+    // model then — the engine refreshes that copy only between turns — and the
+    // pick must not be undone by that copy (`set_bot_binding:Ada::`).
+    assert!(app.host.run_command("task_running"), "no command task_running");
+    app.frames(30);
+    let said = calls(&app);
+    assert!(
+        !said.contains("set_bot_binding:Ada::"),
+        "a turn in flight never clears the pick just made: {said}"
+    );
+    // (What the binding goes on saying is not the conversation's config: an
+    // effect that sent the config's nil would show here as a clearing write.)
+    assert!(
+        chip(&mut app).contains(&"Kimi K3".to_string()),
+        "the chip settles on the pick: {:?}",
+        chip(&mut app)
+    );
     assert!(app.error().is_none(), "the chat page errored: {:?}", app.error());
 }
 

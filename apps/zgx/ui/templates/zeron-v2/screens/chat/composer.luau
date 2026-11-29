@@ -205,6 +205,26 @@ local function Composer(): Node
 		end
 		return if string.find(pinned, "/", 1, true) then pinned else `{s.harness or ""}/{pinned}`
 	end
+	-- What a bot's binding sets for one of the picker's choices, in the
+	-- spelling the composer keeps them in: its model as this device's catalog
+	-- names it (`<agent>/<id>`) and its reasoning as the level's id. The
+	-- conversation's chat config carries a copy of the binding, but the engine
+	-- refreshes that copy only between turns (`SetBotBinding`'s in-flight
+	-- guard), so while a turn runs the config still names what the binding no
+	-- longer does — the binding is what is read here.
+	local function binding_setting(s: store.Session, k: string): any
+		local binding = bot_binding(s)
+		if binding == nil then
+			return nil
+		end
+		if k == "model" then
+			return binding_model(s)
+		elseif k == "effort" then
+			local level = binding.reasoning
+			return if type(level) == "string" and level ~= "" then level else nil
+		end
+		return (s :: any)[k]
+	end
 	-- Whether a binding write is on its way: the picker's own display follows
 	-- the row, which the engine changes once it has accepted the write.
 	local bot_writing = false
@@ -303,8 +323,11 @@ local function Composer(): Node
 					end
 				end
 				local pick = raw_pick or {}
+				local bot = bot_of(s) ~= nil
 				for _, k in FIELDS do
-					local v = (s :: any)[k]
+					-- (A bot's model and effort come from its binding, not from
+					-- the chat config's copy, which lags a turn in flight.)
+					local v = if bot and DRAFTED[k] then binding_setting(s, k) else (s :: any)[k]
 					if DRAFTED[k] and pick[k] ~= nil then
 						v = pick[k]
 					end
