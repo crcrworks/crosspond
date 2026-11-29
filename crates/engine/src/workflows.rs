@@ -148,9 +148,16 @@ impl WorkflowTemplate {
     /// Whether `edge` is one this workflow counts: an `advance` naming anything
     /// else is refused, so a typo cannot add a key that no limit ever watches.
     pub fn knows_edge(&self, edge: &str) -> bool {
+        self.edge_name(edge).is_some()
+    }
+
+    /// The edge as the workflow spells it (so a caller's `Review-Fix` counts
+    /// under `review-fix`, the key its limit watches).
+    pub fn edge_name(&self, edge: &str) -> Option<&'static str> {
         self.loops
             .iter()
-            .any(|looped| looped.edge.eq_ignore_ascii_case(edge.trim()))
+            .map(|looped| looped.edge)
+            .find(|known| known.eq_ignore_ascii_case(edge.trim()))
     }
 
     /// The edges this workflow counts, in the order the skill names them.
@@ -514,35 +521,41 @@ impl WorkflowStore {
                     run.stage
                 ));
             }
-            if let Some(edge) = edge.as_deref()
-                && !template.knows_edge(edge)
-            {
-                return Err(format!(
-                    "`{edge}` is not an edge the {} workflow counts: use {}",
-                    template.id,
-                    template.edges().join(", ")
-                ));
-            }
+            // The edge is resolved to the workflow's own spelling before
+            // anything reads or writes it (ADR 0023): a caller's `Review-Fix`
+            // is the same edge as `review-fix`, so it must pass validation,
+            // read the count the limit watches, and be stored under that same
+            // key — otherwise a differently-cased edge would invent a key no
+            // limit watches, which is exactly what `knows_edge` refuses.
+            let edge = match edge.as_deref() {
+                Some(named) => Some(template.edge_name(named).ok_or_else(|| {
+                    format!(
+                        "`{named}` is not an edge the {} workflow counts: use {}",
+                        template.id,
+                        template.edges().join(", ")
+                    )
+                })?),
+                None => None,
+            };
             // A cap the workflow declares is a guard, not a note (ADR 0023):
             // the crossing after the limit is refused here, before anything is
             // counted or moved, so `review-fix ×3` is the most a run records
             // however many turns and restarts it takes.
-            if let Some(edge) = edge.as_deref()
+            if let Some(edge) = edge
                 && let Some(limit) = template.loop_limit(edge)
+                && run.loop_count(edge) >= limit
             {
                 let count = run.loop_count(edge);
-                if count >= limit {
-                    return Err(format!(
-                        "`{edge}` may be crossed at most {limit} times and this run has crossed \
-                         it {count}: the loop is exhausted — read the procedure \
-                         (`workflow_skill`) for what to do instead of another round (propose \
-                         what is there, or stop and ask the person; another round is a new task, \
-                         not a rewrite of this one)"
-                    ));
-                }
+                return Err(format!(
+                    "`{edge}` may be crossed at most {limit} times and this run has crossed \
+                     it {count}: the loop is exhausted — read the procedure \
+                     (`workflow_skill`) for what to do instead of another round (propose \
+                     what is there, or stop and ask the person; another round is a new task, \
+                     not a rewrite of this one)"
+                ));
             }
             let from = run.stage.clone();
-            if let Some(edge) = edge.as_deref() {
+            if let Some(edge) = edge {
                 let count = run.loop_count(edge);
                 run.loops.insert(edge.to_string(), count.saturating_add(1));
             }
@@ -550,7 +563,7 @@ impl WorkflowStore {
             run.history.push(WorkflowStep {
                 from: Some(from),
                 to: stage.to_string(),
-                edge,
+                edge: edge.map(str::to_string),
                 note,
                 at: now,
             });
@@ -761,6 +774,41 @@ mod tests {
             .unwrap();
         assert_eq!(moved.stage, "merge-proposal");
         assert_eq!(moved.loop_count("review-fix"), 3);
+    }
+
+    #[test]
+    fn a_differently_cased_edge_counts_and_caps_on_the_workflows_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let mut run = store
+            .advance(&run.id, "review", Some("Implement-Review"), None, now)
+            .unwrap();
+        assert_eq!(run.loop_count("implement-review"), 1);
+        assert_eq!(run.history.last().unwrap().edge.as_deref(), Some("implement-review"));
+        // Each round spelled the caller's way, stored the workflow's way: a
+        // differently-cased edge is the same edge, so it is the one the cap
+        // watches rather than a second key nothing limits.
+        for round in 1..=3 {
+            run = store.advance(&run.id, "fix", Some("Review-Fix"), None, now).unwrap();
+            assert_eq!(run.loop_count("review-fix"), round);
+            assert!(!run.loops.contains_key("Review-Fix"), "{:?}", run.loops);
+            assert_eq!(run.history.last().unwrap().edge.as_deref(), Some("review-fix"));
+            run = store.advance(&run.id, "review", Some("Fix-Review"), None, now).unwrap();
+        }
+        let refused = store
+            .advance(&run.id, "fix", Some("REVIEW-FIX"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("may be crossed at most 3 times"), "{refused}");
+        assert!(refused.contains("exhausted"), "{refused}");
+        let unchanged = store.get(&run.id).unwrap();
+        assert_eq!(unchanged.stage, "review");
+        assert_eq!(unchanged.loop_count("review-fix"), 3);
+        // Three canonical keys and nothing else: `implement-review`,
+        // `review-fix`, `fix-review`.
+        assert_eq!(unchanged.loops.len(), 3, "{:?}", unchanged.loops);
+        assert_eq!(unchanged.history.len(), 1 + 1 + 6);
     }
 
     #[test]

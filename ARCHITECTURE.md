@@ -469,10 +469,11 @@ move.
   agreed words from becoming easier halfway through.
 - **Only shape is validated.** `advance` refuses an undeclared stage, the stage
   the run is already in, any move out of a terminal stage, an edge the template
-  does not count (a typo must not invent a key no limit watches), and a crossing
-  of a capped edge past its limit (`review-fix` stops at three, so the cap the
-  skill states is one the ledger keeps rather than advice a restart can forget —
-  ADR 0023); it
+  does not count (an edge is resolved to the workflow's spelling first, so a
+  typo is refused and `Review-Fix` cannot invent a second key no limit watches),
+  and a crossing of a capped edge past its limit (`review-fix` stops at three, so
+  the cap the skill states is one the ledger keeps rather than advice a restart
+  can forget — ADR 0023); it
   increments the named edge monotonically (counts never go down, an unnamed move
   counts nothing), appends the step, and prunes history to the last 100 steps and
   finished runs to the last 500. Validation and the move hold the ledger's one

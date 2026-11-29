@@ -36,7 +36,11 @@ judgement into the engine; it makes the declared shape true.
    times and the fourth is an error naming the edge, the cap, the count and the
    fact that the loop is exhausted. Validation happens under the ledger's one
    lock before anything is counted or moved, so a refused crossing leaves the
-   stage, the counts and the history exactly as they were.
+   stage, the counts and the history exactly as they were. The edge is resolved
+   to the workflow's own spelling first (`WorkflowTemplate::edge_name`), as a
+   stage already is: a caller's `Review-Fix` is the same edge as `review-fix`, so
+   it passes validation, reads the count the cap watches and is stored under that
+   one key — not a second key no limit ever sees.
 
 2. **The engine still does not choose the destination.** The refusal names the
    procedure (`workflow_skill`) and the two things the skill says: propose what

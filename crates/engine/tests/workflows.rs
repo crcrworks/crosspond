@@ -454,8 +454,10 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
     )
     .await;
     for _ in 0..3 {
-        call(&tools, "advance", json!({ "stage": "fix", "edge": "review-fix" })).await;
-        call(&tools, "advance", json!({ "stage": "review", "edge": "fix-review" })).await;
+        // The caller's own spelling: an edge is the edge, whatever case it is
+        // written in, so it counts under `review-fix` and the cap watches it.
+        call(&tools, "advance", json!({ "stage": "fix", "edge": "Review-Fix" })).await;
+        call(&tools, "advance", json!({ "stage": "review", "edge": "Fix-Review" })).await;
     }
     let at_cap = call(&tools, "workflow_state", json!({})).await;
     assert_eq!(at_cap["run"]["loopsView"]["review-fix"]["count"], 3, "{at_cap}");
@@ -463,16 +465,23 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
         at_cap["run"]["loopsView"]["review-fix"]["limitReached"], true,
         "{at_cap}"
     );
+    assert!(
+        at_cap["run"]["loops"]["Review-Fix"].is_null(),
+        "one key per edge, the workflow's spelling: {at_cap}"
+    );
 
-    // A fourth round is a question for the person, not another iteration.
-    let refusal = refused(
-        &tools,
-        "advance",
-        json!({ "stage": "fix", "edge": "review-fix" }),
-    )
-    .await;
-    assert!(refusal.contains("exhausted"), "{refusal}");
-    assert!(refusal.contains("at most 3 times"), "{refusal}");
+    // A fourth round is a question for the person, not another iteration —
+    // and another case is the same edge, not a fresh one.
+    for spelling in ["review-fix", "Review-Fix", "REVIEW-FIX"] {
+        let refusal = refused(
+            &tools,
+            "advance",
+            json!({ "stage": "fix", "edge": spelling }),
+        )
+        .await;
+        assert!(refusal.contains("exhausted"), "{spelling}: {refusal}");
+        assert!(refusal.contains("at most 3 times"), "{spelling}: {refusal}");
+    }
     let unchanged = call(&tools, "workflow_state", json!({})).await;
     assert_eq!(unchanged["run"]["stage"], "review", "{unchanged}");
     assert_eq!(
