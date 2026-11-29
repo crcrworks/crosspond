@@ -357,6 +357,10 @@ struct DocHostInner {
     /// one here, and the queue's supervisor delivers it.
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
+    /// The purpose-labelled models a thread may be started on (engine
+    /// assembly): `SetModelRegistryEntry` writes it, `SpawnBotThread` reads it
+    /// (issue #33).
+    model_registry: OnceLock<crate::model_registry::ModelRegistry>,
     /// The search index over the bots' `memory/` folders (engine assembly).
     memory_index: OnceLock<crate::bot_memory::MemoryIndex>,
     bot_mentions: OnceLock<crate::bot_mentions::BotMentions>,
@@ -1411,6 +1415,7 @@ impl DocHost {
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
                 bot_threads: OnceLock::new(),
+                model_registry: OnceLock::new(),
                 memory_index: OnceLock::new(),
                 bot_mentions: OnceLock::new(),
                 automations: OnceLock::new(),
@@ -1777,6 +1782,17 @@ impl DocHost {
     /// The threads bots started, when this assembly has one.
     pub fn bot_threads(&self) -> Option<crate::bot_threads::BotThreads> {
         self.inner.bot_threads.get().cloned()
+    }
+
+    /// Wire the model registry (engine assembly): the calls that register a
+    /// purpose label write it, and a spawn that names one reads it.
+    pub fn set_model_registry(&self, registry: crate::model_registry::ModelRegistry) {
+        let _ = self.inner.model_registry.set(registry);
+    }
+
+    /// The model registry, when this assembly has one.
+    pub fn model_registry(&self) -> Option<crate::model_registry::ModelRegistry> {
+        self.inner.model_registry.get().cloned()
     }
 
     /// Wire the search index over the bots' `memory/` folders (engine

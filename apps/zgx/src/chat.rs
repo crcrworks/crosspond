@@ -7110,6 +7110,17 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         // the composer's model picker reads and writes that instead
         // (issue #18).
         ("bot", s(&chat["botId"])),
+        // Whether this is a *thread* a bot started rather than the bot's own
+        // conversation (issue #33): a thread carries the bot's id too, but it
+        // runs its own chat config — a pick there is the thread's, never the
+        // bot's binding.
+        (
+            "bot_thread",
+            Value::Bool(
+                chat["botId"].as_str().is_some_and(|id| !id.is_empty())
+                    && chat["parentChatId"].as_str().is_some_and(|p| !p.is_empty()),
+            ),
+        ),
         ("effort", s(&config["reasoning"])),
         ("fast", Value::Bool(fast)),
         ("options", options),
@@ -8363,6 +8374,36 @@ mod tests {
         assert_eq!(bot(&chats).as_deref(), Some("ada"));
         chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "deviceId": "mac", "config": { "harness": "pi" } }));
         assert_eq!(bot(&chats), None);
+    }
+
+    /// A thread a bot started carries the bot's id too, but says it is a
+    /// thread: it runs its own chat config, so its picker must read and write
+    /// that, never the bot's binding (issue #33).
+    #[test]
+    fn a_bot_thread_says_it_is_a_thread() {
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let is_thread = |chats: &Chats| {
+            matches!(
+                session_value(chats, &open, false).field("bot_thread"),
+                Some(Value::Bool(true))
+            )
+        };
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "config": { "harness": "pi" } }),
+        );
+        assert!(!is_thread(&chats), "the bot's own conversation is not a thread");
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "parentChatId": "ada-chat", "config": { "harness": "pi" } }),
+        );
+        assert!(is_thread(&chats));
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "parentChatId": "ada-chat", "config": { "harness": "pi" } }),
+        );
+        assert!(!is_thread(&chats), "an ordinary child is nobody's thread");
     }
 
     /// A new chat shows the agent and model it was sent with from its first

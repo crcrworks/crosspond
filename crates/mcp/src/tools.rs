@@ -34,7 +34,7 @@ mod plugins;
 mod themes;
 pub use plugins::ListedTool;
 use automations::{AUTOMATION, AUTOMATION_RUNS, AUTOMATIONS};
-use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD};
+use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD, MODEL_ENTRIES, REGISTER_MODEL};
 use bots_admin::{CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL};
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 pub(crate) use plugins::is_plugin_tool_name;
@@ -117,7 +117,11 @@ const AUTOMATION_RUNS_DESCRIPTION: &str = "What one automation actually did: one
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
 /// the brief discipline the engine states in the bot's prompt.
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Name a `model` (a registered purpose label such as `implementation` or `review`) when the work should run on a different model than your own: the registry is what your person set up, and an unregistered label is refused rather than guessed. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
+
+
+const MODEL_ENTRIES_DESCRIPTION: &str = "The registered model entries: purpose labels (`implementation`, `review`, `japanese`) your person or you set up, each naming an agent, a model and an effort. They are the closed choice set a `create_thread` may run on: a label that is not here is refused rather than guessed, so read this before naming one. Shared presets and your own are listed together.";
+const REGISTER_MODEL_DESCRIPTION: &str = "Register a purpose label for `create_thread` to run on — or retune one by registering its label again. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a thread silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it. Registering a label without `botId` makes a shared preset every bot may name — say so, since it changes what the others can be started on. `remove` deletes one entry, and threads already running keep what they were started on.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -344,9 +348,31 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "brief": { "type": "string", "description": "The whole task, one paragraph: what to achieve and how you will know it is done. Link existing state instead of copying it." },
                     "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." },
-                    "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the thread then works in that checkout instead of your home. Code work belongs in a checkout; leave it out to work here." }
+                    "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the thread then works in that checkout instead of your home. Code work belongs in a checkout; leave it out to work here." },
+                    "model": { "type": "string", "description": "One of the registered model entries (its purpose label, or its id): the thread then runs that instead of your own model. Leave it out to inherit your binding. The engine refuses a label the registry does not hold, and never swaps in another model." }
                 },
                 "required": ["brief"]
+            }),
+        },
+        ToolDef {
+            name: MODEL_ENTRIES,
+            description: MODEL_ENTRIES_DESCRIPTION,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: REGISTER_MODEL,
+            description: REGISTER_MODEL_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "label": { "type": "string", "description": "The purpose, in the person's words: `implementation`, `review`, `japanese`. Free-form — the engine never interprets it. Registering a label that exists retunes that entry." },
+                    "harness": { "type": "string", "description": "The agent it runs on (see list_harnesses), e.g. claude-code or deepseek. Required unless `remove`." },
+                    "model": { "type": "string", "description": "The model as that agent declares it (see list_models). Omit for the agent's own default — a real choice, not a gap." },
+                    "reasoning": { "type": "string", "description": "The effort level that model offers, when it should be pinned (e.g. high)." },
+                    "botId": { "type": "string", "description": "Whose arrangement this is: omit for a shared preset every bot may name; your own bot's id for an arrangement only it names. You can only name yourself." },
+                    "remove": { "type": "boolean", "description": "Delete this entry instead of writing it." }
+                },
+                "required": ["label"]
             }),
         },
         ToolDef {
@@ -1109,6 +1135,9 @@ impl Tools {
                 // A thread reports back to a bot: only a bot's own
                 // conversation can start one (ADR 0006).
                 CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => self.bot_id().is_some(),
+                // The purpose labels a thread can be started on are the bot's
+                // own choice set (issue #33): offered where a thread can start.
+                MODEL_ENTRIES | REGISTER_MODEL => self.bot_id().is_some(),
                 // An automation wakes a bot: only a bot's own conversation
                 // holds them (ADR 0017).
                 AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS => self.bot_id().is_some(),
@@ -1142,6 +1171,8 @@ impl Tools {
             "whoami" => self.whoami().await,
             CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
             BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
+            MODEL_ENTRIES => Box::pin(self.model_entries()).await,
+            REGISTER_MODEL => Box::pin(self.register_model(parse(args)?)).await,
             MEMORY_SEARCH => Box::pin(self.memory_search(parse::<MemorySearchArgs>(args)?)).await,
             AUTOMATION => Box::pin(self.automation(parse(args)?)).await,
             // The list of what the bot holds, with no action to name: the
@@ -2684,6 +2715,25 @@ mod tests {
                         "updatedAt": "2026-09-01T00:00:00Z",
                     }))
                 }
+                methods::LIST_MODEL_REGISTRY => RpcReply::Value(json!({ "entries": [{
+                    "id": "entry-1", "label": "review", "harness": "claude-code",
+                    "model": "claude-opus-4", "reasoning": "high",
+                    "createdAt": "2026-09-01T00:00:00Z",
+                }] })),
+                methods::SET_MODEL_REGISTRY_ENTRY => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    let mut entry = params["entry"].clone();
+                    entry["id"] = json!("entry-new");
+                    RpcReply::Value(entry)
+                }
+                methods::DELETE_MODEL_REGISTRY_ENTRY => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "entry-1",
+                        "label": params["entry"],
+                        "harness": "claude-code",
+                    }))
+                }
                 methods::LIST_BOT_THREADS => RpcReply::Value(json!({ "threads": [{
                     "threadId": "thread-1", "botId": "ada", "parentChatId": "chat-alpha-1",
                     "parentTurnId": "turn", "childChatId": "chat-child-9", "deviceId": "dev-local",
@@ -3846,6 +3896,55 @@ mod tests {
         assert!(other.has("create_thread"), "the flag is the engine's, honoured here");
         let empty = other.call("create_thread", json!({ "brief": "  " })).await;
         assert!(empty.unwrap_err().contains("needs a brief"));
+    }
+
+    /// The registry is machine-operable, not UI-only: a bot lists the labels it
+    /// may start a thread on and registers one for itself (issue #33).
+    #[tokio::test]
+    async fn a_bot_lists_and_registers_model_entries() {
+        let world = Arc::new(World::default());
+        let bot = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        assert!(bot.has("model_entries"));
+        assert!(bot.has("register_model"));
+
+        let listed = bot.call("model_entries", json!({})).await.expect("the list");
+        assert_eq!(listed["entries"][0]["label"], "review");
+
+        let saved = bot
+            .call(
+                "register_model",
+                json!({ "label": " implementation ", "harness": "mock", "reasoning": "high" }),
+            )
+            .await
+            .expect("register");
+        assert_eq!(saved["entry"]["label"], "implementation");
+        let writes = world.writes.lock().unwrap();
+        let (_, params) = writes
+            .iter()
+            .find(|(method, _)| method == methods::SET_MODEL_REGISTRY_ENTRY)
+            .expect("SetModelRegistryEntry");
+        // The tool trims the label and sends nothing else: the engine scopes a
+        // bot's writes to its own bot (or to shared entries).
+        assert_eq!(params["entry"]["label"], "implementation");
+        assert_eq!(params["entry"]["harness"], "mock");
+        assert!(params["entry"].get("botId").is_none(), "{params}");
+        drop(writes);
+
+        // A label is required; the removal path deletes rather than writes.
+        let empty = bot.call("register_model", json!({ "label": " " })).await;
+        assert!(empty.unwrap_err().contains("needs a label"));
+        let removed = bot
+            .call("register_model", json!({ "label": "review", "remove": true }))
+            .await
+            .expect("remove");
+        assert_eq!(removed["removed"]["label"], "review");
     }
 
     #[tokio::test]

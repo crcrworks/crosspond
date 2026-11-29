@@ -75,6 +75,7 @@ pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;
+pub mod model_registry;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
@@ -493,6 +494,10 @@ impl EngineCore {
         // through the same durable queue as every other wake).
         let bot_threads = bot_threads::BotThreads::open(profile.store_root());
         doc_host.set_bot_threads(bot_threads.clone());
+        // The purpose-labelled models a thread may be started on (issue #33):
+        // a closed choice set over the harness catalog, written by the app or a
+        // bot and read when a spawn names an entry.
+        doc_host.set_model_registry(model_registry::ModelRegistry::open(profile.store_root()));
         bot_threads::Supervisor {
             threads: bot_threads.clone(),
             doc_host: doc_host.clone(),

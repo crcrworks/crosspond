@@ -1,0 +1,156 @@
+//! The model registry on the IPC: the purpose labels a thread may be started on
+//! (design 3.7.5, issue #33).
+//!
+//! The registry is a *choice set* over the harness catalog, not a second
+//! catalog: an entry names a harness, a model and an effort, all of which must be
+//! what this device actually offers — checked at registration with the same
+//! `check_binding` a bot's binding goes through — and checked again when a spawn
+//! names the entry, because a model can leave a catalog after it was registered.
+//! Nothing is guessed and nothing is substituted: a refusal names the entry and
+//! what the harness offers instead.
+//!
+//! **Registration is open to the person and to bots.** The app writes through
+//! the same calls a bot's run does (settings work is delegated to a settings bot
+//! and applied in bulk), so this surface is never UI-only. An agent registers
+//! shared entries or its own bot's; it cannot create or delete an entry *for
+//! another bot* — that would be arranging a bot it is not, and the engine
+//! refuses it by name rather than rewriting `botId`.
+
+use zeron_proto::ModelRegistryEntry;
+use zeron_rpc::{RpcError, RpcReply};
+
+use super::EngineRpc;
+
+impl EngineRpc {
+    /// The registry this assembly holds, or why it has none.
+    fn model_registry(&self) -> Result<crate::model_registry::ModelRegistry, RpcError> {
+        self.doc_host
+            .model_registry()
+            .ok_or_else(|| RpcError::Failed("this engine has no model registry wired".into()))
+    }
+
+    /// The bot whose entry an agent may write, if the caller is one: a bot
+    /// arranges models for itself or for everyone (a shared preset), never for
+    /// another bot.
+    fn registry_scope(&self, named: Option<&str>) -> Result<Option<String>, RpcError> {
+        let Some(calling) = super::bot_threads::calling_chat() else {
+            // The app, or a peer device: it arranges anything on this device.
+            return Ok(named.filter(|id| !id.trim().is_empty()).map(str::to_string));
+        };
+        let bot = self.bot_conversation(&calling)?;
+        match named.filter(|id| !id.trim().is_empty()) {
+            Some(id) if id != bot => Err(RpcError::Failed(format!(
+                "a bot registers model entries for itself ({bot}) or for everyone (no botId), \
+                 not for {id}"
+            ))),
+            _ => Ok(named.filter(|id| !id.trim().is_empty()).map(str::to_string)),
+        }
+    }
+
+    /// `ListModelRegistry {}` → `{entries}`: every entry, shared and per-bot, by
+    /// label. Read-only, and the same for every caller: what a thread may be
+    /// started as is not a secret (the spawn gate is what narrows it).
+    pub(super) fn list_model_registry(&self, _params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let entries = self.model_registry()?.list();
+        RpcReply::value(&serde_json::json!({ "entries": entries }))
+    }
+
+    /// `SetModelRegistryEntry {entry}` → the stored entry.
+    ///
+    /// `entry` is `{id?, label, botId?, harness, model?, reasoning?}`. A known
+    /// `id`, or the same label in the same scope, retunes that entry; otherwise
+    /// one is added and the engine mints its id. `model` and `reasoning` are
+    /// optional in the same sense a binding's are: absent means *the harness's
+    /// own default*, never a guess.
+    ///
+    /// Refused by name: an empty label, a harness this device does not run, a
+    /// model or effort level that harness does not declare, and (for an agent) a
+    /// `botId` that is not its own.
+    pub(super) async fn set_model_registry_entry(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            entry: Entry,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Entry {
+            #[serde(default)]
+            id: Option<String>,
+            label: String,
+            #[serde(default, alias = "bot")]
+            bot_id: Option<String>,
+            harness: zeron_proto::HarnessId,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            reasoning: Option<zeron_proto::ReasoningLevel>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let label = ModelRegistryEntry::normalized_label(&p.entry.label);
+        if label.is_empty() {
+            return Err(RpcError::BadParams("a model entry needs a label".into()));
+        }
+        let bot_id = self.registry_scope(p.entry.bot_id.as_deref())?;
+        // The model as written, without blanks: an empty string is *not pinned*,
+        // the same reading a binding has.
+        let model = p
+            .entry
+            .model
+            .map(|model| model.trim().to_string())
+            .filter(|model| !model.is_empty());
+        let entry = ModelRegistryEntry {
+            id: p.entry.id.unwrap_or_default(),
+            label,
+            bot_id,
+            harness: p.entry.harness,
+            model,
+            reasoning: p.entry.reasoning,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+        };
+        // Native parity: only what the harness on this device actually offers is
+        // registered, so the closed choice set is a verifiable one.
+        self.check_binding(&entry.binding()).await?;
+        let saved = self.model_registry()?.upsert(entry);
+        RpcReply::value(&saved)
+    }
+
+    /// `DeleteModelRegistryEntry {entry}` → the entry that went: `entry` names
+    /// one by id, a unique id prefix, or its label (in the caller's scope).
+    /// Threads already started keep running what they were started on; only a
+    /// later spawn naming this entry is refused.
+    pub(super) fn delete_model_registry_entry(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            entry: String,
+            #[serde(default, alias = "bot")]
+            bot_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        // An agent deletes within its own scope (shared entries, and its own
+        // bot's): it cannot name another bot's entry, so the scope comes from
+        // the calling conversation, not from the params. The app names a scope
+        // (`botId`), or none for the shared entries.
+        let scope = match super::bot_threads::calling_chat() {
+            Some(calling) => Some(self.bot_conversation(&calling)?),
+            None => p.bot_id.filter(|id| !id.trim().is_empty()),
+        };
+        let removed = self
+            .model_registry()?
+            .remove(scope.as_deref(), &p.entry)
+            .map_err(failed)?;
+        RpcReply::value(&removed)
+    }
+}
+
+fn failed(error: crate::EngineError) -> RpcError {
+    RpcError::Failed(error.to_string())
+}

@@ -26,6 +26,10 @@ pub(crate) fn spawn_thread(
     parent_chat_id: &str,
     brief: &str,
     title: Option<&str>,
+    // What the thread runs (issue #33): one of the bot's registered model
+    // entries, when the caller picked one, else `None` for the bot's own
+    // binding — inheritance is the birth-time default.
+    binding: Option<&zeron_proto::BotBinding>,
 ) -> Result<BotThread, crate::EngineError> {
     let bot = workspace
         .bot(bot_id)?
@@ -64,11 +68,13 @@ pub(crate) fn spawn_thread(
             path: parent.cwd.clone(),
         }
     });
-    // The child is the bot's: its binding is the child's config (native
-    // parity: a model the backend does not offer is refused when the run
-    // starts, not guessed at), its folder is the conversation's, and its parent
-    // is the conversation so the tree reads where it came from.
-    let config = crate::bots::conversation_config(&bot.backend);
+    // The child is the bot's: its binding — the bot's own, or the registered
+    // entry the caller named — is the child's config (native parity: a model
+    // the backend does not offer is refused before this, not guessed at), its
+    // folder is the conversation's, and its parent is the conversation so the
+    // tree reads where it came from.
+    let binding = binding.unwrap_or(&bot.backend);
+    let config = crate::bots::conversation_config(binding);
     workspace.create_chat_hosted(
         &child_chat_id,
         parent.space_id.as_deref(),
@@ -92,8 +98,10 @@ pub(crate) fn spawn_thread(
         device_id: parent.device_id.clone(),
         title,
         brief: brief.to_string(),
-        harness: bot.backend.harness,
-        model: bot.backend.model.clone(),
+        harness: binding.harness,
+        model: binding.model.clone(),
+        label: None,
+        reasoning: binding.reasoning,
         workspace: child_workspace,
         status: BotThreadStatus::Queued,
         // The message the supervisor sends under: its id is the transcript's

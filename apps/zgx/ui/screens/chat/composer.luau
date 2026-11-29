@@ -179,6 +179,18 @@ local function Composer(): Node
 		local bot = if s then (s :: any).bot else nil
 		return if type(bot) == "string" and bot ~= "" then bot else nil
 	end
+	-- Whether the open chat *runs the bot's binding*: its own conversation
+	-- does, a thread the bot started does not (it carries the bot's id for the
+	-- sidebar badge, but runs its own chat config — issue #33). So the picker's
+	-- binding path is only for the conversation; in a thread the picker is an
+	-- ordinary chat's, reading and writing that thread's config, and the bot's
+	-- binding is never touched from there.
+	local function bot_bound(s: store.Session?): string?
+		if s and not (s :: any).bot_thread then
+			return bot_of(s)
+		end
+		return nil
+	end
 	-- The bot's binding (`WatchBots`, the engine's `BotBinding`): what its
 	-- turns run, which is what its conversation runs — never that chat's
 	-- config. The row may not be here yet; then nothing is known, and the
@@ -321,7 +333,7 @@ local function Composer(): Node
 				-- is its pick, so none is read there. Its model and effort come
 				-- from the binding below.)
 				local all_picks = shared.picks:peek()
-				local raw_pick = if bot_of(s) then nil else all_picks[id]
+				local raw_pick = if bot_bound(s) then nil else all_picks[id]
 				if raw_pick then
 					local any_kept = false
 					for k in DRAFTED do
@@ -346,7 +358,7 @@ local function Composer(): Node
 				-- it is the binding that is read, with `model_label` saying how
 				-- to read a binding that pins none.)
 				local pick = raw_pick or {}
-				local bot = bot_of(s) ~= nil
+				local bot = bot_bound(s) ~= nil
 				for _, k in FIELDS do
 					local v = if bot and DRAFTED[k] then binding_setting(s, k) else (s :: any)[k]
 					if DRAFTED[k] and pick[k] ~= nil then
@@ -483,7 +495,7 @@ local function Composer(): Node
 		-- A bot's conversation runs the bot's binding, so a model or effort
 		-- chosen there is written to the bot (below), and no message sent from
 		-- it carries a pick of its own.
-		local bot = bot_of(s)
+		local bot = bot_bound(s)
 		-- The agent, model and effort: kept as this chat's pick (nothing of
 		-- the session changes until a message goes with them); the pick gone
 		-- once it is what the session runs with again.
@@ -1174,7 +1186,7 @@ local function Composer(): Node
 			-- agent/model when promoted or drained. (A bot's conversation runs
 			-- its binding, which each turn reads for itself: nothing of the
 			-- composer's goes with a message sent from there.)
-			local pick = if bot_of(store.session:peek()) then nil else shared.picks:peek()[id]
+			local pick = if bot_bound(store.session:peek()) then nil else shared.picks:peek()[id]
 			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
 			if pick then
 				for k, v in pick do
@@ -1559,7 +1571,7 @@ local function Composer(): Node
 				-- its own id, unchanged. Pinning none: the agent's own default,
 				-- said so by the agent's name rather than shown as a model the
 				-- turn would not run.)
-				if bot_of(s) then
+				if bot_bound(s) then
 					local pinned = binding_model(s)
 					if pinned ~= nil then
 						for _, m in store.catalog:get().models do
@@ -1590,7 +1602,7 @@ local function Composer(): Node
 			-- words instead — see `model_label`.)
 			default_model = function(): string?
 				local s = open()
-				if not s or s.model ~= nil or s.harness == nil or bot_of(s) then
+				if not s or s.model ~= nil or s.harness == nil or bot_bound(s) then
 					return nil
 				end
 				local m = default_of(store.catalog:get().models, s.harness)
