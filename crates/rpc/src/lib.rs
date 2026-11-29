@@ -264,6 +264,45 @@ pub mod methods {
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
+    /// `CreateAutomation {botId?, name, prompt, trigger, whenMissed?, thread?,
+    /// keepRunning?, model?, reasoning?, chatId?}` → the row: a standing wiring
+    /// that wakes the bot when a schedule comes round, at one moment, or on an
+    /// event (issue #31, ADR 0017).
+    ///
+    /// An automation only *fires*: the run it produces is a turn on the bot's
+    /// durable queue (`thread = main`) or a child thread of its conversation
+    /// (`thread = child`, the default), and the bot answers its person in its
+    /// own voice. The trigger is validated when it is written — an expression
+    /// or timezone that cannot be armed is refused by name, never guessed at —
+    /// and the card that says what fires when is posted in the conversation the
+    /// call came from.
+    ///
+    /// An agent may create automations only for the bot whose conversation it
+    /// is running in: the engine replaces `botId` with that bot (the same gate
+    /// `SpawnBotThread` uses), so a run cannot make another bot's standing
+    /// wirings.
+    pub const CREATE_AUTOMATION: &str = "CreateAutomation";
+    /// `ListAutomations {botId?, chatId?}` → `{automations}`: a bot's standing
+    /// wirings with their state — active, paused, held by the away guard, or
+    /// blocked by a restart's settle — and what came of the last run. An agent
+    /// reads its own bot's, whatever it named.
+    pub const LIST_AUTOMATIONS: &str = "ListAutomations";
+    /// `SetAutomationPaused {automationId, paused}` → the row: the person's
+    /// pause, which keeps the row and its history and fires nothing.
+    pub const SET_AUTOMATION_PAUSED: &str = "SetAutomationPaused";
+    /// `DeleteAutomation {automationId}`: the row goes (its runs stay as the
+    /// evidence they are, and their open ones are closed).
+    pub const DELETE_AUTOMATION: &str = "DeleteAutomation";
+    /// `ListAutomationRuns {automationId, limit?}` → `{runs}`: what actually
+    /// happened — one execution each, with the reason it fired (the slot, the
+    /// events folded into it, what a catch-up covers), its status and its
+    /// outcome.
+    pub const LIST_AUTOMATION_RUNS: &str = "ListAutomationRuns";
+    /// `PostAutomationEvent {eventId?, source?, fields, body?}` → `{intake}`:
+    /// hand an event to the automations that declared it (a webhook's way in).
+    /// The same event never fires twice, and one that arrives while a run is
+    /// working is folded into that run instead of starting a second.
+    pub const POST_AUTOMATION_EVENT: &str = "PostAutomationEvent";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -1067,6 +1106,17 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
+            // A bot's own automations: its standing wirings, made and read from
+            // its own conversation (ADR 0017). The engine's gate pins every one
+            // of these to the bot whose conversation is calling, so an agent
+            // cannot make one for another bot, read another bot's, or post an
+            // event as one.
+            | methods::CREATE_AUTOMATION
+            | methods::LIST_AUTOMATIONS
+            | methods::SET_AUTOMATION_PAUSED
+            | methods::DELETE_AUTOMATION
+            | methods::LIST_AUTOMATION_RUNS
+            | methods::POST_AUTOMATION_EVENT
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the

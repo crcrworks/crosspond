@@ -29,6 +29,8 @@ local status = require("@ds/status")
 local PanelHome = require("@ds/panel_home")
 local IconButton = require("@ds/icon_button").IconButton
 local BotThreadsStore = require("@account/bot_threads")
+local AutomationsStore = require("@account/automations")
+local AutomationsSection = require("@app/screens/panel/automations")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 
@@ -361,6 +363,20 @@ function M.Pane(props: Props): Node
 		end
 		return BotThreadsStore.open_newest_first(id)
 	end)
+	-- Its automations (issue #31, ADR 0017), read the same way: the pane is
+	-- where they are, so the read is here rather than behind a tab nobody
+	-- could reach.
+	local automations = ui.computed(function(): { AutomationsStore.Row }
+		local c = ctx:get()
+		local id = chat:get()
+		if c == nil then
+			return {}
+		end
+		if id then
+			AutomationsStore.follow(c.bot.id, AutomationsStore.stamp(id))
+		end
+		return AutomationsStore.of(c.bot.id)
+	end)
 	local function showing(): string
 		local id = chat:get() or ""
 		return view:get()[id] or "ops"
@@ -591,13 +607,26 @@ function M.Pane(props: Props): Node
 				w_full = true,
 				gap = "$zeron.space.hair",
 			}),
-			-- (Its automations: none yet — the engine's automations are their
-			-- own change (issue #31). The section stands, empty, so the
-			-- layout lands once and says what would be there.)
+			-- Its automations (issue #31, ADR 0017): what will wake it, when,
+			-- and how each stands — the same rows the card in its conversation
+			-- acts on. Each pauses, resumes and deletes from here.
 			heading("panel-bot-info-automations", locale.s("panel.bot_info.automations"), function(): string
-				return "0"
+				return tostring(#automations:get())
 			end),
-			nothing("panel-bot-info-automations-empty", locale.s("panel.bot_info.automations_empty")),
+			ui.show(function(): boolean
+				return #automations:get() == 0
+			end, nothing("panel-bot-info-automations-empty", locale.s("panel.bot_info.automations_empty"))),
+			ui.show(function(): boolean
+				return #automations:get() > 0
+			end, AutomationsSection.Automations {
+				bot = function(): string?
+					local c = ctx:peek()
+					return if c then c.bot.id else nil
+				end,
+				session = function(): string?
+					return chat:peek()
+				end,
+			}),
 			-- Every thread it started, settled ones too: the archive, entered
 			-- from this row (never a mode switch).
 			PanelHome.Row {

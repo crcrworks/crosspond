@@ -122,6 +122,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
+# A recurring automation's timezone: an IANA name the person set ("Asia/Tokyo"),
+# not an offset that drifts across a DST change (issue #31).
+chrono-tz = "0.10"
 sha2 = "0.10"
 zip = { version = "7.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 notify = "7"

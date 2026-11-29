@@ -3120,6 +3120,29 @@
     },
     "get_started": "Get started"
   },
+  "automations": {
+    "empty_title": "No automations yet",
+    "empty_body": "Ask your bot for one: \"remind me tomorrow at 8\", or a report every morning. It makes the row, and this list keeps it.",
+    "active": "Active",
+    "paused": "Paused",
+    "held": "Held",
+    "blocked": "Blocked",
+    "pause": "Pause",
+    "resume": "Resume",
+    "delete": "Delete",
+    "ran": "Ran",
+    "deleted": "Deleted",
+    "waiting": "Waiting",
+    "in": "in {age}",
+    "card": {
+      "made": "{name} will wake {bot}",
+      "wakes": "wakes {bot}",
+      "label": "Automation {name}",
+      "paused": "Paused",
+      "delete": "Delete automation",
+      "create_failed": "The automation couldn't be made"
+    }
+  },
   "chat": {
     "init": {
       "couldnt_show": "{what} couldn't be shown",

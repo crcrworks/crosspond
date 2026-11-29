@@ -239,6 +239,28 @@ impl BotTurns {
         });
     }
 
+    /// Amend a turn still waiting: its body gains what has happened since it
+    /// was queued (an event that arrived while its run was working), so the one
+    /// execution covers it. A turn already claimed (or gone) is left alone —
+    /// it is being handed over, and rewriting it mid-flight would race the
+    /// delivery.
+    pub fn amend(&self, id: &str, add: &str) -> bool {
+        self.update(|state| {
+            let Some(turn) = state.turns.iter_mut().find(|turn| turn.id == id) else {
+                return false;
+            };
+            if turn.claimed_at.is_some() {
+                return false;
+            }
+            if turn.body.contains(add) {
+                return false;
+            }
+            turn.body.push_str("\n\n");
+            turn.body.push_str(add);
+            true
+        })
+    }
+
     /// The turn reached its chat: forget it.
     pub fn settle(&self, id: &str) {
         self.update(|state| state.turns.retain(|turn| turn.id != id));

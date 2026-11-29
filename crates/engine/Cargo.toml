@@ -38,6 +38,8 @@ thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+# An automation's recurring trigger says its zone by IANA name (automations/mod.rs).
+chrono-tz.workspace = true
 notify.workspace = true
 portable-pty.workspace = true
 base64 = "0.22"

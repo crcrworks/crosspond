@@ -989,6 +989,80 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             Ok(Value::record([("threads", Value::List(threads.into()))]))
         }
     });
+    // A bot's automations (`ListAutomations`): the right sidebar's section,
+    // read when the conversation's row moves — never polled (the engine has no
+    // stream for them, and a timer would be the polling this UI doesn't do).
+    host.async_action("sessions.automations", move |args| {
+        async move {
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let answer = engine::get()
+                .call("ListAutomations", json!({ "botId": bot }))
+                .await?;
+            let words = |value: &Json| {
+                value
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map_or(Value::Nil, Value::from)
+            };
+            let rows: Vec<Value> = answer["automations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|row| {
+                    let last = &row["lastRun"];
+                    Value::record([
+                        ("id", words(&row["id"])),
+                        ("bot", words(&row["botId"])),
+                        ("name", words(&row["name"])),
+                        ("trigger", words(&row["triggerText"])),
+                        ("status", words(&row["status"])),
+                        ("paused", Value::from(row["paused"].as_bool().unwrap_or(false))),
+                        ("keepRunning", Value::from(row["keepRunning"].as_bool().unwrap_or(false))),
+                        ("next", Value::from(
+                            row["nextDueAt"]
+                                .as_str()
+                                .and_then(unix_seconds)
+                                .map_or(0.0, |at| at as f64),
+                        )),
+                        ("lastStatus", words(&last["status"])),
+                        ("lastAt", Value::from(
+                            last["finishedAt"]
+                                .as_str()
+                                .and_then(unix_seconds)
+                                .map_or(0.0, |at| at as f64),
+                        )),
+                        ("lastResult", words(&last["result"])),
+                        ("threadChat", words(&last["threadChatId"])),
+                    ])
+                })
+                .collect();
+            Ok(Value::record([("automations", Value::List(rows.into()))]))
+        }
+    });
+    host.async_action("automations.pause", move |args| {
+        async move {
+            let id = args.field("id").map(text).unwrap_or_default();
+            // (`paused` is the button's own boolean: a missing one means pause,
+            // which is what the row's switch turns on.)
+            let paused = args.field("paused").is_none_or(Value::truthy);
+            let answer = engine::get()
+                .call(
+                    "SetAutomationPaused",
+                    json!({ "automationId": id, "paused": paused }),
+                )
+                .await?;
+            Ok(Value::from(answer["paused"].as_bool().unwrap_or(paused)))
+        }
+    });
+    host.async_action("automations.delete", move |args| {
+        async move {
+            let id = args.field("id").map(text).unwrap_or_default();
+            let answer = engine::get()
+                .call("DeleteAutomation", json!({ "automationId": id }))
+                .await?;
+            Ok(Value::from(answer["deleted"].as_str().unwrap_or_default()))
+        }
+    });
     let a = s.clone();
     host.async_action("sessions.rename_project", move |args| {
         let a = a.clone();

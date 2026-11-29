@@ -1333,6 +1333,7 @@ M.Panel = ui.component(function(props: Props): Node
 	-- runs, its project's actions, what can open here (each with its key,
 	-- heard wherever the keyboard is but in a text field: `M.home_key`), and
 	-- its side chats and subagents.
+	-- The bot whose conversation `chat` is, when it is one's.
 	local function open_kind(kind: state.Kind)
 		local k = key:peek()
 		if k then

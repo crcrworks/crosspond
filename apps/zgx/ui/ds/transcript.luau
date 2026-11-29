@@ -46,6 +46,7 @@ local Icon = require("@self/icon")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local BotMessage = require("@self/bot_message")
+local AutomationCard = require("@self/automation_card")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
 local Visual = require("@self/visual")
@@ -73,7 +74,9 @@ export type Message = {
 	-- turn starts, as a native subagent's return shows nothing.)
 	-- `bot`: a bot's answer to a mention, posted into the chat that named it
 	-- (the engine's `botReply` seam; ds/bot_message draws it).
-	role: "user" | "assistant" | "switch" | "wake" | "bot",
+	-- `automation`: an automation's card, said in the conversation it was made
+	-- from (the engine's `automation` seam; ds/automation_card draws it).
+	role: "user" | "assistant" | "switch" | "wake" | "bot" | "automation",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
@@ -2719,6 +2722,7 @@ local function Transcript(props: Props): Node
 					end,
 				if m.role == "switch" then seam(m)
 					elseif m.role == "bot" then BotMessage { m }
+					elseif m.role == "automation" then AutomationCard { m }
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
 						provide = { message = m.id },

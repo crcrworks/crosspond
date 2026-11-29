@@ -23,6 +23,7 @@ use zeron_proto::{
 use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
 use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Crosspond, session_for, short};
 
+mod automations;
 mod bot_threads;
 mod bots_admin;
 mod commands;
@@ -32,6 +33,7 @@ mod mcp_servers;
 mod plugins;
 mod themes;
 pub use plugins::ListedTool;
+use automations::{AUTOMATION, AUTOMATION_RUNS, AUTOMATIONS};
 use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD};
 use bots_admin::{CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL};
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
@@ -108,6 +110,12 @@ fn device_schema() -> Value {
 /// search), and described with the division the prompt states: `MEMORY.md` is
 /// the index, the topic files are the knowledge.
 const MEMORY_SEARCH_DESCRIPTION: &str = "Search your own memory: the topic files under your home's `memory/` folder, ranked, with the file each passage came from. `MEMORY.md` is the index of what you know and stays short — the bodies live in `memory/`, one topic per file. This only reads: write and rewrite the topic files with your ordinary file tools (and list them in `MEMORY.md`), then they are searchable at once. Read the whole file when the snippet is not enough.";
+
+const AUTOMATION_DESCRIPTION: &str = "A standing wiring: when a schedule comes round, at one moment, or when an event arrives, wake yourself with a prompt. Use `create` for a reminder (`kind: once`, `at`), a recurring report (`kind: recurring`, `cron` + `timezone`), or a trigger on something outside (`kind: event`, `source` + `filters`). The `prompt` is written for your future self — a run with none of this conversation — so make it a goal (what to do and how you will know it is done) and link state instead of describing it. A run works in a thread of its own by default and comes back to this conversation as a `[result for …]` turn. `pause`, `resume` and `delete` act on one by name or id; `list` shows what you hold.";
+
+const AUTOMATIONS_DESCRIPTION: &str = "The automations you hold: what each fires on (in words), its state (active, paused, held while the person is away, or blocked), when it fires next, and what its last run came to.";
+
+const AUTOMATION_RUNS_DESCRIPTION: &str = "What one automation actually did: one execution each, newest first, with the reason it fired (as facts: the slot, whether it was late, what a catch-up covers), its status and its outcome.";
 
 const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
@@ -282,6 +290,50 @@ fn catalog() -> Vec<ToolDef> {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "How many passages to return (default 10)." }
                 },
                 "required": ["query"]
+            }),
+        },
+        ToolDef {
+            name: AUTOMATION,
+            description: AUTOMATION_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "list", "pause", "resume", "delete"],
+                        "description": "What to do: `create` a standing wiring, `list` yours, `pause`/`resume` one, or `delete` one."
+                    },
+                    "automation": { "type": "string", "description": "For pause/resume/delete: the automation's id, a unique id prefix, or its exact name (see the `automations` tool)." },
+                    "name": { "type": "string", "description": "For create: what the person will see it called (`morning report`, `dentist reminder`)." },
+                    "prompt": { "type": "string", "description": "For create: the goal for your future self when it fires — what to do and how you will know it is done. Your future self has none of this conversation, so link state rather than describing it, and write a goal, not a list of tool calls." },
+                    "kind": { "type": "string", "enum": ["once", "recurring", "event"], "description": "For create: `once` (a reminder at one moment), `recurring` (a cron schedule), `event` (something outside happening). Defaults to whichever of `cron`/`source` was given, else `once`." },
+                    "at": { "type": "string", "description": "For once: when. RFC 3339 (`2026-12-01T08:00:00+09:00`) or a date and time (`2026-12-01 08:00`, `tomorrow at 8:00`) read in `timezone` (UTC if none)." },
+                    "timezone": { "type": "string", "description": "An IANA zone (`Asia/Tokyo`). Set it whenever the person gave a local time: an automation fires at the hour they meant, across clock changes." },
+                    "cron": { "type": "string", "description": "For recurring: five fields, minute first — `0 7 * * *` is every day at 07:00, `*/30 * * * *` every half hour, `0 9 * * MON` Mondays at 09:00." },
+                    "source": { "type": "string", "description": "For event: which intake this listens on (`mail`, `ci`)." },
+                    "filters": { "type": "array", "description": "For event: declarative filters, all of which must match. Each is `{ field, is }` or `{ field, contains }`.", "items": { "type": "object", "properties": { "field": { "type": "string" }, "is": { "type": "string" }, "contains": { "type": "string" } }, "required": ["field"] } },
+                    "whenMissed": { "type": "string", "enum": ["skip", "catchUp"], "description": "What to do about a slot the engine was off for, past 15 minutes late: `catchUp` fires once and tells you what the last successful run covered (the default for one-shot reminders, which should not be silently lost); `skip` lets it go (the default for periodic reports)." },
+                    "thread": { "type": "string", "enum": ["child", "main"], "description": "Where the run works: `child` (default) starts a thread of your own and its result comes back as a `[result for …]` turn; `main` wakes this conversation, for a run that needs its context." },
+                    "keepRunning": { "type": "boolean", "description": "Fire even while the person has not written for three days (automations are held then, so a bot does not talk to an empty room)." }
+                },
+                "required": ["action"]
+            }),
+        },
+        ToolDef {
+            name: AUTOMATIONS,
+            description: AUTOMATIONS_DESCRIPTION,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: AUTOMATION_RUNS,
+            description: AUTOMATION_RUNS_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "automation": { "type": "string", "description": "The automation's id, a unique id prefix, or its exact name." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "How many runs to return (default 10), newest first." }
+                },
+                "required": ["automation"]
             }),
         },
         ToolDef {
@@ -1057,6 +1109,9 @@ impl Tools {
                 // A thread reports back to a bot: only a bot's own
                 // conversation can start one (ADR 0006).
                 CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => self.bot_id().is_some(),
+                // An automation wakes a bot: only a bot's own conversation
+                // holds them (ADR 0017).
+                AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS => self.bot_id().is_some(),
                 // Making and configuring bots is the settings bot's job, not
                 // every bot's (design 3.9): offered only in its conversation,
                 // and the engine refuses any other caller as well.
@@ -1088,6 +1143,11 @@ impl Tools {
             CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
             BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
             MEMORY_SEARCH => Box::pin(self.memory_search(parse::<MemorySearchArgs>(args)?)).await,
+            AUTOMATION => Box::pin(self.automation(parse(args)?)).await,
+            // The list of what the bot holds, with no action to name: the
+            // schema declares no properties, so reading it is the whole tool.
+            AUTOMATIONS => Box::pin(self.list_automations()).await,
+            AUTOMATION_RUNS => Box::pin(self.automation_runs(parse(args)?)).await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
@@ -2706,6 +2766,13 @@ mod tests {
                         .push((method.into(), params.clone()));
                     RpcReply::Value(self.stats.clone().unwrap_or_default())
                 }
+                methods::LIST_AUTOMATIONS => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "automations": [] }))
+                }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
         }
@@ -2740,6 +2807,48 @@ mod tests {
             assert_eq!(def.input_schema["type"], "object", "{}", def.name);
             assert!(!def.description.is_empty());
         }
+    }
+
+    /// `automations` takes no arguments: the list is the whole tool, and it was
+    /// dispatched through `automation` (whose `action` is required), so a call
+    /// that named nothing failed before it read anything.
+    #[tokio::test]
+    async fn automations_lists_what_the_bot_holds_with_no_arguments() {
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == AUTOMATIONS)
+            .expect("listed");
+        assert!(
+            def.input_schema.get("required").is_none(),
+            "nothing to name: {}",
+            def.input_schema
+        );
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let answer = tools.call(AUTOMATIONS, json!({})).await.expect("the list");
+        assert_eq!(answer["automations"], json!([]));
+        assert!(
+            answer["note"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("No automations yet"),
+            "{answer}"
+        );
+        let reads = world.reads.lock().unwrap();
+        assert!(
+            reads
+                .iter()
+                .any(|(method, _)| method == methods::LIST_AUTOMATIONS),
+            "it read the list: {reads:?}"
+        );
     }
 
     /// The settings bot's tools: offered only in its own conversation, and
