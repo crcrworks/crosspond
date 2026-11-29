@@ -223,6 +223,21 @@ role, folder, one per line) so it can choose where a piece of work belongs; a
 thread lists none, and is told where it stands when it was started in one.
 
 
+### A bot's voice is built in (ADR 0014)
+
+How a bot talks to its person is the platform's, not a home file's. `crates/engine/src/bots.rs::VOICE`
+is a compiled-in constant, inserted by `assemble()` into the prompt of the bot's
+**own conversation only** — a thread it started is a worker, whose reader is
+another bot or a diff, and keeps the terse style. The voice is the base layer:
+`BOTS.md` (`## Your instructions`) refines the persona on top of it and is never
+the mechanism for the shared style, so a bot with an empty or deleted
+instructions file still speaks like a Crosspond bot, and a bot created later
+(the settings bot, #39) inherits it unchanged. Retuning the style is an engine
+change, not advice to edit a file. The speaking/thinking split the voice leans on
+is prompt guidance only (`## Answering`: the person reads the message, the rest
+is the bot's working page) — Jaz's tool-level separation is a follow-up, and the
+voice does not wait on it.
+
 ### Naming a bot: `@handle`
 
 A person pulls a bot into any conversation by typing `@handle` in its composer

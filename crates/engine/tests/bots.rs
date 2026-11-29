@@ -243,6 +243,13 @@ async fn a_bot_replies_in_its_conversation_with_its_instructions() {
     assert!(prompt.contains("Answer in one sentence, and always name the pond."));
     assert!(prompt.contains("## Memory"));
     assert!(prompt.contains("private scratchpad"));
+    // The built-in voice rides every bot's main conversation (ADR 0014), and
+    // sits under its own instructions rather than replacing them.
+    assert!(prompt.contains("## Your voice"), "{prompt}");
+    assert!(
+        prompt.find("## Your voice").unwrap() < prompt.find("## Your instructions").unwrap(),
+        "{prompt}"
+    );
     assert!(prompt.ends_with("what are you working on?"));
 
     // The chat is the bot's conversation, and it runs the bot's binding.
@@ -572,6 +579,10 @@ async fn a_workers_prompt_keeps_the_knowledge_and_drops_the_rules() {
     assert!(
         !prompt.contains("Never use bullet points."),
         "the bot's coordination rules leaked into a worker: {prompt}"
+    );
+    assert!(
+        !prompt.contains("## Your voice"),
+        "the person-facing voice leaked into a worker: {prompt}"
     );
     rig.core.shutdown().await;
 }
