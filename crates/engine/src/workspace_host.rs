@@ -1046,10 +1046,22 @@ impl WorkspaceHost {
             return Ok(());
         }
         let now = Utc::now();
+        // A bot's conversation runs in its home even when its row is not here
+        // yet: the claim is the first row, so it has to carry the folder the
+        // conversation will keep (the client's `createChat` only confirms it).
+        if let Some(bot) = self.read(|doc| doc.bot_for_conversation(chat_id))? {
+            let cwd = crate::bots::BotStore::home_cwd(&bot.id);
+            self.mutate(|doc| doc.claim_chat(chat_id, Some(&cwd), None, now));
+            lock(&self.inner.claimed).insert(chat_id.to_owned());
+            return Ok(());
+        }
         let (cwd, space_id) = match cwd {
             Some(cwd) if projectless::is_projectless_cwd(Some(cwd)) => {
                 (Some(new_projectless_cwd(chat_id, Some(cwd), now)), None)
             }
+            // A folder inside a bot's home is nobody's project — not even a
+            // thread's, which is claimed here when its run outruns its row.
+            Some(cwd) if projectless::is_in_bot_home(cwd) => (Some(cwd.to_string()), None),
             Some(cwd) => (Some(cwd.to_string()), Some(self.space_for_path(cwd)?)),
             None => (None, None),
         };
@@ -1268,18 +1280,6 @@ impl WorkspaceHost {
             }
         };
         let created_at = Utc::now();
-        let cwd = match &space {
-            Some(space) => cwd.unwrap_or_else(|| space.path.clone()),
-            None if projectless::is_projectless_cwd(cwd.as_deref()) => {
-                if self.hosts_scratch_folders(&host_device)? {
-                    new_projectless_cwd(chat_id, cwd.as_deref(), created_at)
-                } else {
-                    "~".to_string()
-                }
-            }
-            None => cwd.unwrap_or_default(),
-        };
-        let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
         // A bot may already name this chat as its conversation: `CreateBot`
         // lands the row, a client makes the chat afterwards. The marker (and
         // the bot's binding, unless the caller chose its own) is applied here,
@@ -1291,6 +1291,27 @@ impl WorkspaceHost {
         // thing `CreateBot` and `SetBotBinding` do to a conversation that
         // already exists.
         let claimed_by = self.read(|doc| doc.bot_for_conversation(chat_id))?;
+        let cwd = match (&space, &claimed_by) {
+            (Some(space), _) => cwd.unwrap_or_else(|| space.path.clone()),
+            // A bot's conversation works in the bot's home, not in a scratch
+            // folder (design 3.6: the home is the bot's one permanent place, so
+            // what it makes in a direct conversation must not land in a dated
+            // folder nobody opens again). The home is named home-relative and
+            // made by the run, exactly like a scratch folder. Only the
+            // conversation: a child thread carries the same `botId` but is no
+            // second place work is handed out of, and inherits the parent's cwd
+            // like any other child.
+            (None, Some(bot)) => crate::bots::BotStore::home_cwd(&bot.id),
+            (None, None) if projectless::is_projectless_cwd(cwd.as_deref()) => {
+                if self.hosts_scratch_folders(&host_device)? {
+                    new_projectless_cwd(chat_id, cwd.as_deref(), created_at)
+                } else {
+                    "~".to_string()
+                }
+            }
+            (None, None) => cwd.unwrap_or_default(),
+        };
+        let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
         let config = match &claimed_by {
             Some(bot) => Some(crate::bots::conversation_config(&bot.backend)),
             None => config,

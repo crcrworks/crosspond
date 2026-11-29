@@ -331,6 +331,127 @@ async fn the_registry_home_files_and_conversation_survive_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_s_run_before_its_row_claims_the_home_without_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+    let home = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .unwrap()
+        .cwd
+        .expect("the conversation's home");
+    // No row for this one: the run's claim is what creates it (the command
+    // plane outruns `createChat`). It works in the bot's home like its parent.
+    let unclaimed = "ada-thread-chat";
+    rig.core.workspace.claim_chat(unclaimed, Some(&home)).unwrap();
+    let row = rig.core.workspace.chat(unclaimed).unwrap().expect("claimed");
+    assert_eq!(row.cwd.as_deref(), Some(home.as_str()));
+    assert_eq!(row.space_id, None, "a home is nobody's project");
+    assert!(
+        rig.core.workspace.read_spaces().unwrap().is_empty(),
+        "claiming a home minted a space: {:?}",
+        rig.core.workspace.read_spaces().unwrap()
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_conversation_works_in_the_bot_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+    // The row names the home, home-relative (the creating device cannot know
+    // the host's home; the host resolves it when the run spawns) — and not a
+    // scratch folder.
+    let row = rig.core.workspace.chat(&chat).unwrap().unwrap();
+    let cwd = row.cwd.clone().expect("the conversation has a cwd");
+    assert!(
+        zeron_proto::projectless::is_in_bot_home(&cwd),
+        "the bot's conversation is named in its home: {cwd}"
+    );
+    assert!(!zeron_proto::projectless::is_scratch_cwd(&cwd), "{cwd}");
+
+    rig.send(&chat, "where do you keep things?").await;
+    // ... and the turn actually ran there: the harness is spawned with the
+    // resolved home, and the home is made on the way.
+    let request = rig.requests.lock().unwrap().last().cloned().expect("a run");
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    let home = bot.home.clone().expect("the home is on the row");
+    assert_eq!(request.cwd, home, "the turn runs in the bot's home");
+    assert!(
+        std::path::Path::new(&request.cwd).is_dir(),
+        "the home exists by the time the run spawns: {}",
+        request.cwd
+    );
+    assert!(
+        std::path::Path::new(&request.cwd)
+            .join("MEMORY.md")
+            .is_file()
+    );
+    // No scratch folder was made for it.
+    let scratch = dir.path().join("scratch");
+    let scratch_entries: Vec<_> = std::fs::read_dir(&scratch)
+        .map(|entries| entries.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    assert!(
+        scratch_entries.is_empty(),
+        "no scratch for a bot: {scratch_entries:?}"
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_made_before_its_bot_row_is_moved_into_the_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = "ada-chat";
+    // The chat first (an ordinary projectless one), the bot row afterwards:
+    // the pair is repaired when the row lands.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": chat_id,
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    rig.core.workspace.rename_chat(chat_id, "Ada").unwrap();
+    let before = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+    assert!(zeron_proto::projectless::is_scratch_cwd(
+        before.cwd.as_deref().unwrap_or_default()
+    ));
+
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({
+            "botId": "ada",
+            "name": "Ada",
+            "backend": Rig::binding(),
+            "conversationChatId": chat_id,
+        }),
+    )
+    .await
+    .expect("createBot");
+    let after = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+    assert_eq!(after.bot_id.as_deref(), Some("ada"));
+    assert!(zeron_proto::projectless::is_in_bot_home(
+        after.cwd.as_deref().unwrap_or_default()
+    ));
+
+    rig.send(chat_id, "hello").await;
+    let request = rig.requests.lock().unwrap().last().cloned().expect("a run");
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert_eq!(request.cwd, bot.home.clone().unwrap());
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn editing_memory_outside_the_engine_reaches_the_next_turn() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());

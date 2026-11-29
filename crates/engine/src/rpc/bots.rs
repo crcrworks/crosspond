@@ -198,6 +198,35 @@ impl EngineRpc {
                 .set_chat_config(chat_id, &Self::conversation_config(&bot.backend))
                 .map_err(failed)?;
         }
+        self.adopt_home_cwd(chat_id, bot)?;
+        Ok(())
+    }
+
+    /// Point a bot's conversation at its home when it still runs in a
+    /// throwaway folder (a scratch folder, or the host's home).
+    ///
+    /// New conversations are made in the home already; this is the half-created
+    /// pair — a chat a client made before the bot's row landed, or one opened on
+    /// another device — and it is a repair, not a migration: a conversation
+    /// that already has a folder of its own (an old chat's scratch, a project)
+    /// keeps it.
+    fn adopt_home_cwd(&self, chat_id: &str, bot: &Bot) -> Result<(), RpcError> {
+        let Some(chat) = self.workspace.chat(chat_id).map_err(failed)? else {
+            return Ok(());
+        };
+        if chat.space_id.is_some() || self.sessions.turn_in_flight(chat_id) {
+            return Ok(());
+        }
+        let settled = chat
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| !zeron_proto::projectless::is_projectless_cwd(Some(cwd)));
+        if settled {
+            return Ok(());
+        }
+        self.workspace
+            .set_chat_cwd(chat_id, &crate::bots::BotStore::home_cwd(&bot.id))
+            .map_err(failed)?;
         Ok(())
     }
 

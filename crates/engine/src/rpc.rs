@@ -458,6 +458,10 @@ const CANVAS_TERMINAL_PREFIX: &str = "space-canvas:";
 /// folder that is `home` or above it, or holds one of `data` (Crosspond's own
 /// dirs), are refused, comparing canonical forms. A scratch folder is
 /// resolved under `scratch_root`, never created: only a run creates it.
+///
+/// A bot home under `data/bots/<name>` is allowed though it sits inside the
+/// data dir: it is the folder its conversation works in (design 3.6), so
+/// refusing it would leave a bot unable to show what it made.
 fn chat_image_folder(
     cwd: Option<&str>,
     scratch_root: &std::path::Path,
@@ -469,6 +473,8 @@ fn chat_image_folder(
         .ok_or("the chat has no working folder of its own")?;
     let folder = if zeron_proto::projectless::is_scratch_cwd(cwd) {
         scratch_root.join(cwd.trim().rsplit('/').next().unwrap_or_default())
+    } else if let Some(folder) = crate::repos::bot_home_folder(cwd, scratch_root) {
+        folder
     } else {
         std::path::PathBuf::from(crate::repos::expand_home(cwd)?)
     };
@@ -478,12 +484,14 @@ fn chat_image_folder(
     let canonical =
         std::fs::canonicalize(&folder).map_err(|_| "the chat's folder doesn't exist")?;
     let home = std::fs::canonicalize(home).map_err(|_| "this host's home folder is unknown")?;
+    let bot_home = zeron_proto::projectless::is_in_bot_home(cwd);
     if home.starts_with(&canonical)
         || canonical.parent().is_none()
-        || data
-            .iter()
-            .filter_map(|dir| std::fs::canonicalize(dir).ok())
-            .any(|dir| dir.starts_with(&canonical))
+        || (!bot_home
+            && data
+                .iter()
+                .filter_map(|dir| std::fs::canonicalize(dir).ok())
+                .any(|dir| dir.starts_with(&canonical)))
     {
         return Err("the chat works in the home folder, above it, or around Crosspond's data");
     }
@@ -7474,6 +7482,7 @@ mod tests {
         ];
         let folder =
             |cwd: Option<&str>| chat_image_folder(cwd, &scratch_root, home.path(), &data_dirs);
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         assert_eq!(
             folder(Some(&project.to_string_lossy())),
             Ok(project.clone())
@@ -7482,7 +7491,18 @@ mod tests {
             folder(Some("~/.zeron/scratch/2026-10-25-a1b2c3d4")),
             Ok(scratch_root.join("2026-10-25-a1b2c3d4"))
         );
-        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        // A bot's home is inside the data dir but is its own working folder:
+        // a bot shows what it made there. The rest of the data dir stays out.
+        let bots = data.join("bots");
+        let ada = bots.join("ada");
+        std::fs::create_dir_all(ada.join("notes")).unwrap();
+        assert_eq!(folder(Some("~/.zeron/bots/ada")), Ok(ada.clone()));
+        assert_eq!(
+            folder(Some("~/.zeron/bots/ada/notes")),
+            Ok(ada.join("notes"))
+        );
+        // ... even resolved as this host's real path (a row may hold either).
+        assert_eq!(folder(Some(text(&ada).as_str())), Ok(ada.clone()));
         let missing = text(&home.path().join("gone"));
         let home_text = text(home.path());
         let above_home = text(home.path().parent().unwrap());
