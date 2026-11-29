@@ -147,6 +147,17 @@ it with `control.value` into one computed and the rows loop that, never the prop
 itself — the shell hands in a `ui.computed`, a state userdata that a `for … in`
 over errors (issue #17, [ADR 0010](docs/adr/0010-read-a-sidebar-prop-with-control-value.md)).
 
+A conversation run by a bot is an ordinary chat whose row carries the bot's id
+(`botId`), and what its turns run is the **bot's binding**, not that chat's
+config — the engine re-asserts the binding on the chat at creation and on every
+`SetBotBinding` (`crates/engine/src/bots.rs::conversation_config`). The
+composer's model picker therefore binds to the bot in such a conversation: it
+shows the binding's pinned model, says *Agent default (…)* in words when the
+binding pins none (never a catalog default the turn would not run), writes a
+pick through `SetBotBinding`, and keeps no composer pick of its own. Ordinary
+chats are unchanged (issue #18,
+[ADR 0011](docs/adr/0011-a-bot-conversations-model-picker-reads-its-binding.md)).
+
 ### Naming a bot: `@handle`
 
 A person pulls a bot into any conversation by typing `@handle` in its composer

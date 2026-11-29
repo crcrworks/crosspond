@@ -15,9 +15,9 @@
 --                          `source` (Fork chat): a promise of its id, or the
 --                          engine's words for why not
 --   sessions.bots          the bots a message can name with `@handle`
---                          (`{ id, name, handle, device, here }`; an archived
---                          one is left out, as the engine refuses a mention of
---                          it)
+--                          (`{ id, name, handle, device, here, conversation,
+--                          backend }`; an archived one is left out, as the
+--                          engine refuses a mention of it)
 --   sessions.mention(chat, text, title?)  a message that names bots: a
 --                          promise of `{ reached, unresolved }` — the handles
 --                          that went nowhere each with why (the bots' answers
@@ -132,7 +132,20 @@ export type Section = { id: string, name: string, sessions: { string }, collapse
 export type Places = { pinned: { string }, sections: { Section } }
 -- A bot a message can name (`@handle`): its handle is derived from its name
 -- by the engine, so listing it here is what the send resolves against.
-export type Bot = { id: string, name: string, handle: string, device: string, here: boolean, conversation: string? }
+-- What a bot's turns run: its agent, and the model and effort it pins
+-- (absent: not pinned here, so the run takes the agent's own default).
+export type BotBinding = { harness: string?, model: string?, reasoning: string? }
+export type Bot = {
+	id: string,
+	name: string,
+	handle: string,
+	device: string,
+	here: boolean,
+	conversation: string?,
+	-- The bot's binding (`WatchBots`, the engine's `BotBinding`): its
+	-- conversation runs this, not its chat's config (issue #18).
+	backend: BotBinding?,
+}
 export type Now = {
 	state: string,
 	here: string?,
@@ -205,6 +218,15 @@ end
 -- A message that names bots (`@handle`): `{ reached, unresolved }`, the
 -- handles that went nowhere each with why. The bots' turns are the engine's
 -- from here; their answers arrive in the chat as `bot` rows.
+-- What a bot's turns run (`SetBotBinding`): its agent, and its model and
+-- effort when pinned. A bot's conversation runs this instead of its chat's
+-- config — the engine validates the model against what the agent declares and
+-- lands the binding on the conversation's row too, so this is the one write.
+-- `model` and `reasoning` left out mean *not pinned*, never a guess.
+function M.set_bot_binding(req: { bot: string, harness: string, model: string?, reasoning: string? }): any
+	return ui.call("sessions.set_bot_binding", req)
+end
+
 function M.mention(chat: string, text: string, title: string?): any
 	return ui.call("sessions.mention", { chat = chat, text = text, title = title })
 end

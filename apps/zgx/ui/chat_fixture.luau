@@ -23,9 +23,15 @@ local EFFORT = {
 }
 store.catalog:set {
 	state = "ready",
-	harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
+	harnesses = {
+		{ id = "claude-code", label = "Claude", mark = "claude" },
+		-- (The agent Ada's binding names: its models, none of them pinned —
+		-- what the bot's conversation shows instead of a model, ADR 0011.)
+		{ id = "pi", label = "Pi", mark = "pi" },
+	},
 	models = {
 		{ value = "opus", label = "Opus", harness = "claude-code", efforts = EFFORT, effort = "high" },
+		{ value = "pi/kimi-k3", label = "Kimi K3", harness = "pi", efforts = EFFORT, effort = "medium", default = true },
 		{ value = "sonnet", label = "Sonnet", harness = "claude-code", efforts = EFFORT, effort = "medium" },
 		-- A model configured in place (Devin Fusion's shape): its lead and
 		-- sidekick are options.
@@ -69,6 +75,10 @@ local TRANSCRIPTS: { [string]: { any } } = {
 local META: { [string]: any } = {
 	s1 = { title = "Long chat", project = "atlas", model = "opus", effort = "high", access = "full", plan = false },
 	s2 = { title = "Short chat", project = "atlas", model = "sonnet", effort = "medium", access = "edits", plan = false },
+	-- (Ada's conversation, a chat of its own so the ordinary chats stay as
+	-- they were: its binding pins no model, so its chat config names none —
+	-- pi's own default decides what the turn runs, as reported in issue #18.)
+	z1 = { title = "Ada's conversation", project = "atlas", agent = "pi", harness = "pi", bot = "Ada", access = "edits", plan = false },
 }
 
 -- What the page asked of the host, in order (`calls`).
@@ -707,6 +717,11 @@ do
 		note(`stop:{id}`)
 		return settled(nil)
 	end
+	-- (A bot's binding written, as the host would: `SetBotBinding`.)
+	children_stub.set_bot_binding = function(req: any): any
+		note(`set_bot_binding:{req.bot}:{req.model or ""}:{req.reasoning or ""}`)
+		return settled(nil)
+	end
 end
 -- A background process stopped (noted); `stop_fails` makes the next fail.
 local STOP_FAILS = ui.state("fixture_stop_fails", false)
@@ -1264,9 +1279,9 @@ end }
 local function seed()
 	local chats: { any } = {}
 	for id, m in META do
-		-- (s2 is a bot's conversation (ADR 0009): its row is badged with the
-		-- bot's name, as the host marks a chat carrying `botId`.)
-		table.insert(chats, { id = id, title = m.title or id, project = m.project, device = "mac", updated = 0, created = 0, agent = m.agent, bot = if id == "s2" then "Ada" else nil })
+		-- (A bot's conversation (ADR 0009) is badged with the bot's name, as the
+		-- host marks a chat carrying `botId`: `z1` is Ada's.)
+		table.insert(chats, { id = id, title = m.title or id, project = m.project, device = "mac", updated = 0, created = 0, agent = m.agent, bot = m.bot })
 	end
 	table.sort(chats, function(a, b)
 		return (a.id :: string) < (b.id :: string)
@@ -1274,6 +1289,12 @@ local function seed()
 	sessions.now:set(({
 		state = "ready",
 		here = "mac",
+		-- (`z1` is Ada's conversation: what its turns run is the bot's binding,
+		-- which pins no model — pi's own default decides, as reported in issue
+		-- #18 — so the composer's model picker says so rather than naming one.)
+		bots = {
+			{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "pi" } },
+		},
 		-- This computer; a box that's up (seen a moment ago); one gone quiet.
 		devices = {
 			{ id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true },
@@ -1436,7 +1457,7 @@ ui.command {
 	title = "A session with no model",
 	run = function()
 		META.s3 = { title = "No model", project = "atlas", access = "full", plan = false }
-		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Hi" } }
+		TRANSCRIPTS.s3 = { { id = "b1", role = "user", text = "Hi" } }
 		seed()
 	end,
 }
@@ -1447,7 +1468,7 @@ ui.command {
 	title = "A Codex session with no model",
 	run = function()
 		META.s3 = { title = "Codex chat", project = "atlas", agent = "codex", harness = "codex", access = "full", plan = false }
-		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Hi" } }
+		TRANSCRIPTS.s3 = { { id = "b1", role = "user", text = "Hi" } }
 		seed()
 	end,
 }
@@ -2374,6 +2395,32 @@ ui.command {
 		store.messages:set_key({ n, "copy" }, "The moon knocked. I opened the window. It came home.")
 	end,
 }
+-- Ada's binding pinned to a model, as `SetBotBinding` leaves it (the bot's
+-- row, and the conversation's config with it): the picker's chip names it
+-- (ADR 0011).
+ui.command {
+	id = "bot_binding_pinned",
+	title = "Ada's binding pins Kimi K3",
+	run = function()
+		local now = table.clone(sessions.now:peek() :: any)
+		local bots: { any } = {}
+		for _, b in now.bots or {} do
+			local row = table.clone(b)
+			if row.id == "Ada" then
+				row.backend = { harness = "pi", model = "kimi-k3", reasoning = "high" }
+			end
+			table.insert(bots, row)
+		end
+		now.bots = bots
+		sessions.now:set(now)
+		local meta = table.clone(META.z1 or {})
+		meta.harness = "pi"
+		meta.model = "pi/kimi-k3"
+		meta.effort = "high"
+		META.z1 = meta
+		publish("z1", { harness = "pi", model = "pi/kimi-k3", effort = "high" })
+	end,
+}
 -- (A session dropped from the sidebar on the chat: s1 mentioned.)
 ui.command {
 	id = "mention_s9",
@@ -2389,7 +2436,7 @@ ui.command {
 		require("@app/screens/chat/shared").mention_chat("s1")
 	end,
 }
-for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9" } do
+for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "z1" } do
 	ui.command {
 		id = `go_{id}`,
 		title = `Open {id}`,
