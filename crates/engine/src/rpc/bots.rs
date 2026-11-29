@@ -578,14 +578,18 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "path": path.to_string_lossy() }))
     }
 
-    /// `MemorySearch {botId?, query, limit?}` → `{hits}`: ranked passages from
-    /// a bot's `memory/` topic files.
+    /// `MemorySearch {botId?, query, limit?}` → `{hits, topics}`: ranked
+    /// passages from a bot's `memory/` topic files, and the topic listing the
+    /// prompt carries (so an empty folder reads as empty, not as no match).
     ///
     /// The index is swept first, so a file the bot wrote a moment ago (with its
     /// own file tools — the engine does not write memory) is searchable at
     /// once; the watch and the periodic sweep are what keep it current the rest
     /// of the time. A derivative index that is unavailable costs the call, not
     /// the bot's memory: the files are still there to be read and grepped.
+    ///
+    /// A query with no words is refused like the tool refuses it: FTS5 has
+    /// nothing to match, and a forwarded caller must not get the whole store.
     pub(super) fn memory_search(
         &self,
         params: serde_json::Value,
@@ -600,6 +604,12 @@ impl EngineRpc {
             limit: Option<u16>,
         }
         let mut p: Params = super::parse_params(params)?;
+        // The tool refuses a blank query and so does `MemoryIndex::search`; the
+        // RPC is reachable directly (and forwarded), so it says so too instead
+        // of running an empty `MATCH` over the caller's files (issue 32).
+        if p.query.trim().is_empty() {
+            return Err(RpcError::BadParams("memory search needs a query".into()));
+        }
         // An agent searches its own memory: the bot is read from the calling
         // conversation, so a caller cannot read another bot's topics by asking.
         if let Some(calling) = super::bot_threads::calling_chat() {

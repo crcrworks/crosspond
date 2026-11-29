@@ -424,7 +424,7 @@ impl BotStore {
                 "\n## Memory\n\n\
                  `{memory_path}` is the index of what you know, not the knowledge: it is read \
                  in full every turn, so it stays short. The bodies live in `memory/` beside it, \
-                 one topic per file:\n\n{listing}\n\
+                 one topic per file (sub-folders are fine):\n\n{listing}\n\
                  Read one with your file tools when you need the whole thing, or call \
                  `memory_search` to find the topic a question is about; keep `{memory_path}` \
                  listing what each file holds, and write new knowledge as a new topic file.\n",
@@ -535,25 +535,14 @@ report, it hears from you when your turn ends."
 }
 
 /// The topic files a bot's `memory/` folder holds, relative and `/`-separated,
-/// in path order. A folder that is not there yet is simply empty.
+/// in path order — at any depth, since the index walks the folder the same way
+/// (`crate::bot_memory::topics_under`): what the prompt lists is what
+/// `memory_search` can find.
 pub fn topics_of(dir: &Path) -> Vec<String> {
-    let mut topics: Vec<String> = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return topics;
-    };
-    for entry in entries.flatten() {
-        let is_file = entry.file_type().map(|kind| kind.is_file()).unwrap_or(false);
-        if !is_file {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        topics.push(name);
-    }
-    topics.sort();
-    topics
+    crate::bot_memory::topics_under(dir)
+        .into_iter()
+        .map(|topic| topic.path)
+        .collect()
 }
 
 /// What [`BotStore::ensure_home`] writes for a home file that has none yet.
@@ -673,9 +662,22 @@ mod tests {
 
         std::fs::write(home.join(MEMORY_DIR).join("pond.md"), "the pond is at 51.5N").unwrap();
         std::fs::write(home.join(MEMORY_DIR).join("deploys.md"), "the gate runs Tuesdays").unwrap();
+        // A nested topic is a topic: the index finds it, so the prompt names it
+        // (issue 32 — it used to stop at the top level and the bot never heard
+        // of a file `memory_search` could return).
+        std::fs::create_dir_all(home.join(MEMORY_DIR).join("projects")).unwrap();
+        std::fs::write(
+            home.join(MEMORY_DIR).join("projects/gateway.md"),
+            "the gateway is a pond",
+        )
+        .unwrap();
+        // Hidden entries are not memory, in the prompt or in the index.
+        std::fs::write(home.join(MEMORY_DIR).join(".pond.md.swp"), "bin").unwrap();
         let prompt = store.prompt(&bot, true).unwrap();
         assert!(prompt.contains("- `deploys.md`"), "{prompt}");
         assert!(prompt.contains("- `pond.md`"), "{prompt}");
+        assert!(prompt.contains("- `projects/gateway.md`"), "{prompt}");
+        assert!(!prompt.contains("swp"), "{prompt}");
         assert!(
             !prompt.contains("the pond is at 51.5N"),
             "the bodies stay out of the prompt: it is the index, not the store"

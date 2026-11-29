@@ -26,7 +26,16 @@ use zeron_proto::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
-    #[error("harness binary not found: {0}")]
+    /// The agent's CLI is not on this device. The parenthesised part comes
+    /// from the driver (everywhere it looked, how to override), and the
+    /// sentence after it is the way out a person reading the chat needs:
+    /// install the agent in Settings → Providers, or give this bot another
+    /// one — the failure a fresh profile's Settings bot sees most often, and
+    /// the one that used to be a dead end.
+    #[error(
+        "harness binary not found: {0} — install the agent in Settings → Providers, \
+         or pick another one for this bot (its model picker)"
+    )]
     NotInstalled(String),
     #[error("harness protocol error: {0}")]
     Protocol(String),

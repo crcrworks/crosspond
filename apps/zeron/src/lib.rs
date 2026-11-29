@@ -55,7 +55,10 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
 }
 
 /// `ZERON_HARNESS` (kebab-case id) picks the default harness for chats without a
-/// config row — `mock` powers the e2e smoke; default `claude-code`.
+/// config row and for anything a fresh profile seeds with — `mock` powers the
+/// e2e smoke; with nothing set the engine's fallback is `claude-code`, which a
+/// fresh profile only keeps when this device actually has it (the settings bot
+/// seeds onto an installed harness instead: `settings_bot::seed_harness`).
 pub fn harness_from_env() -> zeron_engine::HarnessId {
     match std::env::var("ZERON_HARNESS").as_deref().map(str::trim) {
         Ok("mock") => zeron_engine::HarnessId::Mock,

@@ -126,20 +126,26 @@ A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
 home is the *index*: decisions and their reasons, the person's preferences,
 where things live, lessons and gotchas — it is injected whole into every turn's
 prompt, so it stays short. The knowledge bodies are plain markdown files under
-`memory/`, one topic per file, written **only** by the bot with its ordinary
+`memory/`, one topic per file — at any depth (a `memory/projects/gateway.md` is a
+walked topic), written **only** by the bot with its ordinary
 file tools (`BotStore` makes the folder with the home; nothing in the engine
 writes memory). One topic per file also keeps concurrent writes rare, so the
-worst case is one file's write.
+worst case is one file's write. The prompt's `## Memory` listing comes from the
+same walk as the index (`bot_memory::topics_under`), so the bot is told about
+exactly the files `memory_search` can find.
 
 The engine's only stake in the folder is a derivative: `crates/engine/src/bot_memory.rs`
 keeps a SQLite FTS5 index (one row per file, replaced whole when the file
 changes) in `{data_dir}/memory-index.sqlite3`, watched through the shared
-`FsWatchHub` on the bots root, debounced, swept on a 60 s tick as well, and
+`FsWatchHub` on the bots root, debounced, swept on a 60 s tick as well (the
+watch's dirty flag is taken with each sweep, so an idle folder waits the tick
+rather than re-walking), and
 rebuilt from a walk at any time — the files are the truth, so deleting the index
 costs a rebuild and nothing else. Bots reach it through `MemorySearch
 {botId?, query, limit?}` (the `memory_search` MCP tool, offered only where the
-engine stamps `ZERON_BOT_ID`), which sweeps first and answers with ranked
-passages, their topic path and their file; the engine scopes an agent caller to
+engine stamps `ZERON_BOT_ID`), which sweeps first and answers with `{hits,
+topics}`: ranked passages with their topic path and their file, and the same
+topic listing the prompt carries. The engine scopes an agent caller to
 the bot whose own conversation is calling. Reading and grepping the files stays
 legitimate and remains the fallback truth.
 
@@ -148,7 +154,7 @@ The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
 session row's frame with the bot's avatar placeholder, its `@handle`, a badge of
 its **conversation's** state (the chat row's own `status`, so nothing is polled)
-and, for the conversation open in this window, its context ring; a click opens
+and the pill of its running threads; a click opens
 that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
 and the rail shows none. A conversation's open child threads are **not** a
 surface of Crosspond's own: the engine makes each as an ordinary child chat of
@@ -359,6 +365,23 @@ binding, and its home as the cwd) and its bundled skills. It *is* the first-run
 experience, and it is a normal bot: same prompt assembly, same voice (ADR 0014),
 same threads and memory. A profile that already has bots keeps them; a start
 only refreshes Settings' own skills, so an upgraded engine adds no second row.
+
+**It is seeded onto a harness this device has** (ADR 0018). The engine's own
+default (`ZERON_HARNESS`, else `claude-code`) is a fallback for chats with no
+config row, not a claim that the agent is installed: on a machine without
+`claude`, seeding Settings on it made the first-run experience dead on arrival,
+and Settings is the only way a person makes another bot (issue 51).
+`settings_bot::seed_harness` therefore takes the engine default when the device
+offers it (so `ZERON_HARNESS` and `mock` keep working, and Claude Code keeps its
+precedence where it is actually here), else the first harness the device offers
+in catalog order — installed, and not switched off in Settings → Providers —
+and only with nothing at all installed does it keep the default, logging that
+the first turn will name what to install. The same rule repairs the *seeded*
+shape of an existing row (nothing written since, no model or effort pinned, its
+conversation equally untouched): a profile that upgrades onto a device where
+the seeded harness is missing is repointed once instead of staying broken. A
+binding the person wrote is never touched — a pinned model is a choice, as is
+any row a write has stamped.
 
 The other bots are made by asking it. `NewBot {name, purpose, harness, model?,
 reasoning?, projects?}` mints the id (an agent has none to hand out), makes the

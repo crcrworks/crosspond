@@ -386,7 +386,7 @@ return {
 	["ds.sidebar.show_less"] = "Show less",
 	["ds.sidebar.empty_projects_word"] = "Empty",
 	["ds.sidebar.empty_projects"] = "{n, plural, one {# empty project} other {# empty projects}}",
-	["ds.sidebar.activity"] = "Activity",
+	["ds.sidebar.activity"] = "Chat",
 	["ds.sidebar.working"] = "Working",
 	["ds.sidebar.asleep"] = "Asleep",
 	["ds.sidebar.bot_thread"] = "{name}’s thread",

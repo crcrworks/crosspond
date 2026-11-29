@@ -102,9 +102,6 @@ fn device_schema() -> Value {
     json!({ "type": "string", "description": "Host device id or exact name. Omit for the local engine." })
 }
 
-/// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
-/// conversation (a plain chat has no bot to report back to), and described with
-/// the brief discipline the engine states in the bot's prompt.
 /// A bot's own tool: ranked search over its `memory/` topic files. Offered only
 /// in a bot's conversation (there is no bot whose memory a plain chat would
 /// search), and described with the division the prompt states: `MEMORY.md` is
@@ -117,6 +114,9 @@ const AUTOMATIONS_DESCRIPTION: &str = "The automations you hold: what each fires
 
 const AUTOMATION_RUNS_DESCRIPTION: &str = "What one automation actually did: one execution each, newest first, with the reason it fired (as facts: the slot, whether it was late, what a catch-up covers), its status and its outcome.";
 
+/// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
+/// conversation (a plain chat has no bot to report back to), and described with
+/// the brief discipline the engine states in the bot's prompt.
 const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {

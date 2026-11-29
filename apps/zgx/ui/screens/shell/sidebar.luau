@@ -32,9 +32,6 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
--- The open chat (screens/chat/store): a bot's row reads how full its
--- conversation's context is from it, which costs no call of its own.
-local store = require("@app/screens/chat/store")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -465,12 +462,11 @@ end)
 
 -- The bots, as the sidebar's top section lists them (ADR 0009): each by
 -- its name and handle, and — where its conversation is a chat this device
--- has — that chat's own state (the engine's working / waiting / asking),
+-- has — that chat's own state (the engine's working / waiting / asking) and
 -- how many of its threads run (its subagents and its working side chats,
--- the count an activity row's pill carries: issue #24), and how full its
--- context is, as the chat's row already carries it (no second read, nothing
--- polled). A bot with no conversation yet, or one on a device whose chat
--- hasn't arrived, shows what it knows.
+-- the count an activity row's pill carries: issue #24). A bot with no
+-- conversation yet, or one on a device whose chat hasn't arrived, shows what
+-- it knows.
 --
 -- Its conversation is the bot's row here, so the lists of chats leave it
 -- out (`bot_chats` below): one bot, one row.
@@ -495,14 +491,6 @@ local bots = ui.computed(function(): { any }
 				-- subagents and its working side chats, issue #24.)
 				row.subagents = (c.running_subagents or 0) + (c.working_side_chats or 0)
 				break
-			end
-		end
-		if b.conversation and b.here then
-			local held = store.session:get()
-			if held and held.id == b.conversation and held.context_tokens ~= nil then
-				-- (The conversation open here: its context as the engine last
-				-- reported it, which is free — the chat's own row carries it.)
-				row.context = { tokens = held.context_tokens, window = held.context_window }
 			end
 		end
 		table.insert(out, row)
