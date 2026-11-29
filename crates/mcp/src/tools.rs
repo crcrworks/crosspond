@@ -26,6 +26,7 @@ use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Cross
 mod automations;
 mod bot_threads;
 mod bots_admin;
+mod commitments;
 mod commands;
 mod memory;
 mod delegation;
@@ -35,6 +36,9 @@ mod themes;
 pub use plugins::ListedTool;
 use automations::{AUTOMATION, AUTOMATION_RUNS, AUTOMATIONS};
 use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD};
+use commitments::{
+    COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
+};
 use bots_admin::{CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL, DELETE_BOT as DELETE_BOT_TOOL};
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 pub(crate) use plugins::is_plugin_tool_name;
@@ -114,10 +118,15 @@ const AUTOMATIONS_DESCRIPTION: &str = "The automations you hold: what each fires
 
 const AUTOMATION_RUNS_DESCRIPTION: &str = "What one automation actually did: one execution each, newest first, with the reason it fired (as facts: the slot, whether it was late, what a catch-up covers), its status and its outcome.";
 
+const COMMITMENT_DESCRIPTION: &str = "A durable obligation you still owe, kept in the engine's ledger rather than in prose. Bots do not make bare promises: when future work has a shape, use that object — an `automation` for a future run, `create_thread` for work to do now, a task or a decision — and do not write a commitment for it. Create one only for an otherwise unstructured obligation that would otherwise be forgotten: `create` with `title`, optional `description`, `checkAt` (RFC 3339, when the watchdog should look; an hour from now if omitted) and typed `refs` to what it depends on (a thread, an automation, a task, a chat, a turn, a message, or an external reference). When a check comes due and nothing is closing it, the engine wakes you with an `[owed]` turn carrying its facts. `update` moves `checkAt` or says `waitingUser` (you cannot move without the person); `close` needs a resolution — `done`, `cancelled`, or `superseded` when another object now carries it.";
+
+const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the engine's ledger, soonest check first — each with its status (pending, inProgress, waitingUser), check time, whether it is due, what it depends on, and how many `[owed]` wakes it has raised. Closed rows are shown only with `includeClosed`.";
+
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
-/// the brief discipline the engine states in the bot's prompt.
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work that should not sit in this conversation: a coding task in its own worktree, a long investigation, a second opinion. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. It runs in the background on this device: you get its result back as a turn labelled `[result for …]`, so end your turn when you have nothing else to do. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
+/// the boundary and brief discipline the engine states in the bot's prompt
+/// (issue 67: threads are the default place for work, not only for large tasks).
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Acknowledge the work in one line, start the thread, then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own.";
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -334,6 +343,43 @@ fn catalog() -> Vec<ToolDef> {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "How many runs to return (default 10), newest first." }
                 },
                 "required": ["automation"]
+            }),
+        },
+        ToolDef {
+            name: COMMITMENT,
+            description: COMMITMENT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "update", "close"],
+                        "description": "What to do: `create` an obligation with no automation, thread or task to carry it; `update` an open one; `close` it with a resolution."
+                    },
+                    "commitment": { "type": "string", "description": "For update/close: the commitment's id, a unique id prefix, or its exact title (see `commitments`)." },
+                    "title": { "type": "string", "description": "For create: what is owed, in one line (`the vendor's reply on the invoice`)." },
+                    "description": { "type": "string", "description": "For create/update: the detail your future self needs — what done looks like, and what it waits on." },
+                    "checkAt": { "type": "string", "description": "For create/update: when the watchdog should look next, RFC 3339 (`2026-12-01T08:00:00Z`). Not a time you hope it is done — the next moment it is worth checking. Default: an hour after creation." },
+                    "status": { "type": "string", "enum": ["pending", "inProgress", "waitingUser"], "description": "For update: `inProgress` while you work on it, `waitingUser` when you cannot move without the person. Closing is `close`, not a status." },
+                    "resolution": { "type": "string", "enum": ["done", "cancelled", "superseded"], "description": "For close: `done` (you did it), `cancelled` (it will not happen), `superseded` (an automation, thread, task or decision carries it now)." },
+                    "note": { "type": "string", "description": "For close: why, in one line — kept as the audit trail with the resolution." },
+                    "refs": { "type": "array", "description": "Typed dependencies, so the engine can read them: `{\"kind\":\"thread\",\"threadId\":…,\"chatId\":…}`, `{\"kind\":\"automation\",\"automationId\":…}`, `{\"kind\":\"task\",\"taskId\":…}`, `{\"kind\":\"chat\",\"chatId\":…}`, `{\"kind\":\"turn\",\"chatId\":…,\"turnId\":…}`, `{\"kind\":\"message\",\"chatId\":…,\"messageId\":…}`, `{\"kind\":\"external\",\"source\":…,\"reference\":…}`.", "items": { "type": "object" } },
+                    "sourceChatId": { "type": "string", "description": "Where it was raised, when that is not this conversation." },
+                    "sourceThreadId": { "type": "string", "description": "The thread it was raised in, when that is not a chat." }
+                },
+                "required": ["action"]
+            }),
+        },
+        ToolDef {
+            name: COMMITMENTS,
+            description: COMMITMENTS_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["pending", "inProgress", "waitingUser", "done", "cancelled"], "description": "Only rows in this state." },
+                    "includeClosed": { "type": "boolean", "description": "Include rows already closed (done/cancelled), newest check first." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "How many rows to return (default 50)." }
+                }
             }),
         },
         ToolDef {
@@ -1112,6 +1158,9 @@ impl Tools {
                 // An automation wakes a bot: only a bot's own conversation
                 // holds them (ADR 0017).
                 AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS => self.bot_id().is_some(),
+                // A commitment is a bot's own debt: only its conversation owes
+                // one (ADR 0018).
+                COMMITMENT | COMMITMENTS => self.bot_id().is_some(),
                 // Making and configuring bots is the settings bot's job, not
                 // every bot's (design 3.9): offered only in its conversation,
                 // and the engine refuses any other caller as well.
@@ -1148,6 +1197,8 @@ impl Tools {
             // schema declares no properties, so reading it is the whole tool.
             AUTOMATIONS => Box::pin(self.list_automations()).await,
             AUTOMATION_RUNS => Box::pin(self.automation_runs(parse(args)?)).await,
+            COMMITMENT => Box::pin(self.commitment(parse::<CommitmentArgs>(args)?)).await,
+            COMMITMENTS => Box::pin(self.list_commitments(parse::<CommitmentListArgs>(args)?)).await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
@@ -2773,6 +2824,28 @@ mod tests {
                         .push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "automations": [] }))
                 }
+                methods::LIST_COMMITMENTS => {
+                    self.reads
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "commitments": [] }))
+                }
+                methods::CREATE_COMMITMENT | methods::UPDATE_COMMITMENT | methods::CLOSE_COMMITMENT => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "commitment-1",
+                        "botId": "ada",
+                        "title": params["title"],
+                        "status": if method == methods::CLOSE_COMMITMENT { "done" } else { "pending" },
+                        "checkAt": "2026-12-01T08:00:00Z",
+                        "createdAt": "2026-12-01T07:00:00Z",
+                        "updatedAt": "2026-12-01T07:00:00Z",
+                    }))
+                }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })
         }
@@ -2794,6 +2867,45 @@ mod tests {
             .expect("an agent connection names its chat");
         let client = memory_client(zeron_rpc::agent_service(world, chat));
         Tools::new(Arc::new(Crosspond::with_client(client, origin)))
+    }
+
+    #[tokio::test]
+    async fn create_thread_presents_threads_as_the_default_place_for_work() {
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == "create_thread")
+            .expect("listed in a bot's conversation");
+        let text = def.description;
+        // The default boundary, not a short list of unusually large tasks
+        // (issue 67).
+        assert!(text.contains("default place for work"), "{text}");
+        for owned in [
+            "code or file changes",
+            "investigation and diagnosis, even when brief",
+            "verification (tests, logs, builds)",
+            "creating or changing an artifact",
+            "research beyond a quick factual lookup",
+            "long-running",
+        ] {
+            assert!(text.contains(owned), "{owned}: {text}");
+        }
+        for kept in [
+            "quick factual answers",
+            "decisions and thinking",
+            "auditing and synthesising",
+        ] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        // One independent task per thread, not one per step.
+        assert!(text.contains("one thread per independent task"), "{text}");
+        assert!(
+            text.contains("do not split a task into a thread per step"),
+            "{text}"
+        );
+        // The brief discipline and the result return are preserved.
+        assert!(text.contains("usually under 100 words"), "{text}");
+        assert!(text.contains("leave the approach to the thread"), "{text}");
+        assert!(text.contains("[result for …]"), "{text}");
     }
 
     #[tokio::test]
@@ -2848,6 +2960,184 @@ mod tests {
                 .iter()
                 .any(|(method, _)| method == methods::LIST_AUTOMATIONS),
             "it read the list: {reads:?}"
+        );
+    }
+
+    /// A bot's obligations: offered only in a bot's own conversation, and the
+    /// three actions go to the engine as what the caller meant (a create names
+    /// no bot — the engine pins it to the conversation's).
+    #[tokio::test]
+    async fn a_bot_grows_moves_and_closes_one_commitment() {
+        let world = Arc::new(World::default());
+        let tools = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            tools.list().iter().any(|def| def.name == COMMITMENTS),
+            "a bot's conversation is offered its ledger"
+        );
+
+        let made = tools
+            .call(
+                COMMITMENT,
+                json!({
+                    "action": "create",
+                    "title": "the vendor's reply",
+                    "description": "the invoice thread's answer",
+                    "checkAt": "2026-12-01T08:00:00Z",
+                    "refs": [
+                        { "kind": "external", "source": "mail", "reference": "invoice-42" }
+                    ],
+                }),
+            )
+            .await
+            .expect("create");
+        assert_eq!(made["commitment"]["id"], "commitment-1");
+
+        let moved = tools
+            .call(
+                COMMITMENT,
+                json!({
+                    "action": "update",
+                    "commitment": "commitment-1",
+                    "status": "waitingUser",
+                    "checkAt": "2026-12-02T08:00:00Z",
+                }),
+            )
+            .await
+            .expect("update");
+        assert_eq!(moved["commitment"]["status"], "pending", "{moved}");
+
+        let closed = tools
+            .call(
+                COMMITMENT,
+                json!({
+                    "action": "close",
+                    "commitment": "the vendor's reply",
+                    "resolution": "done",
+                    "note": "answered in the thread",
+                }),
+            )
+            .await
+            .expect("close");
+        assert_eq!(closed["commitment"]["status"], "done", "{closed}");
+
+        let writes = world.writes.lock().unwrap().clone();
+        let by_method = |method: &str| {
+            writes
+                .iter()
+                .find(|(name, _)| name == method)
+                .map(|(_, params)| params.clone())
+                .unwrap_or_else(|| panic!("no {method} call: {writes:?}"))
+        };
+        let created = by_method(methods::CREATE_COMMITMENT);
+        assert_eq!(created["title"], "the vendor's reply");
+        assert_eq!(created["checkAt"], "2026-12-01T08:00:00Z");
+        assert_eq!(created["refs"][0]["reference"], "invoice-42");
+        assert!(created["botId"].is_null(), "the engine pins the bot: {created}");
+        let updated = by_method(methods::UPDATE_COMMITMENT);
+        assert_eq!(updated["commitmentId"], "commitment-1");
+        assert_eq!(updated["status"], "waitingUser");
+        let done = by_method(methods::CLOSE_COMMITMENT);
+        assert_eq!(done["commitmentId"], "the vendor's reply");
+        assert_eq!(done["resolution"], "done");
+        assert_eq!(done["note"], "answered in the thread");
+    }
+
+    /// Closing is not a status and not a sentence: without a resolution the
+    /// tool refuses before it writes anything.
+    #[tokio::test]
+    async fn a_close_without_a_resolution_writes_nothing() {
+        let world = Arc::new(World::default());
+        let tools = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let refused = tools
+            .call(
+                COMMITMENT,
+                json!({ "action": "close", "commitment": "the vendor's reply" }),
+            )
+            .await
+            .expect_err("a close needs a resolution");
+        assert!(
+            refused.to_string().contains("resolution"),
+            "the refusal says what is missing: {refused}"
+        );
+        assert!(world.writes.lock().unwrap().is_empty());
+    }
+
+    /// The ledger is what a bot owes, so a plain chat's agent is offered none
+    /// of it — and an empty list says so rather than reading as success.
+    #[tokio::test]
+    async fn commitments_lists_what_the_bot_owes_with_no_arguments() {
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == COMMITMENTS)
+            .expect("listed");
+        assert!(
+            def.input_schema.get("required").is_none(),
+            "nothing to name: {}",
+            def.input_schema
+        );
+        let world = Arc::new(World::default());
+        let plain = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-plain".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !plain.list().iter().any(|def| def.name == COMMITMENT
+                || def.name == COMMITMENTS),
+            "an obligation has an owner, and this conversation has no bot"
+        );
+        let tools = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let answer = tools.call(COMMITMENTS, json!({})).await.expect("the list");
+        assert_eq!(answer["commitments"], json!([]));
+        assert!(
+            answer["note"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Nothing owed"),
+            "{answer}"
+        );
+        let reads = world.reads.lock().unwrap();
+        assert!(
+            reads
+                .iter()
+                .any(|(method, _)| method == methods::LIST_COMMITMENTS),
+            "it read the ledger: {reads:?}"
+        );
+        assert_eq!(
+            reads
+                .iter()
+                .find(|(method, _)| method == methods::LIST_COMMITMENTS)
+                .map(|(_, params)| params.clone())
+                .expect("the read")
+                ["includeClosed"],
+            json!(false)
         );
     }
 

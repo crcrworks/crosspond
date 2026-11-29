@@ -305,6 +305,34 @@ pub mod methods {
     /// The same event never fires twice, and one that arrives while a run is
     /// working is folded into that run instead of starting a second.
     pub const POST_AUTOMATION_EVENT: &str = "PostAutomationEvent";
+    /// `CreateCommitment {botId?, title, description?, checkAt?, refs?,
+    /// sourceChatId?, sourceThreadId?}` → the row: a durable obligation a bot
+    /// still owes (issue #63, ADR 0018).
+    ///
+    /// An agent may write one only for the bot whose conversation it is running
+    /// in — the engine replaces `botId` with that bot, exactly as it does for
+    /// automations — and the obligation is written to the engine's ledger, not
+    /// inferred from prose. `checkAt` is when the watchdog should look (RFC
+    /// 3339); a row with none gets [`DEFAULT_CHECK_MINUTES`] from now.
+    ///
+    /// [`DEFAULT_CHECK_MINUTES`]: zeron_proto::commitment::DEFAULT_CHECK_MINUTES
+    pub const CREATE_COMMITMENT: &str = "CreateCommitment";
+    /// `ListCommitments {botId?, status?, includeClosed?, limit?}` →
+    /// `{commitments}`: who is waiting on what. An agent reads its own bot's
+    /// rows, whatever it named; the app (and a later sidepane) reads all of
+    /// them, or one bot's.
+    pub const LIST_COMMITMENTS: &str = "ListCommitments";
+    /// `UpdateCommitment {commitmentId, title?, description?, checkAt?, status?,
+    /// refs?, sourceChatId?, sourceThreadId?}` → the row: what the owner changed
+    /// about an open obligation. Closing is [`Self::CLOSE_COMMITMENT`]'s, so a
+    /// status of `done`/`cancelled` is refused here rather than written without
+    /// a disposition. An agent may change only its own bot's rows.
+    pub const UPDATE_COMMITMENT: &str = "UpdateCommitment";
+    /// `CloseCommitment {commitmentId, resolution, note?}` → the row: an auditable
+    /// disposition (`done`, `cancelled`, `superseded`) and the time it was
+    /// closed. A closed row is not closed twice (the record of how it ended is
+    /// not rewritten).
+    pub const CLOSE_COMMITMENT: &str = "CloseCommitment";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -1119,6 +1147,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DELETE_AUTOMATION
             | methods::LIST_AUTOMATION_RUNS
             | methods::POST_AUTOMATION_EVENT
+            // A bot's own commitments: what it owes and has not closed
+            // (ADR 0018). Same gate as automations: the engine pins every call
+            // to the bot whose conversation is calling, so one bot can neither
+            // read nor close another's obligations.
+            | methods::CREATE_COMMITMENT
+            | methods::LIST_COMMITMENTS
+            | methods::UPDATE_COMMITMENT
+            | methods::CLOSE_COMMITMENT
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the

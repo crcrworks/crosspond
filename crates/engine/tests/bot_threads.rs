@@ -335,6 +335,12 @@ async fn a_bot_thread_runs_and_its_result_comes_back_once() {
         "the bot's own turn is not its result: {result_prompt}"
     );
     assert!(result_prompt.contains("Answer your person"));
+    // The completion hook rides the path that already exists (issue 34): the
+    // bot is asked to bank what the thread taught before it answers.
+    assert!(
+        result_prompt.contains("bank what outlives this thread"),
+        "the extraction nudge rides the result turn: {result_prompt}"
+    );
 
     // Exactly once: one thread run, one result turn.
     tokio::time::sleep(Duration::from_millis(400)).await;
