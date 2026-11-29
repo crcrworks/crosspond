@@ -347,6 +347,42 @@ it, stays the bot's.
   threads — the read belongs where the section is, so no tab and no panel row can
   gate it out of reach.
 
+### What a bot still owes: a ledger row and an `[owed]` watchdog (ADR 0018)
+
+A bot does not make bare promises: future work becomes an automation (ADR 0017),
+a thread (ADR 0006), a task or a decision whenever one fits. Underneath those
+objects sits the thin safety net for the obligation that has no other shape — one
+row, `zeron_proto::Commitment` (`crates/proto/src/commitment.rs`): the owning
+bot, where it was raised, title and description, a status, a `check_at` for the
+next look, typed `refs` to what it depends on, and how its last wake went.
+
+- **Five statuses, closed rows keep their disposition.** `pending`,
+  `inProgress`, `waitingUser`, `done`, `cancelled` — `waitingUser` is the one
+  that matters: the bot cannot move without the person, which is not a bot-owned
+  row in progress. Closing is not a status: `close` needs a resolution
+  (`done`, `cancelled` or `superseded` when an automation, thread or task now
+  carries it), kept with a note as the audit trail, and a closed row never
+  reopens.
+- **The ledger is one device-local file** (`commitments.json`, beside
+  `automations.json`, `crates/engine/src/commitments.rs`), written atomically;
+  closed rows are pruned to the recent 2000, open rows never.
+- **Firing is only an enqueue, once per window, and only when nobody is on it.**
+  One tick enqueues a `[owed]` turn onto the owner's durable bot turn queue whose
+  body is facts (status, how overdue, refs, wake count, how to close). The wake
+  moves `check_at` out by `recheck` (30 min) and counts itself, so the same row
+  raises one turn per window rather than one per tick; nothing is raised while
+  the owner's conversation or a referenced chat has live activity, or while the
+  previous wake's turn has not been delivered. The engine performs no work of
+  its own: what a due obligation means stays with the bot.
+- **Refs are data.** `CommitmentRef` is a tagged set — thread, automation, task,
+  chat, turn, message, or an external reference the bot recorded — read by the
+  wake, never scraped from the transcript.
+- **Tools and boundary.** `commitment` (create/update/close) and `commitments`
+  (list) are offered only in a bot's own conversation, and the IPC calls behind
+  them pin an agent to that bot: it cannot read, move or close another's rows.
+  The app's own connection reads all of them — the surface a later sidepane will
+  show as "who is waiting on what".
+
 ### Making a bot: there is one, and it makes the rest (ADR 0015)
 
 A person does not create bots in a form. The engine ships exactly one —

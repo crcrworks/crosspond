@@ -363,6 +363,9 @@ struct DocHostInner {
     /// Automations (engine assembly): the ledger an automation is written to
     /// and the tick that fires it (issue #31, ADR 0017).
     automations: OnceLock<crate::automations::AutomationStore>,
+    /// Commitments (engine assembly): the durable ledger of open obligations,
+    /// and the watchdog that raises them (issue #63, ADR 0018).
+    commitments: OnceLock<crate::commitments::CommitmentStore>,
     /// Connectivity watch (`WatchConnectivity`): lazily-started monitor
     /// publishes the edge posture on change (see `watch_connectivity`).
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
@@ -1414,6 +1417,7 @@ impl DocHost {
                 memory_index: OnceLock::new(),
                 bot_mentions: OnceLock::new(),
                 automations: OnceLock::new(),
+                commitments: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
                 workspace_wired: tokio::sync::Notify::new(),
@@ -1811,6 +1815,17 @@ impl DocHost {
     /// The automations ledger, when this assembly has one.
     pub fn automations(&self) -> Option<crate::automations::AutomationStore> {
         self.inner.automations.get().cloned()
+    }
+
+    /// Wire the commitments ledger (engine assembly): the commitment calls
+    /// write to it, and its watchdog raises what nothing is closing.
+    pub fn set_commitments(&self, commitments: crate::commitments::CommitmentStore) {
+        let _ = self.inner.commitments.set(commitments);
+    }
+
+    /// The commitments ledger, when this assembly has one.
+    pub fn commitments(&self) -> Option<crate::commitments::CommitmentStore> {
+        self.inner.commitments.get().cloned()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:
