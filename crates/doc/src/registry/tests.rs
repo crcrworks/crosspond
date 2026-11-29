@@ -3327,6 +3327,9 @@ fn a_bots_linked_projects_travel_with_its_row() {
 
     // Written whole: an update replaces the list rather than appending to it,
     // and an upsert with no links clears them (the row is re-asserted).
+    // (A later millisecond, as a person's second edit always is: the same one
+    // settles by device, and "viewer" would take the tie.)
+    std::thread::sleep(std::time::Duration::from_millis(3));
     assert!(host.set_bot_projects("ada", &[link("pond-space", None), link("site-space", Some("the site"))]).unwrap());
     assert_eq!(host.bot("ada").unwrap().unwrap().projects.len(), 2);
     host.upsert_bot(&bot_row("ada", "host")).unwrap();
