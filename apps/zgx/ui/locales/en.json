@@ -501,7 +501,7 @@
       "show_less": "Show less",
       "empty_projects_word": "Empty",
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
-      "activity": "Activity",
+      "activity": "Chat",
       "working": "Working",
       "asleep": "Asleep",
       "bot_thread": "{name}’s thread"

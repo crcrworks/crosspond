@@ -50,7 +50,9 @@ end
 
 test("Activity: Activity lists every chat newest first, no groups, its shelves folded at the foot", function()
 	local app = open()
-	expect(shows(app, "Activity")).to_be(true)
+	-- (Its heading is Chat: the view's own name stays on the menu's rows.)
+	expect(shows(app, "Chat")).to_be(true)
+	expect(shows(app, "Activity")).to_be(false)
 	-- (No project headers: one list.)
 	expect(shows(app, "Atlas")).to_be(false)
 	expect(shows(app, "Borealis")).to_be(false)
@@ -200,7 +202,7 @@ test("Activity: the view menu opens its settings, and holds what it stands aside
 	-- a new section, out of reach.
 	local function line(label: string): string
 		for l in app:tree():gmatch("[^\n]+") do
-			if l:find(`"{label}"`, 1, true) and not l:find(" button \"Activity\" 13,", 1, true) then
+			if l:find(`"{label}"`, 1, true) then
 				return l
 			end
 		end
@@ -234,7 +236,7 @@ test("Activity: Activity off, the sidebar is grouped as it was", function()
 	settle(app)
 	expect(shows(app, "Atlas")).to_be(true)
 	expect(shows(app, "Working")).to_be(false)
-	expect(shows(app, "Activity")).to_be(false)
+	expect(shows(app, "Chat")).to_be(false)
 end)
 
 test("Activity: idle chats are archived after the days set, never one waiting on you", function()

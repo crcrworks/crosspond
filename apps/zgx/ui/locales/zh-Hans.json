@@ -501,7 +501,7 @@
       "show_less": "显示更少",
       "empty_projects_word": "空项目",
       "empty_projects": "{n, plural, other {# 个空项目}}",
-      "activity": "动态",
+      "activity": "聊天",
       "working": "进行中",
       "asleep": "已休眠",
       "bot_thread": "{name}’s thread"
