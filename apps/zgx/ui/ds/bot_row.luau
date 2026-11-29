@@ -13,11 +13,13 @@
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool? }
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
--- context? }`. `status` is the conversation's own state as the sidebar
--- already knows it ("working", "waiting", "input", "approval", "failed",
--- "done": the engine's own reading, never a clock of this row's), and
--- `context` is `{ tokens, window }` once that conversation's host has
--- reported one. A bot with no conversation, or one on a device that is not
+-- context?, subagents? }`. `status` is the conversation's own state as the
+-- sidebar already knows it ("working", "waiting", "input", "approval", "failed",
+-- "done": the engine's own reading, never a clock of this row's), `context`
+-- is `{ tokens, window }` once that conversation's host has reported one, and
+-- `subagents` is how many threads of its conversation run now (its subagents
+-- and its working side chats, the count an activity row's pill carries:
+-- issue #24). A bot with no conversation, or one on a device that is not
 -- here, shows what it knows and nothing more.
 
 local Avatar = require("@self/avatar")
@@ -40,6 +42,9 @@ export type Bot = {
 	here: boolean?,
 	status: status.Kind?,
 	context: { tokens: number?, window: number? }?,
+	-- (Its conversation's threads running now: its subagents and its working
+	-- side chats. Its row's pill says so, as an activity row's does.)
+	subagents: number?,
 }
 
 export type Props = {
@@ -162,6 +167,13 @@ function M.BotRow(props: Props): Node
 					return bot().here == false
 				end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
 			if compact then nil else state_badge(bot),
+			-- (How many of its conversation's threads run now, where an
+			-- activity row's pill stands: what a bot's row could not say
+			-- while its conversation was the only row carrying it, issue
+			-- #24.)
+			SessionRow.subagents(function(): number
+				return bot().subagents or 0
+			end),
 			corner(bot),
 		},
 	}

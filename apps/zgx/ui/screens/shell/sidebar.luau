@@ -465,10 +465,15 @@ end)
 
 -- The bots, as the sidebar's top section lists them (ADR 0009): each by
 -- its name and handle, and — where its conversation is a chat this device
--- has — that chat's own state (the engine's working / waiting / asking)
--- and how full its context is, as the chat's row already carries it (no
--- second read, nothing polled). A bot with no conversation yet, or one on
--- a device whose chat hasn't arrived, shows what it knows.
+-- has — that chat's own state (the engine's working / waiting / asking),
+-- how many of its threads run (its subagents and its working side chats,
+-- the count an activity row's pill carries: issue #24), and how full its
+-- context is, as the chat's row already carries it (no second read, nothing
+-- polled). A bot with no conversation yet, or one on a device whose chat
+-- hasn't arrived, shows what it knows.
+--
+-- Its conversation is the bot's row here, so the lists of chats leave it
+-- out (`bot_chats` below): one bot, one row.
 local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
 	local out: { any } = {}
@@ -485,6 +490,10 @@ local bots = ui.computed(function(): { any }
 			if c.id == b.conversation then
 				row.status = c.status
 				row.title = c.title
+				-- (How many threads are running now: the chat row's own
+				-- count, the one an activity row's pill carries — its
+				-- subagents and its working side chats, issue #24.)
+				row.subagents = (c.running_subagents or 0) + (c.working_side_chats or 0)
 				break
 			end
 		end
@@ -586,10 +595,19 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	-- (Which have sessions listed, and which archived ones.)
 	-- (By group: a repository isn't empty while any clone of it has a session.)
 	local just_group = if just then by[just] else nil
+	-- (A bot's conversation is its row in the bots' section, not a chat of
+	-- its own here: one bot, one row — issue #24. A thread a bot started is
+	-- an ordinary chat still, and stays in the list.)
+	local bot_chats: { [string]: boolean } = {}
+	for _, b in now.bots or {} do
+		if b.conversation then
+			bot_chats[b.conversation] = true
+		end
+	end
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
 		local group = if c.project then by[c.project] else nil
-		if group then
+		if group and not bot_chats[c.id] then
 			listed[group] = true
 		end
 	end
@@ -610,6 +628,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
+		if bot_chats[c.id] then
+			continue
+		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
