@@ -82,6 +82,10 @@ threads.seed("z1", {
 })
 
 local which = ui.state("test_bot_pane_session", "z1")
+-- (As the shell passes it: a state of the id, which the panel follows.)
+local session = ui.computed(function(): string
+	return which:get()
+end)
 ui.command {
 	id = "test.bot_pane_z1",
 	title = "The bot's conversation",
@@ -103,12 +107,12 @@ return ui.column {
 	-- (Under the window's own buttons, which this fixture has no shell to
 	-- stand them in: the pane starts where the title bar ends.)
 	pt = ui.raw(38, "the title bar's strip, which this fixture has no shell for"),
-	ui.presence(which, function(id: string): Node
+	ui.presence(which, function(_id: string): Node
 		return Panel.Panel {
 			visible = function(): boolean
 				return true
 			end,
-			session = { id = id },
+			session = session,
 			project = { id = "p1", path = "/proj", name = "proj" },
 			w_full = true,
 			h_full = true,

@@ -96,6 +96,22 @@ fn an_ordinary_chat_keeps_the_panel_s_home() {
 }
 
 #[test]
+fn the_all_threads_row_opens_the_archive_of_every_thread() {
+    let mut app = pane();
+    assert!(!shows(&mut app, "Measure the transcript's layout"), "the archive is not in front at start: {}", app.tree());
+    app.click("#panel-bot-info-archive");
+    app.frames(30);
+    // Every thread it started, the settled one with them, newest first.
+    let tree = app.tree();
+    assert!(tree.contains("Measure the transcript's layout"), "{tree}");
+    assert!(tree.contains("Audit the parser's fuzz targets"), "{tree}");
+    assert!(tree.contains("Check the release notes"), "{tree}");
+    // (A tab is in front now: the strip is back, and the tab bar with it.)
+    assert!(app.find("#panel-strip").is_some(), "{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
 fn the_bot_s_actions_open_its_own_tools() {
     let mut app = pane();
     // Its browser, a tab of the conversation's panel.
