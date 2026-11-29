@@ -1239,7 +1239,7 @@ M.Page = ui.component(function(props: Props): Node
 	end
 	-- (A conversation whose bot started threads has no row for its archive
 	-- here: the archive is entered from the bot's own pane, which stands in
-	-- this home's place for a bot's conversation — ADR 0014, issue #38.)
+	-- this home's place for a bot's conversation — ADR 0015, issue #38.)
 	if sid and props.new_side_chat and props.fork then
 		local new_side, fork = props.new_side_chat, props.fork
 		table.insert(choices, { id = "panel-open-side-chat", icon = "side-chat", label = "panel.empty.side_chat", key = "S", run = function()

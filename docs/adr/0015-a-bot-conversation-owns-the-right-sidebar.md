@@ -1,4 +1,4 @@
-# ADR 0014: A bot's conversation owns the right sidebar
+# ADR 0015: A bot's conversation owns the right sidebar
 
 - Status: Accepted
 - Date: 2026-11-29
@@ -53,7 +53,8 @@ threads' mode-switch button goes away".
    it runs on, and the state dot of its conversation — the chat row's own
    reading), then its tools as icons alone (browser, terminal, files) with the
    provider its turns run on at the row's end. Under that: **Running** (its
-   open threads, newest first, each with a status glyph, title, how long ago it
+   open threads, newest first — newest *created*, the archive's own order, not
+   last-activity order — each with a status glyph, title, how long ago it
    moved and a state badge; a click opens the child's chat as the archive's
    rows do), **Automations** (an empty state until the engine's automations
    land — issue #31 — so the layout arrives once and says what would be there

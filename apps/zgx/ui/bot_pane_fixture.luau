@@ -1,6 +1,6 @@
 -- A bot's conversation with the right panel open, for
 -- tests/bot_pane.test.luau: the panel the bot's own surface stands in
--- (screens/panel/bot_info, ADR 0014), over made-up rows as the shell's store
+-- (screens/panel/bot_info, ADR 0015), over made-up rows as the shell's store
 -- has them (a bot, its conversation, an ordinary chat beside it).
 --
 -- Here, beside app.luau, as a mounted script loads modules from its own

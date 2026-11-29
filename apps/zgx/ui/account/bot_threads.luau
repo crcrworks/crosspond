@@ -14,7 +14,7 @@
 --                                    shows, since a settled one's result is
 --                                    in the chat
 --   bot_threads.open_newest_first(c)  the same, newest first: the pane's
---                                    Running list (ADR 0014)
+--                                    Running list (ADR 0015)
 --   bot_threads.settled(chat)        the rest, newest first: the archive's
 --
 -- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
@@ -75,7 +75,7 @@ function M.active(chat: string?): { Thread }
 	return out
 end
 
--- The open ones, newest first: the pane's Running list (ADR 0014). The
+-- The open ones, newest first: the pane's Running list (ADR 0015). The
 -- store keeps creation-ascending, as a read returns them, so this reverses
 -- it, as `all` and `settled` do.
 function M.open_newest_first(chat: string?): { Thread }

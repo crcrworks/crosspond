@@ -164,15 +164,16 @@ first, with its state and when it moved. Both read
 `sessions.bot_threads` action once per change of the conversation's row or its
 children (a stamp), never on a timer: the engine has no thread stream yet.
 
-### A bot's conversation owns the right sidebar (ADR 0014)
+### A bot's conversation owns the right sidebar (ADR 0015)
 In a bot's context — its own conversation, or a thread it started, both rows
 carrying the bot's `bot` id — the right sidebar is the bot's information
 surface (`ui/screens/panel/bot_info.luau`) rather than the panel's home, and it
-has no tab bar while no tab is open on it (ADR 0014, issue #38). Its
+has no tab bar while no tab is open on it (ADR 0015, issue #38). Its
 operational view is who the bot is (avatar, name, `bot` badge, `@handle`,
 device, its conversation's state dot), its tools as icons alone (browser,
 terminal, files) with what its turns run (its binding's harness) at the row's
-end, then **Running** (its open threads, newest first, each with a state glyph,
+end, then **Running** (its open threads, newest first — newest *created*, the
+archive's own order — each with a state glyph,
 when it moved and a badge, a click opening the child's chat), **Automations**
 (a standing empty state until the engine has them, issue #31) and the **All
 threads** row with every thread it ever started counted, which opens the
