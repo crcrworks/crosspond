@@ -1,6 +1,6 @@
 -- A bot's conversation with the right panel open, for
 -- tests/bot_pane.test.luau: the panel the bot's own surface stands in
--- (screens/panel/bot_info, ADR 0013), over made-up rows as the shell's store
+-- (screens/panel/bot_info, ADR 0014), over made-up rows as the shell's store
 -- has them (a bot, its conversation, an ordinary chat beside it).
 --
 -- Here, beside app.luau, as a mounted script loads modules from its own
@@ -36,6 +36,9 @@ sessions.now:set(({
 }) :: any)
 
 -- Ada's two open threads (the strip's own rows, as the engine lists them).
+--
+-- Created in an order that is not their titles' (bt2 before bt1), so a list
+-- that keeps creation order and one that reverses it read differently.
 threads.seed("z1", {
 	{
 		id = "bt1",
@@ -47,7 +50,7 @@ threads.seed("z1", {
 		brief = "Add a fuzz target for the parser.",
 		device = "mac",
 		status = "running",
-		created = at - 900,
+		created = at - 300,
 		updated = at - 30,
 		settled = 0,
 	},
@@ -61,7 +64,7 @@ threads.seed("z1", {
 		brief = "Read the draft release notes.",
 		device = "mac",
 		status = "awaitingInput",
-		created = at - 600,
+		created = at - 900,
 		updated = at - 60,
 		settled = 0,
 	},
@@ -100,6 +103,23 @@ ui.command {
 		which:set("s2")
 	end,
 }
+-- The panel's width, as the shell's seam gives it: 0 is shut all the way
+-- (the panel keeps its tabs, and hides what is in it from Tab).
+local pane_w = ui.state("test_bot_pane_width", nil :: number?)
+ui.command {
+	id = "test.bot_pane_shut",
+	title = "Shut the panel",
+	run = function()
+		pane_w:set(0)
+	end,
+}
+ui.command {
+	id = "test.bot_pane_open_pane",
+	title = "Open the panel",
+	run = function()
+		pane_w:set(nil)
+	end,
+}
 
 return ui.column {
 	w_full = true,
@@ -114,7 +134,9 @@ return ui.column {
 			end,
 			session = session,
 			project = { id = "p1", path = "/proj", name = "proj" },
-			w_full = true,
+			w = function(): number?
+				return pane_w:get()
+			end,
 			h_full = true,
 		}
 	end, { w_full = true, grow = 1, min_h = 0 }),

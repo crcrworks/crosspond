@@ -1,6 +1,6 @@
 --!strict
 -- The right sidebar in a bot's context: the bot's own information surface
--- (ADR 0013, issue #38). A bot's conversation, and the child threads it
+-- (ADR 0014, issue #38). A bot's conversation, and the child threads it
 -- started, show this instead of the panel's home: who the bot is, what its
 -- threads are doing right now, its automations, a way into the archive of
 -- every thread, and — behind the gear at its top right — the bot's own
@@ -359,7 +359,7 @@ function M.Pane(props: Props): Node
 		if id then
 			BotThreadsStore.follow(id, BotThreadsStore.stamp(id))
 		end
-		return BotThreadsStore.active(id)
+		return BotThreadsStore.open_newest_first(id)
 	end)
 	local function showing(): string
 		local id = chat:get() or ""

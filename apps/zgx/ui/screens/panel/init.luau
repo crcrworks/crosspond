@@ -85,7 +85,7 @@ local Files = require("@app/screens/files")
 -- is this panel's.
 local Threads = require("@account/bot_threads")
 local ThreadsView = require("@app/screens/panel/bot_threads")
--- A bot's own surface here (ADR 0013, issue #38): its conversation's panel
+-- A bot's own surface here (ADR 0014, issue #38): its conversation's panel
 -- shows who it is, what its threads are doing, its automations, the way
 -- into its archive, and (behind the gear) its settings — not the panel's
 -- home, and with no tabs in front of them.
@@ -1535,7 +1535,7 @@ M.Panel = ui.component(function(props: Props): Node
 		return nil
 	end
 	-- The bot whose surface `k` shows, if it is one's: its conversation, or a
-	-- thread a bot started (ADR 0013).
+	-- thread a bot started (ADR 0014).
 	local function bot_context(k: string?): BotInfo.Context?
 		if not k then
 			return nil
@@ -1770,9 +1770,11 @@ M.Panel = ui.component(function(props: Props): Node
 			shrink = 0,
 			hidden = function(): boolean
 				-- (A bot's pane has no tab bar until a tab is open on it: no
-				-- tabs means no mode to switch between, ADR 0013.)
+				-- tabs means no mode to switch between, ADR 0014. Shut, its
+				-- tabs stay built but nothing shows: `closed` keeps them out
+				-- of Tab, as it does for every other conversation.)
 				if bot_context(key:get()) then
-					return #tabs() == 0
+					return closed() or #tabs() == 0
 				end
 				return closed()
 			end,

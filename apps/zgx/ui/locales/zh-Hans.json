@@ -3609,7 +3609,7 @@
       "terminal": "终端",
       "files": "文件",
       "running": "执行中",
-      "running_empty": "今は実行中のものはありません。",
+      "running_empty": "目前没有正在运行的会话。",
       "automations": "自动化",
       "automations_empty": "还没有自动化。",
       "all_threads": "所有会话",

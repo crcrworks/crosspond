@@ -10,8 +10,11 @@
 --                                    has no stream for threads, and a timer
 --                                    would be the polling this UI doesn't do
 --   bot_threads.active(chat)         the ones still open (queued, running,
---                                    or asking): what the strip shows, since
---                                    a settled one's result is in the chat
+--                                    or asking), oldest first: what the strip
+--                                    shows, since a settled one's result is
+--                                    in the chat
+--   bot_threads.open_newest_first(c)  the same, newest first: the pane's
+--                                    Running list (ADR 0014)
 --   bot_threads.settled(chat)        the rest, newest first: the archive's
 --
 -- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
@@ -67,6 +70,19 @@ function M.active(chat: string?): { Thread }
 	for _, t in M.of(chat) do
 		if M.is_open(t) then
 			table.insert(out, t)
+		end
+	end
+	return out
+end
+
+-- The open ones, newest first: the pane's Running list (ADR 0014). The
+-- store keeps creation-ascending, as a read returns them, so this reverses
+-- it, as `all` and `settled` do.
+function M.open_newest_first(chat: string?): { Thread }
+	local out = {}
+	for _, t in M.of(chat) do
+		if M.is_open(t) then
+			table.insert(out, 1, t)
 		end
 	end
 	return out

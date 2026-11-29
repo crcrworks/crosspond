@@ -1,4 +1,4 @@
-# ADR 0013: A bot's conversation owns the right sidebar
+# ADR 0014: A bot's conversation owns the right sidebar
 
 - Status: Accepted
 - Date: 2026-11-29
@@ -95,7 +95,12 @@ threads' mode-switch button goes away".
   point: what a bot has to say about itself is the pane. A side chat's strip
   and the "open here" choices stay where they are for people's chats.
 - The pane holds no state the store does not: its view and its groups' folds
-  are the only things kept here, and only to survive a reload.
+  are the only things kept here, and only to survive a reload. Its skills
+  answer is kept the same way and for the same reason: read once per
+  conversation through `chat.invocations`, it stands as read rather than
+  asking again — a bot whose skills change during the session shows the list it
+  was given until the next reload. (A list a click could refresh would be the
+  alternative; nothing in the pane's shape needs one yet.)
 - Automations and the per-purpose model registry are stated in the pane before
   they exist (an empty state, and a note) so that landing them is a fill-in
   rather than a redesign.

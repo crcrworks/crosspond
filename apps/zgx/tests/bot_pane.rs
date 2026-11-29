@@ -1,9 +1,11 @@
-//! The right sidebar in a bot's context (ADR 0013, issue #38): a bot's
+//! The right sidebar in a bot's context (ADR 0014, issue #38): a bot's
 //! conversation shows the bot's own surface — who it is, its running
 //! threads, its automations, the way into its archive, and (behind the gear)
 //! its settings — where an ordinary conversation keeps the panel's home.
 //!
-//! `ui/tests/bot_pane.test.luau` has the same checks from the scripts' side.
+//! The pane's Running list is newest first (the archive's order): the fixture
+//! creates its two open threads in an order that is not their titles', so a
+//! list left in creation order reads differently from one reversed.
 
 use std::path::PathBuf;
 
@@ -45,6 +47,14 @@ fn a_bot_conversation_shows_the_bot_s_pane() {
     assert!(shows(&mut app, "Audit the parser's fuzz targets"), "{tree}");
     assert!(shows(&mut app, "Check the release notes"), "{}", app.tree());
     assert!(!shows(&mut app, "Measure the transcript's layout"), "{}", app.tree());
+    // (Created second, shown first: the list is newest first, not the
+    // store's creation order. `bt1` was made after `bt2`.)
+    let audit = app.bounds("#bot-info-thread-bt1");
+    let notes = app.bounds("#bot-info-thread-bt2");
+    assert!(
+        audit.y < notes.y,
+        "Running is oldest first: bt1 (newest) at {audit:?} is below bt2 at {notes:?}"
+    );
     // The automations section stands, empty (the engine's automations are a
     // change of their own): it says so rather than vanishing.
     assert!(shows(&mut app, "No automations yet."), "{}", app.tree());
@@ -120,6 +130,37 @@ fn the_bot_s_actions_open_its_own_tools() {
     assert!(app.error().is_none(), "{:?}", app.error());
     // (A tab is open: the strip is back, and the tab bar with it.)
     assert!(app.find("#panel-strip").is_some(), "{}", app.tree());
+}
+
+#[test]
+fn a_shut_bot_pane_keeps_its_strip_out_of_tab() {
+    let mut app = pane();
+    // A tab on the bot's pane, then the panel shut all the way: its tabs stay
+    // built (opening again shows them as they were) but nothing shows, so
+    // what is in it must not be reachable by Tab either.
+    app.click("role:button \"Browser\"");
+    app.frames(30);
+    assert!(!strip_hidden(&mut app, "#panel-strip"), "the strip is hidden with a panel that shows: {}", app.tree());
+    assert!(app.host.run_command("test.bot_pane_shut"), "no command test.bot_pane_shut");
+    app.frames(60);
+    let tree = app.tree();
+    assert!(
+        strip_hidden(&mut app, "#panel-strip"),
+        "a shut bot pane left its strip reachable by Tab: {tree}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Whether the node `id` names is marked hidden in the tree: drawn where
+/// nothing shows, kept out of Tab and assistive technology.
+fn strip_hidden(app: &mut TestApp, id: &str) -> bool {
+    let id = id.trim_start_matches('#');
+    let want = format!(" #{id} ");
+    app.tree()
+        .lines()
+        .find(|line| line.contains(&want))
+        .map(|line| line.contains(" hidden"))
+        .unwrap_or_else(|| panic!("no `{id}` in the tree"))
 }
 
 /// Every text row of the pane fits the pane's width at its least (300 px):
