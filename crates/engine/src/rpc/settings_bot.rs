@@ -397,6 +397,7 @@ impl EngineRpc {
                 bot.name.trim()
             ),
             reply_to: None,
+            expectation_id: None,
         });
         Ok(())
     }

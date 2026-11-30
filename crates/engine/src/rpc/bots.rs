@@ -1016,6 +1016,7 @@ impl EngineRpc {
             label,
             body: p.text,
             reply_to: None,
+            expectation_id: None,
         });
         RpcReply::value(&serde_json::json!({ "turnId": turn.id, "chatId": chat_id }))
     }
@@ -1095,12 +1096,34 @@ impl EngineRpc {
             /// reads `[reply from …]` rather than `[message from …]`.
             #[serde(default)]
             reply: bool,
+            /// This message needs an answer: a durable expectation is opened
+            /// on it, and the recipient's turn says how to close it (issue
+            /// #79). Opt-in, so loose FYI mail obliges nobody.
+            #[serde(default)]
+            expects_reply: bool,
+            /// When answering, the expectation the asking turn named: it closes
+            /// exactly that wait. Without it, a reply closes the one open wait
+            /// between the two conversations, when there is exactly one.
+            #[serde(default)]
+            expectation_id: Option<String>,
             #[serde(default)]
             from_chat_id: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         if p.text.trim().is_empty() {
             return Err(RpcError::BadParams("a message needs text".into()));
+        }
+        if p.expectation_id.is_some() && !p.reply {
+            return Err(RpcError::BadParams(
+                "expectationId names the wait an answer closes: pass reply: true with it".into(),
+            ));
+        }
+        if p.expects_reply && p.reply {
+            return Err(RpcError::BadParams(
+                "a reply answers a wait; it cannot ask for one (`expectsReply` is for the \
+                 question)"
+                    .into(),
+            ));
         }
         let sender_chat = match zeron_rpc::caller() {
             zeron_rpc::Caller::Agent { chat: Some(chat) } => chat,
@@ -1151,6 +1174,30 @@ impl EngineRpc {
                 target.id, chat.device_id
             )));
         }
+        // A question that expects an answer reserves its wait's id first: the
+        // turn carries it, and the ledger row is written under it with the turn
+        // as the correlation (issue #79).
+        let expectations = self.doc_host.reply_expectations();
+        if p.expects_reply && expectations.is_none() {
+            return Err(RpcError::Failed(
+                "the reply-expectation ledger is not wired here".into(),
+            ));
+        }
+        let expectation_id = if p.expects_reply {
+            expectations.as_ref().map(|store| store.next_id())
+        } else {
+            None
+        };
+        // Which wait this answer closes is settled *before* the answer is
+        // queued: naming one that isn't there fails the call with nothing
+        // delivered, rather than an answer the recipient got and the tool
+        // reports failed (a model retries, and the answer arrives twice).
+        let wait = if p.reply {
+            self.reply_wait(p.expectation_id.as_deref(), &sender_chat, &chat_id)?
+        } else {
+            None
+        };
+        let subject = p.text.clone();
         let turn = turns.enqueue(crate::bot_turns::NewTurn {
             bot_id: target.id.clone(),
             chat_id: chat_id.clone(),
@@ -1169,13 +1216,63 @@ impl EngineRpc {
             body: p.text,
             reply_to: Some(crate::bot_turns::ReplyTo {
                 bot_id: sender.id.clone(),
-                chat_id: sender_chat,
+                chat_id: sender_chat.clone(),
             }),
+            expectation_id: expectation_id.clone(),
         });
+        let mut opened = None;
+        if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
+            match store.create_with_id(
+                id,
+                crate::reply_expectations::NewExpectation {
+                    sender_bot_id: sender.id.clone(),
+                    sender_chat_id: sender_chat.clone(),
+                    recipient_bot_id: target.id.clone(),
+                    recipient_chat_id: chat_id.clone(),
+                    message_turn_id: turn.id.clone(),
+                    subject,
+                },
+                chrono::Utc::now(),
+            ) {
+                Ok((row, _)) => {
+                    tracing::info!(expectation = %row.id, from = %row.sender_bot_id,
+                        to = %row.recipient_bot_id, turn = %turn.id,
+                        "a bot asked for a reply and the wait is on the ledger");
+                    opened = Some(row.id);
+                }
+                Err(error) => tracing::error!(%error, turn = %turn.id,
+                    "a reply expectation couldn't be written; the message still goes"),
+            }
+        }
+        // An answer closes the wait it answers, exactly once. A duplicate
+        // delivery of the same answer finds it closed and changes nothing; a
+        // close that fails here leaves the answer delivered and the wait open,
+        // which the sender's surface shows.
+        let mut answered = None;
+        let mut already_closed = false;
+        if let (Some(store), Some(row)) = (expectations.as_ref(), wait.as_ref()) {
+            match store.close(
+                &row.id,
+                zeron_proto::reply_expectation::ReplyResolution::Answered,
+                None,
+                Some(turn.id.clone()),
+                chrono::Utc::now(),
+            ) {
+                Ok(closed) => {
+                    already_closed = !closed.changed();
+                    answered = Some(closed.row().id.clone());
+                }
+                Err(error) => tracing::warn!(%error, expectation = %row.id,
+                    "an answer could not close its reply expectation"),
+            }
+        }
         RpcReply::value(&serde_json::json!({
             "turnId": turn.id,
             "botId": target.id,
             "chatId": chat_id,
+            "expectationId": opened.or_else(|| answered.clone()),
+            "expectationClosed": answered,
+            "alreadyClosed": already_closed,
         }))
     }
 

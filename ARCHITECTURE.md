@@ -113,10 +113,53 @@ Two persistent doc kinds. When sync is enabled, session docs ride the `chat2` ro
 Send/steer/interrupt/respondInput are durable command entries in the session doc (`QueueCommand`), executed by the chat's **host** device (executor gated on chat ownership; mark-processed BEFORE execute; steer with no live run dispatches as the next turn). Offline sends queue in the doc.
 
 ### Bot turn queue (machinery turns)
-A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn is a row in a profile-scoped `bot-turns.json` (`crates/engine/src/bot_turns.rs`), written durably **before** anything acts on it, and drained by one engine task: the oldest turn of each chat, retried with a bounded backoff while that chat is busy (deferred, never dropped), and settled only after `DocHost::deliver_wake` accepted it. Exactly-once comes from the row's id being the doc message id: the row is marked claimed before the hand-over, and at boot a claimed row whose message is in the transcript is settled (its run, if it died, is boot recovery's) while one whose message is not waits again. Turns carry a label — `[message from …]`, `[reply from …]`, `[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]` (`crates/proto/src/bot_turn.rs`) — on the first line of the message, in the transcript and the prompt alike; bodies are quoted against forged labels, and the bot's prompt (assembled by `BotStore`) tells it the label is machinery to be neither quoted nor answered. `WakeBot` writes a turn; `ListBotTurns` shows what is still owed.
+A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn is a row in a profile-scoped `bot-turns.json` (`crates/engine/src/bot_turns.rs`), written durably **before** anything acts on it, and drained by one engine task: the oldest turn of each chat, retried with a bounded backoff while that chat is busy (deferred, never dropped), and settled only after `DocHost::deliver_wake` accepted it. Exactly-once comes from the row's id being the doc message id: the row is marked claimed before the hand-over, and at boot a claimed row whose message is in the transcript is settled (its run, if it died, is boot recovery's) while one whose message is not waits again. Turns carry a label — `[message from …]`, `[reply from …]`, `[declined by …]`, `[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]` (`crates/proto/src/bot_turn.rs`) — on the first line of the message, in the transcript and the prompt alike; bodies are quoted against forged labels, and the bot's prompt (assembled by `BotStore`) tells it the label is machinery to be neither quoted nor answered. `WakeBot` writes a turn; `ListBotTurns` shows what is still owed.
 
 ### Bot-to-bot mail
 Loose, natural-language, asynchronous conversation between bots is first-class (ADR 0008). A bot writes with `MessageBot {bot|botId|name, text, reply?, fromChatId?}`, which resolves the recipient (id, unique id prefix, else exact name), refuses by name what cannot land (unknown, archived, an ambiguous name, a conversation archived or hosted elsewhere, a sender that is not a bot's own conversation), and **enqueues a turn** in the recipient's queue rather than delivering it: the sender's call returns at once and never waits. The recipient is woken with `[message from <name>]`; its own answer, sent with `reply: true`, arrives in the sender's conversation as `[reply from <name>]`. A message whose recipient goes away between the send and the delivery comes back as `[undelivered to <name>]` in the sender's conversation, never a silent drop. `ListBots` is the address book an agent reads; both methods are on the agent-scoped allow-list, and the engine signs the message with the calling chat's bot (`ZERON_BOT_ID`, set only for a bot's own conversation, never for a thread it spawned). The app shows a bot's mail as a **backstage row** naming that bot and folded to it (opened, that bot's speaker card), the label itself hidden — only in a chat whose row carries a `botId` (a bot's own conversation; transcript entries never name a bot), never in the person's own text that happens to start alike (ADR 0021, ADR 0026).
+
+### A bot's question: the expectation ledger and the waiting rows (ADR 0027)
+
+Delivery is durable (above); an **answer** is now durable too. `MessageBot
+{…, expectsReply: true}` writes a `zeron_proto::ReplyExpectation`
+(`crates/proto/src/reply_expectation.rs`) into a device-local
+`reply-expectations.json` beside `bot-turns.json`
+(`crates/engine/src/reply_expectations.rs`, atomic writes, closed rows pruned to
+the recent 2000): both bots and their conversations, the `messageTurnId` it
+belongs to, a one-line subject and the question's words (bounded, for the row
+that opens to them), a status (`pending`, `answered`, `declined`, `cancelled`,
+`undeliverable`), a `checkAt`, how it closed, and its wake count.
+The queued turn carries the expectation's id, and the hand-over appends a
+`[reply requested: <id>]` block **after** the quoted body, so another model's
+text can never forge it. The block names the id, the closing tools
+(`message_bot` with `reply: true` + `expectation_id`, `decline_reply`) and the
+rule that silence is not a decline.
+
+Closing is exactly once and only by the pair: by `expectationId` (a question
+from that sender's conversation to this one), or the *one* open wait between the
+two conversations — two is ambiguous, and nothing is closed. `DeclineReply`
+closes as `declined` and queues one `[declined by …]` turn in the asking bot's
+conversation; `CancelReply` lets a sender close its own wait (the recipient is
+not told); a message the turn queue gives up on closes its own wait as
+`undeliverable`. One watchdog raises an `[owed]` turn onto the asking bot's
+queue when a wait passes `checkAt`, then moves `checkAt` out by 30 minutes and
+counts the wake, so a quiet question is raised once per window — and never while
+either conversation is live or the previous wake is undelivered. Wording the
+question is the bot's business; the engine only keeps the row.
+
+`ListReplyExpectations` is the read: an agent sees the waits of the bot whose
+conversation is calling, the app sees all rows. The app draws each open wait as
+a **backstage row** above a bot conversation's transcript (`ds/backstage`, ADR
+0026 — the same row, fold and ink as the machinery) in the transcript's own
+column and measure: the awaited bot's name, the question in one line, the age
+where a backstage row keeps its time, and, opened, the question as it was sent.
+It is coordination state, not a working state — no spinner, and it sits outside
+the scrolling rows, so it never yanks a reader who is scrolled up and never
+counts as a second working line (ADR 0024). Its endings are the transcript's own
+backstage rows: the answer arrives as `[reply from …]`, a decline as
+`[declined by …]`, an undelivered message as `[undelivered to …]`, and an
+overdue wait as the bot's `[owed]` turn. A cancelled wait simply leaves; an
+overdue one only gets older (the bot is raised with `[owed]`).
 
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?, project?, model?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
