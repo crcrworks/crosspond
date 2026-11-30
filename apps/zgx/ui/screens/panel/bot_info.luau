@@ -26,6 +26,7 @@ local Icon = require("@ds/icon")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
 local status = require("@ds/status")
+local material = require("@ds/material")
 local PanelHome = require("@ds/panel_home")
 local IconButton = require("@ds/icon_button").IconButton
 local BotThreadsStore = require("@account/bot_threads")
@@ -44,6 +45,22 @@ local GAP = "$zeron.list.gap"
 local ROW = 44
 -- A settings group's summary line, under its title.
 local SUB = "$font.size.xs"
+
+-- The pane's cards (issue #84): the settings pages' group surface — a quiet
+-- fill, a hairline edge, its corner clipping what stands in it — worn at the
+-- pane's width, so each part of the bot's surface reads as one thing rather
+-- than as rows on one plane. A step tighter than a page card's corner, as the
+-- pane's own rows are (`PanelHome.ROW_RADIUS`).
+local CARD = "$radius.lg"
+-- Where a card's contents stand from its edge (its title, a thread, a quiet
+-- line): the row inset the pane's rows already keep.
+local CARD_PAD = PAD
+-- Where an open group's content stands from its edge: further in than the
+-- summary row above it, so it reads as enclosed by its group rather than as
+-- loose text under a heading.
+local BODY_PAD = "$space.3"
+-- Between a view's cards: air enough that two surfaces never run together.
+local SECTION_GAP = "$space.3"
 
 -- The view the pane shows: "ops" (the bot at work) or "settings". Kept
 -- outside the view, so a reload, a template swapped in, or the pane built
@@ -255,27 +272,61 @@ local function write_binding(id: string, value: string, reasoning: string?)
 	end)
 end
 
+-- A card: a fill, a hairline edge and a corner that clips what stands in it,
+-- as the settings pages' groups have (ds/settings `Group`), at the pane's
+-- width. Its children are the card's own rows: no gaps, no corners of their
+-- own — a hairline or the card's edge is what separates them.
+local function card(id: string, children: { Node }): Node
+	return ui.column {
+		id = id,
+		class = "panel-bot-info-card",
+		w_full = true,
+		rounded = CARD,
+		bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
+		border = 1,
+		border_color = "$zeron.settings.edge",
+		overflow = "hidden",
+		table.unpack(children),
+	}
+end
+
+-- A card's divider, from its edge to its edge: the settings pages' rule.
+local function rule(): Node
+	return ui.div {
+		class = "panel-bot-info-rule",
+		h = 1,
+		w_full = true,
+		shrink = 0,
+		bg = "$zeron.settings.rule",
+		aria_hidden = true,
+	}
+end
+
+-- What a card holds, in from its edge by the row inset (a quiet line where a
+-- part has nothing yet).
+local function padded(n: Node): Node
+	return ui.column { w_full = true, px = CARD_PAD, n }
+end
+
 -- A settings group: its title row (a chevron, the title, a summary at its
--- end) and, open, its rows under it. Its open state is kept for the pane
--- (per conversation), so a group left open stays open.
+-- end) and, open, its rows under it — one card around both, split by a
+-- hairline at the title. Its open state is kept for the pane (per
+-- conversation), so a group left open stays open.
 local function group(chat: string, key: string, title: string, summary: () -> string, body: () -> Node): Node
 	local k = `{chat}/{key}`
 	local function is_open(): boolean
 		local kept = open_groups:get()[k]
 		return kept == nil or kept
 	end
-	local node = ui.column {
-		w_full = true,
-		gap = "$zeron.space.hair",
+	local node = card(`panel-bot-info-group-{key}-card`, {
 		ui.button {
 			id = `panel-bot-info-group-{key}`,
 			class = "panel-bot-info-group",
 			w_full = true,
 			h = 34,
-			px = PAD,
+			px = CARD_PAD,
 			gap = "$space.2",
 			items = "center",
-			rounded = PanelHome.ROW_RADIUS,
 			bg = "#00000000",
 			hover = { bg = "$hover" },
 			active = { bg = "$pressed" },
@@ -308,14 +359,19 @@ local function group(chat: string, key: string, title: string, summary: () -> st
 			},
 		},
 		ui.show(is_open, ui.column {
+			id = `panel-bot-info-group-{key}-body`,
 			w_full = true,
-			gap = "$zeron.space.hair",
-			pl = PAD,
-			pr = PAD,
-			pb = "$space.1",
-			body(),
+			rule(),
+			ui.column {
+				w_full = true,
+				gap = "$zeron.space.hair",
+				px = BODY_PAD,
+				pt = "$space.2",
+				pb = BODY_PAD,
+				body(),
+			},
 		}),
-	}
+	})
 	return node
 end
 
@@ -341,14 +397,14 @@ local function field(label: string, value: string, sub: (string | () -> string)?
 	}
 end
 
--- A quiet line where a section has nothing yet.
+-- A quiet line where a section has nothing yet: readable, a step back from
+-- the rows around it (its container keeps it in from the card's edge).
 local function nothing(id: string, words: string): Node
 	return ui.row {
 		id = id,
 		w_full = true,
-		px = PAD,
 		py = "$space.2",
-		ui.text { words, wrap = true, text_size = "$font.size.sm" },
+		ui.text { words, wrap = true, text_size = "$font.size.sm", color = "$text.tertiary" },
 	}
 end
 
@@ -539,7 +595,6 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 		py = "$space.1",
 		gap = "$zeron.space.tight",
 		items = "start",
-		rounded = "$radius.md",
 		bg = "#00000000",
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
@@ -794,12 +849,15 @@ function M.Pane(props: Props): Node
 					},
 				},
 			},
-			-- The bot's own tools, icons alone, and what its turns run (the
-			-- provider's dot and name): one row, as the mock has them.
+			-- The bot's own tools, icons alone, at the row's end (issue #84):
+			-- the trailing corner is the pane's most useful, and what its turns
+			-- run is the settings' Model group to say, never a label crowding
+			-- that corner.
 			ui.row {
 				id = "panel-bot-info-actions",
 				w_full = true,
 				items = "center",
+				justify = "end",
 				gap = "$zeron.space.hair",
 				IconButton {
 					icon = "global",
@@ -828,49 +886,21 @@ function M.Pane(props: Props): Node
 						props.open_kind("files")
 					end,
 				},
-				ui.div { grow = 1 },
-				ui.show(function(): boolean
-					local c = ctx:get()
-					return c ~= nil and agent_name(c.bot.backend and c.bot.backend.harness) ~= nil
-				end, ui.row {
-					id = "panel-bot-info-provider",
-					gap = "$zeron.space.tight",
-					items = "center",
-					px = "$space.1",
-					ui.presence(function(): string
-						local c = ctx:get()
-						return if c then (bot_kind(c.chat) or "idle") else "idle"
-					end, function(k: string): Node
-						if k == "idle" then
-							return ui.div { w = 0, h = 0 }
-						end
-						return status.StatusDot { kind = k :: status.Kind, size = 7 }
-					end),
-					ui.text {
-						function(): string
-							local c = ctx:get()
-							return (if c then agent_name(c.bot.backend and c.bot.backend.harness) else nil) or ""
-						end,
-						min_w = 0,
-						truncate = true,
-						max_w = 96,
-						text_size = SUB,
-						color = "$text.tertiary",
-					},
-				}),
 			},
 		}
 	end
 
 	-- The bot at work: what its threads are doing, its automations, and the
-	-- way into every thread it ever started.
+	-- way into every thread it ever started — a card each, so no two parts of
+	-- it read as one flat list (issue #84).
 	local function ops(): Node
+		-- A card's title row: what the part is, and how many it holds.
 		local function heading(id: string, words: string, count: (() -> string)?): Node
 			return ui.row {
 				id = id,
 				w_full = true,
-				h = 28,
-				px = PAD,
+				h = 30,
+				px = CARD_PAD,
 				items = "center",
 				gap = "$space.2",
 				ui.text { words, grow = 1, min_w = 0, truncate = true, text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
@@ -882,73 +912,99 @@ function M.Pane(props: Props): Node
 		local total = ui.computed(function(): number
 			return #BotThreadsStore.all(chat:get())
 		end)
+		-- (The card's first row has the title's hairline over it; each one
+		-- after it brings its own, so a list's rules are between its rows and
+		-- never under the last.)
+		local function first_thread(id: string): boolean
+			local head = listed:get()[1]
+			return head ~= nil and head.id == id
+		end
 		return ui.column {
 			id = "panel-bot-info-ops",
 			w_full = true,
-			gap = GAP,
-			heading("panel-bot-info-running", locale.s("panel.bot_info.running"), function(): string
-				return tostring(#listed:get())
-			end),
-			ui.show(function(): boolean
-				return #listed:get() == 0
-			end, nothing("panel-bot-info-running-empty", locale.s("panel.bot_info.running_empty"))),
-			ui.each(listed, function(t: BotThreadsStore.Thread): Node
-				return thread_row(t, props.opening)
-			end, {
-				key = function(t: BotThreadsStore.Thread): string
-					return t.id
-				end,
-				w_full = true,
-				gap = "$zeron.space.hair",
+			gap = SECTION_GAP,
+			card("panel-bot-info-running-card", {
+				heading("panel-bot-info-running", locale.s("panel.bot_info.running"), function(): string
+					return tostring(#listed:get())
+				end),
+				rule(),
+				ui.show(function(): boolean
+					return #listed:get() == 0
+				end, padded(nothing("panel-bot-info-running-empty", locale.s("panel.bot_info.running_empty")))),
+				ui.each(listed, function(t: BotThreadsStore.Thread): Node
+					return ui.column {
+						w_full = true,
+						ui.show(function(): boolean
+							return not first_thread(t.id)
+						end, function(): Node
+							return rule()
+						end),
+						thread_row(t, props.opening),
+					}
+				end, {
+					key = function(t: BotThreadsStore.Thread): string
+						return t.id
+					end,
+					w_full = true,
+				}),
 			}),
 			-- Its automations (issue #31, ADR 0017): what will wake it, when,
 			-- and how each stands — the same rows the card in its conversation
 			-- acts on. Each pauses, resumes and deletes from here.
-			heading("panel-bot-info-automations", locale.s("panel.bot_info.automations"), function(): string
-				return tostring(#automations:get())
-			end),
-			ui.show(function(): boolean
-				return #automations:get() == 0
-			end, nothing("panel-bot-info-automations-empty", locale.s("panel.bot_info.automations_empty"))),
-			ui.show(function(): boolean
-				return #automations:get() > 0
-			end, AutomationsSection.Automations {
-				bot = function(): string?
-					local c = ctx:peek()
-					return if c then c.bot.id else nil
-				end,
-				session = function(): string?
-					return chat:peek()
-				end,
+			card("panel-bot-info-automations-card", {
+				heading("panel-bot-info-automations", locale.s("panel.bot_info.automations"), function(): string
+					return tostring(#automations:get())
+				end),
+				rule(),
+				ui.show(function(): boolean
+					return #automations:get() == 0
+				end, padded(nothing("panel-bot-info-automations-empty", locale.s("panel.bot_info.automations_empty")))),
+				ui.show(function(): boolean
+					return #automations:get() > 0
+				end, ui.column {
+					w_full = true,
+					rule(),
+					AutomationsSection.Automations {
+						bot = function(): string?
+							local c = ctx:peek()
+							return if c then c.bot.id else nil
+						end,
+						session = function(): string?
+							return chat:peek()
+						end,
+					},
+				}),
 			}),
 			-- Every thread it started, settled ones too: the archive, entered
-			-- from this row (never a mode switch).
-			PanelHome.Row {
-				id = "panel-bot-info-archive",
-				class = "panel-bot-info-archive",
-				icon = "list",
-				label = locale.t("panel.bot_info.all_threads"),
-				h = ROW,
-				on_click = props.archive,
-				trail = ui.row {
-					gap = "$space.1",
-					items = "center",
-					ui.text {
-						function(): string
-							return tostring(total:get())
-						end,
-						text_size = SUB,
-						color = "$text.tertiary",
-						tabular = true,
-					},
-					ui.div {
-						w = 12,
+			-- from this row in a card of its own (never a mode switch).
+			card("panel-bot-info-archive-card", {
+				PanelHome.Row {
+					id = "panel-bot-info-archive",
+					class = "panel-bot-info-archive",
+					icon = "list",
+					label = locale.t("panel.bot_info.all_threads"),
+					h = ROW,
+					on_click = props.archive,
+					trail = ui.row {
+						gap = "$space.1",
 						items = "center",
-						color = "$text.tertiary",
-						Icon { name = "alt-arrow-right", size = 11 },
+						ui.text {
+							function(): string
+								return tostring(total:get())
+							end,
+							text_size = SUB,
+							color = "$text.tertiary",
+							tabular = true,
+						},
+						ui.div {
+							w = 12,
+							items = "center",
+							color = "$text.tertiary",
+							Icon { name = "alt-arrow-right", size = 11 },
+						},
 					},
 				},
-			},
+			}),
 		}
 	end
 
@@ -974,7 +1030,7 @@ function M.Pane(props: Props): Node
 		return ui.column {
 			id = "panel-bot-info-settings",
 			w_full = true,
-			gap = "$zeron.space.hair",
+			gap = SECTION_GAP,
 			-- (Back to the bot at work, for a hand that went looking for a
 			-- gear alone.)
 			ui.row {

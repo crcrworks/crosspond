@@ -227,6 +227,129 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+#[test]
+fn the_pane_groups_its_parts_into_cards() {
+    let mut app = pane();
+    // Each part of the bot at work is a card of its own: a surface with its
+    // own edge, not rows on one plane.
+    for part in [
+        "#panel-bot-info-running-card",
+        "#panel-bot-info-automations-card",
+        "#panel-bot-info-archive-card",
+    ] {
+        assert!(app.find(part).is_some(), "no {part} in {}", app.tree());
+    }
+    let running = app.bounds("#panel-bot-info-running-card");
+    let automations = app.bounds("#panel-bot-info-automations-card");
+    let archive = app.bounds("#panel-bot-info-archive-card");
+    // Stacked, each one starting below the last: three surfaces, never one.
+    assert!(
+        automations.y >= running.y + running.height,
+        "the automations run into the running card: {running:?} / {automations:?}"
+    );
+    assert!(
+        archive.y >= automations.y + automations.height,
+        "the archive runs into the automations card: {automations:?} / {archive:?}"
+    );
+    // What each holds is inside it: the threads' rows in the running card,
+    // a quiet line in the empty automations card.
+    let thread = app.bounds("#bot-info-thread-bt1");
+    assert!(
+        thread.y >= running.y && thread.y + thread.height <= running.y + running.height + 1.,
+        "a thread's row stands outside the running card: {thread:?} in {running:?}"
+    );
+    let quiet = app.bounds("#panel-bot-info-automations-empty");
+    assert!(
+        quiet.y >= automations.y && quiet.y + quiet.height <= automations.y + automations.height + 1.,
+        "the empty line stands outside its card: {quiet:?} in {automations:?}"
+    );
+    // The card's title sits over a hairline, its first row under it.
+    assert!(
+        app.find("#panel-bot-info-automations-card >> .panel-bot-info-rule").is_some(),
+        "a card has no rule under its title: {}",
+        app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn the_action_row_puts_the_bot_s_tools_at_its_end() {
+    let mut app = pane();
+    // No provider's name under the bot's name: what its turns run is the
+    // settings' Model group to say (issue #84).
+    assert!(
+        app.find("#panel-bot-info-provider").is_none(),
+        "the action row still carries a provider: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-actions >> \"claude-code\"").is_none(),
+        "the bot's harness is spelled in the action row: {}",
+        app.tree()
+    );
+    // Its own tools, at the row's end, in their order, inside the pane.
+    let row = app.bounds("#panel-bot-info-actions");
+    let browser = app.bounds("#panel-bot-info-actions >> role:button \"Browser\"");
+    let terminal = app.bounds("#panel-bot-info-actions >> role:button \"Terminal\"");
+    let files = app.bounds("#panel-bot-info-actions >> role:button \"Files\"");
+    eprintln!("row {row:?} browser {browser:?} terminal {terminal:?} files {files:?}");
+    assert!(
+        browser.x > row.x + row.width / 2.,
+        "the bot's tools are not at the row's end: browser {browser:?} in {row:?}"
+    );
+    assert!(browser.x < terminal.x && terminal.x < files.x, "the tools changed order: {browser:?} / {terminal:?} / {files:?}");
+    assert!(
+        (files.x + files.width) - (row.x + row.width) <= 1.,
+        "the last tool stops short of the row's end: files {files:?} in {row:?}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn a_settings_group_is_a_card_that_holds_its_open_content() {
+    let mut app = pane();
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    // A card per group, open: a title row, a hairline, and its content in
+    // from the card's edge rather than nearly flush with it.
+    let card = app.bounds("#panel-bot-info-group-profile-card");
+    let body = app.bounds("#panel-bot-info-group-profile-body");
+    let name = app.bounds("#panel-bot-info-name");
+    eprintln!("card {card:?} body {body:?} name {name:?}");
+    assert!(
+        app.find("#panel-bot-info-group-profile-card >> .panel-bot-info-rule").is_some(),
+        "the open group has no rule under its title: {}",
+        app.tree()
+    );
+    assert!(
+        body.y >= card.y + 34.,
+        "the content does not start under the group's title: {body:?} in {card:?}"
+    );
+    assert!(
+        name.x - card.x >= 10.,
+        "the content starts almost flush left: {name:?} in {card:?}"
+    );
+    // Folded, the card keeps its title and lets the content go.
+    app.click("#panel-bot-info-group-profile");
+    app.frames(30);
+    let folded = app.bounds("#panel-bot-info-group-profile-card");
+    assert!(
+        folded.height < card.height,
+        "a folded group is as tall as an open one: {folded:?} was {card:?}"
+    );
+    assert!(
+        app.find("#panel-bot-info-group-profile-body").is_none(),
+        "a folded group left its content in the tree: {}",
+        app.tree()
+    );
+    // And open again, the content it kept comes back.
+    app.click("#panel-bot-info-group-profile");
+    app.frames(30);
+    let again = app.bounds("#panel-bot-info-group-profile-card");
+    assert!(again.height > folded.height, "the group never opened again: {again:?}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 /// Whether the node `id` names is marked hidden in the tree: drawn where
 /// nothing shows, kept out of Tab and assistive technology.
 fn strip_hidden(app: &mut TestApp, id: &str) -> bool {
@@ -263,8 +386,10 @@ fn the_pane_fits_its_least_width() {
         );
     }
     // The header's controls stay inside it: the gear at its top right, and
-    // the provider the bot's turns run on beside it.
-    for part in ["#panel-bot-info-gear", "#panel-bot-info-provider", "#panel-bot-info-actions"] {
+    // the bot's tools at the action row's end (no provider text there: see
+    // the action row's own test).
+    assert!(app.find("#panel-bot-info-provider").is_none(), "{}", app.tree());
+    for part in ["#panel-bot-info-gear", "#panel-bot-info-actions"] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
         assert!(at.height > 0., "{part} is not drawn: {at:?}");
