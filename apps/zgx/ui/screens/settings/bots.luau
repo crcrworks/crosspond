@@ -370,7 +370,7 @@ end
 -- says what it inherits instead, so an override and an inheritance are never
 -- confused. "Not set" deletes that scope's entry and lets the next scope
 -- (or the bot's own model) answer again.
-local function default_picker(bot: string?): Node
+local function default_picker(bot: string?, id: string?): Node
 	local scope = if bot and bot ~= "" then bot else nil
 	-- The entry this picker writes and clears: its own for a bot, the shared one
 	-- for the every-bot row. (A bot's picker does not show the shared default it
@@ -435,7 +435,7 @@ local function default_picker(bot: string?): Node
 			end, refused)
 		end
 		return ui.div {
-			id = if scope then `settings-bots-default-{scope}` else "settings-bots-default-thread",
+			id = id or if scope then `settings-bots-default-{scope}` else "settings-bots-default-shared",
 			shrink = 0,
 			ds.Select {
 				value = chosen,
@@ -744,7 +744,7 @@ function M.view(): Node
 					ds.Settings.Row {
 						label = ui.t("settings.bots.defaults.thread"),
 						description = ui.t("settings.bots.defaults.thread_description"),
-						control = default_picker(nil),
+						control = default_picker(nil, "settings-bots-default-thread"),
 					},
 				}
 			),
@@ -781,9 +781,14 @@ function M.view(): Node
 				ui.column {
 					w_full = true,
 					gap = "$space.2",
-					-- (The shared default is the Defaults card's: this section is a
-					-- bot's own override, which wins over it.)
+					-- (The every-bot row and the Defaults card's thread picker write the
+					-- same shared `default` entry: one storage, two doors.)
 					ds.Settings.Group {
+						ds.Settings.Row {
+							label = ui.t("settings.bots.default.everyone"),
+							description = ui.t("settings.bots.default.everyone_description"),
+							control = default_picker(nil),
+						},
 						ds.Settings.Each(sessions.bots, default_row, {
 							key = function(bot: sessions.Bot): string
 								return bot.id

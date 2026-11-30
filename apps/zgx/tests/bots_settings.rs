@@ -72,9 +72,9 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
         }
         host
     });
-    // (Tall enough for the default's section and the registry's own: the
-    // page is one scroller, and a control under the fold cannot be clicked.)
-    app.ui.scene.borrow_mut().resize(1100., 1500.);
+    // (Tall enough for the card, the default's section and the registry's own:
+    // the page is one scroller, and a control under the fold cannot be clicked.)
+    app.ui.scene.borrow_mut().resize(1100., 1700.);
     app.frames(30);
     assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
     (app, calls)
@@ -268,7 +268,7 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
     );
     app.frames(20);
     let tree = app.tree();
-    assert!(tree.contains("Thread default per bot"), "{tree}");
+    assert!(tree.contains("Default thread model"), "{tree}");
     // The purposes are gone (the placeholder of the add form's label field is
     // not one); the default's rows are not.
     assert!(
@@ -279,7 +279,12 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
         app.find("#setting-defaults >> \"Thread default model\"").is_some(),
         "the shared default's row is not here: {tree}"
     );
+    assert!(
+        app.find("#setting-default >> \"Every bot\"").is_some(),
+        "the every-bot row is not in the section: {tree}"
+    );
     for id in [
+        "#settings-bots-default-shared",
         "#settings-bots-default-thread",
         "#settings-bots-default-Ada",
         "#settings-bots-default-Umi",
@@ -298,7 +303,7 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
 #[test]
 fn the_default_is_set_for_every_bot_and_for_one_bot() {
     let (mut app, calls) = page();
-    app.click("#settings-bots-default-thread");
+    app.click("#settings-bots-default-shared");
     app.frames(20);
     app.click("role:menuitem \"Sonnet 5\"");
     app.frames(20);
@@ -430,9 +435,11 @@ fn a_refused_bot_default_is_said_and_the_picker_reverts() {
     );
     assert!(
         app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
-        "the picker kept a default nothing stored: {tree}"    );
+        "the picker kept a default nothing stored: {tree}"
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
+
 /// Issue #78: each default row says which entry answers its bot — Umi's own
 /// wins, the others inherit the shared one — and a bot that only inherits does
 /// not pretend the shared entry is its own to clear.
@@ -513,7 +520,7 @@ fn the_shared_default_is_cleared_from_the_every_bot_row() {
         "no command test.bots_settings_defaults"
     );
     app.frames(20);
-    app.click("#settings-bots-default-thread");
+    app.click("#settings-bots-default-shared");
     app.frames(20);
     app.click("role:menuitem \"Not set\"");
     app.frames(20);
@@ -529,5 +536,49 @@ fn the_shared_default_is_cleared_from_the_every_bot_row() {
         "the shared entry must be removed without a bot: {:?}",
         removed[0]
     );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #85 AC 3 / AC 6: the card's thread picker and the **Thread models**
+/// section's every-bot row are two doors onto one entry — the registry's shared
+/// `default` — so what one shows the other shows, and clearing it through the
+/// table's row leaves the card saying there is none. One storage, two doors.
+#[test]
+fn the_card_and_the_every_bot_row_show_the_one_shared_default() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_defaults"),
+        "no command test.bots_settings_defaults"
+    );
+    app.frames(20);
+
+    // The seeded shared default answers both doors, not a copy of it.
+    for id in ["#settings-bots-default-thread", "#settings-bots-default-shared"] {
+        assert!(
+            app.find(&format!("{id} >> \"Sonnet 5\"")).is_some(),
+            "{id} does not show the shared default: {}",
+            app.tree()
+        );
+    }
+
+    // Clearing it from the table's row clears the entry the card reads: after
+    // the remove, both doors say there is none.
+    app.click("#settings-bots-default-shared");
+    app.frames(20);
+    app.click("role:menuitem \"Not set\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.remove", 1),
+        "the shared default was not cleared: {:?}",
+        calls.borrow()
+    );
+    app.frames(20);
+    for id in ["#settings-bots-default-thread", "#settings-bots-default-shared"] {
+        assert!(
+            app.find(&format!("{id} >> \"Not set\"")).is_some(),
+            "{id} still shows a default nothing stored: {}",
+            app.tree()
+        );
+    }
     assert!(app.error().is_none(), "{:?}", app.error());
 }

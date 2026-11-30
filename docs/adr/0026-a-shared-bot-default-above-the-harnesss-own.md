@@ -62,10 +62,13 @@ default model** (the bot default's picker, `Agent default` when unset) and
 absent). The card does not keep a copy of the thread default: its picker reads
 and writes that entry through the registry's own calls (`SetModelRegistryEntry`
 with the `default` label and no `botId`, `DeleteModelRegistryEntry` to clear
-it). The **Thread models** table below leaves the shared entry out of its
-purpose rows — the card is the one place it is set — so there is one storage,
-one surface, and no copy to drift apart. The per-bot thread defaults keep their
-rows in the section below the card, without the shared row they used to hold.
+it). The per-bot thread defaults keep their rows in the section below the card,
+and so does the shared one: the section's **Every bot** row writes the same
+`default` entry the card does, so a person who looks for it there finds it, and
+the two doors cannot disagree — one storage, and
+`the_card_and_the_every_bot_row_show_the_one_shared_default` asserts it (what
+one shows, the other shows, and a clear through either leaves both saying there
+is none).
 
 Both pickers offer the device catalog's models and both **revert on refusal**:
 the engine's refusal is said in a toast, naming what it refused, and the picker
