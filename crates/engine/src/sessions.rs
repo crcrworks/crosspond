@@ -3646,6 +3646,24 @@ impl Inner {
     /// runtime wakes its agent as background work ends
     /// ([`Harness::wakes_on_background`]), so the agent is offered
     /// `wait_on_background`.
+    /// The identity a run's injected MCP server speaks for: the chat, its
+    /// device, delegation, and the bot/workspace/judge markers the engine
+    /// stamps (ADR 0006, 0017, 0020, 0023). [`zeron_mcp::offered`] turns the
+    /// same origin into the tool surface the session is handed, which is what
+    /// `run_once` records and compares (issue #99).
+    fn mcp_origin(&self, chat_id: &str, side_chats_only: bool, waits: bool) -> zeron_mcp::Origin {
+        zeron_mcp::Origin {
+            chat_id: Some(chat_id.to_owned()),
+            device_id: Some(self.device_id.clone()),
+            side_chats_only,
+            waits_on_background: waits,
+            delegation: self.delegation(chat_id),
+            bot_id: self.bot_of_conversation(chat_id).map(|bot| bot.id),
+            bot_workspace: self.bot_of_chat(chat_id).is_some(),
+            workflow_judge: self.workflow_judged_by(chat_id),
+        }
+    }
+
     fn zeron_mcp(
         &self,
         chat_id: &str,
@@ -3671,8 +3689,12 @@ impl Inner {
                 "1".to_owned(),
             );
         }
-        let delegation = self.delegation(chat_id);
-        if let Some(value) = delegation.env_value() {
+        // The identity the injected server speaks for, in one place: the same
+        // origin carries the markers below and names the tool surface a
+        // session was handed (the stale-session check in `run_once`, issue
+        // #99).
+        let origin = self.mcp_origin(chat_id, side_chats_only, waits);
+        if let Some(value) = origin.delegation.env_value() {
             env.insert(
                 zeron_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
                 value.to_owned(),
@@ -3683,19 +3705,17 @@ impl Inner {
         // (ADR 0006) and `message_bot` (ADR 0008). A thread the bot spawned
         // carries no bot of its own, so it sends as nobody rather than in the
         // bot's name.
-        let bot = self.bot_of_conversation(chat_id);
-        if let Some(bot) = bot.as_ref() {
+        if let Some(bot) = origin.bot_id.as_ref() {
             env.insert(
                 zeron_proto::McpServer::BOT_ID_ENV.to_owned(),
-                bot.id.clone(),
+                bot.clone(),
             );
         }
         // Where a bot's work happens — its own conversation and the threads it
         // started (ADR 0020: threads own the work) — a task's workflow is
         // offered. The marker says only that: a thread keeps sending as
         // nobody, because `BOT_ID_ENV` above is still the conversation's.
-        let bot_workspace = self.bot_of_chat(chat_id).is_some();
-        if bot_workspace {
+        if origin.bot_workspace {
             env.insert(
                 zeron_proto::McpServer::BOT_WORKSPACE_ENV.to_owned(),
                 "1".to_owned(),
@@ -3705,8 +3725,7 @@ impl Inner {
         // marker names the run, and the session is offered the read tools and
         // the verdict rather than the tools that move or write. The judging
         // chat is never a bot's conversation, so the two markers never meet.
-        let workflow_judge = self.workflow_judged_by(chat_id);
-        if let Some(run_id) = workflow_judge.as_deref() {
+        if let Some(run_id) = origin.workflow_judge.as_deref() {
             env.insert(
                 zeron_proto::McpServer::WORKFLOW_JUDGE_ENV.to_owned(),
                 run_id.to_owned(),
@@ -3714,16 +3733,6 @@ impl Inner {
         }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
-            let origin = zeron_mcp::Origin {
-                chat_id: Some(chat_id.to_owned()),
-                device_id: Some(self.device_id.clone()),
-                side_chats_only,
-                waits_on_background: waits,
-                delegation,
-                bot_id: bot.as_ref().map(|bot| bot.id.clone()),
-                bot_workspace,
-                workflow_judge,
-            };
             match endpoint.grant(origin) {
                 Ok(grant) => {
                     let url = endpoint.url();
@@ -4124,6 +4133,34 @@ impl Inner {
             }
         }
         done_id.map(|id| (id, String::new(), None))
+    }
+
+    /// The Crosspond tools the journal recorded when `session_id` started, if
+    /// a session started under a build that records them
+    /// ([`AgentEvent::SessionStarted`]'s `tools`, issue #99). `None` for a
+    /// session from an older build (no names recorded) — a missing record is
+    /// not a stale tool list, so nothing restarts.
+    fn journal_session_tools(&self, chat_id: &str, session_id: &str) -> Option<Vec<String>> {
+        let events = self.journal.events_rev(chat_id).ok()?;
+        for item in events {
+            let (seq, event) = match item {
+                Ok(item) => item,
+                Err(_) => return None,
+            };
+            if seq == 0 {
+                continue;
+            }
+            if let AgentEvent::SessionStarted {
+                session_id: id,
+                tools,
+                ..
+            } = event
+                && id == session_id
+            {
+                return (!tools.is_empty()).then_some(tools);
+            }
+        }
+        None
     }
 
     /// Whether the engine's shutdown is what ends `run_id`'s turn: it was
@@ -5350,6 +5387,17 @@ async fn drive_run(
         request.mcp = Some(server);
         _mcp_grant = grant;
     }
+    // The Crosspond tools this run's server offers, recorded with the session
+    // it starts: a harness that freezes its MCP list when a session is created
+    // (Antigravity) is then caught holding an older one (issue #99).
+    let offered_tools: Vec<String> = zeron_mcp::offered(&inner.mcp_origin(
+        &chat_id,
+        side_chats_only,
+        harness.wakes_on_background(),
+    ))
+    .into_iter()
+    .map(|tool| tool.name.to_owned())
+    .collect();
     // A bot's shared skills follow its row (ADR 0023): the attached ones are
     // linked into its home before anything reads that folder, so attaching one
     // takes effect on this turn rather than on a restart.
@@ -5421,6 +5469,40 @@ async fn drive_run(
             &request.prompt,
             Some(&resume_state.user_message_id),
         ));
+    }
+    // Antigravity connects a session's MCP servers once, when the session is
+    // created: `session/resume` reattaches the conversation without listing
+    // the tools again (probe against 1.5.20, issue #99), so a tool that became
+    // visible after the session started — a bot's `automation`, offered once
+    // the engine stamps its identity — would stay missing for the life of the
+    // chat, and the agent would report it as not existing. A session whose
+    // recorded surface differs is replaced by a fresh one, with the prior
+    // transcript carried in as context.
+    if harness_id == HarnessId::Antigravity
+        && let Some(resume) = request.resume.as_deref()
+        && let Some(seen) = inner.journal_session_tools(&chat_id, resume)
+        && seen != offered_tools
+    {
+        tracing::info!(
+            chat = %chat_id,
+            session = %resume,
+            offered = offered_tools.len(),
+            seen = seen.len(),
+            "replacing an Antigravity session whose MCP tool list is stale"
+        );
+        request.resume = None;
+        if !carried_history {
+            let mut entries = doc.read_entries().unwrap_or_default();
+            entries.retain(|entry| Some(entry.id.as_str()) != Some(resume_state.user_message_id.as_str()));
+            if let Some(prompt) = format_history_prompt(
+                &entries,
+                &request.prompt,
+                "This chat's session was restarted so it picks up Crosspond's current tools (the runtime freezes its tool list when a session starts). The earlier conversation is below as context; answer the final request as the direct continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
+            ) {
+                request.prompt = prompt;
+                carried_history = true;
+            }
+        }
     }
     // Startup can stop before the SDK saves user text, with no new session
     // ID or receipt. Bridge that unacknowledged tail from our transcript;
@@ -6952,6 +7034,15 @@ async fn drive_run(
             }
             event => event,
         };
+        // The Crosspond tools this session was handed, recorded with the
+        // session (issue #99): a harness that keeps the list it froze at
+        // session start is compared against it before the next resume.
+        let mut event = event;
+        if let AgentEvent::SessionStarted { tools, .. } = &mut event
+            && tools.is_empty()
+        {
+            *tools = offered_tools.clone();
+        }
 
         // A steer boundary splits the assistant entry exactly where the fold resets.
         if let AgentEvent::Steered {

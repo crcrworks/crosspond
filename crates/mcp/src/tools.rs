@@ -22,6 +22,7 @@ use zeron_proto::{
 
 use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
 use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Crosspond, session_for, short};
+use crate::Origin;
 
 mod automations;
 mod bot_threads;
@@ -166,6 +167,84 @@ const REGISTER_MODEL_DESCRIPTION: &str = "Register a purpose label for `create_t
 const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
 const TASKS_DESCRIPTION: &str = "The tasks you hold: one unit of work each, newest first — its id, title, status (open, inProgress, waitingUser, done, cancelled), the threads doing it, and for a workflow task its stage and run. `open` shows only the ones still owed. This is what the person's sidepane lists under you; read it to answer \"what is still running\" without guessing from memory.";
 const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). Name the task by its id, a unique id prefix, or its exact title.";
+
+/// The tools a run speaking for `origin` is offered: the catalog, the
+/// delegation adaptation, and the filter that hands each tool only to the
+/// identity it belongs to.
+///
+/// `Tools::list` is this for the server's own origin. The engine reads the
+/// same list to know what a session was handed, so a harness that freezes its
+/// MCP tool list at session start can be caught holding an older one (issue
+/// #99) — one filter, not two that drift.
+pub fn offered(origin: &Origin) -> Vec<ToolDef> {
+    let in_chat = origin.chat_id.is_some();
+    let bot = origin_bot_id(origin);
+    let bot_workspace = origin.bot_workspace;
+    let workflow_judge = is_workflow_judge(origin);
+    let waits = origin.chat_id.is_some() && origin.waits_on_background;
+    let delegation = match origin.chat_id {
+        Some(_) => origin.delegation,
+        None => Delegation::Off,
+    };
+    let mut tools = catalog();
+    delegation::adapt(&mut tools, delegation);
+    tools
+        .into_iter()
+        .filter(|tool| match tool.name {
+            LIST_BOTS | MESSAGE_BOT => origin.bot_id.is_some(),
+            SHOW_VISUAL | SHOW_IMAGE => in_chat,
+            WAIT_ON_BACKGROUND => waits,
+            // A thread reports back to a bot: only a bot's own
+            // conversation can start one (ADR 0006).
+            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => bot.is_some(),
+            // A task is a container the bot's own conversation holds: the
+            // thread it starts does the work, but the container is not the
+            // thread's (issue #47, ADR 0022). Offered only where the engine
+            // stamps the bot's identity, exactly like `create_thread`.
+            START_TASK | TASKS | UPDATE_TASK => bot.is_some(),
+            // The purpose labels a thread can be started on are the bot's
+            // own choice set (issue #33): offered where a thread can start.
+            MODEL_ENTRIES | REGISTER_MODEL => bot.is_some(),
+            // An automation wakes a bot: only a bot's own conversation
+            // holds them (ADR 0017).
+            AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS => bot.is_some(),
+            // A commitment is a bot's own debt: only its conversation owes
+            // one (ADR 0018).
+            COMMITMENT | COMMITMENTS => bot.is_some(),
+            // A workflow position belongs to the chat walking the task
+            // (ADR 0020: threads own the work): offered in a bot's own
+            // conversation and in a thread it started, which is where the
+            // task's stages are actually recorded (issue #46, ADR 0021).
+            // The judging chat reads the same position (issue #87) but may
+            // record nothing but the verdict, so it gets the read tools and
+            // the verdict and none of the writes.
+            WORKFLOW_STATE | WORKFLOW_SKILL => bot_workspace || workflow_judge,
+            WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_JUDGMENT => {
+                bot_workspace
+            }
+            WORKFLOW_VERDICT => workflow_judge,
+            // Making and configuring bots is the settings bot's job, not
+            // every bot's (design 3.9): offered only in its conversation,
+            // and the engine refuses any other caller as well.
+            CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
+            | DELETE_BOT_TOOL => bot == Some(zeron_proto::SETTINGS_BOT_ID),
+            _ => true,
+        })
+        .collect()
+}
+
+/// The bot a run speaks as: the engine stamps it only for a bot's own
+/// conversation, and an empty id is nobody.
+fn origin_bot_id(origin: &Origin) -> Option<&str> {
+    origin.bot_id.as_deref().filter(|bot| !bot.is_empty())
+}
+
+fn is_workflow_judge(origin: &Origin) -> bool {
+    origin
+        .workflow_judge
+        .as_deref()
+        .is_some_and(|run| !run.is_empty())
+}
 
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
@@ -1382,84 +1461,7 @@ impl Tools {
     }
 
     pub fn list(&self) -> Vec<ToolDef> {
-        let in_chat = self.zeron.origin().chat_id.is_some();
-        let waits = self.waits_on_background();
-        let mut tools = catalog();
-        delegation::adapt(&mut tools, self.delegation());
-        tools
-            .into_iter()
-            .filter(|tool| match tool.name {
-                LIST_BOTS | MESSAGE_BOT => self.zeron.origin().bot_id.is_some(),
-                SHOW_VISUAL | SHOW_IMAGE => in_chat,
-                WAIT_ON_BACKGROUND => waits,
-                // A thread reports back to a bot: only a bot's own
-                // conversation can start one (ADR 0006).
-                CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => self.bot_id().is_some(),
-                // A task is a container the bot's own conversation holds: the
-                // thread it starts does the work, but the container is not the
-                // thread's (issue #47, ADR 0022). Offered only where the engine
-                // stamps the bot's identity, exactly like `create_thread`.
-                START_TASK | TASKS | UPDATE_TASK => self.bot_id().is_some(),
-                // The purpose labels a thread can be started on are the bot's
-                // own choice set (issue #33): offered where a thread can start.
-                MODEL_ENTRIES | REGISTER_MODEL => self.bot_id().is_some(),
-                // An automation wakes a bot: only a bot's own conversation
-                // holds them (ADR 0017).
-                AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS => self.bot_id().is_some(),
-                // A commitment is a bot's own debt: only its conversation owes
-                // one (ADR 0018).
-                COMMITMENT | COMMITMENTS => self.bot_id().is_some(),
-                // A workflow position belongs to the chat walking the task
-                // (ADR 0020: threads own the work): offered in a bot's own
-                // conversation and in a thread it started, which is where the
-                // task's stages are actually recorded (issue #46, ADR 0021).
-                // The judging chat reads the same position (issue #87) but may
-                // record nothing but the verdict, so it gets the read tools and
-                // the verdict and none of the writes.
-                WORKFLOW_STATE | WORKFLOW_SKILL => self.bot_workspace() || self.workflow_judge(),
-                WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_JUDGMENT => {
-                    self.bot_workspace()
-                }
-                WORKFLOW_VERDICT => self.workflow_judge(),
-                // Making and configuring bots is the settings bot's job, not
-                // every bot's (design 3.9): offered only in its conversation,
-                // and the engine refuses any other caller as well.
-                CREATE_BOT_TOOL
-                | CONFIGURE_BOT_MODEL
-                | CONFIGURE_BOT_CAPABILITIES
-                | RENAME_BOT
-                | DELETE_BOT_TOOL => {
-                    self.bot_id() == Some(zeron_proto::SETTINGS_BOT_ID)
-                }
-                _ => true,
-            })
-            .collect()
-    }
-
-    /// The bot this server's agent is, when it speaks from a bot's own
-    /// conversation (the engine sets [`zeron_proto::McpServer::BOT_ID_ENV`]).
-    fn bot_id(&self) -> Option<&str> {
-        self.zeron.origin().bot_id.as_deref().filter(|bot| !bot.is_empty())
-    }
-
-    /// Whether this server's agent works in a chat that belongs to a bot — its
-    /// conversation, or a thread it started
-    /// ([`zeron_proto::McpServer::BOT_WORKSPACE_ENV`]): the task's workflow is
-    /// offered there, and nowhere else.
-    fn bot_workspace(&self) -> bool {
-        self.zeron.origin().bot_workspace
-    }
-
-    /// Whether this server's agent is the judging context the engine built for
-    /// a workflow stage ([`zeron_proto::McpServer::WORKFLOW_JUDGE_ENV`], issue
-    /// #87): such a session reads the run and records the verdict, and writes
-    /// nothing else.
-    fn workflow_judge(&self) -> bool {
-        self.zeron
-            .origin()
-            .workflow_judge
-            .as_deref()
-            .is_some_and(|run| !run.is_empty())
+        offered(self.zeron.origin())
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -3384,6 +3386,61 @@ mod tests {
         assert!(text.contains("[result for …]"), "{text}");
     }
 
+    /// The automation tools reach a bot's own conversation through the same
+    /// filter every injected MCP server passes (issue #99). A listing that
+    /// carried `automations` and `automation_runs` without `automation` let a
+    /// bot report creation as unimplemented, so the creating tool is asserted
+    /// beside the two read ones, and the three never appear where a bot's
+    /// conversation is not.
+    #[tokio::test]
+    async fn a_bot_conversation_is_offered_the_automation_tools() {
+        let world = Arc::new(World::default());
+        let bot = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        let listed: Vec<&str> = bot.list().iter().map(|def| def.name).collect();
+        for name in [AUTOMATION, AUTOMATIONS, AUTOMATION_RUNS] {
+            assert!(listed.contains(&name), "{name} missing from {listed:?}");
+        }
+        // A plain chat holds no automations, so none of the three is offered
+        // there — and no read tool is ever offered without the one that
+        // creates.
+        let plain = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-plain".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let listed: Vec<&str> = plain.list().iter().map(|def| def.name).collect();
+        for name in [AUTOMATION, AUTOMATIONS, AUTOMATION_RUNS] {
+            assert!(!listed.contains(&name), "{name} in a plain chat: {listed:?}");
+        }
+        // A thread the bot started has the workspace but not the bot's own
+        // authority (ADR 0008): the workflow, never the automations.
+        let thread = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-thread".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !thread.list().iter().any(|def| def.name == AUTOMATION),
+            "a thread speaks for nobody, so it creates no automations"
+        );
+    }
+
     #[tokio::test]
     async fn catalog_is_well_formed() {
         let defs = catalog();
@@ -3429,6 +3486,15 @@ mod tests {
                 .unwrap_or_default()
                 .contains("No automations yet"),
             "{answer}"
+        );
+        // A bot whose harness froze the tool list at session start sees the
+        // reads without `automation` (issue #99): the note names that as the
+        // session's stale tools, never as a missing feature.
+        let note = answer["note"].as_str().unwrap_or_default();
+        assert!(
+            note.contains("tool list has `automations` but no `automation`")
+                && note.contains("out of date"),
+            "{note}"
         );
         let reads = world.reads.lock().unwrap();
         assert!(
