@@ -453,6 +453,16 @@ pinned a model is untouched. Threads are not this — they resolve through the
 registry's labels and their own default (above) — and a bot's composer keeps
 showing the bot's own binding, since that is what the bot holds, not what this
 device would have it run on ([ADR 0026](docs/adr/0026-a-shared-bot-default-above-the-harnesss-own.md)).
+
+The creation flow follows the same order (issue #108). `create_bot` stores no
+model and no effort unless the person named them or the work clearly requires
+them, so a bot made by Settings is unpinned and its first greeting — and every
+turn after it — resolves through the shared default; the default is never
+copied into the new bot's binding. `read_bot_model_default` is the settings
+bot's read-only view of that setting (`GetBotModelDefault`), and it says
+whether no default is set at all or a default is set with no model pinned, so
+Settings can describe what an unpinned bot will actually run instead of
+pinning a catalog model to be concrete.
 ### A bot's threads work in a home, or in a linked project (ADR 0013)
 
 Design 3.6's chain has one override: a thread with a repository runs in that
@@ -805,7 +815,8 @@ an agent only in the settings bot's own conversation (the calling chat from its
 agent token), so the tool surface is the bot's job and not a wider reach for
 every bot; the app's own caller keeps `SetBotBinding` (the composer's model
 picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers
-`create_bot`, `configure_bot_model`, `rename_bot`, `configure_bot_capabilities`
+`create_bot`, `read_bot_model_default`, `configure_bot_model`, `rename_bot`,
+`configure_bot_capabilities`
 and `delete_bot` in that conversation alone, and `list_shared_skills` to anyone.
 The settings bot ships a skill per job (`create-bot`, `configure-model`,
 `rename-bot`, `delete-bot`, `attach-capabilities`).
@@ -817,7 +828,8 @@ identity. `INSTRUCTIONS` and the
 `create-bot` skill tell Settings to make the smallest useful bot now with
 conservative defaults — a short plain name taken from the purpose, the request
 written as the new bot's instructions, a harness this installation already has
-working, no model pinned so the harness's default decides, and no project
+working, no model or effort pinned so the device's shared bot default answers
+(and only then the harness's own default), and no project
 unless the work belongs in a repository — and to say those assumptions in one
 or two lines afterwards. It asks only when a missing detail is blocking,
 destructive or expensive, and never makes a second bot to fix the first.

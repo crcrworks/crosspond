@@ -26,6 +26,7 @@ use zeron_rpc::{Caller, RpcService, methods, with_caller};
 struct Recorder {
     id: HarnessId,
     prompts: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
 }
 
 #[async_trait]
@@ -76,6 +77,7 @@ impl Harness for Recorder {
         _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        self.requests.lock().unwrap().push(request);
         let events = vec![
             Ok(AgentEvent::TextDelta {
                 text: "hello".into(),
@@ -94,6 +96,7 @@ impl Harness for Recorder {
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
 }
 
 impl Rig {
@@ -110,17 +113,19 @@ impl Rig {
         harnesses: &[HarnessId],
     ) -> Self {
         let prompts = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::new(Mutex::new(Vec::new()));
         let registry = HarnessRegistry::new();
         for &id in harnesses {
             registry.register(Arc::new(Recorder {
                 id,
                 prompts: prompts.clone(),
+                requests: requests.clone(),
             }));
         }
         let core = EngineCore::assemble(dir, Arc::new(registry), default_harness, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
-        Self { core, prompts }
+        Self { core, prompts, requests }
     }
 
     async fn rpc(
@@ -180,6 +185,31 @@ impl Rig {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "no prompt containing {needle:?}: {:?}",
+                self.prompts.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// What the run carrying `needle` actually asked the harness for: the
+    /// resolved harness, model and effort, which is what an unpinned bot runs
+    /// (issue #85/#108).
+    async fn wait_for_run(&self, needle: &str) -> RunRequest {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(request) = self
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|request| request.prompt.contains(needle))
+                .cloned()
+            {
+                return request;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no run for {needle:?}: {:?}",
                 self.prompts.lock().unwrap()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -421,6 +451,88 @@ async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
     assert!(prompt.contains("You are Ada"), "{prompt}");
     assert!(prompt.contains("You look after the pond site."), "{prompt}");
     assert!(prompt.contains("[message from Settings]"), "{prompt}");
+    rig.core.shutdown().await;
+}
+
+/// Issue #108: a bot Settings makes without naming a model or effort is stored
+/// unpinned, and its first queued greeting — not only a later turn of a bot
+/// that already existed — resolves through the device's shared bot default:
+/// its harness, model and effort. Nothing is written into the new bot's row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_made_without_a_model_runs_the_shared_bot_default_from_its_greeting() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+    let settings_chat = rig.settings_chat();
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "purpose": "You look after the pond site.", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot without a model");
+    assert!(made["backend"]["model"].is_null(), "{made}");
+    assert!(made["backend"]["reasoning"].is_null(), "{made}");
+
+    // Stored unpinned: the shared default is a per-turn fallback, never copied
+    // into the binding of a bot created after it was set.
+    let id = made["id"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.bot(&id).unwrap().expect("the new bot");
+    assert!(row.backend.model.is_none(), "{row:#?}");
+    assert!(row.backend.reasoning.is_none(), "{row:#?}");
+
+    let prompt = rig.wait_for_prompt("a new Crosspond bot").await;
+    assert!(prompt.contains("You are Ada"), "{prompt}");
+    let request = rig.wait_for_run("a new Crosspond bot").await;
+    assert_eq!(request.harness, Some(HarnessId::Mock), "{request:#?}");
+    assert_eq!(request.model.as_deref(), Some("mock-narrow"), "{request:#?}");
+    assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal), "{request:#?}");
+    rig.core.shutdown().await;
+}
+
+/// Issue #108: a model the person named (or the work clearly requires) is
+/// pinned on the new bot, and the shared bot default does not rewrite it — the
+/// binding wins, at the greeting and after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_made_with_a_model_keeps_it_when_the_default_names_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+    let settings_chat = rig.settings_chat();
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({
+                "name": "Ada",
+                "harness": "mock",
+                "model": "mock-1",
+                "reasoning": "high",
+            }),
+        )
+        .await
+        .expect("newBot with a model");
+    assert_eq!(made["backend"]["model"], json!("mock-1"), "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.bot(&id).unwrap().expect("the new bot");
+    assert_eq!(row.backend.model.as_deref(), Some("mock-1"), "{row:#?}");
+    assert_eq!(row.backend.reasoning, Some(ReasoningLevel::High), "{row:#?}");
+
+    rig.wait_for_prompt("a new Crosspond bot").await;
+    let request = rig.wait_for_run("a new Crosspond bot").await;
+    assert_eq!(request.model.as_deref(), Some("mock-1"), "{request:#?}");
+    assert_eq!(request.reasoning, Some(ReasoningLevel::High), "{request:#?}");
     rig.core.shutdown().await;
 }
 

@@ -268,7 +268,8 @@ pub fn pins_model(binding: &BotBinding) -> bool {
 
 /// What a bot's own conversation runs, resolved per turn (issue #85): the
 /// bot's binding when it pins a model, else the device's shared bot default,
-/// else the binding again — the harness's own default decides, as before.
+/// else the binding again — and the harness's own default answers the model
+/// and effort nothing pinned.
 ///
 /// Resolved rather than stored, so setting or clearing the default reaches
 /// every unpinned bot from its next turn without a restart, and a bot that
