@@ -72,3 +72,29 @@ Two things had to be decided before the affordance could exist:
   a copy — the row it points at is the message.
 - Not in this change: replying to a selection of a message, threads branching
   from a reply, and any change to how a harness displays the block.
+
+## Amendment (issue #110): every delivery path says it, and a reader can see it
+
+Two gaps the first implementation left:
+
+1. **The block was on the fresh-run path only.** A live, steerable harness
+   takes its next turn through the run's steering mailbox
+   (`engine/src/sessions.rs`, `dispatch_inner`), which is how a persistent warm
+   session (Antigravity, Codex) receives an ordinary follow-up. That path handed
+   the harness the bare words: the transcript row showed the reference, the
+   agent never saw it. The block is now part of the mailbox delivery too, built
+   in one place (`ReplyTarget::ahead_of`) so a fresh run, a warm mailbox
+   delivery and a steered queue row all render the same shape. The at-least-once
+   ledger keeps the bare prompt, and an orphaned steer re-dispatched as a fresh
+   turn gets the block from the fresh path — exactly once on every path. A steer
+   that answers nothing carries no target: a steer's request is built from the
+   chat's last run config, so the target is set from the steer's own reply, not
+   inherited from the earlier message.
+
+2. **`read_chat` had no field for it.** An agent reading a transcript recovered
+   the target only by parsing `[reply]` formatting out of prose it never
+   received. `RenderedMessage` now carries `replyTo` (the same `ReplyTarget`:
+   id, role, name, excerpt, createdAt), omitted when the message answers
+   nothing — structured metadata, additive to the MCP result.
+
+The excerpt stays presentation, as above; the id stays the link.

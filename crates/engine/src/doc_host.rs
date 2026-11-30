@@ -5759,6 +5759,9 @@ impl DocHost {
         // A send held for the turn end goes out exactly as it was sent: its
         // text never carried the queue's image note.
         let held = lock(&handle.held_sends).remove(&item.id);
+        // A send held for the turn end keeps the reply it was sent with: a
+        // steer into the live turn must carry that target too (issue #110).
+        let reply = held.as_ref().and_then(|request| request.reply_to.clone());
         let mut prompt = if held.is_some() {
             item.text.clone()
         } else {
@@ -5778,6 +5781,7 @@ impl DocHost {
                     attachments.clone(),
                     Some(message_id.clone()),
                     now_ms(),
+                    reply.as_ref(),
                 )
                 .await?
             {
@@ -7279,6 +7283,7 @@ impl DocHost {
                 };
                 request.prompt = respond_input_prompt(&questions, answers);
                 request.resume = None; // dispatch re-derives the harness session
+                request.reply_to = None;
                 request.attachments = Vec::new();
                 if let Err(err) = handle.doc.resolve_input(request_id, answers) {
                     tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
@@ -7417,7 +7422,14 @@ impl DocHost {
         // A steer is read at once: while a command runs, its turn stops in
         // place first (the runtime and its background work stay).
         match sessions
-            .steer_now(chat_id, &prompt, Vec::new(), message_id.clone(), issued_at)
+            .steer_now(
+                chat_id,
+                &prompt,
+                Vec::new(),
+                message_id.clone(),
+                issued_at,
+                None,
+            )
             .await?
         {
             SteerOutcome::Accepted => {
@@ -7439,6 +7451,8 @@ impl DocHost {
                 };
                 request.prompt = prompt;
                 request.resume = None; // dispatch re-derives the harness session
+                // A typed prompt answers nothing: never the earlier message's target.
+                request.reply_to = None;
                 // A reused config must not re-inline the PREVIOUS turn's
                 // images; this prompt's own refs (if any) ride its text.
                 request.attachments = Vec::new();
