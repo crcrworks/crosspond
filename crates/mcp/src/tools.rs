@@ -44,7 +44,7 @@ use commitments::{
 };
 use bots_admin::{
     CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL,
-    DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, RENAME_BOT,
+    DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, READ_BOT_MODEL_DEFAULT, RENAME_BOT,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
@@ -243,7 +243,9 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // every bot's (design 3.9): offered only in its conversation,
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
-            | DELETE_BOT_TOOL => bot == Some(zeron_proto::SETTINGS_BOT_ID),
+            | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT => {
+                bot == Some(zeron_proto::SETTINGS_BOT_ID)
+            }
             _ => true,
         })
         .collect()
@@ -717,12 +719,17 @@ fn catalog() -> Vec<ToolDef> {
                     "name": { "type": "string", "description": "What the person will call it: one or two words, as they said it." },
                     "purpose": { "type": "string", "description": "What the bot is for, in the person's words. This becomes the new bot's instructions (`BOTS.md`), so write it as an instruction to that bot. Omit it only when the person gave none." },
                     "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex." },
-                    "model": { "type": "string", "description": "A model id that harness declares. Omit it and the harness's own default decides — never guess an id." },
-                    "reasoning": { "type": "string", "description": "An effort level the model offers, when the person named one." },
+                    "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: its turns then run the device's shared bot default (see read_bot_model_default), and the harness's own default only when none is set." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort, or the harness's own, applies to the bot's turns." },
                     "projects": { "type": "array", "items": { "type": "string" }, "description": "Project ids (list_projects) its threads may work in. Omit for a bot that works in its home." }
                 },
                 "required": ["name", "harness"]
             }),
+        },
+        ToolDef {
+            name: READ_BOT_MODEL_DEFAULT,
+            description: READ_BOT_MODEL_DEFAULT_DESCRIPTION,
+            input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
             name: CONFIGURE_BOT_MODEL,
@@ -732,7 +739,7 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "bot": { "type": "string", "description": "The bot's id, a unique id prefix, or its exact name. Omit it for yourself (the settings bot)." },
                     "harness": { "type": "string", "description": "The agent it should run on. Omit it to read the current binding and change nothing." },
-                    "model": { "type": "string", "description": "A model id that harness declares; omit it to go back to the harness's default." },
+                    "model": { "type": "string", "description": "A model id that harness declares; omit it to pin no model, so the device's shared bot default (see read_bot_model_default) answers before the harness's own default." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers." }
                 }
             }),
@@ -899,17 +906,29 @@ const DECLINE_REPLY: &str = "decline_reply";
 const CANCEL_REPLY: &str = "cancel_reply";
 
 const CREATE_BOT_DESCRIPTION: &str = "\
-Create a new Crosspond bot: its name, what it is for (this becomes its instructions), the agent and \
-model it runs on, and the projects its threads may work in. It appears in the sidebar at once, with \
-a conversation of its own; the engine writes its home folder and opens it with one greeting turn it \
-answers itself. Confirm the name, purpose and model with the person before you call this — do not \
-invent any of them — and never create a second bot to correct the first.";
+Create a new Crosspond bot: its name, what it is for (this becomes its instructions), the agent it \
+runs on, an optional model and effort, and the projects its threads may work in. It appears in the \
+sidebar at once, with a conversation of its own; the engine writes its home folder and opens it with \
+one greeting turn it answers itself. Leave `model` and `reasoning` out unless the person named them \
+or the work clearly requires them: a bot that pins no model runs, on every turn, the device's shared \
+bot default (read_bot_model_default) and only then the harness's own default, so the default chosen in \
+Settings → Bots reaches every bot made this way. Confirm the name and purpose with the person in \
+their words before you call this, and never create a second bot to correct the first.";
+
+const READ_BOT_MODEL_DEFAULT_DESCRIPTION: &str = "\
+The device's shared bot default: the harness, model and effort an unpinned bot's own turns run before \
+the harness's own default (Settings → Bots → Bot default model). A bot's turns resolve, in order, its \
+pinned binding → this shared default → the harness's own default. `set: false` means no shared default \
+is stored and the harness decides; `set: true` with a null model means the default pins a harness and \
+lets that harness choose the model. Read-only: the person changes it in Settings → Bots.";
 
 const CONFIGURE_BOT_MODEL_DESCRIPTION: &str = "\
 Read or change the model a bot runs on: its harness, an optional model id, an optional effort level. \
 Without `harness` it only reads, and answers the current binding. A change applies to the bot and to \
-its conversation at once, so its next turn is the new one. Only what the harness declares is accepted \
-(see list_models): never guess a model id, and report a refusal as it is.";
+its conversation at once, so its next turn is the new one. A binding with no model pins nothing: that \
+bot's turns run the device's shared bot default (see read_bot_model_default) and only then the \
+harness's own default. Only what the harness declares is accepted (see list_models): never guess a \
+model id, and report a refusal as it is.";
 
 const CONFIGURE_BOT_CAPABILITIES_DESCRIPTION: &str = "\
 Read which skills and MCP servers a bot holds, or change either set. Both are per bot and both are \
@@ -1633,6 +1652,7 @@ impl Tools {
             DECLINE_REPLY => self.decline_reply(parse(args)?).await,
             CANCEL_REPLY => self.cancel_reply(parse(args)?).await,
             CREATE_BOT_TOOL => self.create_bot(parse(args)?).await,
+            READ_BOT_MODEL_DEFAULT => self.read_bot_model_default().await,
             CONFIGURE_BOT_MODEL => self.configure_bot_model(parse(args)?).await,
             CONFIGURE_BOT_CAPABILITIES => self.configure_bot_capabilities(parse(args)?).await,
             LIST_SHARED_SKILLS => self.list_shared_skills().await,
@@ -3155,6 +3175,8 @@ mod tests {
         reads: Mutex<Vec<(String, Value)>>,
         /// `DeviceStats` reply; absent = an engine without the method.
         stats: Option<Value>,
+        /// `GetBotModelDefault` reply's `backend`; absent = no default set.
+        bot_default: Option<Value>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -3360,6 +3382,12 @@ mod tests {
                         },
                         "conversationChatId": "bot-new-chat",
                     }))
+                }
+                // The device's shared bot default, read-only: `backend` absent
+                // when none is set, exactly as the engine answers (issue #85).
+                methods::GET_BOT_MODEL_DEFAULT => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "backend": self.bot_default.clone() }))
                 }
                 // The engine answers for whichever bot was named, and says
                 // whether it is the settings bot (the one a delete refuses).
@@ -4324,6 +4352,7 @@ mod tests {
             let tools = agent_tools(world.clone(), origin);
             for name in [
                 CREATE_BOT_TOOL,
+                READ_BOT_MODEL_DEFAULT,
                 CONFIGURE_BOT_MODEL,
                 CONFIGURE_BOT_CAPABILITIES,
                 RENAME_BOT,
@@ -4343,6 +4372,7 @@ mod tests {
         );
         for name in [
             CREATE_BOT_TOOL,
+            READ_BOT_MODEL_DEFAULT,
             CONFIGURE_BOT_MODEL,
             CONFIGURE_BOT_CAPABILITIES,
             RENAME_BOT,
@@ -4424,6 +4454,91 @@ mod tests {
         let deleted = settings.call(DELETE_BOT_TOOL, json!({ "bot": "ada" })).await.unwrap();
         assert_eq!(deleted["deleted"], json!(true), "{deleted}");
         assert_eq!(deleted["bot"]["name"], json!("Ada"), "{deleted}");
+
+        // The shared bot default: read-only, no write, and the answer keeps
+        // "none is set" apart from "a harness is set with no model"
+        // (issue #108) — Settings says what an unpinned bot will run from it.
+        let none = settings
+            .call(READ_BOT_MODEL_DEFAULT, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(none["set"], json!(false), "{none}");
+        assert!(none["default"].is_null(), "{none}");
+        assert!(
+            none["note"].as_str().unwrap().contains("No shared bot default"),
+            "{none}"
+        );
+        {
+            let reads = world.reads.lock().unwrap();
+            assert!(
+                reads.iter().any(|(method, _)| method == methods::GET_BOT_MODEL_DEFAULT),
+                "it read the default: {reads:?}"
+            );
+        }
+        let open = Arc::new(World {
+            bot_default: Some(json!({ "harness": "mock", "model": null, "reasoning": null })),
+            ..Default::default()
+        });
+        let open_settings = agent_tools(
+            open.clone(),
+            Origin {
+                chat_id: Some("settings-chat".into()),
+                bot_id: Some(zeron_proto::SETTINGS_BOT_ID.into()),
+                ..Default::default()
+            },
+        );
+        let read = open_settings
+            .call(READ_BOT_MODEL_DEFAULT, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(read["set"], json!(true), "{read}");
+        assert_eq!(read["default"]["harness"], json!("mock"), "{read}");
+        assert!(read["default"]["model"].is_null(), "{read}");
+        assert!(
+            read["note"].as_str().unwrap().contains("names a harness and no model"),
+            "{read}"
+        );
+        assert!(open.writes.lock().unwrap().is_empty(), "reading writes nothing");
+    }
+
+    /// Issue #108: what a harness reads before it creates a bot. The schema may
+    /// not say an omitted model means the harness's default — the pre-#85
+    /// wording that made Settings pin a catalog model — and it names the shared
+    /// bot default's place in the order instead.
+    #[test]
+    fn the_create_bot_text_puts_the_shared_bot_default_above_the_harness() {
+        let def = catalog()
+            .into_iter()
+            .find(|d| d.name == CREATE_BOT_TOOL)
+            .expect("listed");
+        let model = def.input_schema["properties"]["model"]["description"]
+            .as_str()
+            .expect("a model description");
+        let reasoning = def.input_schema["properties"]["reasoning"]["description"]
+            .as_str()
+            .expect("a reasoning description");
+        for text in [def.description, model, reasoning] {
+            assert!(text.contains("shared bot default"), "{text}");
+            for banned in [
+                "the harness's own default decides",
+                "the harness's default decides",
+                "go back to the harness's default",
+            ] {
+                assert!(!text.contains(banned), "{banned} came back:\n{text}");
+            }
+        }
+        // Omitting the model is a real state, said as such, and the default is
+        // readable so Settings never has to guess at one.
+        assert!(model.contains("pins no model"), "{model}");
+        assert!(model.contains("read_bot_model_default"), "{model}");
+        assert!(def.description.contains("read_bot_model_default"), "{}", def.description);
+        let read = catalog()
+            .into_iter()
+            .find(|d| d.name == READ_BOT_MODEL_DEFAULT)
+            .expect("listed");
+        assert!(read.description.contains("Read-only"), "{}", read.description);
+        assert!(read.description.contains("set: false"), "{}", read.description);
+        assert!(read.description.contains("null model"), "{}", read.description);
     }
 
     #[tokio::test]
