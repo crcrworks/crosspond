@@ -41,6 +41,12 @@ export type Notice = {
 	name: string?,
 	tasks: { Task }?,
 	open: number?,
+	-- A bot that was asked and declined to answer (issue #79).
+	from: string?,
+	-- A question this conversation's bot asked and is still waiting on
+	-- (issue #79): the question in one line, and how long it has waited.
+	subject: string?,
+	waiting: string?,
 }
 export type Message = {
 	id: string,
@@ -116,6 +122,14 @@ local function words(m: Message): string
 		return locale.s("ds.transcript.notice.automation", {
 			name = if (n.name or "") ~= "" then n.name else locale.s("ds.backstage.an_automation"),
 		})
+	elseif n.kind == "declined" then
+		return locale.s("ds.transcript.notice.declined", {
+			from = if (n.from or "") ~= "" then n.from else locale.s("ds.backstage.a_bot"),
+		})
+	elseif n.kind == "waiting" then
+		return locale.s("ds.backstage.waiting", {
+			to = if (n.to or "") ~= "" then n.to else locale.s("ds.backstage.a_bot"),
+		})
 	elseif n.kind == "delegation" or n.kind == "results" or n.kind == "question" then
 		local tasks = n.tasks or {}
 		if #tasks == 1 then
@@ -146,6 +160,10 @@ local function glyph(m: Message): string
 		return "danger-triangle"
 	elseif kind == "automation" then
 		return "calendar"
+	elseif kind == "declined" then
+		return "close-circle"
+	elseif kind == "waiting" then
+		return "chat-round-line"
 	elseif kind == "delegation" or kind == "results" or kind == "question" then
 		return "side-chat"
 	end
@@ -247,6 +265,21 @@ return ui.component(function(props: { m: Message }): Node
 				text_size = "$font.size.xs",
 				color = if needs(m) then "$zeron.status.failed" else "$text.tertiary",
 			},
+			-- What was asked, in one line: the wait's own preview (issue #79).
+			ui.show(function(): boolean
+				local n = latest().notice
+				return n ~= nil and (n.waiting or "") ~= "" and (n.subject or "") ~= ""
+			end, ui.text {
+				function(): string
+					local n = latest().notice
+					return if n then (n.subject or "") else ""
+				end,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+				opacity = ui.raw(0.7, "the question, quieter than the row"),
+				shrink = 1,
+				truncate = true,
+			}),
 			ui.show(function(): boolean
 				return #all() > 1
 			end, ui.text {
@@ -264,6 +297,19 @@ return ui.component(function(props: { m: Message }): Node
 				text_size = "$font.size.xs",
 				weight = "$font.weight.medium",
 				color = "$zeron.status.failed",
+			}),
+			-- A wait says how long, not when: the age sits where a time does.
+			ui.show(function(): boolean
+				local n = latest().notice
+				return n ~= nil and (n.waiting or "") ~= ""
+			end, ui.text {
+				function(): string
+					local n = latest().notice
+					return if n then (n.waiting or "") else ""
+				end,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+				tabular = true,
 			}),
 			ui.show(function(): boolean
 				return (latest().at or "") ~= ""

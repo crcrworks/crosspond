@@ -539,6 +539,7 @@ impl Supervisor {
             },
             body,
             reply_to: None,
+            expectation_id: None,
         });
         // Marked reported with the turn's id: a crash before this line leaves
         // the thread owed (and the next look queues it again), a crash after

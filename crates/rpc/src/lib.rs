@@ -508,6 +508,23 @@ pub mod methods {
     /// one, a name that fits two bots, a bot whose turns run on another device,
     /// and a sender that is not writing from a bot's own conversation.
     pub const MESSAGE_BOT: &str = "MessageBot";
+    /// `ListReplyExpectations {chatId?, includeClosed?, limit?}` →
+    /// `{expectations}`: the durable waits a conversation is holding — the
+    /// questions it asked other bots and has no answer to yet (issue #79).
+    ///
+    /// An agent reads what its own conversation is waiting on; the app reads
+    /// every row (the sender's waiting surface). A closed row says how the wait
+    /// ended: `answered`, `declined`, `cancelled` or `undeliverable`.
+    pub const LIST_REPLY_EXPECTATIONS: &str = "ListReplyExpectations";
+    /// `DeclineReply {expectationId, reason?, fromChatId?}` → `{expectation,
+    /// alreadyClosed, senderTold}`: the bot that was asked says it will not
+    /// answer. The wait closes as `declined` (never `answered`), and the asking
+    /// bot is told with one `[declined by …]` turn — silence is not a decline.
+    pub const DECLINE_REPLY: &str = "DeclineReply";
+    /// `CancelReply {expectationId, fromChatId?}` → `{expectation,
+    /// alreadyClosed}`: the asking bot no longer needs the answer, and closes
+    /// its own wait. The recipient is not told; nothing was owed to it.
+    pub const CANCEL_REPLY: &str = "CancelReply";
     /// `MentionBots {chatId, text}` → `{mentions, unresolved}`: hand a message
     /// to every bot it names with `@handle`, from any conversation. Each named
     /// bot gets one `[mention in …]` turn in its own conversation (or
@@ -1355,6 +1372,13 @@ pub fn agent_allowed(method: &str) -> bool {
             // message only queues a turn in the recipient's chat.
             | methods::LIST_BOTS
             | methods::MESSAGE_BOT
+            // The waits under that mail (issue #79): the asking conversation
+            // reads and cancels its own, and the asked one declines. The engine
+            // pins every call to the bot whose conversation is calling, so
+            // neither can end another pair's wait.
+            | methods::LIST_REPLY_EXPECTATIONS
+            | methods::DECLINE_REPLY
+            | methods::CANCEL_REPLY
             // Making and configuring bots: the settings bot's job (design 3.9).
             // The engine accepts these from the settings bot's own conversation
             // only, and `DeleteBot` refuses the settings bot itself whoever

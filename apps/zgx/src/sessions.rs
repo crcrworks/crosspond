@@ -1001,6 +1001,49 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             Ok(Value::record([("threads", Value::List(threads.into()))]))
         }
     });
+    // The reply expectations this conversation is holding (`ListReply
+    // Expectations`, issue #79): the questions its bot asked other bots and
+    // has no answer to yet. Read on demand (a chat opened, its turn moving),
+    // never polled — the wait's own `[owed]` turn moves the row that reads it
+    // again. Only open waits: the conversation shows what is still owed, and
+    // a closed one belongs to the transcript that ended it.
+    host.async_action("sessions.reply_waits", move |args| {
+        async move {
+            let chat = args.field("chat").map(text).unwrap_or_default();
+            if chat.is_empty() {
+                return Ok(Value::record([("waits", Value::List(Vec::new().into()))]));
+            }
+            let answer = engine::get()
+                .call("ListReplyExpectations", json!({ "chatId": chat }))
+                .await?;
+            let now = now_seconds();
+            let waits: Vec<Value> = answer["expectations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["status"].as_str() == Some("pending"))
+                .map(|row| {
+                    let asked = row["createdAt"].as_str().and_then(unix_seconds);
+                    let minutes = asked
+                        .map(|at| ((now - at).max(0)) / 60)
+                        .unwrap_or(0);
+                    Value::record([
+                        ("id", Value::from(row["id"].as_str().unwrap_or_default())),
+                        ("toBot", Value::from(row["recipientBotId"].as_str().unwrap_or_default())),
+                        ("toChat", Value::from(row["recipientChatId"].as_str().unwrap_or_default())),
+                        ("subject", Value::from(row["subject"].as_str().unwrap_or_default())),
+                        ("body", Value::from(row["body"].as_str().unwrap_or_default())),
+                        ("status", Value::from(row["status"].as_str().unwrap_or_default())),
+                        ("asked", Value::from(asked.map_or(0.0, |at| at as f64))),
+                        ("minutes", Value::from(minutes as f64)),
+                        ("waiting", Value::from(waiting_words(minutes).as_str())),
+                        ("wakes", Value::from(row["wake"]["count"].as_u64().unwrap_or(0) as f64)),
+                    ])
+                })
+                .collect();
+            Ok(Value::record([("waits", Value::List(waits.into()))]))
+        }
+    });
     // A bot's automations (`ListAutomations`): the right sidebar's section,
     // read when the conversation's row moves — never polled (the engine has no
     // stream for them, and a timer would be the polling this UI doesn't do).
@@ -2506,6 +2549,18 @@ pub(crate) fn rfc3339(secs: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, (rest % 3600) / 60, rest % 60)
+}
+
+/// A wait's age in one short word, as the conversation shows it beside the
+/// bot's name (`waiting for Pond's reply · 12m`).
+fn waiting_words(minutes: i64) -> String {
+    let minutes = minutes.max(0);
+    match minutes {
+        0 => "just now".to_string(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 60 * 24 => format!("{}h", m / 60),
+        _ => format!("{}d", minutes / (60 * 24)),
+    }
 }
 
 /// An RFC 3339 time as Unix seconds ("2026-10-31T21:27:23.486Z", or with an

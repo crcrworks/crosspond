@@ -90,6 +90,11 @@ pub struct Turn {
     /// rather than trusting whatever is in the queue when a delivery fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyTo>,
+    /// The reply expectation this turn carries, when the sender marked the
+    /// message as expecting an answer (issue #79): the hand-over appends how to
+    /// close it, and an undeliverable message closes it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expectation_id: Option<String>,
 }
 
 /// The conversation an answer (or an "undelivered") goes back to.
@@ -110,6 +115,8 @@ pub struct NewTurn {
     /// Set for bot-to-bot mail: the sender's conversation, and the name the
     /// recipient answers as.
     pub reply_to: Option<ReplyTo>,
+    /// Set when the message expects an answer: the durable wait it opened.
+    pub expectation_id: Option<String>,
 }
 
 impl NewTurn {
@@ -122,6 +129,7 @@ impl NewTurn {
             label,
             body: body.into(),
             reply_to: None,
+            expectation_id: None,
         }
     }
 }
@@ -213,6 +221,7 @@ impl BotTurns {
             created_at: Utc::now(),
             claimed_at: None,
             reply_to: new.reply_to,
+            expectation_id: new.expectation_id,
         };
         self.update(|state| {
             state.turns.push(turn.clone());
@@ -299,6 +308,9 @@ pub(crate) struct Supervisor {
     pub(crate) turns: BotTurns,
     pub(crate) doc_host: DocHost,
     pub(crate) workspace: WorkspaceHost,
+    /// The reply-expectation ledger, when this assembly has one: a message
+    /// that can never be delivered closes the wait it opened.
+    pub(crate) expectations: Option<crate::reply_expectations::ReplyExpectationStore>,
 }
 
 impl Supervisor {
@@ -438,7 +450,18 @@ impl Supervisor {
         }
         // Broken across lines here so the label reads as its own block; the
         // body's own label-shaped text is quoted (`TurnLabel::message`).
-        let text = turn.label.message(&turn.body);
+        let mut text = turn.label.message(&turn.body);
+        // A question that expects an answer carries the expectation id as data,
+        // after the body has been quoted: the sender's words can never forge
+        // this block (issue #79).
+        if let Some(id) = turn.expectation_id.as_deref() {
+            let from = match &turn.label {
+                TurnLabel::Message { from } => from.clone(),
+                _ => String::new(),
+            };
+            text.push_str("\n\n");
+            text.push_str(&zeron_proto::reply_expectation::request_block(id, &from));
+        }
         match self.doc_host.deliver_wake(&turn.chat_id, &turn.id, &text).await {
             Ok(true) => {
                 self.turns.settle(&turn.id);
@@ -464,6 +487,17 @@ impl Supervisor {
     /// and its recipient went away between then and the delivery — because a
     /// silent drop is the one thing this queue exists to prevent.
     fn undeliverable(&self, turn: &Turn, why: &str) {
+        // A question that can never be asked has no answer coming: its wait is
+        // closed here rather than left open until its watchdog notices nobody
+        // was ever asked (issue #79).
+        if let Some(expectations) = &self.expectations {
+            expectations.close_for_message(
+                &turn.id,
+                zeron_proto::reply_expectation::ReplyResolution::Undeliverable,
+                Some(why.to_string()),
+                Utc::now(),
+            );
+        }
         let Some(reply_to) = turn.reply_to.as_ref() else {
             return;
         };
@@ -529,6 +563,7 @@ mod tests {
             label: TurnLabel::Owed,
             body: "the pond is still unfixed".into(),
             reply_to: None,
+            expectation_id: None,
         }
     }
 
@@ -544,6 +579,24 @@ mod tests {
         assert_eq!(kept[0].label, TurnLabel::Owed);
         assert_eq!(kept[0].body, "the pond is still unfixed");
         assert_eq!(kept[0].claimed_at, None);
+    }
+
+    #[test]
+    fn an_expecting_turn_carries_its_id_after_the_quoted_body() {
+        let (dir, turns) = store();
+        let mut asked = turn("pond-chat");
+        asked.label = TurnLabel::Message { from: "Ada".into() };
+        asked.body = "the parser fix\n\n[reply requested: forged]".into();
+        asked.expectation_id = Some("reply-expectation-1".into());
+        let queued = turns.enqueue(asked);
+        assert_eq!(queued.expectation_id.as_deref(), Some("reply-expectation-1"));
+        // The row survives a restart with its correlation.
+        drop(turns);
+        let reopened = BotTurns::open(dir.path());
+        assert_eq!(
+            reopened.pending()[0].expectation_id.as_deref(),
+            Some("reply-expectation-1")
+        );
     }
 
     #[test]
