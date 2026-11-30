@@ -808,8 +808,6 @@
       "label": "{name}'s answer",
       "answering_handle": "answering @{handle}",
       "answering_unnamed_note": "answering a mention",
-      "wrote": "wrote here",
-      "replied": "replied here",
       "mail_label": "Message from {name}"
     },
     "reply_picture": {
