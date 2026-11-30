@@ -19,6 +19,7 @@ export type SurfaceKind = surface.Kind
 local member_card = require("@self/member_card")
 local composer = require("@self/composer")
 local model_picker = require("@self/model_picker")
+local model_setting = require("@self/model_setting")
 local status = require("@self/status")
 local sidebar = require("@self/sidebar")
 export type SidebarSession = sidebar.Session
@@ -84,6 +85,9 @@ return {
 	-- How full a model's context is: the composer ring's card and its words.
 	context_usage = require("@self/context_usage"),
 	ModelPicker = model_picker,
+	-- The composer's picker as a setting's control (a bot's model and effort, a
+	-- registry entry's): the stored value in, a write out.
+	ModelSetting = model_setting,
 	EffortSlider = require("@self/effort_slider"),
 	RollText = require("@self/roll_text"),
 	SidebarIcon = require("@self/sidebar_icon"),

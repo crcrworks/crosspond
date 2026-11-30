@@ -195,9 +195,13 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     assert!(tree.contains("implementation"), "{tree}");
 
     // A pick writes the binding (the one write the composer's picker makes).
-    app.click("#panel-bot-info-model");
+    // (The picker shows Ada's model folded — the chip is the control, the
+    // wrapper it sits in the settings row: a press opens it out.)
+    app.click("#panel-bot-info-model >> role:button");
     app.frames(20);
-    app.click("role:menuitem \"Sonnet 5\"");
+    app.click("#panel-bot-info-model >> .folded");
+    app.frames(20);
+    app.click("#panel-bot-info-model >> role:option ~\"Sonnet 5\"");
     app.frames(20);
     assert!(
         app.wait_until(|_| called(&calls, "sessions.set_bot_binding").len() >= 1),
@@ -457,6 +461,26 @@ fn the_pane_fits_its_least_width() {
             "{group} runs past the pane: {at:?} in {pane:?}"
         );
     }
+
+    // The model picker in that width (issue #97: the composer's own): its chip
+    // stands in the pane, and its panel — the picker's whole self, opened —
+    // stays inside the window rather than running off the pane's edge.
+    let chip = app.bounds("#panel-bot-info-model");
+    eprintln!("#panel-bot-info-model {chip:?}");
+    assert!(
+        chip.x + chip.width <= pane.x + pane.width + 1.,
+        "the model's chip runs past the pane: {chip:?} in {pane:?}"
+    );
+    app.click("#panel-bot-info-model >> role:button");
+    app.frames(30);
+    let panel = app.bounds("#panel-bot-info-model >> role:dialog");
+    eprintln!("model panel {panel:?}");
+    assert!(panel.width > 0. && panel.height > 0., "the picker did not open: {panel:?}");
+    assert!(panel.x >= -1., "the picker runs past the window's left edge: {panel:?}");
+    assert!(
+        panel.x + panel.width <= 301.,
+        "the picker runs past the window's right edge: {panel:?}"
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

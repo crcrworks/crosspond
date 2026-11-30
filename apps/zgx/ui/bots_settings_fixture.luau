@@ -53,6 +53,10 @@ chat_store.catalog:set(({
 		{ value = "claude-code/opus-4.5", label = "Opus 4.5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
 		{ value = "claude-code/sonnet-5", label = "Sonnet 5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
 		{ value = "pi/plan", label = "Plan", harness = "pi", efforts = {} },
+		-- (A model whose own id holds a `/`: only the agent's prefix comes off
+		-- a picker's value, so `pi/opencode-go/deepseek-v4.1-flash` stores
+		-- `opencode-go/deepseek-v4.1-flash`.)
+		{ value = "pi/opencode-go/deepseek-v4.1-flash", label = "DeepSeek V4.1 Flash", harness = "pi", efforts = { { value = "low", label = "Low" } } },
 	},
 }) :: any)
 
@@ -74,6 +78,24 @@ ui.command {
 	title = "A shared bot default",
 	run = function()
 		models.bot_default:set({ harness = "claude-code", model = "sonnet-5" })
+	end,
+}
+
+-- Ada bound to a model whose own id holds a `/` (issue #97: a picker's value
+-- is `<agent>/<model>`, and the stored binding is the declared id alone).
+ui.command {
+	id = "test.bots_settings_slashed",
+	title = "A binding whose model id holds a slash",
+	run = function()
+		local bots = {}
+		for _, b in sessions.now:get().bots do
+			local bot = { id = b.id, name = b.name, handle = b.handle, device = b.device, here = b.here, conversation = b.conversation, backend = b.backend }
+			if b.id == "Ada" then
+				bot.backend = { harness = "pi", model = "opencode-go/deepseek-v4.1-flash", reasoning = "low" }
+			end
+			bots[#bots + 1] = bot
+		end
+		sessions.now:set_key({ "bots" }, bots)
 	end,
 }
 

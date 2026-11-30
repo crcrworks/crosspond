@@ -222,37 +222,15 @@ local function catalog_model(value: string): any
 	return nil
 end
 
-local function model_options(): { any }
-	local out: { any } = {}
-	for _, m in chat_store.catalog:get().models or {} do
-		local group = m.harness
-		for _, h in chat_store.catalog:get().harnesses or {} do
-			if h.id == m.harness then
-				group = h.label
-			end
-		end
-		table.insert(out, { value = m.value, label = m.label, group = group })
-	end
-	return out
-end
-
-local function level_options(value: string): { any }
-	local m = catalog_model(value)
-	local out: { any } = {}
-	for _, level in (if m then m.efforts else nil) or {} do
-		table.insert(out, { value = level.value, label = level.label })
-	end
-	return out
-end
-
 -- Write the bot's binding (`SetBotBinding`, the one write the composer's
 -- picker and Settings → Bots make too): a model of another agent takes that
 -- agent with it, and an effort the model does not declare is let go rather
--- than refused.
-local function write_binding(id: string, value: string, reasoning: string?)
+-- than refused. `revert` puts the picker back on the binding still in use.
+local function write_binding(id: string, value: string, reasoning: string?, revert: (() -> ())?)
 	local now = binding_of(id)
 	local harness = if now and type(now.harness) == "string" then now.harness else ""
 	local model: string? = nil
+	local kept: string? = nil
 	if value ~= "" then
 		local m = catalog_model(value)
 		if m then
@@ -262,13 +240,22 @@ local function write_binding(id: string, value: string, reasoning: string?)
 			harness = string.match(value, "^([^/]+)/") or harness
 			model = declared_id(harness, value)
 		end
+		-- (A level the picked model does not declare would be refused.)
+		for _, level in (if m then m.efforts else nil) or {} do
+			if level.value == reasoning then
+				kept = reasoning
+			end
+		end
 	end
-	sessions.set_bot_binding({ bot = id, harness = harness, model = model, reasoning = reasoning }):after(function() end, function(err: any)
+	sessions.set_bot_binding({ bot = id, harness = harness, model = model, reasoning = kept }):after(function() end, function(err: any)
 		toast.show {
 			title = locale.s("panel.bot_info.model.failed"),
 			body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
 			tone = "danger",
 		}
+		if revert then
+			revert()
+		end
 	end)
 end
 
@@ -536,86 +523,48 @@ local ThreadModels = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
--- The bot's model and effort as the composer picks them for it: the binding
--- it runs, written through `SetBotBinding` — the one write the composer's
--- picker and Settings → Bots make too. The picker follows the binding once
--- `WatchBots` has it (and not while a choice is being made).
+-- The bot's model and reasoning, in the composer's own picker (ds.ModelSetting):
+-- the binding it runs, written through `SetBotBinding` — the one write the
+-- composer's picker and Settings → Bots make too. The picker follows the
+-- binding once `WatchBots` has it (and not while a choice is being made), and a
+-- level the picked model does not declare is let go, as the engine would refuse
+-- it. The pane is narrower than the composer's panel, so the picker opens at
+-- the pane's own width (and zgx keeps it inside the window).
 local function model_fields(id: string): Node
-	return ui.component(function(): Node
-		local current = ui.use_state(wired(binding_of(id)))
-		local effort = ui.use_state(effort_of(binding_of(id)))
-		ui.effect(function()
-			local now = wired(binding_of(id))
-			if now ~= current:peek() then
-				current:set(now)
-			end
-			local level = effort_of(binding_of(id))
-			if level ~= effort:peek() then
-				effort:set(level)
-			end
-		end)
-		local function levels(value: string): { any }
-			return level_options(value)
-		end
-		local function pick(v: string)
-			-- (An effort the new model does not declare is let go here, as
-			-- the engine would refuse it.)
-			local kept = effort:peek()
-			local found = false
-			for _, level in levels(v) do
-				if level.value == kept then
-					found = true
-				end
-			end
-			write_binding(id, v, if found then kept else nil)
-		end
-		local effort_select = ui.div {
-			id = "panel-bot-info-effort",
-			w_full = true,
-			ds.Select {
-				value = effort,
-				name = locale.t("panel.bot_info.field.effort"),
-				size = "sm",
-				w_full = true,
-				placeholder = locale.t("panel.bot_info.model.none"),
-				options = function(): { any }
-					local out: { any } = { { value = "", label = locale.s("panel.bot_info.model.none") } }
-					for _, level in levels(current:get()) do
-						table.insert(out, level)
-					end
-					return out
-				end,
-				on_change = function(v: string)
-					write_binding(id, current:get(), if v == "" then nil else v)
-				end,
-			},
-		}
-		return ui.column {
-			w_full = true,
-			gap = "$space.2",
-			ui.div {
-				id = "panel-bot-info-model",
-				w_full = true,
-				ds.Select {
-					value = current,
-					name = locale.t("panel.bot_info.field.model"),
-					size = "sm",
-					w_full = true,
-					options = function(): { any }
-						local out: { any } = { { value = "", label = locale.s("panel.bot_info.model.none") } }
-						for _, o in model_options() do
-							table.insert(out, o)
-						end
-						return out
-					end,
-					on_change = pick,
-				},
-			},
-			ui.show(function(): boolean
-				return #levels(current:get()) > 0
-			end, effort_select),
-		}
-	end)({})
+	local function binding(): sessions.BotBinding?
+		return binding_of(id)
+	end
+	return ui.div {
+		id = "panel-bot-info-model",
+		w_full = true,
+		ds.ModelSetting {
+			model = function(): string
+				return wired(binding())
+			end,
+			effort = function(): string?
+				local level = effort_of(binding())
+				return if level == "" then nil else level
+			end,
+			none = locale.s("panel.bot_info.model.none"),
+			label = locale.s("panel.bot_info.field.model"),
+			harnesses = function(): { ds.Harness }
+				return (chat_store.catalog:get() :: any).harnesses or {}
+			end,
+			models = function(): { ds.Model }
+				return (chat_store.catalog:get() :: any).models or {}
+			end,
+			loading = function(): boolean
+				return chat_store.catalog:get().state ~= "ready"
+			end,
+			panel_width = 280,
+			on_write = function(value: string, effort: string?, revert: () -> ())
+				write_binding(id, value, effort, revert)
+			end,
+			on_clear = function(revert: (() -> ())?)
+				write_binding(id, "", nil, revert)
+			end,
+		},
+	}
 end
 
 local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, title: string) -> ()): Node

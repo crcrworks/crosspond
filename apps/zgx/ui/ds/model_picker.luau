@@ -106,7 +106,9 @@ export type Props = {
 	harnesses: { Harness } | State<{ Harness }> | () -> { Harness },
 	models: { Model } | State<{ Model }> | () -> { Model },
 	tone: Dropdown.Tone?,
-	label: string?,
+	-- What assistive technology calls the chip (its agent's pickers call it
+	-- "Model" where the surface doesn't say).
+	label: Label?,
 	placement: { side: string?, align: string?, offset: number? }?,
 	-- The panel read bottom up (opening above its trigger).
 	bottom_up: boolean?,
@@ -119,6 +121,24 @@ export type Props = {
 	-- How far its chip folds (Dropdown's `fold`): 1, without the effort; 2, its
 	-- mark alone.
 	fold: (() -> number)?,
+	-- A model picked, by its value (as the chip's own is set): where a picker is
+	-- a setting's control, its pick is a write of the surface's own (a bot's
+	-- binding, a registry entry), not a value waiting to be sent.
+	on_pick: ((value: string) -> ())?,
+	-- A reasoning level moved to by the slider: the same, for the effort.
+	on_effort: ((level: string) -> ())?,
+	-- Whether a model moved to pins its own effort into `effort` (the
+	-- composer's: what the chip shows is what it sends). A setting keeps only
+	-- the level the person picked, and shows the model's own past that: `false`.
+	pin_effort: boolean?,
+	-- An action under the list that takes the model off (a setting's empty
+	-- state: "Agent default", "Not set").
+	clear: { label: string | Message, id: string?, on_click: (() -> ()) }?,
+	-- The panel's width (300, the composer's).
+	panel_width: number?,
+	-- Whether a pick leaves the panel open (the composer's: the reasoning is a
+	-- press away). A setting's pick is its write, and closes it: `false`.
+	keep_open: boolean?,
 }
 
 -- Devin Fusion's lead (what runs), listed first among its options.
@@ -306,6 +326,9 @@ return ui.component(function(props: Props): Node
 	-- (Only one chosen: the default shown sets nothing.)
 	ui.effect(function()
 		local m = current()
+		if props.pin_effort == false then
+			return
+		end
 		if not m or not m.efforts or #m.efforts == 0 or props.model:get() == nil then
 			return
 		end
@@ -812,6 +835,9 @@ return ui.component(function(props: Props): Node
 					value = shown_level,
 					on_change = function(v: string)
 						props.effort:set(v)
+						if props.on_effort then
+							props.on_effort(v)
+						end
 					end,
 					levels = levels,
 					title = locale.t("ds.model_picker.reasoning"),
@@ -911,12 +937,25 @@ return ui.component(function(props: Props): Node
 		on_expand = function()
 			expanded:set(true)
 		end,
-		keep_open = true,
+		keep_open = props.keep_open ~= false,
 		on_choose = function(v: string)
 			props.model:set(v)
 			expanded:set(false)
 			tab:set(nil)
+			if props.on_pick then
+				props.on_pick(v)
+			end
 		end,
+		actions = if props.clear
+			then {
+				{
+					id = props.clear.id,
+					label = props.clear.label,
+					icon = "close-circle",
+					on_click = props.clear.on_click,
+				},
+			}
+			else nil,
 		on_escape = function(): boolean
 			-- Opened out, Escape folds it back (onto the chosen model, its
 			-- agent's tab, as a pick folds it); folded, it closes.
@@ -929,7 +968,7 @@ return ui.component(function(props: Props): Node
 			end
 			return false
 		end,
-		width = 300,
+		width = props.panel_width or 300,
 		open_with = props.open_with,
 		showing = props.showing,
 		-- The tabs scroll across when there are more than fit, each edge

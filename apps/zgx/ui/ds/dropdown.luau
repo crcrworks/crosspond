@@ -85,7 +85,7 @@ export type Menu = {
 -- the search's and the detail, may be messages, `ui.t`. An item's label
 -- stays a string: the search reads it, and its tile its first letter.)
 -- `shown`: whether it's offered now (followed as it changes); none, always.
-export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
+export type Action = { label: string | Message | () -> string, icon: Icon.Name, id: string?, on_click: (() -> ())?, shown: (() -> boolean)? }
 -- What an empty list shows: what is missing, and how to fill it.
 export type Empty = { title: string | Message, hint: (string | Message)? }
 -- The trigger's weight: `filled` (a control on its own, with a chevron),
@@ -1716,6 +1716,7 @@ return ui.component(function(props: Props): Node
 					for n, action in props.actions do
 						local key = `action:{n}`
 						local made = row({
+							id = action.id,
 							color = "$text.secondary",
 							bg = function()
 								return if hi:get() == key then "$hover" else "#00000000"

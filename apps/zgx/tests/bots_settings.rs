@@ -95,6 +95,30 @@ fn waited(app: &mut TestApp, calls: &Calls, name: &str, n: usize) -> bool {
     app.wait_until(|_| called(calls, name).len() >= n)
 }
 
+/// Open a row's picker: the composer's own (ds.ModelSetting), so a picker
+/// showing a model opens folded onto it and is opened out to pick another.
+fn open(app: &mut TestApp, handle: &str) {
+    app.click(handle);
+    app.frames(20);
+    // (The panel is the row's own: another row's closed panel is still in the
+    // tree, so everything inside is looked for in this one.)
+    if app.find(&format!("{handle} >> .folded")).is_some() {
+        app.click(&format!("{handle} >> .folded"));
+        app.frames(20);
+    }
+}
+
+/// Pick `model` on `agent`'s tab, in the panel of the row `handle` names (the
+/// shared picker's: a pick goes through the agent's tab and its list).
+fn pick(app: &mut TestApp, handle: &str, agent: &str, model: &str) {
+    app.click(&format!("{handle} >> role:tab \"{agent}\""));
+    app.frames(10);
+    // (An option's name is its agent's mark and then the model's: the mark
+    // is its own glyph, so the row is found by what its name holds.)
+    app.click(&format!("{handle} >> role:option ~\"{model}\""));
+    app.frames(20);
+}
+
 /// The shell on Settings, its pages as it lists them.
 fn shell() -> TestApp {
     let app = TestApp::new(|runtime| {
@@ -174,9 +198,12 @@ fn a_pick_writes_that_bot_s_binding() {
     let (mut app, calls) = page();
     app.click("#settings-bots-model-Ada");
     app.frames(20);
+    // A picker showing a model opens folded onto it: a press opens it out.
+    app.click(".folded");
+    app.frames(20);
     // A model of the same agent: the agent stays, the model changes, and the
     // effort is kept because the model declares it.
-    app.click("role:menuitem \"Sonnet 5\"");
+    app.click("#settings-bots-model-Ada >> role:option ~\"Sonnet 5\"");
     app.frames(20);
     assert!(waited(&mut app, &calls, "sessions.set_bot_binding", 1), "nothing was written: {:?}", calls.borrow());
     let wrote = called(&calls, "sessions.set_bot_binding");
@@ -201,7 +228,7 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
     app.frames(20);
     // Pi's model: the pick takes Pi with it for both, and Ada's effort (High,
     // which Plan does not declare) is let go rather than refused.
-    app.click("role:menuitem \"Plan\"");
+    pick(&mut app, "#settings-bots-bulk", "Pi", "Plan");
     app.frames(20);
     assert!(waited(&mut app, &calls, "sessions.set_bot_binding", 2), "not both: {:?}", calls.borrow());
     let wrote = called(&calls, "sessions.set_bot_binding");
@@ -237,7 +264,7 @@ fn a_purpose_label_is_added_from_the_page() {
     assert!(app.tree().contains("review"), "the field holds what was typed: {}", app.tree());
     app.click("#settings-bots-add-model");
     app.frames(20);
-    app.click("role:menuitem \"Sonnet 5\"");
+    pick(&mut app, "#settings-bots-add-model", "Claude Code", "Sonnet 5");
     app.frames(10);
     app.click("#settings-bots-add-scope");
     app.frames(20);
@@ -303,9 +330,8 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
 #[test]
 fn the_default_is_set_for_every_bot_and_for_one_bot() {
     let (mut app, calls) = page();
-    app.click("#settings-bots-default-shared");
-    app.frames(20);
-    app.click("role:menuitem \"Sonnet 5\"");
+    open(&mut app, "#settings-bots-default-shared");
+    pick(&mut app, "#settings-bots-default-shared", "Claude Code", "Sonnet 5");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.set", 1),
@@ -322,9 +348,8 @@ fn the_default_is_set_for_every_bot_and_for_one_bot() {
         wrote[0]
     );
 
-    app.click("#settings-bots-default-Umi");
-    app.frames(20);
-    app.click("role:menuitem \"Plan\"");
+    open(&mut app, "#settings-bots-default-Umi");
+    pick(&mut app, "#settings-bots-default-Umi", "Pi", "Plan");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.set", 2),
@@ -366,9 +391,8 @@ fn the_defaults_card_holds_the_bot_and_the_thread_defaults() {
 
     // The bot picker writes the shared bot default — its model and agent, and
     // no reasoning unless one was picked.
-    app.click("#settings-bots-default-bot");
-    app.frames(20);
-    app.click("role:menuitem \"Sonnet 5\"");
+    open(&mut app, "#settings-bots-default-bot");
+    pick(&mut app, "#settings-bots-default-bot", "Claude Code", "Sonnet 5");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.set_bot_default", 1),
@@ -391,9 +415,10 @@ fn the_defaults_card_holds_the_bot_and_the_thread_defaults() {
     );
 
     // Agent default clears it: no binding, and the agent's own default decides.
-    app.click("#settings-bots-default-bot");
-    app.frames(20);
-    app.click("role:menuitem \"Agent default\"");
+    open(&mut app, "#settings-bots-default-bot");
+    // (The clear action the picker holds with no model of its own: "Agent
+    // default" is the state, not a model in the list.)
+    app.click("#settings-bots-default-bot-clear");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.set_bot_default", 2),
@@ -415,9 +440,8 @@ fn the_defaults_card_holds_the_bot_and_the_thread_defaults() {
 #[test]
 fn a_refused_bot_default_is_said_and_the_picker_reverts() {
     let (mut app, calls) = page_with(true);
-    app.click("#settings-bots-default-bot");
-    app.frames(20);
-    app.click("role:menuitem \"Sonnet 5\"");
+    open(&mut app, "#settings-bots-default-bot");
+    pick(&mut app, "#settings-bots-default-bot", "Claude Code", "Sonnet 5");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.set_bot_default", 1),
@@ -485,9 +509,8 @@ fn a_bot_s_own_default_is_cleared_from_its_row() {
     );
     app.frames(20);
     // Ada inherits the shared default; clearing her row is not clearing it.
-    app.click("#settings-bots-default-Ada");
-    app.frames(20);
-    app.click("role:menuitem \"Not set\"");
+    open(&mut app, "#settings-bots-default-Ada");
+    app.click("#settings-bots-default-Ada-clear");
     app.frames(20);
     assert!(
         called(&calls, "models.remove").is_empty(),
@@ -495,9 +518,8 @@ fn a_bot_s_own_default_is_cleared_from_its_row() {
         calls.borrow()
     );
 
-    app.click("#settings-bots-default-Umi");
-    app.frames(20);
-    app.click("role:menuitem \"Not set\"");
+    open(&mut app, "#settings-bots-default-Umi");
+    app.click("#settings-bots-default-Umi-clear");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.remove", 1),
@@ -520,9 +542,8 @@ fn the_shared_default_is_cleared_from_the_every_bot_row() {
         "no command test.bots_settings_defaults"
     );
     app.frames(20);
-    app.click("#settings-bots-default-shared");
-    app.frames(20);
-    app.click("role:menuitem \"Not set\"");
+    open(&mut app, "#settings-bots-default-shared");
+    app.click("#settings-bots-default-shared-clear");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.remove", 1),
@@ -563,9 +584,8 @@ fn the_card_and_the_every_bot_row_show_the_one_shared_default() {
 
     // Clearing it from the table's row clears the entry the card reads: after
     // the remove, both doors say there is none.
-    app.click("#settings-bots-default-shared");
-    app.frames(20);
-    app.click("role:menuitem \"Not set\"");
+    open(&mut app, "#settings-bots-default-shared");
+    app.click("#settings-bots-default-shared-clear");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.remove", 1),
@@ -580,5 +600,67 @@ fn the_card_and_the_every_bot_row_show_the_one_shared_default() {
             app.tree()
         );
     }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #97 AC 4: a picker's value is `<agent>/<model>` while a binding stores
+/// the declared id, and a model's own id may hold a `/` — only the agent's
+/// prefix comes off, both ways. A level the picked model does not declare is
+/// never written with it.
+#[test]
+fn a_model_id_holding_a_slash_round_trips_and_its_effort_follows() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_slashed"),
+        "no command test.bots_settings_slashed"
+    );
+    app.frames(20);
+    // Read back: the row names the catalog's own label, which it can only find
+    // by the value `<agent>/<model>` built from the binding's declared id
+    // (`pi` + `opencode-go/deepseek-v4.1-flash`), and the effort it runs.
+    assert!(
+        app.find("#settings-bots-model-Ada >> \"DeepSeek V4.1 Flash\"").is_some(),
+        "the row does not name the model: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-model-Ada >> \"Low\"").is_some(),
+        "the row does not name the effort: {}",
+        app.tree()
+    );
+
+    // And written back: picking the same model again sends the declared id,
+    // whole — the `/` inside it is the model's, not the picker's.
+    open(&mut app, "#settings-bots-model-Ada");
+    pick(&mut app, "#settings-bots-model-Ada", "Pi", "DeepSeek V4.1 Flash");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "pi");
+    assert_eq!(wrote[0]["model"], "opencode-go/deepseek-v4.1-flash");
+    // (The effort it ran, still declared by the model picked.)
+    assert_eq!(wrote[0]["reasoning"], "low");
+
+    // A model that declares no such level clears it rather than sending one the
+    // engine would refuse.
+    open(&mut app, "#settings-bots-model-Ada");
+    pick(&mut app, "#settings-bots-model-Ada", "Claude Code", "Sonnet 5");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 2),
+        "the second pick was not written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[1]["harness"], "claude-code");
+    assert_eq!(wrote[1]["model"], "sonnet-5");
+    assert_eq!(
+        wrote[1]["reasoning"], "low",
+        "Sonnet 5 declares the level it runs: {:?}",
+        wrote[1]
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

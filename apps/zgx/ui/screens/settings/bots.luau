@@ -45,15 +45,14 @@ search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 
 -- Which bots are selected for a bulk change, by id (nothing: none).
 local selected = ui.state("settings_bots_selected", {} :: { [string]: boolean })
--- What the bulk row's picker shows: an idle value no option carries (so the
--- placeholder shows), set again after a pick rather than reading as the bots'
--- model. (`""` is the picker's "Agent default", a real choice.)
-local BULK_IDLE = "__the_selected_bots"
-local bulk = ui.state("settings_bots_bulk", BULK_IDLE)
--- The add form's fields: a purpose, the model it means, and whose it is
--- ("" every bot's).
+-- Bumped after a bulk pick, its picker (which holds no value of its own: what
+-- it applies went to the bots) goes back to saying what to do.
+local bulk_at = ui.state("settings_bots_bulk", 0)
+-- The add form's fields: a purpose, the model it means (and the reasoning it
+-- names, where that model declares one), and whose it is ("" every bot's).
 local new_label = ui.state("settings_bots_new_label", "")
 local new_model = ui.state("settings_bots_new_model", "")
+local new_effort = ui.state("settings_bots_new_effort", nil :: string?)
 local new_scope = ui.state("settings_bots_new_scope", "")
 local adding = ui.state("settings_bots_adding", false)
 -- (A purpose the engine refused, under its field.)
@@ -92,16 +91,28 @@ local function wired(binding: any): string
 	return if harness == "" then model else `{harness}/{model}`
 end
 
-local function model_options(): { any }
-	local out: { any } = {}
-	for _, m in chat_store.catalog:get().models or {} do
-		table.insert(out, {
-			value = m.value,
-			label = m.label,
-			group = agent_label(m.harness),
-		})
+-- The composer's picker (ds.ModelSetting, the same picker the chat composer
+-- wears) reads this device's catalog: its agents and their models, followed as
+-- they come and change.
+local function harnesses(): { ds.Harness }
+	return chat_store.catalog:get().harnesses or {}
+end
+
+local function catalog_models(): { ds.Model }
+	return chat_store.catalog:get().models or {}
+end
+
+local function catalog_loading(): boolean
+	return chat_store.catalog:get().state ~= "ready"
+end
+
+-- The effort a binding keeps of its model: only a level the model declares (a
+-- level it has not would be refused by the engine).
+local function level_of(binding: any): string?
+	if type(binding) ~= "table" or type(binding.reasoning) ~= "string" then
+		return nil
 	end
-	return out
+	return binding.reasoning
 end
 
 -- What an agent's model declares, looked up by the picker's value.
@@ -132,37 +143,28 @@ local function device_name(id: string?): string?
 	return nil
 end
 
--- Write one bot's binding, a pick of `value` ("" unpins the model: the agent's
--- own default runs). The engine checks the agent, model and effort; its
--- refusal is said, and the picker goes back to the binding still in use (the
--- row follows WatchBots).
-local function pick(id: string, value: string)
+-- Write one bot's binding: a pick of `value` ("" unpins the model: the
+-- agent's own default runs) and the effort it runs. The engine checks the
+-- agent, model and effort; its refusal is said, and `revert` puts the picker
+-- back on the binding still in use (the row follows WatchBots).
+local function pick(id: string, value: string, effort: string?, revert: (() -> ())?)
 	local bot = bot_of(id)
 	if bot == nil then
 		return
 	end
 	local harness = if type(bot.backend) == "table" and type(bot.backend.harness) == "string" then bot.backend.harness else ""
-	local reasoning = if type(bot.backend) == "table" and type(bot.backend.reasoning) == "string" then bot.backend.reasoning else nil
 	local model: string? = nil
+	local reasoning: string? = nil
 	if value ~= "" then
 		local m = catalog_model(value)
-		if m then
-			harness = m.harness or harness
-			model = declared(harness, value)
-			-- (The effort is kept only where the chosen model declares it: a
-			-- level the new model does not offer would be refused.)
-			local kept = false
-			for _, level in m.efforts or {} do
-				if level.value == reasoning then
-					kept = true
-				end
+		harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or harness
+		model = declared(harness, value)
+		-- (The effort is kept only where the chosen model declares it: a level
+		-- the new model does not offer would be refused.)
+		for _, level in (if m then m.efforts else nil) or {} do
+			if level.value == effort then
+				reasoning = effort
 			end
-			if not kept then
-				reasoning = nil
-			end
-		else
-			harness = string.match(value, "^([^/]+)/") or harness
-			model = declared(harness, value)
 		end
 	end
 	sessions.set_bot_binding({ bot = id, harness = harness, model = model, reasoning = reasoning }):after(function() end, function(err: any)
@@ -171,6 +173,9 @@ local function pick(id: string, value: string)
 			body = said(err),
 			tone = "danger",
 		}
+		if revert then
+			revert()
+		end
 	end)
 end
 
@@ -200,41 +205,34 @@ local function set_all(on: boolean)
 	selected:set(next)
 end
 
--- One bot's model, as a picker: the binding it runs, and a pick written
--- through `SetBotBinding`. Its own component so a pick's write and the row
--- that follows it move together.
+-- One bot's model and reasoning, in the composer's own picker (ds.ModelSetting):
+-- the binding it runs, and a pick written through `SetBotBinding` (`""`: no
+-- model pinned, the agent's own default runs).
 local function model_picker(id: string): Node
-	return ui.component(function(): Node
+	local function binding(): any
 		local bot = bot_of(id)
-		local current = if bot then wired(bot.backend) else ""
-		local chosen = ui.use_state(current)
-		ui.effect(function()
-			local now = wired(if bot_of(id) then (bot_of(id) :: any).backend else nil)
-			if now ~= chosen:peek() then
-				chosen:set(now)
-			end
-		end)
-		return ui.div {
-			id = `settings-bots-model-{id}`,
-			shrink = 0,
-			ds.Select {
-				value = chosen,
-				name = ui.t("settings.bots.model.label"),
-				size = "sm",
-				w = 220,
-				options = function(): { any }
-					local out = { { value = "", label = ui.t("settings.bots.model.none") } }
-					for _, o in model_options() do
-						table.insert(out, o)
-					end
-					return out
-				end,
-				on_change = function(v: string)
-					pick(id, v)
-				end,
-			},
-		}
-	end)({})
+		return if bot then bot.backend else nil
+	end
+	return ds.ModelSetting {
+		id = `settings-bots-model-{id}`,
+		model = function(): string
+			return wired(binding())
+		end,
+		effort = function(): string?
+			return level_of(binding())
+		end,
+		none = ui.t("settings.bots.model.none"),
+		label = ui.t("settings.bots.model.label"),
+		harnesses = harnesses,
+		models = catalog_models,
+		loading = catalog_loading,
+		on_write = function(value: string, effort: string?, revert: () -> ())
+			pick(id, value, effort, revert)
+		end,
+		on_clear = function(revert: (() -> ())?)
+			pick(id, "", nil, revert)
+		end,
+	}
 end
 
 -- The purpose labels a bot's threads may be named, as the row says them. With
@@ -333,30 +331,31 @@ local function trail(): Node
 		ui.div {
 			id = "settings-bots-bulk",
 			shrink = 0,
-			ds.Select {
-				value = bulk,
-				name = ui.t("settings.bots.model.for_selected"),
-				size = "sm",
-				w = 220,
-				placeholder = ui.t("settings.bots.model.for_selected"),
-				disabled = function(): boolean
-					return n:get() == 0
+			ds.ModelSetting {
+				-- (No value of its own: what a pick applies goes to the bots
+				-- chosen, and the picker goes back to saying what it does.)
+				model = function(): string
+					return ""
 				end,
-				options = function(): { any }
-					local out = { { value = "", label = ui.t("settings.bots.model.none") } }
-					for _, o in model_options() do
-						table.insert(out, o)
-					end
-					return out
-				end,
-				on_change = function(v: string)
+				none = ui.t("settings.bots.model.for_selected"),
+				-- (Its clear takes the selected bots off a model: said as a
+				-- row's is, not as the chip says what a pick does.)
+				clear_label = ui.t("settings.bots.model.none"),
+				label = ui.t("settings.bots.model.for_selected"),
+				harnesses = harnesses,
+				models = catalog_models,
+				loading = catalog_loading,
+				reset = bulk_at,
+				on_write = function(value: string, effort: string?, revert: () -> ())
 					local picked = selected:get()
 					for _, b in sessions.bots:get() do
 						if picked[b.id] then
-							pick(b.id, v)
+							-- (A bot's own effort stays where the picked model
+							-- declares it: the pick names no level of its own here.)
+							pick(b.id, value, effort or level_of(b.backend), revert)
 						end
 					end
-					bulk:set(BULK_IDLE)
+					bulk_at:set(bulk_at:peek() + 1)
 				end,
 			},
 		},
@@ -389,137 +388,122 @@ local function default_picker(bot: string?, id: string?): Node
 			tone = "danger",
 		}
 	end
-	return ui.component(function(): Node
-		local function current(): string
-			local entry = mine()
-			return if entry and entry.model then wired(entry) else ""
-		end
-		local chosen = ui.use_state(current())
-		ui.effect(function()
-			-- (Recompute rather than close over `current`: the registry lands
-			-- after the first paint, and the picker must follow it.)
-			if chosen:peek() ~= current() then
-				chosen:set(current())
-			end
-		end)
-		-- A refused pick goes back to what is stored, so the picker only ever
-		-- shows a default the engine kept.
-		local function refused(err: any)
+	-- A refused pick goes back to what is stored, so the picker only ever
+	-- shows a default the engine kept.
+	local function refused(revert: (() -> ())?)
+		return function(err: any)
 			failed(err)
-			chosen:set(current())
+			if revert then
+				revert()
+			end
 			models.load()
 		end
-		local function write(value: string)
-			if value == "" then
-				local entry = mine()
-				-- (Nothing to clear at this scope: the inherited one is not this
-				-- row's to remove.)
-				if entry then
-					models.remove(entry.id, entry.bot):after(function()
-						models.load()
-					end, refused)
-				end
-				return
+	end
+	local function write(value: string, effort: string?, revert: (() -> ())?)
+		if value == "" then
+			local entry = mine()
+			-- (Nothing to clear at this scope: the inherited one is not this
+			-- row's to remove.)
+			if entry then
+				models.remove(entry.id, entry.bot):after(function()
+					models.load()
+				end, refused(revert))
 			end
-			local m = catalog_model(value)
-			if m == nil then
-				return
-			end
-			models.set({
-				label = models.DEFAULT,
-				bot = scope,
-				harness = m.harness or "",
-				model = declared(m.harness, value),
-			}):after(function()
-				models.load()
-			end, refused)
+			return
 		end
-		return ui.div {
-			id = id or if scope then `settings-bots-default-{scope}` else "settings-bots-default-shared",
-			shrink = 0,
-			ds.Select {
-				value = chosen,
-				name = ui.t("settings.bots.default.model"),
-				size = "sm",
-				w = 240,
-				placeholder = ui.t("settings.bots.default.none"),
-				options = function(): { any }
-					local out: { any } = { { value = "", label = ui.t("settings.bots.default.none") } }
-					for _, o in model_options() do
-						table.insert(out, o)
-					end
-					return out
-				end,
-				on_change = write,
-			},
-		}
-	end)({})
+		local m = catalog_model(value)
+		if m == nil then
+			return
+		end
+		models.set({
+			label = models.DEFAULT,
+			bot = scope,
+			harness = m.harness or "",
+			model = declared(m.harness, value),
+			reasoning = effort,
+		}):after(function()
+			models.load()
+		end, refused(revert))
+	end
+	return ds.ModelSetting {
+		id = id or if scope then `settings-bots-default-{scope}` else "settings-bots-default-shared",
+		model = function(): string
+			local entry = mine()
+			return if entry and entry.model then wired(entry) else ""
+		end,
+		effort = function(): string?
+			return level_of(mine())
+		end,
+		none = ui.t("settings.bots.default.none"),
+		label = ui.t("settings.bots.default.model"),
+		harnesses = harnesses,
+		models = catalog_models,
+		loading = catalog_loading,
+		on_write = write,
+		on_clear = function(revert: (() -> ())?)
+			write("", nil, revert)
+		end,
+	}
 end
 
 -- The device's shared **bot default** (issue #85): the binding a bot whose
 -- own binding pins no model runs in its conversation — above the agent's own
 -- default, under a bot's pinned model. The engine resolves it on every turn,
 -- so a pick here reaches every unpinned bot from its next turn with nothing
--- written and no restart. `""` (Agent default) clears it, and the agent's own
+-- written and no restart. "Agent default" clears it, and the agent's own
 -- default decides again.
 local function bot_default_picker(): Node
-	local function current(): string
-		return wired(models.bot_default:get())
+	local function binding(): models.Binding?
+		return models.bot_default:get()
 	end
-	return ui.component(function(): Node
-		local chosen = ui.use_state(current())
-		ui.effect(function()
-			local now = current()
-			if now ~= chosen:peek() then
-				chosen:set(now)
-			end
-		end)
-		-- A refused pick is said out loud and the picker goes back to what is
-		-- stored, so it only ever shows a default the engine kept.
-		local function refused(err: any)
+	-- A refused pick is said out loud and the picker goes back to what is
+	-- stored, so it only ever shows a default the engine kept.
+	local function refused(revert: (() -> ())?)
+		return function(err: any)
 			toast.show {
 				title = ui.t("settings.bots.defaults.bot_failed"):get(),
 				body = said(err),
 				tone = "danger",
 			}
-			chosen:set(current())
+			if revert then
+				revert()
+			end
 			models.load_default()
 		end
-		local function write(value: string)
-			if value == "" then
-				models.set_bot_default(nil):after(function()
-					models.load_default()
-				end, refused)
-				return
-			end
-			local m = catalog_model(value)
-			if m == nil then
-				return
-			end
-			models.set_bot_default({ harness = m.harness or "", model = declared(m.harness, value) }):after(function()
+	end
+	local function write(value: string, effort: string?, revert: (() -> ())?)
+		if value == "" then
+			models.set_bot_default(nil):after(function()
 				models.load_default()
-			end, refused)
+			end, refused(revert))
+			return
 		end
-		return ui.div {
-			id = "settings-bots-default-bot",
-			shrink = 0,
-			ds.Select {
-				value = chosen,
-				name = ui.t("settings.bots.defaults.bot"),
-				size = "sm",
-				w = 240,
-				placeholder = ui.t("settings.bots.defaults.bot_none"),
-				options = function(): { any }
-					local out: { any } = { { value = "", label = ui.t("settings.bots.defaults.bot_none") } }
-					for _, o in model_options() do
-						table.insert(out, o)
-					end
-					return out
-				end,
-				on_change = write,
-			},
-		}
-	end)({})
+		local m = catalog_model(value)
+		if m == nil then
+			return
+		end
+		models.set_bot_default({ harness = m.harness or "", model = declared(m.harness, value), reasoning = effort }):after(function()
+			models.load_default()
+		end, refused(revert))
+	end
+	return ds.ModelSetting {
+		id = "settings-bots-default-bot",
+		model = function(): string
+			return wired(binding())
+		end,
+		effort = function(): string?
+			return level_of(binding())
+		end,
+		none = ui.t("settings.bots.defaults.bot_none"),
+		label = ui.t("settings.bots.defaults.bot"),
+		harnesses = harnesses,
+		models = catalog_models,
+		loading = catalog_loading,
+		on_write = write,
+		on_clear = function(revert: (() -> ())?)
+			write("", nil, revert)
+		end,
+	}
 end
 
 -- What a bot's row says about its default: its own (an override), the shared
@@ -605,10 +589,12 @@ local function add_entry()
 		bot = if scope ~= "" then scope else nil,
 		harness = m.harness or "",
 		model = declared(m.harness, value),
+		reasoning = new_effort:get(),
 	}):after(function()
 		adding:set(false)
 		new_label:set("")
 		new_model:set("")
+		new_effort:set(nil)
 		models.load()
 	end, function(err: any)
 		adding:set(false)
@@ -640,16 +626,21 @@ local function add_row(): Node
 				ui.div {
 					id = "settings-bots-add-model",
 					shrink = 0,
-					ds.Select {
-						value = new_model,
-						name = ui.t("settings.bots.add.model"),
-						w = 220,
-						options = function(): { any }
-							local out: { any } = { { value = "", label = ui.t("settings.bots.add.choose") } }
-							for _, o in model_options() do
-								table.insert(out, o)
-							end
-							return out
+					ds.ModelSetting {
+						model = function(): string
+							return new_model:get()
+						end,
+						effort = function(): string?
+							return new_effort:get()
+						end,
+						none = ui.t("settings.bots.add.choose"),
+						label = ui.t("settings.bots.add.model"),
+						harnesses = harnesses,
+						models = catalog_models,
+						loading = catalog_loading,
+						on_write = function(value: string, effort: string?, _revert: () -> ())
+							new_model:set(value)
+							new_effort:set(effort)
 						end,
 					},
 				},
