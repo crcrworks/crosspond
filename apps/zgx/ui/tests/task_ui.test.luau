@@ -150,3 +150,63 @@ test("the chips hold at 300 pixels, wrapping rather than crossing the edge", fun
 	expect((tonumber(x) or 0) + (tonumber(w) or 0) <= 300).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+-- (The chat page on its own: no shell, so no panel drawn. The panel's tabs
+-- are its state's, which the shell reads; the pane they cover is
+-- bot_pane_fixture's.)
+local function panel(app: any, key: string): any
+	return (((app:state("panel_sessions") :: any) or {})[key]) or { tabs = {} }
+end
+
+test("a chip clicked with a thread's lane tab in front stands the tab aside for the task", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 900)
+	app:command("go_z1")
+	app:frames(30)
+	app:command("bot_threads_bot")
+	app:command("tasks")
+	app:command("lane_tab")
+	app:frames(30)
+	-- The thread's lane as a tab of the conversation's panel, in front of it.
+	local before = panel(app, "chat:z1")
+	expect(#before.tabs).to_be(1)
+	expect(before.active).to_be(before.tabs[1].id)
+	-- (A chip over the conversation's composer: what a lane tab covers.)
+	app:click('role:button "Open task Draft the migration notes"')
+	app:frames(30)
+	expect(panel(app, "chat:z1").active).to_be(nil)
+	expect((app:state("panel_bot_info_view") :: any).z1).to_be("task:tk6")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a task moved with nothing else moving leaves its chip at once", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("tasks")
+	app:frames(30)
+	expect(app:has('role:button "Open task Fix the invoice import"')).to_be(true)
+	app:command("task_done")
+	app:frames(30)
+	-- (No thread's row moved and no chat's: the task alone.)
+	expect(app:has('role:button "Open task Fix the invoice import"')).to_be(false)
+	expect(app:has('role:button "Open task Sweep the flaky tests"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("an open task's chip carries a still glyph, not the working ring", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("tasks")
+	app:frames(30)
+	-- (The open task's: a glyph drawn where it stands, the checklist. The
+	-- running one's is the working ring, which turns, and is no node at all.)
+	expect(app:has("#composer-task-tk4")).to_be(true)
+	expect(app:has("#composer-task-tk4 >> role:img")).to_be(true)
+	expect(app:has("#composer-task-tk1")).to_be(true)
+	expect(app:has("#composer-task-tk1 >> role:img")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

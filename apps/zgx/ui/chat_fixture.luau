@@ -276,6 +276,19 @@ do
 					closed = 0,
 				},
 				{
+					id = "tk4",
+					bot = "ada",
+					chat = "s2",
+					title = "Draft the migration notes",
+					status = "open",
+					open = true,
+					criteria = {},
+					threads = {},
+					created = at - 900,
+					updated = at - 900,
+					closed = 0,
+				},
+				{
 					id = "tk3",
 					bot = "ada",
 					chat = "s2",
@@ -308,6 +321,60 @@ do
 					closed = 0,
 				},
 			})
+			-- (Ada's conversation's own: the chip a thread's lane carries, and
+			-- the bot's pane it opens (issue #124).)
+			tasks.seed("z1", {
+				{
+					id = "tk6",
+					bot = "Ada",
+					chat = "z1",
+					title = "Draft the migration notes",
+					status = "inProgress",
+					open = true,
+					criteria = {},
+					threads = {},
+					created = at - 1200,
+					updated = at - 60,
+					closed = 0,
+				},
+			})
+		end,
+	}
+	-- A thread's lane as a tab of its conversation's panel (issue #124): a chip
+	-- clicked in one has to stand the tab aside to show the pane it opens.
+	ui.command {
+		id = "lane_tab",
+		title = "z1's thread opens as a tab of its panel",
+		run = function()
+			require("@app/screens/panel").open_lane_tab("z1", {
+				kind = "subagent",
+				id = "k12",
+				title = "Audit the parser's fuzz targets",
+				data = { parent = "z1" },
+			})
+		end,
+	}
+	-- A task moved with nothing else in the interface moving (issue #124): the
+	-- host's `ListTasks` answer landing in the store, as a bot's `update_task`
+	-- at a turn's end does — no thread's row and no chat's moving.
+	ui.command {
+		id = "task_done",
+		title = "the bot marked its task done",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local list = {}
+			for _, t in tasks.of("s2") do
+				local row = table.clone(t)
+				if row.id == "tk1" then
+					row.status = "done"
+					row.open = false
+					row.updated = at
+					row.closed = at
+				end
+				table.insert(list, row)
+			end
+			tasks.seed("s2", list)
 		end,
 	}
 	-- Ada's own conversation (z1) with a thread it handed out: the thread's

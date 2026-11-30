@@ -49,7 +49,9 @@
       "failed": "失败",
       "limited": "受限",
       "woke": "已唤醒",
-      "woke_long": "已从休眠中唤醒"
+      "woke_long": "已从休眠中唤醒",
+      "queued": "待开始",
+      "queued_long": "尚未开始"
     },
     "file_tree": {
       "status": {

@@ -145,15 +145,28 @@ end
 
 -- The stamp a conversation's tasks are read at: its own row and its children's
 -- as the sidebar has them — a task's thread starting, working or settling
--- moves one — so a task starting and a thread finishing read them again.
+-- moves one — and the last turn its agent finished. A bot's `update_task`
+-- lands inside a turn, so a turn ending reads the list again even where no
+-- row's second moved (issue #124: a chip that went stale at a task's end).
 function M.stamp(chat: string?): string
-	return threads.stamp(chat)
+	local mark = threads.stamp(chat)
+	if chat == nil or chat == "" then
+		return mark
+	end
+	local turn = ""
+	for _, c in sessions.now:get().chats or {} do
+		if c.id == chat then
+			turn = c.turn or ""
+		end
+	end
+	return `{mark}|{turn}`
 end
 
 -- The conversation a chat's tasks belong to: a bot's own conversation is its
 -- own, and a thread it started answers with its parent's (`parent` on a
--- child's row, ADR 0009 — the task's own `parentChatId`). A chat the list has
--- not brought yet (a side chat just opened) holds its own.
+-- child's row, ADR 0009 — the task's own `parentChatId`; a child chat is a
+-- child row, `children` in `sessions.now`). A chat the list has not brought yet
+-- (a side chat just opened) holds its own.
 function M.conversation_of(chat: string?): string?
 	if chat == nil or chat == "" then
 		return nil
@@ -166,6 +179,14 @@ function M.conversation_of(chat: string?): string?
 				return parent
 			end
 			return chat
+		end
+	end
+	-- (A thread's chat: the conversation that started it.)
+	for _, list in now.children or {} do
+		for _, c in list do
+			if c.id == chat then
+				return c.parent
+			end
 		end
 	end
 	return chat

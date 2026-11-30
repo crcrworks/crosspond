@@ -155,14 +155,15 @@ local function at_word(at: number): string?
 end
 
 -- A task's state as the pane reads it (issue #117): waiting on the person is
--- input, work in flight is working, written down and not begun is queued.
+-- input, work in flight is working, written down and not begun is queued (a
+-- still glyph, never the working ring).
 local function task_kind(t: TasksStore.Task): status.Kind
 	if t.status == "waitingUser" then
 		return "input"
 	elseif t.status == "inProgress" then
 		return "working"
 	end
-	return "waiting"
+	return "queued"
 end
 
 local function task_word(t: TasksStore.Task): string
@@ -1955,7 +1956,6 @@ function M.Pane(props: Props): Node
 			end
 			return nil
 		end)
-		local t = found:get()
 		-- The card it is shown in: a task read again as it moves, or the word
 		-- that it is gone (it closed while the pane showed it).
 		local function card_of(): Node
