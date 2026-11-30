@@ -237,10 +237,11 @@ every unpinned bot's next turn with no restart and nothing rewritten, and a bot
 that pinned a model keeps it whatever the default says (`GetBotModelDefault` /
 `SetBotModelDefault` in `model-registry.json`, checked against the catalog
 like a bot's own binding). **Thread default model** is the shared `default`
-entry of the registry (issue #78, ADR 0025): one storage with two doors — the
-card and the registry's table read and write that same entry, so they never
-disagree — and what a thread whose spawn names no purpose, or names one nothing
-answers, falls back to. The per-bot thread defaults stand in the section below
+entry of the registry (issue #78, ADR 0025), and what a thread whose spawn
+names no purpose, or names one nothing answers, falls back to. The card keeps no
+copy: it reads and writes that entry through the registry's own calls, and the
+**Thread models** table below leaves the shared entry out of its purpose rows —
+it is edited here, in one place — so the two can never disagree. The per-bot thread defaults stand in the section below
 the card, one picker per bot for its own, which wins over the shared one and
 stands even with no purpose labels at all. Both surfaces are views of the same
 rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the

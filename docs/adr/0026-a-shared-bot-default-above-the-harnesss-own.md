@@ -42,7 +42,8 @@ site (the run, the title, the wake and the resume paths, and the session
 frame's) goes through it. Applying it means: the chat is the bot's own
 `conversationChatId` — not a thread the bot spawned, which resolves through the
 registry's labels and their own default (ADR 0025) — and the bot's binding pins
-no model. Then the request's harness, model and effort are the default's.
+no model — a blank model counts as none, the same reading the catalog check
+makes. Then the request's harness, model and effort are the default's.
 
 Two consequences follow, and they are the point:
 
@@ -61,9 +62,10 @@ default model** (the bot default's picker, `Agent default` when unset) and
 absent). The card does not keep a copy of the thread default: its picker reads
 and writes that entry through the registry's own calls (`SetModelRegistryEntry`
 with the `default` label and no `botId`, `DeleteModelRegistryEntry` to clear
-it), so the card and the **Thread models** table stay consistent by
-construction. The per-bot thread defaults keep their rows in the section below
-the card, without the shared row they used to hold.
+it). The **Thread models** table below leaves the shared entry out of its
+purpose rows — the card is the one place it is set — so there is one storage,
+one surface, and no copy to drift apart. The per-bot thread defaults keep their
+rows in the section below the card, without the shared row they used to hold.
 
 Both pickers offer the device catalog's models and both **revert on refusal**:
 the engine's refusal is said in a toast, naming what it refused, and the picker

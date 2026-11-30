@@ -1745,7 +1745,7 @@
         "bot_none": "Agent default",
         "bot_failed": "The bot default wasn't changed",
         "thread": "Thread default model",
-        "thread_description": "What a thread runs when its spawn names no purpose, or one nothing answers — the shared `default` entry the Thread models table also edits. A purpose label wins, then a bot's own default, then this, then the bot's own model; with nothing set here, an unknown purpose is refused with what is registered."
+        "thread_description": "What a thread runs when its spawn names no purpose, or one nothing answers — the shared `default` entry of the thread-model registry. A purpose label wins, then a bot's own default, then this, then the bot's own model; with nothing set here, an unknown purpose is refused with what is registered."
       },
       "table": {
         "title": "All bots",
