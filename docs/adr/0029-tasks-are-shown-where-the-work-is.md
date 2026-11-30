@@ -78,3 +78,26 @@ thread does: the UI draws rows the engine already keeps.
 - The task detail is a read: it has no control of its own, because moving a task
   is the bot's call (`update_task`) or the person's through what the bot is told —
   not a switch in a pane.
+
+## Errata (issue #124)
+
+Three things this ADR said, or left unsaid, that the interface did not do:
+
+- **A lane tab in front of the pane.** "A chip clicked in a thread's lane sets it
+  for that lane's chat as well as for the conversation" is true of the view, and
+  not enough: the panel draws a tab *over* the pane, so a chip clicked while a
+  thread's lane is the active tab set a view nobody saw. The click now steps the
+  panel off that tab (`screens/panel/state`: `activate(key, nil)`) for both keys
+  the view is set on, as a click in the pane's own chat does; the bot's pane
+  behind it is what shows.
+- **A chip in a thread's lane is the conversation's.** A child chat answers
+  `conversation_of` with its parent's conversation (from `sessions.now.children`
+  when the child has no row of its own in `chats`), so a lane tab's composer
+  carries the chips of the work it belongs to, as the conversation does.
+- **An open task is not working.** `open` is a task written down and not begun:
+  its chip draws the `queued` glyph (`ds/status`, `checklist`), still, rather
+  than the working ring it had borrowed by falling through to `waiting`.
+- **A task that moves alone.** A bot's `update_task` lands at a turn's end, and
+  nothing else in the interface need move: the stamp the list is read at now
+  carries the conversation's last finished turn as well as its row and its
+  children's, so the chips follow a task that ends with no row moving.

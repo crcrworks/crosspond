@@ -49,7 +49,9 @@
       "failed": "Failed",
       "limited": "Limited",
       "woke": "Woke",
-      "woke_long": "Woke from sleep"
+      "woke_long": "Woke from sleep",
+      "queued": "Queued",
+      "queued_long": "Queued"
     },
     "file_tree": {
       "status": {

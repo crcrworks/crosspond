@@ -13,7 +13,7 @@ local locale = require("@self/locale")
 
 local M = {}
 
-export type Kind = "working" | "connecting" | "waiting" | "input" | "approval" | "plan" | "done" | "failed" | "limited" | "woke"
+export type Kind = "working" | "connecting" | "waiting" | "queued" | "input" | "approval" | "plan" | "done" | "failed" | "limited" | "woke"
 
 -- Each state's glyph (none: its name alone) and its names: short, in a
 -- header; long, on a list's dot. The names are read as strings in the
@@ -24,6 +24,9 @@ local NAMES: { [Kind]: { string } } = {
 	working = { "ds.status.working", "ds.status.working" },
 	connecting = { "ds.status.connecting", "ds.status.connecting" },
 	waiting = { "ds.status.waiting", "ds.status.waiting" },
+	-- Written down and not begun: still, in waiting's hue, never working's
+	-- ring (a queued task is not running yet).
+	queued = { "ds.status.queued", "ds.status.queued_long" },
 	input = { "ds.status.input", "ds.status.input_long" },
 	approval = { "ds.status.approval", "ds.status.approval_long" },
 	plan = { "ds.status.plan", "ds.status.plan_long" },
@@ -52,6 +55,7 @@ local KINDS: { [Kind]: KindInfo } = {
 	-- Waiting on background work that will wake it: under way, drawn as
 	-- working is (its ring, in working's hue), its name its own.
 	waiting = kind("waiting", "status-working", true),
+	queued = kind("queued", "checklist"),
 	input = kind("input", "status-input"),
 	approval = kind("approval", "status-approval"),
 	plan = kind("plan"),
@@ -62,9 +66,15 @@ local KINDS: { [Kind]: KindInfo } = {
 }
 M.KINDS = KINDS
 
--- The hue a state is drawn in: waiting wears working's.
+-- The hue a state is drawn in: waiting wears working's, and queued wears
+-- waiting's (still, but not working).
 local function hue(kind: Kind): string
-	return if kind == "waiting" then "working" else kind
+	if kind == "waiting" then
+		return "working"
+	elseif kind == "queued" then
+		return "waiting"
+	end
+	return kind
 end
 
 -- How long it has worked ("42s", "5m", "1h 5m"), and how long ago in a

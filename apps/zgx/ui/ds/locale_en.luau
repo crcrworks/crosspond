@@ -43,6 +43,8 @@ return {
 	["ds.status.limited"] = "Limited",
 	["ds.status.woke"] = "Woke",
 	["ds.status.woke_long"] = "Woke from sleep",
+	["ds.status.queued"] = "Queued",
+	["ds.status.queued_long"] = "Queued",
 	["ds.file_tree.status.modified"] = "Modified",
 	["ds.file_tree.status.added"] = "Added",
 	["ds.file_tree.status.untracked"] = "Untracked",

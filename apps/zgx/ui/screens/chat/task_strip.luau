@@ -16,14 +16,13 @@
 -- The tasks and threads are read again as the conversation moves
 -- (`account/tasks`, `account/bot_threads`), never on a timer.
 
-local badge = require("@ds/badge")
 local control = require("@ds/control")
-local Icon = require("@ds/icon")
 local locale = require("@ds/locale")
 local status = require("@ds/status")
 local BotThreadsStore = require("@account/bot_threads")
 local TasksStore = require("@account/tasks")
 local BotView = require("@app/screens/panel/bot_view")
+local PanelState = require("@app/screens/panel/state")
 local lanes = require("@app/screens/chat/lanes")
 
 local M = {}
@@ -31,14 +30,15 @@ local M = {}
 local CHIP_H = 26
 
 -- The task's own state as the pane's glyphs read it: waiting on the person is
--- input, work in flight is working, written down but not begun is queued.
+-- input, work in flight is working, written down but not begun is queued (a
+-- still glyph, not the working ring).
 local function task_kind(t: TasksStore.Task): status.Kind
 	if t.status == "waitingUser" then
 		return "input"
 	elseif t.status == "inProgress" then
 		return "working"
 	end
-	return "waiting"
+	return "queued"
 end
 
 local function task_word(t: TasksStore.Task): string
@@ -83,10 +83,22 @@ local function thread_word(t: BotThreadsStore.Thread): string
 	return locale.s("chat.child_strip.queued")
 end
 
--- Open a task's detail in the right sidepane, opening it if it was shut.
+-- Open a task's detail in the right sidepane, opening it if it was shut. The
+-- view is kept per conversation, and also for the chat it is clicked from: a
+-- thread's lane beside a pane has that pane keyed by its own chat (ADR 0029).
+-- A lane tab in front of the pane is left for it — the panel draws a tab over
+-- the pane, so a chip clicked in one shows nothing until it stands aside.
 local function open_task(chat: string, id: string)
 	local conversation = TasksStore.conversation_of(chat) or chat
+	BotView.show(chat, BotView.task(id))
 	BotView.show(conversation, BotView.task(id))
+	for _, key in { `chat:{chat}`, `chat:{conversation}` } do
+		local active = PanelState.of(key).active
+		local tab = if active then PanelState.find(key, active) else nil
+		if tab ~= nil and (tab.kind == "side_chat" or tab.kind == "subagent") then
+			PanelState.activate(key, nil)
+		end
+	end
 	require("@app/screens/shell/view").set_files(true)
 end
 
