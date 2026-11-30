@@ -5803,7 +5803,14 @@ impl DocHost {
         if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
             sessions.stop_turn(chat_id).await?;
         }
-        let previous = sessions.last_request(chat_id);
+        let mut previous = sessions.last_request(chat_id);
+        // That prior request is a config donor only. Its reply target belongs
+        // to the message that already went out, and this queued prompt may
+        // answer nothing at all — so it must never inherit one (issue #129).
+        // Only the send's own held request carries a target here.
+        if let Some(prior) = previous.as_mut() {
+            prior.reply_to = None;
+        }
         // ... and on its model, effort and options, not the chat's saved ones.
         let request = held.or_else(|| {
             self.request_from_chat_row(chat_id, &prompt)

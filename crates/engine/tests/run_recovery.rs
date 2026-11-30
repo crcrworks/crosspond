@@ -1157,6 +1157,166 @@ async fn a_resume_the_provider_rejects_retries_in_a_fresh_session() {
     core.shutdown().await;
 }
 
+/// The script the two startup-crash retries below share: the first call
+/// completes in `hs-1`, so the chat has a session to resume; the resumed call
+/// dies before `SessionStarted` (a child that never came up), which is what
+/// arms the retry; and the retry completes.
+fn dies_before_session_start_once() -> Script {
+    Arc::new(|request: &RunRequest, call: usize| {
+        Ok(match call {
+            1 => vec![AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some("Mock exited unexpectedly (exit code 1)".into()),
+                session_id: None,
+            }],
+            _ => completed_turn("hs-1", &format!("ack: {}", request.prompt)),
+        })
+    })
+}
+
+/// A reply whose run dies before `SessionStarted` is retried against the same
+/// entry, so it answers the same message: the target survives and the agent
+/// gets one `[reply]` block for the attempt that runs (issue #129).
+#[tokio::test]
+async fn a_startup_crash_retry_keeps_the_reply_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let requests: RequestLog = Default::default();
+    let core = assemble(
+        &dir,
+        ScriptedHarness {
+            requests: requests.clone(),
+            script: dies_before_session_start_once(),
+        },
+    );
+    pre_title(&core);
+    queue_run(&core, "opening", "msg-user-1");
+    wait_for(|| complete_assistant_count(&core) == 1, "the first turn").await;
+
+    core.sessions
+        .dispatch(
+            CHAT,
+            HarnessId::Mock,
+            RunRequest {
+                reply_to: Some(reply_target()),
+                ..run_request("which one?")
+            },
+            Some("msg-user-2".into()),
+        )
+        .await
+        .unwrap();
+    wait_for(
+        || complete_assistant_count(&core) == 2,
+        "the retried reply to complete",
+    )
+    .await;
+    {
+        let log = requests.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            3,
+            "the failed attempt and its one retry: {log:#?}"
+        );
+        assert_eq!(
+            log[1].reply_to.as_ref().map(|target| target.id.as_str()),
+            Some("a-1"),
+            "the attempt that died answered the entry"
+        );
+        assert_eq!(
+            log[2].reply_to.as_ref().map(|target| target.id.as_str()),
+            Some("a-1"),
+            "its retry answers the same entry (issue #129)"
+        );
+        assert_reply_block_once(&log[1].prompt, "which one?");
+        assert_reply_block_once(&log[2].prompt, "which one?");
+    }
+    // One row for the message, its words bare, its target intact: the retry
+    // adds neither a row nor a second block.
+    let rows: Vec<SessionMessageEntry> = entries_now(&core)
+        .into_iter()
+        .filter(|entry| entry.id == "msg-user-2")
+        .collect();
+    assert_eq!(rows.len(), 1, "one row for the retried reply");
+    assert_eq!(
+        rows[0].reply_to.as_ref().map(|target| target.id.as_str()),
+        Some("a-1")
+    );
+    match &rows[0].parts[0] {
+        MessagePart::Text { text, .. } => assert_eq!(text, "which one?"),
+        other => panic!("unexpected part {other:?}"),
+    }
+    core.shutdown().await;
+}
+
+/// The same retry for a message that answered nothing: it gains no block and
+/// inherits no earlier target (issue #129).
+#[tokio::test]
+async fn a_startup_crash_retry_of_a_plain_message_gains_no_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    let requests: RequestLog = Default::default();
+    let core = assemble(
+        &dir,
+        ScriptedHarness {
+            requests: requests.clone(),
+            script: dies_before_session_start_once(),
+        },
+    );
+    pre_title(&core);
+    // The chat's earlier turn answered a message; the next one answers none.
+    core.sessions
+        .dispatch(
+            CHAT,
+            HarnessId::Mock,
+            RunRequest {
+                reply_to: Some(reply_target()),
+                ..run_request("opening")
+            },
+            Some("msg-user-1".into()),
+        )
+        .await
+        .unwrap();
+    wait_for(|| complete_assistant_count(&core) == 1, "the first turn").await;
+
+    core.sessions
+        .dispatch(
+            CHAT,
+            HarnessId::Mock,
+            run_request("just a note"),
+            Some("msg-user-2".into()),
+        )
+        .await
+        .unwrap();
+    wait_for(
+        || complete_assistant_count(&core) == 2,
+        "the retried message to complete",
+    )
+    .await;
+    {
+        let log = requests.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            3,
+            "the failed attempt and its one retry: {log:#?}"
+        );
+        assert!(
+            log[1].reply_to.is_none() && log[2].reply_to.is_none(),
+            "neither the attempt nor its retry has a target: {log:#?}"
+        );
+        assert!(
+            !log[1].prompt.contains("[reply]") && !log[2].prompt.contains("[reply]"),
+            "no inherited block: {log:#?}"
+        );
+        assert!(
+            log[2].prompt.ends_with("just a note"),
+            "the retry delivers the words as said: {:?}",
+            log[2].prompt
+        );
+    }
+    core.shutdown().await;
+}
+
 #[tokio::test]
 async fn corrupt_session_fallback_replays_prior_history_via_turn_control() {
     struct RecoveringHarness {

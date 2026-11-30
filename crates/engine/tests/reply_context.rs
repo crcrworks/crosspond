@@ -6,7 +6,9 @@
 //! pushed the bare prompt, so the agent could not tell which message it was
 //! answering. A steer that outlives its run is re-dispatched as a fresh turn,
 //! and that must carry the same target exactly once — and a steer that
-//! answers nothing must not inherit the run config's earlier one.
+//! answers nothing must not inherit the run config's earlier one. So must a
+//! queued prompt that falls back to the last run's config when the chat row
+//! cannot supply one (issue #129).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,12 +22,15 @@ use tokio::sync::mpsc;
 use zeron_doc::{
     CommandBasedOn, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus,
 };
-use zeron_engine::{EngineCore, HarnessRegistry};
+use zeron_engine::{
+    DocHost, DocHostConfig, EngineCore, HarnessRegistry, RunJournal, SessionsEngine,
+};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, ReplyTarget, RunRequest,
     SandboxLevel, SteeringMode,
 };
+use zeron_sync::DocsStore;
 
 const CHAT: &str = "chat-reply";
 
@@ -612,4 +617,120 @@ async fn a_steered_reply_writes_its_target_on_the_transcript_row() {
         other => panic!("unexpected part {other:?}"),
     }
     rig.core.sessions.shutdown().await;
+}
+
+/// A doc host with no workspace wired: the headless shape, where no chat row
+/// can supply a run config. That is what makes the queued dispatch's
+/// last-resort fallback the config source (issue #129).
+struct Headless {
+    sessions: SessionsEngine,
+    doc_host: DocHost,
+    ledger: Arc<Ledger>,
+    _dir: tempfile::TempDir,
+}
+
+fn headless_rig() -> Headless {
+    let ledger = Arc::new(Ledger::default());
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(ReplyAgent {
+        ledger: ledger.clone(),
+        die_on_steer: false,
+        park: false,
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("orgs/dev-org/dev-user");
+    std::fs::create_dir_all(&root).unwrap();
+    let store = Arc::new(DocsStore::open(&root).unwrap());
+    let sessions = SessionsEngine::new(
+        "dev-reply".into(),
+        Arc::new(RunJournal::open(root.join("journals")).unwrap()),
+        Arc::new(registry),
+    );
+    let doc_host = DocHost::new(
+        store,
+        DocHostConfig {
+            device_id: "dev-reply".into(),
+            default_harness: HarnessId::Mock,
+            edge: None,
+        },
+    );
+    doc_host.set_sessions(sessions.clone());
+    sessions.set_doc_host(doc_host.clone());
+    Headless {
+        sessions,
+        doc_host,
+        ledger,
+        _dir: dir,
+    }
+}
+
+impl Headless {
+    fn read(&self) -> Vec<String> {
+        self.ledger.read.lock().unwrap().clone()
+    }
+}
+
+/// The queued dispatch's last-resort fallback reuses the previous run's
+/// request when no chat row can supply a config. That request's reply target
+/// belonged to a message that already went out, so the queued prompt — which
+/// answers nothing — must not inherit it (issue #129).
+#[tokio::test]
+async fn a_queued_fallback_does_not_inherit_the_previous_target() {
+    let rig = headless_rig();
+    rig.sessions
+        .dispatch(
+            CHAT,
+            HarnessId::Mock,
+            replying("opening"),
+            Some("m-open".into()),
+        )
+        .await
+        .unwrap();
+    wait_for(|| rig.read().len() == 1, "the first turn to run").await;
+    assert!(
+        !rig.sessions.turn_in_flight(CHAT),
+        "the chat is idle, so the queue drains into a fresh turn"
+    );
+    assert_eq!(
+        rig.sessions
+            .last_request(CHAT)
+            .and_then(|prior| prior.reply_to)
+            .map(|target| target.id),
+        Some("a-1".to_owned()),
+        "the previous run answered a message"
+    );
+
+    let queued = rig
+        .doc_host
+        .queue_message(CHAT, "just a note", Vec::new())
+        .unwrap();
+    wait_for(
+        || rig.read().len() == 2,
+        "the queued message to reach the agent",
+    )
+    .await;
+    let delivered = rig.read()[1].clone();
+    assert!(
+        !delivered.contains("[reply]"),
+        "no inherited target in {delivered:?}"
+    );
+    assert!(
+        delivered.ends_with("just a note"),
+        "the queued words are delivered as said: {delivered:?}"
+    );
+
+    let entries = rig
+        .doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    let rows: Vec<_> = entries.iter().filter(|entry| entry.id == queued).collect();
+    assert_eq!(rows.len(), 1, "one row for the queued message");
+    assert!(
+        rows[0].reply_to.is_none(),
+        "the row answers nothing, like the message that sent it"
+    );
+    rig.sessions.shutdown().await;
 }

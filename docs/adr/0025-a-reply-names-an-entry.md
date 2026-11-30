@@ -121,3 +121,27 @@ The #110 amendment left two narrower paths without it:
    nothing. The row is now written with `write_user_message_with_reply` and the
    steer's own target, as a fresh send's row is; the doc keeps the words, the
    block stays the harness's context.
+
+## Amendment (issue #129): a retried turn keeps its target, a queued fallback declines one
+
+Two adjacent paths still lost, or lent, a target (found by the review of #127;
+neither was introduced by it):
+
+1. **The startup-crash retry rebuilt the run without the target.** `drive_run`
+   keeps the request it was given for the one retry owed to a run that dies
+   before `SessionStarted`, and rebuilt that clone with `reply_to: None`, so the
+   retried turn reached the harness with no block. The retry re-dispatches the
+   same user entry, so it now keeps the target it was sent with and `drive_run`
+   renders the block once for the attempt that runs — nothing changes on the
+   ledger or the row. A retried message that answered nothing still gains none,
+   synthetic or inherited.
+
+2. **The queued dispatch's last-resort fallback lent one.** When no chat row can
+   supply a run config (`request_from_chat_row` → `None` — a doc host with no
+   workspace, or a row this device does not hold), `dispatch_queued` reuses
+   `last_request` for the queued send, and that request's `reply_to` belonged to
+   the message that already went out. The queued prompt then reached the agent
+   answering an unrelated message. The prior request is a config donor only
+   (model, effort, options, auto-approve, worktree): only the send's own held
+   request carries a target, so a queued prompt that answers nothing carries
+   none.
