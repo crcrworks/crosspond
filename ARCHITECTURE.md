@@ -253,14 +253,15 @@ own, which opens the archive tab. What its turns run is the model group's to
 say rather than a status label under its name: the pane's trailing corner is
 spent on the bot's own tools. The gear at the pane's top right swaps the same
 pane to the bot's settings — collapsible groups, each one card whose open
-content stands in from its edge under the group's hairline: profile, model (its
-binding; the purpose labels its threads may be started on, read here and edited
-on the Bots page), MCP servers, skills (the agent's own list for this
-conversation, through `chat.invocations`), memory and automations — and the
-gear or the back control returns. The profile's name is a field (`RenameBot`)
-and the model group's picker and effort write `SetBotBinding`; the thread
-models are read-only here, because a label is shared or a bot's own and that
-scope belongs where it can be seen (ADR 0022). Narrow first: every value wraps
+content stands in from its edge under the group's hairline: profile, model
+(the bot's binding, then the thread default and the purpose labels its threads
+fall back to and may be named — below), MCP servers, skills (the agent's own
+list for this conversation, through `chat.invocations`), memory and
+automations — and the gear or the back control returns. The profile's name is
+a field (`RenameBot`); the model group's binding picker and effort write
+`SetBotBinding`, and its thread rows write the registry's own calls
+(`SetModelRegistryEntry` / `DeleteModelRegistryEntry`), so the arrangement is
+edited where it is read (ADR 0028). Narrow first: every value wraps
 under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
@@ -307,6 +308,21 @@ than a snapshot: `Settings.Each` over `sessions.bots` and the registry computed,
 descriptions as functions, and the pane's thread models in a component over
 `models.registry` — a bot made while the app runs, or a label registered by a
 tool call, shows without reopening the page.
+
+**The pane edits its thread models, shared or its own** (issue #106, ADR 0028).
+Its Model group is one section in two parts: **Bot**, the picker that writes
+the bot's binding, then **Thread**, the default and the purpose labels — each
+row a label and the composer's picker, which names the agent, so there is no
+Agent line and no harness row beside it. A pick on the default writes this
+bot's own `default` entry and **Not set** deletes it (the shared default
+inherits again); a pick on a label rewrites that entry in the scope it was made
+in; a label is added with its model and its scope (every bot's, or this bot's
+own) and deleted from its row. The precedence line above them — purpose label,
+this bot's default, the shared default, the bot's model — is the engine's own
+resolution, unchanged. A shared label this bot's own entry of the same name
+answers says it is overridden. Every write is `SetModelRegistryEntry` /
+`DeleteModelRegistryEntry` on the same watched registry, so the pane, the Bots
+page and the settings bot cannot disagree, and nothing here is UI-only.
 
 `bots` is a `control.Live` (a list, a state or a function): `ds.Sidebar` reads
 it with `control.value` into one computed and the rows loop that, never the prop
@@ -712,7 +728,7 @@ move.
   report is honest.
 - **Tools and boundary.** `workflow_state` (read or `action: start`),
   `advance`, `workflow_criteria` (read or `action: set`), `workflow_skill`,
-  `workflow_artifact` and `workflow_judgment`
+  `workflow_artifact`, `workflow_judgment` and `workflow_fanout`
   are offered where a bot works — its own conversation and the threads it
   started, marked on the session by `ZERON_BOT_WORKSPACE`. That marker is not
   the bot's identity: `ZERON_BOT_ID` still belongs to the conversation alone, so
@@ -725,6 +741,58 @@ move.
   position, or another task's; the app's own connection can name a run and reads
   `ListWorkflowRuns`: the current stage per task, with loop counts and whether it
   finished — a sidepane's read, not a stream.
+
+#### One stage, several contexts: fan-out and its join (ADR 0028)
+
+A stage usually runs in one chat, and issue #87 already made *judging* a
+different context. Issue #89 makes that general: a stage may fan out into
+several **independent child executions**, and the machine joins them so that
+"several independent attempts" is a fact of the ledger rather than a claim in
+prose.
+
+- **A fan-out is a row of the run.** `WorkflowFanOut` (`id, stage, visit, join,
+  quorum, children, startedAt, joinedAt?, abandoned?`) sits on
+  `WorkflowRun.fanouts`, and each `WorkflowChild` (`id, slot, label, chatId,
+  readOnly, brief, startedAt, sentAt?, outcome?`) is one chat. One open fan-out
+  per stage visit (`live_fanout()`), at most 8 children, unique labels,
+  `JoinRule::{All, Any, Quorum}`. Every child is built by the engine, not by the
+  parent's prose: a child of the work chat, no bot, read-only by construction
+  unless the caller says `readOnly: false` (and even then it inherits the
+  parent's sandbox, never a wider one), stamped with
+  `ZERON_WORKFLOW_CHILD=<child id>`.
+- **The child's surface is a report, not a lever.** `ZERON_WORKFLOW_CHILD`
+  offers `workflow_state`, `workflow_skill` and `workflow_child_report` —
+  nothing that advances, hands over deliverables, judges or fans out — and the
+  ledger resolves a child's call to its own row, so it cannot report for a
+  sibling. `ChildOutcome::{Succeeded, Failed, Cancelled}` with the reason and
+  the work itself; the content is written to
+  `<store root>/workflow-artifacts/<run id>/<fanout id>-s<slot>-<label>.md`
+  before the row, like an artifact, and one outcome per child is final.
+- **The parent may record a child's failure, never its success.** A session that
+  died is an outcome, not a silence: the chat walking the run records it with
+  `workflow_fanout` `action: record` (the app over the same
+  `RecordWorkflowChildOutcome`), naming the child, `failed`/`cancelled` and what
+  stopped it, and is refused `succeeded` on its behalf.
+- **The join is the machine's.** `JoinWorkflowFanOut` refuses while a child it
+  has not heard from is running (naming it) and while the declared rule is
+  unsatisfied (naming the failures); under `any`/`quorum` it cancels the children
+  still running with the join's reason, so every child ends with an outcome. A
+  stage with a live fan-out refuses `advance`, and the refusal names the labels
+  the join is waiting on. `AbandonWorkflowFanOut` gives up on the record — the
+  reason is kept, the running children are cancelled, and the stage may move
+  with the abandonment visible.
+- **Idempotent start.** Asking again for the same stage and visit returns the
+  same children and sends only the briefs a crash left unsent, so a restart
+  never duplicates a child that already ran; the fan-out count on a run is
+  pruned to the last 20.
+- **Tools and boundary.** `workflow_fanout` (`action: start | join | record |
+  abandon`) is offered where the stage's writes are offered
+  (`ZERON_BOT_WORKSPACE`), and
+  `workflow_child_report` only where `ZERON_WORKFLOW_CHILD` is stamped. The IPC
+  resolves the run from the calling chat: a child reads the run its stage
+  belongs to and moves nothing, a judge still judges, and the parent's `join`
+  is pinned to its own run. `join` waits a bounded 120 s and returns the refusal
+  with `joined: false` rather than hanging the parent's turn.
 
 ### What a bot is doing for you: a task, and it only holds the threads (ADR 0022)
 

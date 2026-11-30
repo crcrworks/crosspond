@@ -3,6 +3,11 @@
 Date: 2026-11-30
 Status: accepted
 
+Amended by: [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md) — the
+  pane's Model group also edits the bot's thread models (its own `default`, and
+  the purpose labels in any scope its rows show), not only its binding
+  (issue #106).
+
 ## Context
 
 A bot's settings had no surface of their own. Its binding could be changed from
@@ -55,6 +60,7 @@ writing `RenameBot`, and the model group's picker and effort write
 `SetBotBinding`. The purpose labels are shown there but not edited: a label is
 shared or a bot's own, so editing it belongs where its scope is visible — the
 Bots page. The pane says so on the group. That keeps one editor per field.
+(ADR 0028 amends this: the pane's Model group edits its thread models too.)
 
 **Lists arrive and leave while the page is open.** Settings pages are built
 once, so both surfaces read through live state rather than a snapshot: rows

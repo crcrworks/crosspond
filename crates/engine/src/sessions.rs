@@ -3555,6 +3555,14 @@ impl Inner {
         store.of_judge(chat_id).map(|run| run.id)
     }
 
+    /// The child execution `chat_id` is, when it is one (issue #89). Read from
+    /// the ledger rather than the chat row, like a judgment: the fan-out row is
+    /// what makes the chat a child, so a removed one is a child no more.
+    fn workflow_child_of(&self, chat_id: &str) -> Option<String> {
+        let store = self.doc_host()?.workflows()?;
+        store.child_of_chat(chat_id).map(|(_, child)| child.id)
+    }
+
     /// A message the user already sent follows the turn that is ending
     /// (see [`crate::doc_host::ChatDocHandle::continues_with_sent_message`]).
     fn continues_with_sent_message(&self, chat_id: &str) -> bool {
@@ -3661,6 +3669,7 @@ impl Inner {
             bot_id: self.bot_of_conversation(chat_id).map(|bot| bot.id),
             bot_workspace: self.bot_of_chat(chat_id).is_some(),
             workflow_judge: self.workflow_judged_by(chat_id),
+            workflow_child: self.workflow_child_of(chat_id),
         }
     }
 
@@ -3736,6 +3745,16 @@ impl Inner {
             env.insert(
                 zeron_proto::McpServer::WORKFLOW_JUDGE_ENV.to_owned(),
                 run_id.to_owned(),
+            );
+        }
+        // A chat the engine built as one independent child of a stage's
+        // fan-out (issue #89): the marker names the child, and the session is
+        // offered the run's read side and `workflow_child_report` rather than
+        // the tools that move, write or judge the run it works for.
+        if let Some(child_id) = origin.workflow_child.as_deref() {
+            env.insert(
+                zeron_proto::McpServer::WORKFLOW_CHILD_ENV.to_owned(),
+                child_id.to_owned(),
             );
         }
         let endpoint = lock(&self.mcp_endpoint).clone();

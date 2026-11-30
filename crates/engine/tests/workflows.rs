@@ -24,6 +24,7 @@ use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
+use zeron_proto::workflow::ChildOutcome;
 use zeron_proto::{AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 use zeron_rpc::methods;
 
@@ -992,4 +993,360 @@ async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_
     );
     // Spent, not reused: the next stage needs its own.
     assert!(moved["run"]["unspentVerdict"].is_null(), "{moved}");
+}
+
+/// A stage that needs several independent contexts (issue #89): the engine
+/// builds the children read-only, the stage refuses to move on an unjoined
+/// fan-out, and each child's own report is what the join collects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stage_fans_out_into_read_only_children_and_the_join_moves_it() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["both verifiers agree the diff is safe"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "content": "the diff, in full, with the test run",
+        }),
+    )
+    .await;
+    let review = call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    assert_eq!(review["run"]["fanoutStages"], json!(["implement", "review", "fix"]));
+
+    // Two independent children, each with its own brief.
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({
+            "action": "start",
+            "join": "all",
+            "children": [
+                { "label": "verifier-a", "brief": "check the parsing change for a missing-stage hole" },
+                { "label": "verifier-b", "brief": "run the suite and look for a regression" },
+            ],
+        }),
+    )
+    .await;
+    let fanout = &fanned["fanout"];
+    assert_eq!(fanout["stage"], "review");
+    assert_eq!(fanout["join"], "all");
+    assert_eq!(fanout["children"].as_array().unwrap().len(), 2);
+    assert_eq!(fanout["open"], true);
+    let per_child: Vec<String> = fanout["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["chatId"].as_str().unwrap().to_string())
+        .collect();
+    for child in &per_child {
+        let row = rig.core.workspace.chat(child).unwrap().expect("the child chat exists");
+        assert_eq!(row.parent_chat_id.as_deref(), Some(chat.as_str()));
+        assert!(row.bot_id.is_none(), "no bot: none of a bot's authority");
+        let config = row.config.clone().expect("a configuration");
+        assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly, "read-only by construction");
+        assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+    }
+
+    // The stage does not move on an unjoined fan-out, and the refusal names
+    // the children the join is waiting for.
+    let refusal = refused(&tools, "advance", json!({ "stage": "merge-proposal" })).await;
+    assert!(refusal.contains("unjoined fan-out"), "{refusal}");
+    assert!(refusal.contains("verifier-a") && refusal.contains("verifier-b"), "{refusal}");
+
+    // Asking to start it again returns the same children rather than building
+    // them twice.
+    let again = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "verifier-a", "brief": "again" },
+            { "label": "verifier-b", "brief": "again" },
+        ]}),
+    )
+    .await;
+    assert_eq!(again["fanout"]["id"], fanout["id"]);
+    assert_eq!(again["run"]["fanout"]["children"].as_array().unwrap().len(), 2);
+
+    // Each child ran in a chat stamped with its own identity, not the work
+    // chat's marker.
+    rig.wait_for("both children ran", |rig| {
+        rig.runs()
+            .iter()
+            .filter(|(_, env)| env.contains_key(zeron_proto::McpServer::WORKFLOW_CHILD_ENV))
+            .count()
+            >= 2
+    })
+    .await;
+    let child_runs: Vec<_> = rig
+        .runs()
+        .into_iter()
+        .filter(|(_, env)| env.contains_key(zeron_proto::McpServer::WORKFLOW_CHILD_ENV))
+        .collect();
+    let mut marked: Vec<String> = child_runs
+        .iter()
+        .map(|(_, env)| env[zeron_proto::McpServer::WORKFLOW_CHILD_ENV].clone())
+        .collect();
+    marked.sort();
+    let mut expected: Vec<String> = fanout["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["id"].as_str().unwrap().to_string())
+        .collect();
+    expected.sort();
+    assert_eq!(marked, expected, "every child run is stamped with its own child id");
+    for (prompt, env) in &child_runs {
+        assert!(env.get(zeron_proto::McpServer::BOT_WORKSPACE_ENV).is_none());
+        assert!(prompt.contains("You are child `verifier-a`") || prompt.contains("You are child `verifier-b`"), "{prompt}");
+        assert!(prompt.contains("workflow_child_report"), "{prompt}");
+        assert!(prompt.contains("both verifiers agree the diff is safe"), "{prompt}");
+    }
+
+    // A child reads the parent's run, reports its own outcome, and is refused
+    // everything that moves or writes it.
+    let first = per_child[0].clone();
+    let child_tools = Tools::new(Arc::new(Crosspond::with_client(
+        zeron_rpc::memory_client(zeron_rpc::agent_service(
+            rig.core.rpc_service(),
+            first.clone(),
+        )),
+        Origin {
+            chat_id: Some(first.clone()),
+            device_id: Some(rig.core.device_id.clone()),
+            workflow_child: Some(fanout["children"][0]["id"].as_str().unwrap().to_string()),
+            ..Default::default()
+        },
+    )));
+    let state = call(&child_tools, "workflow_state", json!({})).await;
+    assert_eq!(state["run"]["id"], run_id.as_str());
+    assert_eq!(state["run"]["fanout"]["children"].as_array().unwrap().len(), 2);
+    for name in ["advance", "workflow_artifact", "workflow_judgment", "workflow_fanout", "workflow_verdict"] {
+        let refusal = refused(&child_tools, name, json!({ "stage": "merge-proposal", "name": "fix-report", "verdict": "advance", "reason": "x", "action": "start" })).await;
+        assert!(!refusal.is_empty(), "a child is refused {name}");
+    }
+    assert!(!child_tools.has("workflow_fanout"), "a child is offered no fan-out");
+    assert!(child_tools.has("workflow_child_report"));
+
+    // It cannot report for its sibling: the ledger resolves it to its own row.
+    let reported = call(
+        &child_tools,
+        "workflow_child_report",
+        json!({ "outcome": "succeeded", "reason": "the parser refuses the unknown stage; no hole", "content": "checked the diff" }),
+    )
+    .await;
+    assert_eq!(reported["child"]["label"], "verifier-a");
+    assert_eq!(reported["child"]["outcome"]["outcome"], "succeeded");
+    let sibling = &fanout["children"][1];
+    let refusal = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        rig.core.rpc_service(),
+        first.clone(),
+    ))
+    .call(
+        methods::RECORD_WORKFLOW_CHILD_OUTCOME,
+        json!({ "child": sibling["label"], "outcome": "succeeded", "content": "x" }),
+    )
+    .await
+    .expect_err("a child cannot report for its sibling")
+    .to_string();
+    assert!(refusal.contains("is not this chat"), "{refusal}");
+
+    // The parent may not claim a child's success for it — only a failure.
+    let refusal = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        rig.core.rpc_service(),
+        chat.clone(),
+    ))
+    .call(
+        methods::RECORD_WORKFLOW_CHILD_OUTCOME,
+        json!({ "child": sibling["label"], "outcome": "succeeded", "content": "x" }),
+    )
+    .await
+    .expect_err("the parent cannot report a child's success")
+    .to_string();
+    assert!(refusal.contains("only a child reports its own success"), "{refusal}");
+    // A child that died is an outcome the parent records through the tool it
+    // is offered: `workflow_fanout` `record`, the same tool that joins. The
+    // refusals tell this chat to record it, so recording has to be reachable
+    // from what this chat is actually given.
+    let recorded_failure = call(
+        &tools,
+        "workflow_fanout",
+        json!({
+            "action": "record",
+            "child": sibling["label"],
+            "outcome": "cancelled",
+            "reason": "its session died",
+        }),
+    )
+    .await;
+    assert_eq!(recorded_failure["child"]["outcome"]["outcome"], "cancelled");
+
+    // The all-join is unsatisfied with a cancelled child, and says which one.
+    let refused_join = call(&tools, "workflow_fanout", json!({ "action": "join" })).await;
+    assert_eq!(refused_join["joined"], false, "{refused_join}");
+    assert!(refused_join["refusal"].as_str().unwrap().contains("verifier-b"), "{refused_join}");
+
+    // Giving up on the record is the other way out, and it needs its reason.
+    let refusal = refused(&tools, "workflow_fanout", json!({ "action": "abandon" })).await;
+    assert!(refusal.contains("reason"), "{refusal}");
+    let abandoned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "abandon", "reason": "verifier-b's sandbox was broken; one verifier stands" }),
+    )
+    .await;
+    assert_eq!(
+        abandoned["fanout"]["abandoned"],
+        "verifier-b's sandbox was broken; one verifier stands"
+    );
+    assert!(abandoned["run"]["fanout"].is_null(), "nothing is open after abandoning");
+    let recorded = rig.store().get(&run_id).unwrap();
+    let fanout_row = recorded.fanouts.last().expect("the abandoned fan-out is kept");
+    assert_eq!(fanout_row.succeeded(), 1);
+    assert_eq!(fanout_row.children[1].outcome.as_ref().unwrap().outcome, ChildOutcome::Cancelled);
+    assert!(fanout_row.abandoned.is_some());
+
+    // The join done, the stage is owed its judgment — which the work chat
+    // cannot give itself, so the sealed verdict is the person's.
+    rig_verdict(&rig, &run_id, "advance", "both verifiers passed the frozen criterion").await;
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "merge-proposal");
+}
+
+/// A fan-out survives the engine restarting (issue #89, criterion 5): the
+/// children keep their identities and the outcomes they already reported, a
+/// second `start` returns them instead of building them again, and nothing
+/// completed is sent a brief twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fanout_survives_a_restart_without_duplicating_completed_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (chat_id, run_id, fanout_id, children);
+    {
+        let rig = Rig::at(&path);
+        chat_id = rig.chat("ada").await;
+        let tools = rig.tools(&chat_id);
+        let started = call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["two verifiers pass the diff"] }),
+        )
+        .await;
+        run_id = started["run"]["id"].as_str().unwrap().to_string();
+        call(&tools, "workflow_artifact", json!({ "name": "implementation-report", "content": "the diff" })).await;
+        call(&tools, "advance", json!({ "stage": "review", "edge": "implement-review" })).await;
+        let fanned = call(
+            &tools,
+            "workflow_fanout",
+            json!({
+                "action": "start",
+                "children": [
+                    { "label": "verifier-a", "brief": "check the diff" },
+                    { "label": "verifier-b", "brief": "run the suite" },
+                ],
+            }),
+        )
+        .await;
+        fanout_id = fanned["fanout"]["id"].as_str().unwrap().to_string();
+        children = fanned["fanout"]["children"].clone();
+        // The first child reports before the engine stops.
+        zeron_rpc::memory_client(zeron_rpc::agent_service(
+            rig.core.rpc_service(),
+            children[0]["chatId"].as_str().unwrap().to_string(),
+        ))
+        .call(
+            methods::RECORD_WORKFLOW_CHILD_OUTCOME,
+            json!({ "outcome": "succeeded", "reason": "checked it", "content": "no findings" }),
+        )
+        .await
+        .expect("the first child reports");
+    }
+
+    // The engine comes back on the same profile.
+    let rig = Rig::at(&path);
+    let tools = rig.tools(&chat_id);
+    let resumed = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(resumed["run"]["id"], run_id.as_str());
+    let fanout = &resumed["run"]["fanout"];
+    assert_eq!(fanout["id"], fanout_id.as_str(), "the same fan-out: {fanout}");
+    assert_eq!(fanout["children"].as_array().unwrap().len(), 2);
+    let kept: Vec<&str> = fanout["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, vec!["verifier-a", "verifier-b"]);
+    assert_eq!(
+        fanout["children"][0]["outcome"]["outcome"], "succeeded",
+        "the reported outcome survived: {fanout}"
+    );
+    assert_eq!(fanout["children"][1]["running"], true);
+    let child_chats: Vec<&str> = children
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|child| child["chatId"].as_str().unwrap())
+        .collect();
+    for (child, chat) in fanout["children"].as_array().unwrap().iter().zip(&child_chats) {
+        assert_eq!(child["chatId"], *chat, "the same child chats: {fanout}");
+    }
+
+    // Starting it again returns the same children and sends nothing: the
+    // completed child's work is not repeated, and neither brief goes out twice.
+    let again = call(&tools, "workflow_fanout", json!({ "action": "start", "children": [
+        { "label": "verifier-a", "brief": "check the diff" },
+        { "label": "verifier-b", "brief": "run the suite" },
+    ]})).await;
+    assert_eq!(again["fanout"]["id"], fanout_id.as_str(), "{again}");
+    assert!(
+        rig.runs().is_empty(),
+        "a restart sends no brief again: {:?}",
+        rig.runs()
+    );
+
+    // The child that had not reported reports now, and the join collects both.
+    zeron_rpc::memory_client(zeron_rpc::agent_service(
+        rig.core.rpc_service(),
+        child_chats[1].to_string(),
+    ))
+    .call(
+        methods::RECORD_WORKFLOW_CHILD_OUTCOME,
+        json!({ "outcome": "succeeded", "reason": "suite green", "content": "1400 passed" }),
+    )
+    .await
+    .expect("the second child reports");
+    let joined = call(&tools, "workflow_fanout", json!({ "action": "join" })).await;
+    assert_eq!(joined["joined"], true, "{joined}");
+    assert_eq!(joined["fanout"]["succeeded"], 2);
+    // Every child's content is a file under the run, so the join read a
+    // reference rather than a sentence: the reason it is immutable.
+    let store = rig.store();
+    let run = store.get(&run_id).unwrap();
+    for child in &run.fanouts.last().unwrap().children {
+        let row = child.outcome.as_ref().expect("an outcome");
+        let file = row.file.as_ref().expect("a file");
+        let path = store.artifact_root().join(file);
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{path:?} is missing: {error}"));
+        assert_eq!(content, child.label.eq("verifier-a").then(|| "no findings").unwrap_or("1400 passed"));
+    }
 }

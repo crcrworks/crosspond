@@ -31,7 +31,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use zeron_proto::workflow::{Verdict, WorkflowArtifact, WorkflowJudgment, WorkflowRun, WorkflowStep, WorkflowVerdict};
+use zeron_proto::workflow::{
+    ChildOutcome, JoinRule, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
+    WorkflowFanOut, WorkflowJudgment, WorkflowRun, WorkflowStep, WorkflowVerdict,
+};
 
 /// The bundled `development` procedure, as data: the bot reads it with the
 /// `workflow_skill` tool (or straight from this crate).
@@ -53,6 +56,16 @@ const KEEP_VERDICTS: usize = 100;
 /// handful; the cap is so a pathological ledger cannot grow without bound.
 const KEEP_ARTIFACTS: usize = 50;
 
+/// Fan-outs one run keeps, and children one fan-out may have (issue #89). A
+/// stage fans out a handful of independent children, not a swarm of hundreds:
+/// each one is a chat the engine builds and pays for.
+const KEEP_FANOUTS: usize = 20;
+const FANOUT_CHILDREN: usize = 8;
+
+/// How much of one child's handover the ledger accepts: the evidence is the
+/// file, and the row is the reference to it.
+const CHILD_BYTES: usize = 64 * 1024;
+
 /// How much of one deliverable the ledger accepts. It is a handover note, not
 /// a transcript: the evidence lives in the file, and the next context reads it
 /// from there.
@@ -71,6 +84,10 @@ pub struct StageContract {
     /// Whether leaving this stage needs a [`WorkflowVerdict`] from a context
     /// other than the one that did the work.
     pub judged: bool,
+    /// Whether this stage may fan out into independent child executions
+    /// (issue #89): several workers, or several reviewers who did not write
+    /// what they read. A stage that declares none refuses the fan-out by name.
+    pub fanout: bool,
 }
 
 /// One edge of the walk the machine counts. `limit` is the skill's documented
@@ -141,26 +158,37 @@ pub const DEVELOPMENT: WorkflowTemplate = WorkflowTemplate {
             stage: "implement",
             produces: &["implementation-report"],
             judged: false,
+            // Independent attempts at the same change, joined before it is
+            // handed over as one report.
+            fanout: true,
         },
         StageContract {
             stage: "review",
             produces: &[],
             judged: true,
+            // Independent reviewers: the strongest use of the primitive, since
+            // none of them wrote what they read.
+            fanout: true,
         },
         StageContract {
             stage: "fix",
             produces: &["fix-report"],
             judged: false,
+            // One child per finding, when the findings are independent.
+            fanout: true,
         },
         StageContract {
             stage: "merge-proposal",
             produces: &["merge-proposal"],
             judged: true,
+            // The proposal is one person's decision document, not a fan-out.
+            fanout: false,
         },
         StageContract {
             stage: "done",
             produces: &[],
             judged: false,
+            fanout: false,
         },
     ],
     skill: DEVELOPMENT_SKILL,
@@ -253,6 +281,20 @@ impl WorkflowTemplate {
         self.contract(stage).is_some_and(|contract| contract.judged)
     }
 
+    /// Whether this stage may fan out into independent children (issue #89).
+    pub fn fans_out(&self, stage: &str) -> bool {
+        self.contract(stage).is_some_and(|contract| contract.fanout)
+    }
+
+    /// The stages that do fan out: what a refusal names as the alternative.
+    pub fn fanout_stages(&self) -> Vec<&'static str> {
+        self.contracts
+            .iter()
+            .filter(|contract| contract.fanout)
+            .map(|contract| contract.stage)
+            .collect()
+    }
+
     /// The template as a caller reads it: what the stages are, and what the
     /// loops mean.
     pub fn view(&self) -> serde_json::Value {
@@ -273,6 +315,7 @@ impl WorkflowTemplate {
                 "stage": contract.stage,
                 "produces": contract.produces,
                 "judged": contract.judged,
+                "fanout": contract.fanout,
             })).collect::<Vec<serde_json::Value>>(),
         })
     }
@@ -307,6 +350,16 @@ pub struct NewRun {
     pub workflow: String,
     pub criteria: Vec<String>,
     pub note: Option<String>,
+}
+
+/// One child a fan-out builds: the chat the engine made for it, what it was
+/// told, and whether it was built read-only (issue #89).
+#[derive(Debug, Clone)]
+pub struct NewChildSlot {
+    pub label: String,
+    pub chat_id: String,
+    pub read_only: bool,
+    pub brief: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -528,6 +581,7 @@ impl WorkflowStore {
                 artifacts: Vec::new(),
                 verdicts: Vec::new(),
                 judgment: None,
+                fanouts: Vec::new(),
                 created_at: now,
                 updated_at: now,
             };
@@ -904,6 +958,489 @@ impl WorkflowStore {
         })
     }
 
+    /// Write down a fan-out the caller is about to start: one row per child
+    /// with the chat the engine built for it, written before any brief is sent,
+    /// so a crash in the window is a child to send to once rather than a chat
+    /// nothing ever speaks in (issue #89).
+    ///
+    /// Refused by name for a stage that does not fan out, a fan-out already
+    /// open on this stage and visit, fewer than two children (a fan-out is
+    /// parallel work, not a wrapper around one), more than the cap, and labels
+    /// or chats that repeat — a label is how the join names the child.
+    pub fn begin_fanout(
+        &self,
+        id: &str,
+        children: Vec<NewChildSlot>,
+        join: JoinRule,
+        quorum: u32,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let quorum = quorum.min(FANOUT_CHILDREN as u32);
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let template = template_of(run);
+            if template.is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {id} is in `{}`, which ends it: there is nothing left to fan out",
+                    run.stage
+                ));
+            }
+            if !template.fans_out(&run.stage) {
+                return Err(format!(
+                    "stage `{}` does not fan out: the stages that do are {}",
+                    run.stage,
+                    template.fanout_stages().join(", ")
+                ));
+            }
+            if let Some(open) = run.live_fanout() {
+                return Err(format!(
+                    "stage `{}` already has a fan-out ({} with {} children): join it with \
+                     `workflow_fanout` action `join` before starting another",
+                    run.stage,
+                    open.id,
+                    open.children.len()
+                ));
+            }
+            if children.len() < 2 {
+                return Err(
+                    "a fan-out is at least two independent children: one is a chat of its own, \
+                     not a fan-out"
+                        .into(),
+                );
+            }
+            if children.len() > FANOUT_CHILDREN {
+                return Err(format!(
+                    "a fan-out has at most {FANOUT_CHILDREN} children and this one names {}: \
+                     more is several stages, not one",
+                    children.len()
+                ));
+            }
+            if join == JoinRule::Quorum && quorum == 0 {
+                return Err(
+                    "a quorum join needs the number of successes it requires (`quorum`)".into(),
+                );
+            }
+            let mut labels: Vec<String> = Vec::new();
+            let mut chats: Vec<String> = Vec::new();
+            for child in &children {
+                let label = child.label.trim();
+                if label.is_empty() {
+                    return Err("every child of a fan-out needs a `label`: it is how the join \
+                                names it"
+                        .into());
+                }
+                if label.chars().count() > 40 {
+                    return Err(format!("`{label}` is too long for a fan-out label: 40 characters \
+                                        at most"));
+                }
+                if labels.iter().any(|kept| kept.eq_ignore_ascii_case(label)) {
+                    return Err(format!(
+                        "`{label}` is named twice: every child of a fan-out has its own label"
+                    ));
+                }
+                if child.brief.trim().is_empty() {
+                    return Err(format!(
+                        "child `{label}` has no `brief`: what it is to do is what it is built for"
+                    ));
+                }
+                if child.chat_id.trim().is_empty() || chats.contains(&child.chat_id) {
+                    return Err(format!(
+                        "child `{label}` needs a chat of its own: two children cannot share one"
+                    ));
+                }
+                labels.push(label.to_string());
+                chats.push(child.chat_id.clone());
+            }
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
+            let fanout = WorkflowFanOut {
+                id: format!("fanout-{}", crate::new_id()),
+                stage,
+                visit,
+                join,
+                quorum: match join {
+                    JoinRule::Quorum => quorum,
+                    _ => 0,
+                },
+                children: children
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, child)| WorkflowChild {
+                        id: format!("child-{}", crate::new_id()),
+                        slot: index as u32 + 1,
+                        label: child.label.trim().to_string(),
+                        chat_id: child.chat_id.trim().to_string(),
+                        read_only: child.read_only,
+                        brief: child.brief.trim().to_string(),
+                        started_at: now,
+                        sent_at: None,
+                        outcome: None,
+                    })
+                    .collect(),
+                joined_at: None,
+                abandoned: None,
+                started_at: now,
+            };
+            run.fanouts.push(fanout);
+            if run.fanouts.len() > KEEP_FANOUTS {
+                let excess = run.fanouts.len() - KEEP_FANOUTS;
+                run.fanouts.drain(..excess);
+            }
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Mark one child's brief as handed to the durable queue: the row is
+    /// written first, so a crash in the window sends it once on the retry.
+    pub fn mark_child_sent(
+        &self,
+        id: &str,
+        child: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let child = child.to_string();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let mut found = None;
+            for fanout in run.fanouts.iter_mut().rev() {
+                if let Some(slot) = fanout
+                    .children
+                    .iter_mut()
+                    .find(|slot| slot_matches(slot, &child))
+                {
+                    found = Some(slot);
+                    break;
+                }
+            }
+            let Some(slot) = found else {
+                return Err(format!("run {id} has no child `{child}`"));
+            };
+            slot.sent_at = Some(now);
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Record what one child ended with (issue #89): its outcome, its own words
+    /// about it, and its content as a file under the run — so the join reads an
+    /// immutable reference rather than a sentence about one.
+    ///
+    /// Refused by name for a child that already ended (an outcome is the record
+    /// of what happened, not a field to retry), a fan-out that has been joined
+    /// (its references are read-only from then on), and an empty report.
+    pub fn record_child_outcome(
+        &self,
+        id: &str,
+        child: &str,
+        outcome: ChildOutcome,
+        reason: Option<&str>,
+        content: Option<&str>,
+        by: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let child = child.trim().to_string();
+        let by = by.trim().to_string();
+        if by.is_empty() {
+            return Err("a child outcome needs the context that recorded it".into());
+        }
+        let reason = clean_note(reason.map(str::to_string)).unwrap_or_default();
+        let content = content
+            .map(str::trim)
+            .filter(|content| !content.is_empty())
+            .map(bound_child);
+        if reason.is_empty() && content.is_none() {
+            return Err(format!(
+                "child `{child}` needs what it found: a `reason` in its words, or the `content` \
+                 it hands over"
+            ));
+        }
+        let path = self.artifact_root();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            // Newest first: a label is per fan-out, so a loop that reused one
+            // must resolve to the stage's current children, not a past round's.
+            let (index, slot_index) = run
+                .fanouts
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, fanout)| {
+                    fanout
+                        .children
+                        .iter()
+                        .position(|slot| slot_matches(slot, &child))
+                        .map(|slot| (index, slot))
+                })
+                .ok_or_else(|| format!("run {id} has no child `{child}`"))?;
+            let fanout = &run.fanouts[index];
+            if let Some(joined_at) = fanout.joined_at {
+                return Err(format!(
+                    "fan-out {} joined at {}: its children's outcomes are the record of that \
+                     join and do not change after it",
+                    fanout.id,
+                    joined_at.to_rfc3339()
+                ));
+            }
+            let slot = &fanout.children[slot_index];
+            if let Some(existing) = &slot.outcome {
+                return Err(format!(
+                    "child `{}` already ended ({} at {}): an outcome records what happened, it \
+                     is not rewritten",
+                    slot.label,
+                    existing.outcome.as_str(),
+                    existing.at.to_rfc3339()
+                ));
+            }
+            let file = content.as_ref().map(|_| {
+                format!(
+                    "{}/{}-s{}-{}.md",
+                    run.id,
+                    fanout.id,
+                    slot.slot,
+                    slot.label
+                )
+            });
+            if let Some(file) = file.as_deref() {
+                let full = path.join(file);
+                if let Some(parent) = full.parent()
+                    && let Err(error) = std::fs::create_dir_all(parent)
+                {
+                    return Err(format!(
+                        "the child's handover could not be written ({error}): nothing was recorded"
+                    ));
+                }
+                let bytes = content.as_deref().unwrap_or_default().as_bytes();
+                let written = {
+                    let tmp = full.with_extension("md.tmp");
+                    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &full))
+                };
+                if let Err(error) = written {
+                    return Err(format!(
+                        "the child's handover could not be written ({error}): nothing was recorded"
+                    ));
+                }
+            }
+            let bytes = content.as_deref().map(|content| content.len() as u64).unwrap_or(0);
+            let slot = &mut run.fanouts[index].children[slot_index];
+            slot.outcome = Some(WorkflowChildOutcomeRow {
+                outcome,
+                reason,
+                file,
+                bytes,
+                by,
+                at: now,
+            });
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Join the open fan-out and hand the parent its structured outcomes.
+    ///
+    /// Refused while a child the join has not heard from is still running — the
+    /// refusal names it — and refused while the rule is unsatisfied, naming the
+    /// children that failed and the three honest ways out (a recorded
+    /// cancellation, abandoning the fan-out, or the person). On success the
+    /// children still running under `any`/`quorum` are cancelled with the reason
+    /// the join gave, so the ledger holds an outcome for every child rather than
+    /// a silence.
+    pub fn join_fanout(
+        &self,
+        id: &str,
+        by: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let by = by.trim().to_string();
+        if by.is_empty() {
+            return Err("a join needs the context that performed it".into());
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let Some(index) = run
+                .fanouts
+                .iter()
+                .position(|fanout| fanout.open() && fanout.visit == run.visit_of(&run.stage) && fanout.stage.eq_ignore_ascii_case(&run.stage))
+            else {
+                return Err(format!(
+                    "run {id} has no open fan-out in `{}`: start one with `workflow_fanout` \
+                     action `start`",
+                    run.stage
+                ));
+            };
+            let fanout = &run.fanouts[index];
+            let running: Vec<&str> = fanout.running().iter().map(|child| child.label.as_str()).collect();
+            // A rule that is already satisfied does not wait for the rest: under
+            // `any`/`quorum` the children still running are cancelled by the
+            // join itself, so every child ends with an outcome on the record
+            // instead of running on for a stage that has moved.
+            let satisfied = fanout.satisfied();
+            if !running.is_empty() && !satisfied {
+                return Err(format!(
+                    "fan-out {} ({}) cannot join yet: {} still running{} — read them with \
+                     `workflow_state`, or record an outcome for one that will not report \
+                     (`workflow_fanout` action `record`) so the join is not a hang",
+                    fanout.id,
+                    join_line(fanout),
+                    running.join(", "),
+                    if running.len() == 1 { " is" } else { " are" }
+                ));
+            }
+            if !satisfied {
+                let failed: Vec<String> = fanout
+                    .failed()
+                    .iter()
+                    .map(|child| {
+                        format!(
+                            "{} ({})",
+                            child.label,
+                            child
+                                .outcome
+                                .as_ref()
+                                .map(|outcome| outcome.outcome.as_str())
+                                .unwrap_or("failed")
+                        )
+                    })
+                    .collect();
+                return Err(format!(
+                    "fan-out {} ({}) is not satisfied: {} of {} children succeeded and {} — \
+                     record the outcome of a child that could not (a cancellation is an \
+                     outcome), abandon the fan-out with its reason (`workflow_fanout` action \
+                     `abandon`), or ask the person; the stage does not move on fewer",
+                    fanout.id,
+                    join_line(fanout),
+                    fanout.succeeded(),
+                    fanout.children.len(),
+                    if failed.is_empty() {
+                        "none failed".to_string()
+                    } else {
+                        format!("{} did not: {}", if failed.len() == 1 { "one" } else { "some" }, failed.join(", "))
+                    }
+                ));
+            }
+            let note = format!(
+                "the join ({}) was satisfied by {} of {} children; this child was still running \
+                 and is cancelled by the join",
+                join_line(fanout),
+                fanout.succeeded(),
+                fanout.children.len()
+            );
+            let fanout = &mut run.fanouts[index];
+            for child in fanout.children.iter_mut().filter(|child| child.running()) {
+                child.outcome = Some(WorkflowChildOutcomeRow {
+                    outcome: ChildOutcome::Cancelled,
+                    reason: note.clone(),
+                    file: None,
+                    bytes: 0,
+                    by: by.clone(),
+                    at: now,
+                });
+            }
+            fanout.joined_at = Some(now);
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Give up on the open fan-out, explicitly and on the record (issue #89): a
+    /// child that will never report cannot be allowed to hang the parent, and a
+    /// join that silently timed out would be exactly the silence the ledger
+    /// exists to prevent. The children still running are cancelled with the
+    /// reason, the failed ones keep their outcomes, and the stage may move on
+    /// with the abandonment visible in `workflow_state`.
+    pub fn abandon_fanout(
+        &self,
+        id: &str,
+        reason: &str,
+        by: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let by = by.trim().to_string();
+        let reason = reason.trim().to_string();
+        if reason.is_empty() {
+            return Err(
+                "abandoning a fan-out needs its `reason`: what makes its children no longer worth \
+                 waiting for"
+                    .into(),
+            );
+        }
+        if by.is_empty() {
+            return Err("abandoning a fan-out needs the context that decided it".into());
+        }
+        let reason: String = reason.chars().take(2_000).collect();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let Some(index) = run
+                .fanouts
+                .iter()
+                .position(|fanout| fanout.open() && fanout.visit == run.visit_of(&run.stage) && fanout.stage.eq_ignore_ascii_case(&run.stage))
+            else {
+                return Err(format!(
+                    "run {id} has no open fan-out in `{}` to abandon",
+                    run.stage
+                ));
+            };
+            let fanout = &mut run.fanouts[index];
+            for child in fanout.children.iter_mut().filter(|child| child.running()) {
+                child.outcome = Some(WorkflowChildOutcomeRow {
+                    outcome: ChildOutcome::Cancelled,
+                    reason: format!("the fan-out was abandoned: {reason}"),
+                    file: None,
+                    bytes: 0,
+                    by: by.clone(),
+                    at: now,
+                });
+            }
+            fanout.joined_at = Some(now);
+            fanout.abandoned = Some(reason);
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// The run a chat is a child execution of, when it is one: the identity a
+    /// child session's answers are scoped to, read from the ledger rather than
+    /// trusted from a claim (issue #89).
+    pub fn of_child(&self, chat_id: &str) -> Option<WorkflowRun> {
+        let runs = lock(&self.inner.state);
+        runs.runs
+            .iter()
+            .find(|run| run.child_of_chat(chat_id).is_some())
+            .cloned()
+    }
+
+    /// The child one chat is running, with the fan-out it belongs to.
+    pub fn child_of_chat(&self, chat_id: &str) -> Option<(WorkflowRun, WorkflowChild)> {
+        let run = self.of_child(chat_id)?;
+        let child = run.child_of_chat(chat_id)?.1.clone();
+        Some((run, child))
+    }
+
     /// The run a chat is the judging context of, when it is one: what makes a
     /// judge session a judge (a session marker, and every answer scoped to the
     /// one run it was built for).
@@ -994,6 +1531,45 @@ impl WorkflowStore {
                     run.stage,
                     missing.join(", "),
                     if missing.len() == 1 { "it" } else { "them" }
+                ));
+            }
+            // Cross-chat execution (issue #89): a stage that fanned out moves
+            // only once its children are joined, and the refusal names the ones
+            // whose outcome the join is still waiting for.
+            if let Some(fanout) = run.live_fanout() {
+                let running: Vec<&str> = fanout
+                    .running()
+                    .iter()
+                    .map(|child| child.label.as_str())
+                    .collect();
+                let failed: Vec<&str> = fanout
+                    .failed()
+                    .iter()
+                    .map(|child| child.label.as_str())
+                    .collect();
+                return Err(format!(
+                    "stage `{}` has an unjoined fan-out ({} with {} children): the join is what \
+                     this stage moves on, and it is {}{}{} — join it with `workflow_fanout` \
+                     action `join`, abandon it with its reason, or record the outcome of a child \
+                     that will not report (`workflow_fanout` action `record`)",
+                    run.stage,
+                    fanout.id,
+                    fanout.children.len(),
+                    if running.is_empty() {
+                        "waiting for no child to report".to_string()
+                    } else {
+                        format!("waiting on {}", running.join(", "))
+                    },
+                    if failed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", and {} did not succeed", failed.join(", "))
+                    },
+                    if fanout.satisfied() {
+                        ": every child it needed has reported"
+                    } else {
+                        ""
+                    }
                 ));
             }
             // Separated judgment (issue #87): a stage that declares one moves
@@ -1106,6 +1682,32 @@ impl WorkflowStore {
     }
 }
 
+/// Whether a caller's `child` names this child: its id, its chat, or the label
+/// the caller gave it.
+fn slot_matches(slot: &WorkflowChild, named: &str) -> bool {
+    slot.id == named || slot.chat_id == named || slot.label.eq_ignore_ascii_case(named)
+}
+
+/// How a join reads in a refusal: `join all`, or `join quorum 2/3`.
+fn join_line(fanout: &WorkflowFanOut) -> String {
+    match fanout.join {
+        JoinRule::Quorum => format!("join quorum {}/{}", fanout.quorum, fanout.children.len()),
+        other => format!("join {}", other.as_str()),
+    }
+}
+
+/// A child's handover, bounded: the file is where the evidence lives.
+fn bound_child(content: &str) -> String {
+    if content.len() <= CHILD_BYTES {
+        return content.to_string();
+    }
+    let mut end = CHILD_BYTES;
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    content[..end].to_string()
+}
+
 /// Trimmed, non-empty, bounded: what a criterion may be.
 fn clean_criteria(criteria: &[String]) -> Vec<String> {
     criteria
@@ -1152,6 +1754,12 @@ fn unfinished<'a>(
 /// Keep the ledger bounded: unfinished runs always stay, finished ones go
 /// oldest first past [`KEEP_FINISHED`].
 fn prune(state: &mut State) {
+    for run in state.runs.iter_mut() {
+        if run.fanouts.len() > KEEP_FANOUTS {
+            let excess = run.fanouts.len() - KEEP_FANOUTS;
+            run.fanouts.drain(..excess);
+        }
+    }
     let finished: usize = state
         .runs
         .iter()
@@ -1764,5 +2372,246 @@ mod tests {
         assert!(refused.contains("already running"), "{refused}");
         let sent = store.mark_judgment_sent(&run.id, now).unwrap();
         assert!(sent.judgment.as_ref().unwrap().sent_at.is_some());
+    }
+
+    /// Two independent children of the current stage, built as the RPC does.
+    fn two_children() -> Vec<NewChildSlot> {
+        ["verifier-a", "verifier-b"]
+            .into_iter()
+            .map(|label| NewChildSlot {
+                label: label.into(),
+                chat_id: format!("chat-{label}"),
+                read_only: true,
+                brief: format!("verify it, as {label}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_fanout_waits_for_every_child_on_an_all_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        let started = store
+            .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
+            .unwrap();
+        let fanout = started.live_fanout().cloned().expect("open");
+        assert_eq!(fanout.children.len(), 2);
+        assert_eq!(fanout.children[0].slot, 1);
+        assert!(!fanout.satisfied());
+        // The stage does not move on an unjoined fan-out, and the refusal names
+        // the children the join is waiting on.
+        let refused = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("unjoined fan-out"), "{refused}");
+        assert!(refused.contains("verifier-a"), "{refused}");
+        assert!(refused.contains("verifier-b"), "{refused}");
+        // One child is not the all-join yet.
+        let one = store
+            .record_child_outcome(
+                &run.id,
+                "verifier-a",
+                ChildOutcome::Succeeded,
+                Some("checked the diff"),
+                Some("no findings"),
+                "chat-verifier-a",
+                now,
+            )
+            .unwrap();
+        assert!(!one.live_fanout().unwrap().satisfied());
+        let refused = store.join_fanout(&run.id, "t1", now).unwrap_err();
+        assert!(refused.contains("verifier-b"), "{refused}");
+        // The second reports, and the join collects both.
+        let two = store
+            .record_child_outcome(
+                &run.id,
+                "verifier-b",
+                ChildOutcome::Succeeded,
+                Some("ran the suite"),
+                Some("green"),
+                "chat-verifier-b",
+                now,
+            )
+            .unwrap();
+        let joined = store.join_fanout(&run.id, "t1", now).unwrap();
+        let fanout = joined.fanouts.last().unwrap();
+        assert!(fanout.joined_at.is_some());
+        assert!(joined.live_fanout().is_none());
+        assert!(two.live_fanout().is_some());
+    }
+
+    #[test]
+    fn a_quorum_join_cancels_the_children_it_does_not_wait_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        let started = store
+            .begin_fanout(&run.id, two_children(), JoinRule::Quorum, 1, now)
+            .unwrap();
+        assert!(started.live_fanout().is_some());
+        store
+            .record_child_outcome(
+                &run.id,
+                "verifier-a",
+                ChildOutcome::Succeeded,
+                Some("done"),
+                Some("findings"),
+                "chat-verifier-a",
+                now,
+            )
+            .unwrap();
+        let joined = store.join_fanout(&run.id, "t1", now).unwrap();
+        let fanout = joined.fanouts.last().unwrap();
+        assert!(fanout.joined_at.is_some());
+        let cancelled = fanout
+            .children
+            .iter()
+            .find(|child| child.label == "verifier-b")
+            .unwrap();
+        let cancelled = cancelled.outcome.as_ref().expect("cancelled by the join");
+        assert_eq!(cancelled.outcome, ChildOutcome::Cancelled);
+        assert!(cancelled.reason.contains("still running"), "{:?}", cancelled.reason);
+    }
+
+    #[test]
+    fn a_child_reports_once_and_only_the_stages_that_declare_a_fanout_have_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        // `implement` fans out; `done` does not. A fan-out is at least two
+        // children, labelled apart.
+        let refused = store
+            .begin_fanout(&run.id, two_children().into_iter().take(1).collect(), JoinRule::All, 0, now)
+            .unwrap_err();
+        assert!(refused.contains("at least two"), "{refused}");
+        let mut same = two_children();
+        same[1].label = "Verifier-A".into();
+        let refused = store
+            .begin_fanout(&run.id, same, JoinRule::All, 0, now)
+            .unwrap_err();
+        assert!(refused.contains("twice"), "{refused}");
+        let started = store
+            .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
+            .unwrap();
+        // The store refuses a second fan-out in the same stage and visit; the
+        // tool layer is what turns "already running" into the same children.
+        let refused = store
+            .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
+            .unwrap_err();
+        assert!(refused.contains("already has a fan-out"), "{refused}");
+        assert_eq!(started.live_fanout().unwrap().children.len(), 2);
+        assert_eq!(store.child_of_chat("chat-verifier-a").map(|(_, child)| child.label), Some("verifier-a".into()));
+        store
+            .record_child_outcome(
+                &run.id,
+                "verifier-a",
+                ChildOutcome::Failed,
+                Some("the sandbox refused the migration"),
+                None,
+                "chat-verifier-a",
+                now,
+            )
+            .unwrap();
+        // One outcome per child is final: the child does not rewrite it.
+        let refused = store
+            .record_child_outcome(
+                &run.id,
+                "verifier-a",
+                ChildOutcome::Succeeded,
+                Some("actually fine"),
+                None,
+                "chat-verifier-a",
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("already ended"), "{refused}");
+        // A name the fan-out does not have is refused, not invented.
+        let refused = store
+            .record_child_outcome(
+                &run.id,
+                "verifier-c",
+                ChildOutcome::Failed,
+                Some("?"),
+                None,
+                "t1",
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("no child"), "{refused}");
+    }
+
+    #[test]
+    fn a_label_reused_by_a_later_round_resolves_to_that_rounds_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let mut first = two_children();
+        first[0].label = "checker".into();
+        first[1].label = "other".into();
+        store.begin_fanout(&run.id, first.clone(), JoinRule::All, 0, now).unwrap();
+        // The round is given up on, and the stage moves to one that fans out
+        // again with the same labels: a round of a loop is not a new vocabulary.
+        store.abandon_fanout(&run.id, "the round stalled", "t1", now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        store.begin_fanout(&run.id, first, JoinRule::All, 0, now).unwrap();
+        // The outcome belongs to this round's `checker`, not the abandoned one.
+        let stored = store
+            .record_child_outcome(
+                &run.id,
+                "checker",
+                ChildOutcome::Cancelled,
+                Some("its session died"),
+                None,
+                "t1",
+                now,
+            )
+            .unwrap();
+        assert_eq!(stored.fanouts.len(), 2, "{stored:?}");
+        let earlier = stored.fanouts[0].children[0]
+            .outcome
+            .as_ref()
+            .expect("the abandonment already cancelled that round's children");
+        assert!(
+            earlier.reason.starts_with("the fan-out was abandoned"),
+            "the earlier round keeps its own rows: {earlier:?}"
+        );
+        let this_round = stored.live_fanout().expect("the second fan-out is open");
+        assert_eq!(
+            this_round.children[0].outcome.as_ref().map(|outcome| outcome.outcome),
+            Some(ChildOutcome::Cancelled)
+        );
+    }
+
+    #[test]
+    fn an_abandoned_fanout_stops_the_stage_and_keeps_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        store
+            .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
+            .unwrap();
+        // Giving up needs a reason, on the record.
+        let refused = store.abandon_fanout(&run.id, "  ", "t1", now).unwrap_err();
+        assert!(refused.contains("reason"), "{refused}");
+        let abandoned = store
+            .abandon_fanout(&run.id, "the verifiers hit a broken sandbox", "t1", now)
+            .unwrap();
+        let fanout = abandoned.fanouts.last().unwrap();
+        assert_eq!(fanout.abandoned.as_deref(), Some("the verifiers hit a broken sandbox"));
+        assert!(abandoned.live_fanout().is_none());
+        // The stage may move now, but its deliverable is still owed.
+        let refused = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("verdict"), "{refused}");
     }
 }

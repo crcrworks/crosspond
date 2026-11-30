@@ -40,10 +40,22 @@ pub(super) const WORKFLOW_ARTIFACT: &str = "workflow_artifact";
 pub(super) const WORKFLOW_JUDGMENT: &str = "workflow_judgment";
 /// The judging context's one write (issue #87).
 pub(super) const WORKFLOW_VERDICT: &str = "workflow_verdict";
+/// Fan a stage out into independent child executions, and join them (issue #89).
+pub(super) const WORKFLOW_FANOUT: &str = "workflow_fanout";
+/// A fan-out child's own report to its parent (issue #89).
+pub(super) const WORKFLOW_CHILD_REPORT: &str = "workflow_child_report";
 
 /// How long `workflow_judgment` waits for the verdict, and how often it looks.
 const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 const VERDICT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long `workflow_fanout` action `join` waits for the children, and how
+/// often it looks. Shorter than the verdict wait: a child is usually a turn, and
+/// a parent that waited three minutes inside one tool call would look hung. A
+/// join that times out is not a refusal — the children keep running and the
+/// next call joins them.
+const JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+const JOIN_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 const STILL_JUDGING_NOTE: &str = "The judgment is still running — it was not abandoned, and its \
      verdict lands in the run. Read `workflow_state` again before you move: its `unspentVerdict` is \
@@ -115,6 +127,54 @@ pub(super) struct WorkflowArtifactArgs {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowJudgmentArgs {}
+
+/// One child of a fan-out, as the parent asks for it.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FanoutChildArgs {
+    /// How the join names this child (`verifier-a`): unique within the fan-out.
+    label: String,
+    /// The one thing this child does, self-contained: it is a different context
+    /// and sees none of the others' work.
+    brief: String,
+    /// Read-only by construction (default `true`): a reviewer cannot edit what
+    /// it is checking. A child that must produce work says `false` and inherits
+    /// the parent's sandbox.
+    read_only: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowFanoutArgs {
+    /// `start` (default), `join`, `record` or `abandon`.
+    action: Option<String>,
+    /// For `start`: the children, two or more, each with its own label and brief.
+    children: Option<Vec<FanoutChildArgs>>,
+    /// For `start`: `all` (default), `any` or `quorum`.
+    join: Option<String>,
+    /// For `start` with `join: "quorum"`: how many successes it takes.
+    quorum: Option<u32>,
+    /// For `record`: the child whose outcome this is — its label, its id or its
+    /// chat. Only a child that cannot report for itself: the parent cannot say
+    /// a child succeeded.
+    child: Option<String>,
+    /// For `record`: `failed` or `cancelled` (`succeeded` is the child's own).
+    outcome: Option<String>,
+    /// For `record` and `abandon`: why. For `record` it is required: the join
+    /// hands the reason to whoever reads the run next.
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowChildReportArgs {
+    /// `succeeded`, `failed` or `cancelled`.
+    outcome: String,
+    /// What you did, or what stopped you.
+    reason: Option<String>,
+    /// What you produced: the work itself, not a promise to write it.
+    content: Option<String>,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -380,6 +440,237 @@ impl Tools {
             "verdict": Value::Null,
             "run": Value::Null,
             "note": note,
+        }))
+    }
+
+    /// Fan the stage the run is in out into independent children, and join
+    /// them (issue #89).
+    pub(super) async fn workflow_fanout(&self, args: WorkflowFanoutArgs) -> anyhow::Result<Value> {
+        match args
+            .action
+            .as_deref()
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+            .unwrap_or("start")
+        {
+            "start" => {
+                let children = args.children.unwrap_or_default();
+                anyhow::ensure!(
+                    children.len() >= 2,
+                    "workflow_fanout action `start` needs two or more independent `children`, each \
+                     with its own `label` and `brief` — one child is just this stage, done once"
+                );
+                let mut named = Vec::new();
+                for child in &children {
+                    anyhow::ensure!(
+                        !child.label.trim().is_empty() && !child.brief.trim().is_empty(),
+                        "every fan-out child needs a `label` (how the join names it) and a `brief` \
+                         (what it is to do): a child without a brief has nothing to be independent \
+                         about"
+                    );
+                    named.push(json!({
+                        "label": child.label.trim(),
+                        "brief": child.brief,
+                        "readOnly": child.read_only.unwrap_or(true),
+                    }));
+                }
+                let reply = self
+                    .zeron
+                    .call(
+                        methods::START_WORKFLOW_FAN_OUT,
+                        json!({
+                            "children": named,
+                            "join": args.join,
+                            "quorum": args.quorum,
+                        }),
+                    )
+                    .await?;
+                Ok(json!({
+                    "fanout": reply.get("fanout").cloned().unwrap_or(Value::Null),
+                    "run": reply.get("run").cloned().unwrap_or(Value::Null),
+                    "note": reply.get("note").cloned().unwrap_or_else(|| json!(
+                        "The children run in chats of their own, built for this stage and read-only \
+                         unless you said otherwise. Do your own work while they run, then `join` \
+                         them: the stage does not move on an unjoined fan-out."
+                    )),
+                }))
+            }
+            "join" => {
+                // Wait for the children rather than guess: a join called the
+                // instant after `start` would only ever refuse. The wait is
+                // bounded, and a timeout leaves them running for the next call.
+                let deadline = std::time::Instant::now() + JOIN_WAIT;
+                let mut timed_out = true;
+                while std::time::Instant::now() < deadline {
+                    let state = self
+                        .zeron
+                        .call(methods::GET_WORKFLOW_STATE, json!({}))
+                        .await?;
+                    let fanout = state
+                        .get("run")
+                        .and_then(|run| run.get("fanout"))
+                        .filter(|fanout| !fanout.is_null());
+                    let open = fanout
+                        .and_then(|fanout| fanout.get("open").and_then(Value::as_bool));
+                    // The join answers now — waiting longer would only delay a
+                    // refusal it can already state (a failed child, or a rule
+                    // that cannot be met), or a join whose rule is already
+                    // satisfied under `any`/`quorum` while a child still runs.
+                    let running = fanout
+                        .and_then(|fanout| fanout.get("waitingOn").and_then(Value::as_array))
+                        .map(|waiting| !waiting.is_empty())
+                        .unwrap_or(false);
+                    let satisfied = fanout
+                        .and_then(|fanout| fanout.get("satisfied").and_then(Value::as_bool))
+                        .unwrap_or(false);
+                    if open != Some(true) || !running || satisfied {
+                        timed_out = false;
+                        break;
+                    }
+                    tokio::time::sleep(JOIN_POLL).await;
+                }
+                match self
+                    .zeron
+                    .call(methods::JOIN_WORKFLOW_FAN_OUT, json!({}))
+                    .await
+                {
+                    Ok(reply) => Ok(json!({
+                        "joined": true,
+                        "fanout": reply.get("fanout").cloned().unwrap_or(Value::Null),
+                        "run": reply.get("run").cloned().unwrap_or(Value::Null),
+                        "note": reply.get("note").cloned().unwrap_or(Value::Null),
+                    })),
+                    Err(error) => Ok(json!({
+                        "joined": false,
+                        "fanout": Value::Null,
+                        "run": Value::Null,
+                        "waited": !timed_out,
+                        "refusal": format!("{error:#}"),
+                        "note": "Not joined, and the run says why above: a child that will not \
+                                 report is recorded as failed or cancelled with `action: \"record\"` \
+                                 and its `child`, `outcome` and `reason`, and children you have \
+                                 given up on are abandoned on the record with `action: \"abandon\"` \
+                                 and a reason. Do not move the stage past an unjoined fan-out.",
+                    })),
+                }
+            }
+            // The child that cannot report for itself: a dead session, a broken
+            // sandbox. The ledger lets the parent record that, and only that —
+            // `succeeded` is the child's own word, so a parent cannot write it.
+            "record" => {
+                let child = args
+                    .child
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|child| !child.is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "workflow_fanout action `record` needs the `child` whose outcome this \
+                             is — its label, its id or its chat (`workflow_state` → `fanout` \
+                             lists them)"
+                        )
+                    })?;
+                let outcome = args
+                    .outcome
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|outcome| !outcome.is_empty())
+                    .unwrap_or("failed")
+                    .to_ascii_lowercase();
+                anyhow::ensure!(
+                    outcome == "failed" || outcome == "cancelled",
+                    "workflow_fanout action `record` writes down that a child failed or was \
+                     cancelled: `succeeded` is the child's own report, because a parent saying its \
+                     child succeeded is exactly the claim this tool exists to keep out of the run"
+                );
+                let reason = args
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "workflow_fanout action `record` needs a `reason`: what stopped the \
+                             child, in your words — the join reads it, and so does a restart"
+                        )
+                    })?;
+                let reply = self
+                    .zeron
+                    .call(
+                        methods::RECORD_WORKFLOW_CHILD_OUTCOME,
+                        json!({ "child": child, "outcome": outcome, "reason": reason }),
+                    )
+                    .await?;
+                Ok(json!({
+                    "child": reply.get("child").cloned().unwrap_or(Value::Null),
+                    "run": reply.get("run").cloned().unwrap_or(Value::Null),
+                    "note": "Recorded against that child's row in the run: the join reads it, and a child that already ended keeps that outcome. Record only a child that cannot report for itself — one that is still working is a join you are waiting on, not a failure.",
+                }))
+            }
+            "abandon" => {
+                let reason = args
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "workflow_fanout action `abandon` needs a `reason`: the children stop \
+                             on the record, and a silent abandonment is the silence the ledger \
+                             exists to prevent"
+                        )
+                    })?;
+                let reply = self
+                    .zeron
+                    .call(methods::ABANDON_WORKFLOW_FAN_OUT, json!({ "reason": reason }))
+                    .await?;
+                Ok(json!({
+                    "fanout": reply.get("fanout").cloned().unwrap_or(Value::Null),
+                    "run": reply.get("run").cloned().unwrap_or(Value::Null),
+                    "note": reply.get("note").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            other => anyhow::bail!(
+                "`{other}` is not a fan-out action: use `start`, `join`, `record` or `abandon`"
+            ),
+        }
+    }
+
+    /// A fan-out child's report to the parent whose join it feeds (issue #89).
+    pub(super) async fn workflow_child_report(
+        &self,
+        args: WorkflowChildReportArgs,
+    ) -> anyhow::Result<Value> {
+        let outcome = args.outcome.trim();
+        anyhow::ensure!(
+            matches!(
+                outcome.to_ascii_lowercase().as_str(),
+                "succeeded" | "failed" | "cancelled"
+            ),
+            "workflow_child_report needs `outcome`: `succeeded` (you produced the work), `failed` \
+             (you could not) or `cancelled`"
+        );
+        anyhow::ensure!(
+            args.reason.as_deref().is_some_and(|reason| !reason.trim().is_empty())
+                || outcome.eq_ignore_ascii_case("succeeded"),
+            "workflow_child_report needs `reason` when you did not succeed: say what you hit. Your \
+             parent joins it with the other children's reports"
+        );
+        let reply = self
+            .zeron
+            .call(
+                methods::RECORD_WORKFLOW_CHILD_OUTCOME,
+                json!({
+                    "outcome": outcome,
+                    "reason": args.reason,
+                    "content": args.content,
+                }),
+            )
+            .await?;
+        Ok(json!({
+            "child": reply.get("child").cloned().unwrap_or(Value::Null),
+            "run": reply.get("run").cloned().unwrap_or(Value::Null),
+            "note": "Recorded against your child row in the parent's run: the join reads it, and so does a restart. This was your one write — the parent joins it with the other children's and moves the stage.",
         }))
     }
 

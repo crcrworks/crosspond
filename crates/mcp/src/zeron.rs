@@ -69,6 +69,11 @@ pub struct Origin {
     /// judging context, offered `workflow_verdict` and the read tools and
     /// refused the tools that write.
     pub workflow_judge: Option<String>,
+    /// The child execution this chat is, when the engine built it as one
+    /// (issue #89, [`zeron_proto::McpServer::WORKFLOW_CHILD_ENV`]): the child's
+    /// id. `Some` offers the run's read tools and `workflow_child_report`, and
+    /// nothing that moves, writes or judges it.
+    pub workflow_child: Option<String>,
 }
 
 /// How an agent works with others (Settings → General).
@@ -124,6 +129,7 @@ impl Origin {
             bot_id: read(zeron_proto::McpServer::BOT_ID_ENV),
             bot_workspace: read(zeron_proto::McpServer::BOT_WORKSPACE_ENV).as_deref() == Some("1"),
             workflow_judge: read(zeron_proto::McpServer::WORKFLOW_JUDGE_ENV),
+            workflow_child: read(zeron_proto::McpServer::WORKFLOW_CHILD_ENV),
         }
     }
 }

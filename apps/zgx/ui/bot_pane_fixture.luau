@@ -81,6 +81,21 @@ ui.command {
 	end,
 }
 
+-- A shared `review` and Ada's own of the same label (issue #106): the pane
+-- has to say whose each is, and that the bot's own is what its threads run.
+ui.command {
+	id = "test.bot_pane_preset_clash",
+	title = "A shared preset Ada overrides",
+	run = function()
+		models.seed({
+			{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
+			{ id = "mr", label = "review", harness = "claude-code", model = "sonnet-5" },
+			{ id = "ma", label = "review", bot = "Ada", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+		})
+	end,
+}
+
 -- Ada bound to a model that declares options of its own (issue #97): the
 -- pane's Model section holds a model and its reasoning, so the model's own
 -- options are not offered there.

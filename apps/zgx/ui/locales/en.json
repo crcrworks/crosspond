@@ -3729,21 +3729,25 @@
         "mcp": "MCP servers",
         "skills": "Skills",
         "memory": "Memory",
-        "automations": "Automations",
-        "threads": "Thread models"
+        "automations": "Automations"
       },
       "field": {
         "device": "Device",
         "instructions": "Instructions",
         "instructions_note": "Where it behaves from: BOTS.md in the bot's home.",
-        "agent": "Agent",
         "model": "Model",
         "effort": "Effort",
         "name": "Name"
       },
       "model": {
         "none": "Not pinned",
-        "failed": "The model wasn't changed"
+        "failed": "The model wasn't changed",
+        "bot_row": "Model",
+        "bot_note": "The model this bot's own conversation runs. Its threads are below."
+      },
+      "model_part": {
+        "bot": "Bot",
+        "thread": "Thread"
       },
       "mcp": {
         "summary": "{connected} of {total} connected",
@@ -3765,12 +3769,34 @@
       },
       "threads": {
         "default": "Default",
-        "default_none": "No default anywhere",
+        "default_unset": "Not set",
         "default_own": "This bot's own default — it wins over the shared one.",
-        "default_shared": "The shared default, inherited: this bot has none of its own.",
+        "default_shared": "The shared default, inherited: {model}.",
         "default_binding": "No default set: a thread started without a purpose runs this bot's model.",
+        "default_failed": "The default wasn't changed",
+        "precedence": "A thread started with a purpose label runs that preset. Without one it runs this bot's default, then the shared default, then this bot's model. A label nothing answers is still refused.",
+        "presets": "Purpose labels",
         "empty": "No purpose labels yet: a thread started without one runs the default above.",
-        "note": "The purpose labels its threads may be named. Edited in Settings → Bots."
+        "scope_bot": "This bot",
+        "scope_shared": "Every bot",
+        "scope_this_bot": "Just {name}",
+        "scope": "Who it's for",
+        "overridden": "Overridden here: this bot's own entry of this label is what its threads run.",
+        "preset_none": "Agent default",
+        "preset_model": "Preset model",
+        "preset_choose": "Choose a model",
+        "preset_failed": "“{label}” wasn't changed",
+        "rename": "Rename {label}",
+        "rename_failed": "“{label}” wasn't renamed",
+        "remove": "Delete {label}",
+        "remove_failed": "“{label}” wasn't deleted",
+        "add": "Add a purpose label",
+        "add_action": "Add",
+        "add_failed": "The purpose label wasn't added",
+        "label": "Purpose",
+        "label_placeholder": "review",
+        "save": "Save",
+        "cancel": "Cancel"
       }
     }
   },
