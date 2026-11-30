@@ -5446,8 +5446,12 @@ async fn drive_run(
     // re-injects the stored resume id). Option so the retry branch (inside
     // the event loop) can take ownership. Taken before the MCP stamp, which
     // the retry's own dispatch redoes with the settings of its time.
+    // The reply target rides along (issue #129): the retry is the same
+    // message, so it answers the same entry, and this run's prompt
+    // preparation renders its `[reply]` block once for that attempt — as the
+    // attempt it replaces would have.
     let mut retry_request = Some(RunRequest {
-        reply_to: None,
+        reply_to: request.reply_to.clone(),
         resume: None,
         ..request.clone()
     });
