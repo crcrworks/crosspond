@@ -328,36 +328,53 @@ local function trail(): Node
 			text_size = "$font.size.sm",
 			color = "$text.secondary",
 		},
-		ui.div {
+		ds.ModelSetting {
+			-- (No value of its own: what a pick applies goes to the bots
+			-- chosen, and the picker goes back to saying what it does.)
 			id = "settings-bots-bulk",
-			shrink = 0,
-			ds.ModelSetting {
-				-- (No value of its own: what a pick applies goes to the bots
-				-- chosen, and the picker goes back to saying what it does.)
-				model = function(): string
-					return ""
-				end,
-				none = ui.t("settings.bots.model.for_selected"),
-				-- (Its clear takes the selected bots off a model: said as a
-				-- row's is, not as the chip says what a pick does.)
-				clear_label = ui.t("settings.bots.model.none"),
-				label = ui.t("settings.bots.model.for_selected"),
-				harnesses = harnesses,
-				models = catalog_models,
-				loading = catalog_loading,
-				reset = bulk_at,
-				on_write = function(value: string, effort: string?, revert: () -> ())
-					local picked = selected:get()
-					for _, b in sessions.bots:get() do
-						if picked[b.id] then
-							-- (A bot's own effort stays where the picked model
-							-- declares it: the pick names no level of its own here.)
-							pick(b.id, value, effort or level_of(b.backend), revert)
-						end
+			model = function(): string
+				return ""
+			end,
+			none = ui.t("settings.bots.model.for_selected"),
+			-- (Its clear takes the selected bots off a model: said as a
+			-- row's is, not as the chip says what a pick does.)
+			clear_label = ui.t("settings.bots.model.none"),
+			label = ui.t("settings.bots.model.for_selected"),
+			harnesses = harnesses,
+			models = catalog_models,
+			loading = catalog_loading,
+			reset = bulk_at,
+			on_write = function(value: string, effort: string?, revert: () -> ())
+				local picked = selected:get()
+				-- (Nothing selected, nothing to set: the pick is not a bot's to make.)
+				if next(picked) == nil then
+					revert()
+					return
+				end
+				for _, b in sessions.bots:get() do
+					if picked[b.id] then
+						-- (A bot's own effort stays where the picked model
+						-- declares it: the pick names no level of its own here.)
+						pick(b.id, value, effort or level_of(b.backend), revert)
 					end
-					bulk_at:set(bulk_at:peek() + 1)
-				end,
-			},
+				end
+				bulk_at:set(bulk_at:peek() + 1)
+			end,
+			-- (The chip's clear takes the bots chosen off a model: each keeps
+			-- its agent and runs that agent's own default.)
+			on_clear = function(revert: (() -> ())?)
+				local picked = selected:get()
+				if next(picked) == nil then
+					revert()
+					return
+				end
+				for _, b in sessions.bots:get() do
+					if picked[b.id] then
+						pick(b.id, "", nil, revert)
+					end
+				end
+				bulk_at:set(bulk_at:peek() + 1)
+			end,
 		},
 	}
 end

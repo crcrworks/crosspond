@@ -793,11 +793,18 @@ return ui.component(function(props: Props): Node
 	end
 	local accessory = bolt()
 	type Owned = { model: Model, option: Option }
+	-- (A model's options are a chat's: the picker keeps a choice of each only
+	-- in the `options` state it is given. A setting holds a model and its
+	-- reasoning alone — a bot's binding, a purpose label, a default — so there
+	-- it shows no option rows at all: a pick would have nowhere to go.)
 	local owned = ui.computed(function(): { Owned }
 		local m = current()
 		local out: { Owned } = {}
-		for _, o in if m then ordered(m) else {} do
-			table.insert(out, { model = m :: Model, option = o })
+		if m == nil or props.options == nil then
+			return out
+		end
+		for _, o in ordered(m) do
+			table.insert(out, { model = m, option = o })
 		end
 		return out
 	end)
@@ -1006,7 +1013,7 @@ return ui.component(function(props: Props): Node
 		extra_when = function(): boolean
 			local m = current()
 			return m ~= nil
-				and ((m.efforts ~= nil and #m.efforts > 0) or (m.fast == true and fast ~= nil) or #ordered(m) > 0 or has_account_row())
+				and ((m.efforts ~= nil and #m.efforts > 0) or (m.fast == true and fast ~= nil) or #owned:get() > 0 or has_account_row())
 		end,
 		placement = props.placement,
 		bottom_up = bottom_up,

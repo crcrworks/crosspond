@@ -57,6 +57,19 @@ chat_store.catalog:set(({
 		-- a picker's value, so `pi/opencode-go/deepseek-v4.1-flash` stores
 		-- `opencode-go/deepseek-v4.1-flash`.)
 		{ value = "pi/opencode-go/deepseek-v4.1-flash", label = "DeepSeek V4.1 Flash", harness = "pi", efforts = { { value = "low", label = "Low" } } },
+		-- (A model configured in place (Devin Fusion's shape): its lead and
+		-- sidekick are choices a chat keeps in its own options — a binding has
+		-- nowhere to store one, so a setting must not offer them.)
+		{
+			value = "claude-code/fusion",
+			label = "Fusion",
+			harness = "claude-code",
+			efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } },
+			options = {
+				{ id = "lead", label = "Lead", default = "fable", choices = { { id = "fable", label = "Fable 5.1" }, { id = "sol", label = "GPT-6 Sol" } } },
+				{ id = "sidekick", label = "Sidekick", default = "swe-medium", choices = { { id = "swe-medium", label = "SWE-2 Medium" }, { id = "swe-high", label = "SWE-2 High" } } },
+			},
+		},
 	},
 }) :: any)
 
@@ -92,6 +105,25 @@ ui.command {
 			local bot = { id = b.id, name = b.name, handle = b.handle, device = b.device, here = b.here, conversation = b.conversation, backend = b.backend }
 			if b.id == "Ada" then
 				bot.backend = { harness = "pi", model = "opencode-go/deepseek-v4.1-flash", reasoning = "low" }
+			end
+			bots[#bots + 1] = bot
+		end
+		sessions.now:set_key({ "bots" }, bots)
+	end,
+}
+
+-- Ada bound to a model that declares options of its own (Devin Fusion's
+-- lead and sidekick): a chat keeps a choice of each, a binding only its model
+-- and reasoning (issue #97).
+ui.command {
+	id = "test.bots_settings_options",
+	title = "A binding whose model declares options",
+	run = function()
+		local bots = {}
+		for _, b in sessions.now:get().bots do
+			local bot = { id = b.id, name = b.name, handle = b.handle, device = b.device, here = b.here, conversation = b.conversation, backend = b.backend }
+			if b.id == "Ada" then
+				bot.backend = { harness = "claude-code", model = "fusion", reasoning = "high" }
 			end
 			bots[#bots + 1] = bot
 		end

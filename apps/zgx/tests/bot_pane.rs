@@ -519,3 +519,40 @@ fn the_pane_s_default_says_whether_it_is_inherited_or_the_bot_s_own() {
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
+
+/// Issue #97 (review): the pane's Model section writes a bot binding — a model
+/// and the reasoning it runs — and a model's other options (Devin Fusion's lead
+/// and sidekick) are a chat's own, so they are not offered here either.
+#[test]
+fn the_pane_does_not_offer_a_model_s_own_options() {
+    let mut app = pane();
+    assert!(
+        app.host.run_command("test.bot_pane_fusion"),
+        "no command test.bot_pane_fusion"
+    );
+    app.frames(30);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-model >> \"Fusion\"").is_some(),
+        "the pane does not name the bot's model: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-model >> role:button");
+    app.frames(20);
+    for option in ["Lead", "Sidekick", "Fable 5.1", "SWE-2 High"] {
+        assert!(
+            app.find(&format!("#panel-bot-info-model >> {option:?}")).is_none(),
+            "the model's option {option:?} is offered where a pick cannot be stored: {}",
+            app.tree()
+        );
+    }
+    // (The reasoning it runs is what a binding keeps: the picker opens with
+    // its own panel, and nothing in it offers a pick that goes nowhere.)
+    assert!(
+        app.find("#panel-bot-info-model >> role:dialog").is_some(),
+        "the model picker did not open: {}",
+        app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}

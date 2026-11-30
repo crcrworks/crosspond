@@ -664,3 +664,124 @@ fn a_model_id_holding_a_slash_round_trips_and_its_effort_follows() {
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
+
+/// Issue #97 (review): a bot binding stores a model and its reasoning alone —
+/// a model's other options (Devin Fusion's lead and sidekick) are a chat's own,
+/// kept in the chat's options. Where there is no options state to write, the
+/// picker offers none: a row whose pick would go nowhere is not shown.
+#[test]
+fn a_model_s_own_options_are_not_offered_on_a_bot_s_row() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_options"),
+        "no command test.bots_settings_options"
+    );
+    app.frames(20);
+    assert!(
+        app.find("#settings-bots-model-Ada >> \"Fusion\"").is_some(),
+        "the row does not name the model: {}",
+        app.tree()
+    );
+    open(&mut app, "#settings-bots-model-Ada");
+    for option in ["Lead", "Sidekick", "Fable 5.1", "SWE-2 High"] {
+        assert!(
+            app.find(&format!("#settings-bots-model-Ada >> {option:?}")).is_none(),
+            "the model's option {option:?} is offered where a pick cannot be stored: {}",
+            app.tree()
+        );
+    }
+    // (What a binding does keep — the model and the reasoning it runs — is
+    // there: the picker opens its panel, and a pick writes the reasoning too.)
+    assert!(
+        app.find("#settings-bots-model-Ada >> role:dialog").is_some(),
+        "the picker did not open: {}",
+        app.tree()
+    );
+    pick(&mut app, "#settings-bots-model-Ada", "Claude Code", "Sonnet 5");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert_eq!(
+        wrote[0]["reasoning"], "high",
+        "the reasoning the binding ran is kept: {:?}",
+        wrote[0]
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #97 (review): a bot's row clears its binding to nothing pinned — the
+/// agent's own default runs — the same clear a default row makes, with no
+/// model and no reasoning sent.
+#[test]
+fn a_bot_s_row_clears_its_model_to_the_agent_s_default() {
+    let (mut app, calls) = page();
+    open(&mut app, "#settings-bots-model-Ada");
+    app.click("#settings-bots-model-Ada-clear");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 1),
+        "clearing the row wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    // (The agent stays: only the model is unpinned.)
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert!(
+        wrote[0].get("model").is_none() && wrote[0].get("reasoning").is_none(),
+        "clearing sends no model: {:?}",
+        wrote[0]
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #97 (review): the bulk picker with nothing selected has nothing to
+/// set — the pick is not a bot's to make, and nothing is written.
+#[test]
+fn the_bulk_picker_sets_nothing_when_no_bot_is_selected() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-bulk");
+    app.frames(20);
+    pick(&mut app, "#settings-bots-bulk", "Claude Code", "Sonnet 5");
+    app.frames(20);
+    assert!(
+        called(&calls, "sessions.set_bot_binding").is_empty(),
+        "a pick with no bot selected wrote a binding: {:?}",
+        calls.borrow()
+    );
+    assert!(
+        app.find("#settings-bots-bulk >> \"Model for the selected\"").is_some(),
+        "the picker kept a model nothing was set to: {}",
+        app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #97 (review): the bulk picker's clear takes the bots chosen off a
+/// model — each keeps its agent and runs that agent's own default.
+#[test]
+fn the_bulk_clear_takes_the_selected_bots_off_a_model() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-select-Ada");
+    app.click("#settings-bots-select-Umi");
+    app.frames(20);
+    app.click("#settings-bots-bulk");
+    app.frames(20);
+    app.click("#settings-bots-bulk-clear");
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 2),
+        "the clear wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_binding");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert!(wrote[0].get("model").is_none(), "{:?}", wrote[0]);
+    assert_eq!(wrote[1]["bot"], "Umi");
+    assert!(wrote[1].get("model").is_none(), "{:?}", wrote[1]);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
