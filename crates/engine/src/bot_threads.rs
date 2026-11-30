@@ -670,6 +670,8 @@ mod tests {
             harness: HarnessId::Mock,
             model: None,
             label: None,
+            model_entry_id: None,
+            model_requested: None,
             reasoning: None,
             workspace: None,
             status: BotThreadStatus::Queued,

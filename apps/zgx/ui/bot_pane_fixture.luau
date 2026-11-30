@@ -50,7 +50,23 @@ chat_store.catalog:set(({
 }) :: any)
 models.seed({
 	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+	{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
 })
+
+-- The default its threads fall back to (issue #78), first the shared one the
+-- bot inherits, then — after this command — Ada's own, which wins over it. The
+-- pane has to say which scope answered.
+ui.command {
+	id = "test.bot_pane_default_own",
+	title = "Ada's own default",
+	run = function()
+		models.seed({
+			{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
+			{ id = "ma", label = "default", bot = "Ada", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+		})
+	end,
+}
 
 -- Ada's two open threads (the strip's own rows, as the engine lists them).
 --

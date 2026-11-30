@@ -378,7 +378,7 @@ end
 -- A row inside a group: a name and, under it, what it is — wrapped, so a
 -- long path or model name crosses no edge (the pane is narrow first: no
 -- horizontal scroll at 300).
-local function field(label: string, value: string, sub: (string | () -> string)?): Node
+local function field(label: string, value: (string | () -> string), sub: (string | () -> string)?): Node
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
@@ -480,27 +480,60 @@ local function name_field(id: string): Node
 	end)({})
 end
 
--- The purpose labels a bot's threads may be started on, read from the
--- registry as it stands: a label set in Settings → Bots (or by the bot's own
--- `register_model`) shows here without the pane rebuilding.
+-- The default thread model and the purpose labels a bot's threads may be
+-- started on, read from the registry as it stands: an entry set in Settings →
+-- Bots (or by the bot's own `register_model`) shows here without the pane
+-- being rebuilt, because each line follows the registry rather than the
+-- render that made it.
+--
+-- The default comes first and says which scope answered (issue #78): this
+-- bot's own, or the shared one it inherits — and, with neither set, that its
+-- threads run the bot's model. Writing either is Settings → Bots, where both
+-- scopes stand side by side (ADR 0022).
 local ThreadModels = ui.component(function(props: { bot: string }): Node
-	local entries = BotModels.of_bot(props.bot)
-	if #entries == 0 then
-		return nothing("panel-bot-info-threads-empty", locale.s("panel.bot_info.threads.empty"))
+	local function described(): string
+		local found = BotModels.default_of(props.bot)
+		return if found
+			then BotModels.describe(found.entry)
+			else locale.s("panel.bot_info.threads.default_binding")
 	end
-	local rows: { Node } = {}
-	for _, e in entries do
-		table.insert(rows, field(e.label, BotModels.describe(e)))
+	local function scope(): string
+		local found = BotModels.default_of(props.bot)
+		if found == nil then
+			return locale.s("panel.bot_info.threads.default_none")
+		end
+		if found.scope == "bot" then
+			return locale.s("panel.bot_info.threads.default_own")
+		end
+		return locale.s("panel.bot_info.threads.default_shared")
 	end
-	table.insert(rows, ui.text {
-		locale.t("panel.bot_info.threads.note"),
+	local purposes = ui.computed(function(): { models.Entry }
+		return BotModels.purposes_of_bot(props.bot)
+	end)
+	return ui.column {
 		w_full = true,
-		wrap = true,
-		py = "$space.1",
-		text_size = SUB,
-		color = "$text.tertiary",
-	})
-	return ui.column { w_full = true, table.unpack(rows) }
+		field(locale.s("panel.bot_info.threads.default"), described, scope),
+		ui.each(purposes, function(e: models.Entry): Node
+			return field(e.label, BotModels.describe(e))
+		end, {
+			key = function(e: models.Entry): string
+				return e.id
+			end,
+		}),
+		ui.text {
+			function(): string
+				if #purposes:get() == 0 then
+					return locale.s("panel.bot_info.threads.empty")
+				end
+				return locale.s("panel.bot_info.threads.note")
+			end,
+			w_full = true,
+			wrap = true,
+			py = "$space.1",
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+	}
 end)
 
 -- The bot's model and effort as the composer picks them for it: the binding

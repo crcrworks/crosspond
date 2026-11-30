@@ -67,8 +67,9 @@ impl EngineRpc {
             project: Option<String>,
             // The purpose-labelled model this thread runs instead of the bot's
             // binding (design 3.7.5, issue #33): one of the registry's entries,
-            // named by id, a unique id prefix, or its label. Absent inherits
-            // the bot's binding, which is the birth-time default.
+            // named by id, a unique id prefix, or its label. Absent falls back
+            // to the scope's default entry, and with none set it inherits the
+            // bot's binding (issue #78).
             #[serde(default)]
             model: Option<String>,
             #[serde(default, alias = "chatId")]
@@ -152,8 +153,10 @@ impl EngineRpc {
     /// the same result turn — and the task adds only the container around it.
     ///
     /// `model` is the per-thread override #33 added (a registry entry's label or
-    /// id): `None` runs the bot's own binding, and a name the registry does not
-    /// hold is refused here, before any row exists.
+    /// id), and #78's fallback: `None` takes the scope's `default` entry when
+    /// one is registered (the bot's own first, then the shared one), and the
+    /// bot's own binding when none is; a name nothing answers is answered by
+    /// the default when there is one, and refused by name when there is not.
     pub(super) async fn start_thread(
         &self,
         bot: &Bot,
@@ -236,27 +239,46 @@ impl EngineRpc {
             }
             (None, None) => None,
         };
-        // What it runs (issue #33): the bot's own binding, or the registry entry
-        // the caller named for this thread. The choice set is closed — an entry
-        // that is not registered is refused by name (never treated as a model
-        // id) — and what the entry names is checked against this device's
-        // catalog again, because a model can leave a harness's catalog after it
-        // was registered. Refusing is the whole point: a thread silently running
-        // on something else would be a lie about where the work went.
-        let (binding, label) = match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-            Some(named) => {
-                let Some(registry) = self.doc_host.model_registry() else {
+        // What it runs (issue #33, issue #78): the bot's own binding, or the
+        // entry the caller named — and, when nothing was named or nothing
+        // answers the name, the scope's default (the bot's own default first,
+        // then the shared one). The choice set is closed — an entry that is not
+        // registered is refused by name (never treated as a model id) unless a
+        // default answers it — and what the entry names is checked against
+        // this device's catalog again, because a model can leave a harness's
+        // catalog after it was registered. Refusing is the whole point: a
+        // thread silently running on something else would be a lie about where
+        // the work went. A default whose model has left the catalog is refused
+        // too, rather than falling back to the bot's binding.
+        let (binding, label, model_entry_id, model_requested) = match self.doc_host.model_registry() {
+            Some(registry) => {
+                let resolved = registry
+                    .resolve_spawn(&bot.id, model.as_deref())
+                    .map_err(failed)?;
+                match resolved.entry {
+                    Some(entry) => {
+                        self.check_binding(&entry.binding()).await?;
+                        (
+                            entry.binding(),
+                            Some(entry.label.clone()),
+                            Some(entry.id.clone()),
+                            resolved.requested,
+                        )
+                    }
+                    None => (bot.backend.clone(), None, None, None),
+                }
+            }
+            // No registry wired: a name has nothing to resolve against, and a
+            // spawn naming nothing is the bot's binding as before.
+            None => match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(_) => {
                     return Err(RpcError::Failed(
                         "this engine has no model registry wired: start the thread on the bot's binding (omit `model`)"
                             .into(),
-                    ));
-                };
-                let entry = registry.resolve(&bot.id, named).map_err(failed)?;
-                self.check_binding(&entry.binding()).await?;
-                let label = entry.label.clone();
-                (entry.binding(), Some(label))
-            }
-            None => (bot.backend.clone(), None),
+                    ))
+                }
+                None => (bot.backend.clone(), None, None, None),
+            },
         };
         let child_chat_id = crate::new_id();
         // The child is the bot's: that binding is the child's config, its folder
@@ -295,6 +317,8 @@ impl EngineRpc {
             harness: binding.harness,
             model: binding.model.clone(),
             label,
+            model_entry_id,
+            model_requested,
             reasoning: binding.reasoning,
             workspace,
             status: BotThreadStatus::Queued,

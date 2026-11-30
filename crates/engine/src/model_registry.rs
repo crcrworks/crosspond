@@ -178,7 +178,7 @@ impl ModelRegistry {
         named: &str,
     ) -> Result<ModelRegistryEntry, EngineError> {
         self.update(|state| {
-            let index = pick(&state.entries, bot_id, named)?;
+            let index = pick(&state.entries, bot_id, named).map_err(Rejection::into_error)?;
             Ok(state.entries.remove(index))
         })
     }
@@ -192,8 +192,73 @@ impl ModelRegistry {
     /// not this bot's to name.
     pub fn resolve(&self, bot_id: &str, named: &str) -> Result<ModelRegistryEntry, EngineError> {
         let entries = lock(&self.inner.state).entries.clone();
-        let index = pick(&entries, Some(bot_id), named)?;
+        let index = pick(&entries, Some(bot_id), named).map_err(Rejection::into_error)?;
         Ok(entries[index].clone())
+    }
+
+    /// The default entry `bot_id`'s threads fall back to (issue #78): the
+    /// bot's own first, then the shared one. `None` when the person set none,
+    /// which leaves an unspecified spawn on the bot's binding.
+    pub fn default_for(&self, bot_id: &str) -> Option<ModelRegistryEntry> {
+        let entries = lock(&self.inner.state).entries.clone();
+        let is_default = |entry: &&ModelRegistryEntry| entry.is_default();
+        entries
+            .iter()
+            .find(|entry| entry.bot_id.as_deref() == Some(bot_id) && is_default(&entry))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|entry| entry.bot_id.is_none() && is_default(&entry))
+            })
+            .cloned()
+    }
+
+    /// What a spawn of `bot_id`'s thread runs, resolved in one place so both
+    /// doors into a thread (`SpawnBotThread`, `StartTask`) agree (issue #78).
+    ///
+    /// The precedence is the person's words: a purpose label that resolves →
+    /// that entry; otherwise the scope's default (the bot's own, then the
+    /// shared one); otherwise the bot's own binding when the spawn named
+    /// nothing, and the refusal by name when it named something nothing
+    /// answers — the registry's own words, which name what it does hold, so
+    /// the caller learns what to write instead. A name refused for a reason of
+    /// its own — another bot's entry, or a spelling that fits several — is not
+    /// papered over by the default: those say what to name instead, which a
+    /// fallback would hide.
+    pub fn resolve_spawn(
+        &self,
+        bot_id: &str,
+        named: Option<&str>,
+    ) -> Result<ResolvedModel, EngineError> {
+        let named = named.map(str::trim).filter(|named| !named.is_empty());
+        let Some(named) = named else {
+            // Unspecified: the default when one is set, else inheritance.
+            return Ok(ResolvedModel {
+                entry: self.default_for(bot_id),
+                requested: None,
+            });
+        };
+        let entries = lock(&self.inner.state).entries.clone();
+        match pick(&entries, Some(bot_id), named) {
+            Ok(index) => Ok(ResolvedModel {
+                entry: Some(entries[index].clone()),
+                requested: None,
+            }),
+            Err(Rejection::Unknown(message)) => match self.default_for(bot_id) {
+                // The default answered a label nothing else did: the row says
+                // the name that was asked for, so a person can tell the label
+                // did not resolve.
+                Some(entry) => Ok(ResolvedModel {
+                    entry: Some(entry),
+                    requested: Some(named.to_string()),
+                }),
+                // No default to answer it: the refusal stands as the registry
+                // wrote it (what is registered, or "register one first"), not
+                // as the bare name the spawn happened to use.
+                None => Err(EngineError::Other(message)),
+            },
+            Err(refusal) => Err(refusal.into_error()),
+        }
     }
 
     fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
@@ -216,6 +281,40 @@ impl ModelRegistry {
     }
 }
 
+/// What a spawn resolved to, before the catalog check (issue #78).
+///
+/// `entry` absent means *inherit the bot's binding*: no purpose and no default
+/// were configured. `requested` is the name the spawn asked for when the
+/// default answered instead of it — the row records it so the substitution is
+/// visible, not silent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedModel {
+    pub entry: Option<ModelRegistryEntry>,
+    pub requested: Option<String>,
+}
+
+/// Why a name did not resolve.
+///
+/// The two are kept apart because only `Unknown` may be answered by the default
+/// (issue #78): a name refused for its own reason — another bot's entry, or one
+/// that fits several — tells the caller what to do instead, and substituting a
+/// default would make that instruction invisible.
+enum Rejection {
+    /// Nothing in this scope (or out of it) answers the spelling.
+    Unknown(String),
+    /// Refused for a reason a default must not hide.
+    Refused(EngineError),
+}
+
+impl Rejection {
+    fn into_error(self) -> EngineError {
+        match self {
+            Rejection::Unknown(message) => EngineError::Other(message),
+            Rejection::Refused(error) => error,
+        }
+    }
+}
+
 /// The index of the one entry `named` means for `bot_id`, or why there is none.
 ///
 /// Scoped first, then shared: a bot's own "review" wins over the shared one with
@@ -225,10 +324,12 @@ fn pick(
     entries: &[ModelRegistryEntry],
     bot_id: Option<&str>,
     named: &str,
-) -> Result<usize, EngineError> {
+) -> Result<usize, Rejection> {
     let named = named.trim();
     if named.is_empty() {
-        return Err(EngineError::Other("a model entry needs a name".into()));
+        return Err(Rejection::Refused(EngineError::Other(
+            "a model entry needs a name".into(),
+        )));
     }
     let mine = |entry: &ModelRegistryEntry| match (bot_id, entry.bot_id.as_deref()) {
         (Some(bot_id), Some(owner)) => owner == bot_id,
@@ -266,17 +367,17 @@ fn pick(
                     && entry.matches(named)
             });
             if let Some(entry) = elsewhere {
-                return Err(EngineError::Other(format!(
+                return Err(Rejection::Refused(EngineError::Other(format!(
                     "the model entry {named} belongs to {} — it is not {}'s to name",
                     entry.bot_id.as_deref().unwrap_or_default(),
                     bot_id.unwrap_or("this caller")
-                )));
+                ))));
             }
             let offered = candidates
                 .iter()
                 .map(|index| entries[*index].label.as_str())
                 .collect::<Vec<_>>();
-            Err(EngineError::Other(match offered.is_empty() {
+            Err(Rejection::Unknown(match offered.is_empty() {
                 true => format!(
                     "no model entry is registered: register one first \
                      (SetModelRegistryEntry), then name it in the spawn"
@@ -287,7 +388,7 @@ fn pick(
                 ),
             }))
         }
-        several => Err(EngineError::Other(format!(
+        several => Err(Rejection::Refused(EngineError::Other(format!(
             "{named} fits {} model entries: {} — name one by its id",
             several.len(),
             several
@@ -295,7 +396,7 @@ fn pick(
                 .map(|index| entries[*index].id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
-        ))),
+        )))),
     }
 }
 
@@ -377,6 +478,89 @@ mod tests {
         let mut stray = entry("fresh", None, "mock-1");
         stray.id = "chosen-by-the-caller".into();
         assert_ne!(registry.upsert(stray).unwrap().id, "chosen-by-the-caller");
+    }
+
+    #[test]
+    fn the_default_is_the_fallback_for_unnamed_and_unanswered_spawns() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ModelRegistry::open(dir.path());
+        // No entry at all: nothing to fall back to, so a spawn inherits.
+        assert_eq!(
+            registry.resolve_spawn("ada", None).unwrap(),
+            ResolvedModel {
+                entry: None,
+                requested: None,
+            }
+        );
+        // The reserved label is stored in one spelling, however typed, and the
+        // default only exists as a label: it is not a purpose in disguise.
+        let shared_default = registry.upsert(entry(" Default ", None, "mock-1")).unwrap();
+        assert_eq!(shared_default.label, "default");
+        assert!(shared_default.is_default());
+        assert_eq!(
+            registry.resolve_spawn("ada", None).unwrap().entry,
+            Some(shared_default.clone())
+        );
+        // A name nothing answers takes the default, and says what was asked so
+        // the row can tell a label that resolved from one that did not.
+        let fallback = registry.resolve_spawn("ada", Some("implementation")).unwrap();
+        assert_eq!(fallback.entry, Some(shared_default.clone()));
+        assert_eq!(fallback.requested.as_deref(), Some("implementation"));
+        // A purpose that resolves wins over the default — the fallback never
+        // shadows a valid label.
+        let review = registry.upsert(entry("review", None, "mock-2")).unwrap();
+        let purpose = registry.resolve_spawn("ada", Some("review")).unwrap();
+        assert_eq!(purpose.entry, Some(review));
+        assert_eq!(purpose.requested, None);
+        // A bot's own default wins over the shared one, for that bot only.
+        let adas = registry.upsert(entry("default", Some("ada"), "mock-3")).unwrap();
+        assert_eq!(
+            registry.resolve_spawn("ada", None).unwrap().entry,
+            Some(adas.clone())
+        );
+        assert_eq!(
+            registry.default_for("bo").map(|entry| entry.id),
+            Some(shared_default.id.clone())
+        );
+        assert_eq!(registry.default_for("ada").map(|entry| entry.id), Some(adas.id));
+    }
+
+    #[test]
+    fn a_default_does_not_paper_over_a_refusal_that_says_what_to_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ModelRegistry::open(dir.path());
+        registry.upsert(entry("default", None, "mock-1")).unwrap();
+        // Another bot's own entry is not this bot's to name, and is not swapped
+        // for the default either: the refusal says whose it is, which is what
+        // the caller can act on.
+        registry.upsert(entry("deploy", Some("bo"), "mock-1")).unwrap();
+        let refused = registry
+            .resolve_spawn("ada", Some("deploy"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("bo"), "{refused}");
+    }
+
+    #[test]
+    fn without_a_default_an_unanswered_name_is_refused_with_what_is_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ModelRegistry::open(dir.path());
+        registry.upsert(entry("review", None, "mock-1")).unwrap();
+        let refused = registry
+            .resolve_spawn("ada", Some("implementation"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("implementation"), "{refused}");
+        assert!(refused.contains("the ones here are review"), "{refused}");
+
+        // Nothing registered at all: the refusal says how to register one.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty = ModelRegistry::open(empty_dir.path());
+        let refused = empty
+            .resolve_spawn("ada", Some("implementation"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("register one first"), "{refused}");
     }
 
     #[test]
