@@ -123,69 +123,81 @@ end)
 
 -- The composer's pinned preview: what the draft will answer, held over the
 -- draft until it's sent or called off.
+--
+-- It sits inset in the composer's surface, as the chips over the draft do
+-- (the theme's chip inset beside it and above it), rather than flush to the
+-- shell: a strip run out to the pill's top edge had its own corners cut by
+-- the pill's rounded clip, which left two corners short of their curve. Inset
+-- by as much, its corner is the pill's less its edge and that inset — the two
+-- curves run parallel and neither cuts the other.
 M.Preview = ui.component(function(props: { target: Target, on_cancel: (() -> ())? })
-	return ui.row {
-		class = "composer-reply",
-		role = "group",
-		label = locale.s("ds.reply_ref.answering", {
-			who = M.who(props.target),
-			excerpt = props.target.excerpt or "",
-		}),
-		gap = ui.raw(8, "the rule's air from who said it"),
-		items = "center",
+	return ui.column {
 		w_full = true,
-		min_w = 0,
-		rounded = "$zeron.composer.chip.radius",
-		bg = "$zeron.secondary.bg",
-		px = ui.raw(8, "a chip's inside air, as the composer's strip"),
-		py = ui.raw(5, "a chip's inside air, as the composer's strip"),
-		rule(14),
-		ui.text {
-			function(): string
-				return locale.s("ds.reply_ref.replying_to", { who = M.who(props.target) })
-			end,
-			text_size = "$font.size.sm",
-			weight = "$font.weight.medium",
-			color = "$text.secondary",
-			truncate = true,
-		},
-		ui.text {
-			function(): string
-				return words(props.target)
-			end,
-			text_size = "$font.size.sm",
-			color = "$text.tertiary",
-			truncate = true,
-			grow = 1,
+		px = "$zeron.composer.chip.inset",
+		pt = "$zeron.composer.chip.top",
+		ui.row {
+			class = "composer-reply",
+			role = "group",
+			label = locale.s("ds.reply_ref.answering", {
+				who = M.who(props.target),
+				excerpt = props.target.excerpt or "",
+			}),
+			gap = ui.raw(8, "the rule's air from who said it"),
+			items = "center",
+			w_full = true,
 			min_w = 0,
-		},
-		ui.show(
-			function(): boolean
-				return props.on_cancel ~= nil
-			end,
-			ui.button {
-				label = locale.t("ds.reply_ref.cancel_reply"),
-				tooltip = locale.s("ds.reply_ref.cancel_reply"),
-				w = 20,
-				h = 20,
-				p = 0,
-				items = "center",
-				justify = "center",
-				rounded = "$radius.md",
-				bg = "#00000000",
-				color = "$text.tertiary",
-				hover = { bg = "$zeron.secondary.hover" },
-				active = { bg = "$zeron.secondary.hover" },
-				focus = control.ring,
-				cursor = "pointer",
-				on_click = function()
-					if props.on_cancel then
-						props.on_cancel()
-					end
+			rounded = "$zeron.composer.chip.radius",
+			bg = "$zeron.secondary.bg",
+			px = ui.raw(8, "a chip's inside air, as the composer's strip"),
+			py = ui.raw(5, "a chip's inside air, as the composer's strip"),
+			rule(14),
+			ui.text {
+				function(): string
+					return locale.s("ds.reply_ref.replying_to", { who = M.who(props.target) })
 				end,
-				Icon { name = "close", size = 12 },
-			}
-		),
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+				truncate = true,
+			},
+			ui.text {
+				function(): string
+					return words(props.target)
+				end,
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+				truncate = true,
+				grow = 1,
+				min_w = 0,
+			},
+			ui.show(
+				function(): boolean
+					return props.on_cancel ~= nil
+				end,
+				ui.button {
+					label = locale.t("ds.reply_ref.cancel_reply"),
+					tooltip = locale.s("ds.reply_ref.cancel_reply"),
+					w = 20,
+					h = 20,
+					p = 0,
+					items = "center",
+					justify = "center",
+					rounded = "$radius.md",
+					bg = "#00000000",
+					color = "$text.tertiary",
+					hover = { bg = "$zeron.secondary.hover" },
+					active = { bg = "$zeron.secondary.hover" },
+					focus = control.ring,
+					cursor = "pointer",
+					on_click = function()
+						if props.on_cancel then
+							props.on_cancel()
+						end
+					end,
+					Icon { name = "close", size = 12 },
+				}
+			),
+		},
 	}
 end)
 
