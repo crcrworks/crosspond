@@ -635,6 +635,14 @@ impl ReplyTarget {
         block.push_str("[/reply]");
         block
     }
+
+    /// The person's words with this target's block ahead of them, separated
+    /// exactly as every delivery path separates it. The one place the shape
+    /// lives, so a fresh run, a warm-session mailbox delivery and an orphaned
+    /// steer's re-dispatch all hand the harness the same block (issue #110).
+    pub fn ahead_of(&self, prompt: &str) -> String {
+        format!("{}\n---\n\n{prompt}", self.prompt_block())
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1754,6 +1762,10 @@ mod tests {
         assert!(block.contains("Replying to Ada"), "{block}");
         assert!(block.contains("message id m-7"), "{block}");
         assert!(block.contains("> the parser fix is in"), "{block}");
+        // The delivered prompt is that block, a separator, and the words.
+        let delivered = req.reply_to.as_ref().unwrap().ahead_of("why?");
+        assert!(delivered.starts_with("[reply]\n"), "{delivered}");
+        assert!(delivered.ends_with("[/reply]\n---\n\nwhy?"), "{delivered}");
         // A person's message with no name still reads as the person.
         let block = ReplyTarget {
             id: "m-8".into(),

@@ -8,6 +8,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+use zeron_proto::ReplyTarget;
 use zeron_proto::ToolCall;
 use zeron_proto::view::{InputOutcome, input_outcome};
 
@@ -50,6 +51,12 @@ pub struct RenderedMessage {
     /// An unanswered question the agent is blocked on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_input: Option<Value>,
+    /// The message this one answers, when it answers one: the target's id,
+    /// role, name and excerpt as the doc holds them — structured, so an agent
+    /// reads which entry is being answered without inferring it from quote
+    /// formatting in `text` (issue #110).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyTarget>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
 }
@@ -191,6 +198,7 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
         reasoning: (!reasoning_parts.is_empty()).then(|| reasoning_parts.join("\n\n")),
         tools,
         pending_input,
+        reply_to: entry.reply_to.clone(),
         errors,
     }
 }
@@ -384,6 +392,57 @@ mod tests {
             ]
         );
         assert!(rendered[0].pending_input.is_none());
+    }
+
+    #[test]
+    fn a_reply_target_reads_as_structured_metadata() {
+        let mut answer = entry(
+            "u2",
+            MessageRole::User,
+            vec![MessagePart::Text {
+                id: "t".into(),
+                text: "why?".into(),
+            }],
+        );
+        answer.reply_to = Some(zeron_proto::ReplyTarget {
+            id: "a1".into(),
+            role: "assistant".into(),
+            name: Some("Ada".into()),
+            excerpt: "the parser fix is in".into(),
+            created_at: 1_700_000_000_500,
+        });
+        let plain = entry(
+            "u1",
+            MessageRole::User,
+            vec![MessagePart::Text {
+                id: "t".into(),
+                text: "hello".into(),
+            }],
+        );
+        let rendered = render_entries(&[plain, answer], RenderOptions::default());
+        let target = rendered[1].reply_to.as_ref().expect("a structured target");
+        assert_eq!(target.id, "a1");
+        assert_eq!(target.role, "assistant");
+        assert_eq!(target.name.as_deref(), Some("Ada"));
+        assert_eq!(target.excerpt, "the parser fix is in");
+        assert_eq!(target.created_at, 1_700_000_000_500);
+        // The metadata is the field, never block formatting the agent has to
+        // parse out of the prose.
+        assert_eq!(rendered[1].text, "why?");
+        assert!(!rendered[1].text.contains("[reply]"));
+        let json = serde_json::to_value(&rendered[1]).unwrap();
+        assert_eq!(json["replyTo"]["id"], "a1");
+        assert_eq!(json["replyTo"]["role"], "assistant");
+        assert_eq!(json["replyTo"]["excerpt"], "the parser fix is in");
+        assert_eq!(json["replyTo"]["createdAt"], 1_700_000_000_500i64);
+        // An ordinary message carries none, and serializes without the field.
+        assert!(rendered[0].reply_to.is_none());
+        assert!(
+            serde_json::to_value(&rendered[0])
+                .unwrap()
+                .get("replyTo")
+                .is_none()
+        );
     }
 
     #[test]

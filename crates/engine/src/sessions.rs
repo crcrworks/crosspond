@@ -1480,6 +1480,17 @@ impl SessionsEngine {
                 bootstrap =
                     self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
+                // A warm dispatch hands the words straight to the live
+                // harness, past `drive_run`'s prompt preparation: the reply
+                // context a fresh run puts ahead of them has to be put here
+                // too, or an answered message arrives with no target at all
+                // (issue #110). The ledger keeps the bare prompt, so an
+                // orphaned steer re-dispatched as a fresh run still gets the
+                // block exactly once, from `drive_run`.
+                let delivered = match request.reply_to.as_ref() {
+                    Some(reply) => reply.ahead_of(delivered),
+                    None => delivered.to_owned(),
+                };
                 // Warm dispatch uses the same mailbox as explicit steering.
                 // Register acceptance before a fast boundary can retire it.
                 let message = SteerMessage {
@@ -1487,9 +1498,9 @@ impl SessionsEngine {
                     // decodes the provider command: a project-scoped command
                     // can disappear between composer discovery and delivery.
                     prompt: if harness_id == HarnessId::Opencode {
-                        delivered.to_owned()
+                        delivered
                     } else {
-                        zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                        zeron_proto::invocation::harness_prompt(&delivered, harness_id)
                     },
                     message_id: Some(user_id.clone()),
                     // Images ride the mailbox too: replacing the runtime just
@@ -2051,13 +2062,15 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        self.steer_with(chat_id, prompt, Vec::new(), message_id, issued_at)
+        self.steer_with(chat_id, prompt, Vec::new(), message_id, issued_at, None)
             .await
     }
 
     /// [`Self::steer_at`] carrying files: `attachments` (this device's
     /// paths) ride the mailbox with the prompt, so a driver that inlines
-    /// images delivers them as images, as a run's do.
+    /// images delivers them as images, as a run's do. `reply` is the message
+    /// this prompt answers, when it answers one: the harness gets the same
+    /// block a fresh run hands it (issue #110).
     pub(crate) async fn steer_with(
         &self,
         chat_id: &str,
@@ -2065,6 +2078,7 @@ impl SessionsEngine {
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
+        reply: Option<&zeron_proto::ReplyTarget>,
     ) -> Result<SteerOutcome, EngineError> {
         let target = lock(&self.inner.runs)
             .get(chat_id)
@@ -2087,18 +2101,26 @@ impl SessionsEngine {
         let user_id = message_id.unwrap_or_else(new_id);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
         let delivered = bootstrap.as_deref().unwrap_or(prompt);
+        // The mailbox is past `drive_run`, so the reply block a fresh run
+        // would add has to be added here (issue #110).
+        let delivered = match reply {
+            Some(reply) => reply.ahead_of(delivered),
+            None => delivered.to_owned(),
+        };
         // A steer runs on the configuration live now; record it with the
-        // message so a re-dispatch keeps it.
+        // message so a re-dispatch keeps it. Its reply target is the steer's
+        // own — never the run config's, which belonged to an earlier message.
         let sent_with = self.last_request(chat_id).map(|mut request| {
             request.prompt = prompt.to_string();
             request.attachments = attachments.clone();
+            request.reply_to = reply.cloned();
             Box::new(request)
         });
         let message = SteerMessage {
             prompt: if harness_id == HarnessId::Opencode {
-                delivered.to_owned()
+                delivered
             } else {
-                zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                zeron_proto::invocation::harness_prompt(&delivered, harness_id)
             },
             message_id: Some(user_id.clone()),
             attachments,
@@ -2199,6 +2221,7 @@ impl SessionsEngine {
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
+        reply: Option<&zeron_proto::ReplyTarget>,
     ) -> Result<SteerOutcome, EngineError> {
         let from_another_chat = zeron_proto::agent_messages::agent_message_sender(prompt).is_some();
         if !from_another_chat
@@ -2215,6 +2238,7 @@ impl SessionsEngine {
                     .as_ref()
                     .map(|r| r.attachments.clone())
                     .unwrap_or_default();
+                let reply = steer.request.as_ref().and_then(|r| r.reply_to.as_ref());
                 let outcome = self
                     .steer_with(
                         chat_id,
@@ -2222,6 +2246,7 @@ impl SessionsEngine {
                         attachments,
                         Some(steer.message_id),
                         now_ms(),
+                        reply,
                     )
                     .await?;
                 if outcome != SteerOutcome::Accepted {
@@ -2229,7 +2254,7 @@ impl SessionsEngine {
                 }
             }
         }
-        self.steer_with(chat_id, prompt, attachments, message_id, issued_at)
+        self.steer_with(chat_id, prompt, attachments, message_id, issued_at, reply)
             .await
     }
 
@@ -5775,8 +5800,7 @@ async fn drive_run(
                 // formatting in it, and never written into the doc (which
                 // keeps the words as they were said).
                 if let Some(reply) = wire_request.reply_to.as_ref() {
-                    wire_request.prompt =
-                        format!("{}\n---\n\n{}", reply.prompt_block(), wire_request.prompt);
+                    wire_request.prompt = reply.ahead_of(&wire_request.prompt);
                 }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
