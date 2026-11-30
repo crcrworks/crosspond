@@ -500,10 +500,11 @@ mod tests {
 
     /// Compaction by words alone is enough for every tool that needs it: the
     /// fallback that drops property descriptions entirely is never reached
-    /// with the catalog as it stands.
+    /// with the catalog as it stands. The catalog, not a surface, so a tool
+    /// that only some origin is offered is covered too.
     #[test]
     fn words_alone_are_enough() {
-        let full = offered(&bot_origin(None));
+        let full = catalog();
         let mut over: Vec<String> = Vec::new();
         for tool in full.iter() {
             if declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET {
