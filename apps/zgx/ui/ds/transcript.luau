@@ -348,8 +348,11 @@ local WATCH = 200
 -- foot: Crosspond's (transcript.rs, the fade band and 8).
 local TAIL = 32
 -- Crosspond's gaps over a message (transcript.rs `top_gap_for`): a turn's, and
--- a prompt's under the switch seam over it.
+-- a prompt's under the switch seam over it. A card keeps a card's own, smaller
+-- gap inside a turn already opened (issue #81): a speaker card is a bounded
+-- thing, so two of them in one turn may never look glued together.
 local TURN_GAP = 16
+local CONTINUATION_GAP = 8
 local SEAM_GAP = 6
 
 -- `ZERON_ZGX_TRACE_TRANSCRIPT=1`: the transcript's hover and layout, a line
@@ -2732,6 +2735,13 @@ local function Transcript(props: Props): Node
 		ui.on_cleanup(function()
 			rows[m.id] = nil
 		end)
+		-- Whether this row is a bot's own speech, drawn as a speaker card
+		-- (issue #55): mail it was sent, an answer posted back, or the
+		-- conversation's bot replying. (The person's bubble, a notice and a
+		-- seam are not cards.)
+		local function speech(): boolean
+			return m.role == "bot" or m.role == "assistant" or (mine and m.speaker ~= nil and m.speaker.kind == "bot")
+		end
 		-- Crosspond's gaps: a message opens 16 under the lane of the one before;
 		-- a prompt sits 6 under the switch seam over it.
 		local function pt(): number
@@ -2747,11 +2757,13 @@ local function Transcript(props: Props): Node
 				end
 			end
 			-- (Rows of one turn (a bot's reply after its notice, or a reply
-			-- continued) go on from each other, not a turn's gap apart.)
+			-- continued) go on from each other, not a turn's gap apart — but a
+			-- card keeps a card's own gap, so mail and the answer it brought
+			-- never touch (issue #81).)
 			if m.turn ~= nil and index:get() > 1 then
 				local prev = messages:at(index:get() - 1)
 				if prev and prev.turn == m.turn then
-					return 0
+					return if speech() then CONTINUATION_GAP else 0
 				end
 			end
 			return TURN_GAP
@@ -2848,7 +2860,10 @@ local function Transcript(props: Props): Node
 					-- bubble (issue #55).)
 					elseif mine and m.speaker and m.speaker.kind == "bot" then ui.column {
 						w_full = true,
-						gap = "$space.2",
+						-- (No gap of its own: the wait line brings its own room,
+						-- and the card's row carries the gap above it (issue
+						-- #81) — an empty one would leave a phantom gap under
+						-- every mail card.)
 						BotMessage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),

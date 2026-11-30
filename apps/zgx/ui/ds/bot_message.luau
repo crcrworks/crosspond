@@ -7,8 +7,9 @@
 -- Whatever brought the words, they are a speaker's own: drawn as a speaker
 -- card (ds/speaker_card), a left-aligned card whose header names the bot, not
 -- as the person's bubble and not as free-floating transcript text. The note
--- beside the name says how it came to speak here — the handle the person
--- typed, or which way the mail went.
+-- beside the name is kept for what the header can't say — the handle a person
+-- typed when it was named. Mail's header already says whose card it is, so
+-- `[message from Ada]` and `[reply from Ada]` add nothing there (issue #81).
 --
 -- The attribution is the engine's, not a guess from the text: `bot` is the
 -- `botReply` part's own fields, `speaker` the row's (a turn label's name), so
@@ -40,19 +41,18 @@ return ui.component(function(props: { m: Message }): Node
 		local said = bot().name
 		return if said and said ~= "" then said else "A bot"
 	end
-	-- How it came to speak here: the handle that named it (an answer posted
-	-- back), or which way another bot's mail went.
+	-- How it came to speak here, where that adds to the header: the handle
+	-- that named it (an answer posted back). Mail says nothing more — the
+	-- card is already its sender's, under their name (issue #81).
 	local function note(): (Message | string)?
 		local named = props.m.bot
-		if named then
-			local handle = named.handle or ""
-			return if handle ~= ""
-				then locale.t("ds.bot_message.answering_handle", { handle = handle })
-				else locale.t("ds.bot_message.answering_unnamed_note")
+		if not named then
+			return nil
 		end
-		return if props.m.mail == "reply"
-			then locale.t("ds.bot_message.replied")
-			else locale.t("ds.bot_message.wrote")
+		local handle = named.handle or ""
+		return if handle ~= ""
+			then locale.t("ds.bot_message.answering_handle", { handle = handle })
+			else locale.t("ds.bot_message.answering_unnamed_note")
 	end
 	return SpeakerCard {
 		speaker = bot(),

@@ -808,8 +808,6 @@
       "label": "{name} 的回答",
       "answering_handle": "回答 @{handle}",
       "answering_unnamed_note": "回答一个提及",
-      "wrote": "在这里留言",
-      "replied": "在这里回复",
       "mail_label": "来自 {name} 的消息"
     },
     "reply_picture": {

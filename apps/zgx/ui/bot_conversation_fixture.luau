@@ -2,7 +2,11 @@
 -- ds/speaker_card): the person's prompt, a machine notice (a thread it
 -- started finished), Ada's reply — its thought, its work and its one working
 -- state in one card — and mail from another bot (Pond), a speaker card of its
--- own.
+-- own. Mail comes twice: a `[message from Pond]` and the answer it brought,
+-- then a `[reply from Pond]` opening the next turn with its answer, and an
+-- answer posted back by a bot this chat named. The cards' rhythm is issue
+-- #81's: a card opens a turn at 16, and keeps a smaller gap (8) above it
+-- inside a turn it shares.
 --
 -- The rows are the engine's own: every row says who spoke (`speaker`) and
 -- which turn it is in (`turn`), and the machinery says only its fields
@@ -129,6 +133,36 @@ local messages = ui.computed(function(): { any }
 			copy = "On it: the fixture renamed, the notes brought up to date.",
 			speaker = { kind = "bot", id = "Ada" },
 			turn = "p2",
+		},
+		{
+			id = "p3",
+			role = "user",
+			text = "Ping — anything else on the parser?",
+			at = "9:14 AM",
+			copy = "Ping — anything else on the parser?",
+			speaker = { kind = "bot", name = "Pond" },
+			mail = "reply",
+			turn = "p3",
+		},
+		{
+			id = "a3",
+			role = "assistant",
+			text = "No: it's done, and the notes say how the bracket is read now.",
+			at = "9:15 AM",
+			copy = "No: it's done, and the notes say how the bracket is read now.",
+			speaker = { kind = "bot", id = "Ada" },
+			turn = "p3",
+		},
+		{
+			-- (An answer posted back into this chat: the bot this chat named,
+			-- and the handle that named it — the one note a card keeps.)
+			id = "b1",
+			role = "bot",
+			text = "Named here, so: the notes are updated too.",
+			at = "9:16 AM",
+			copy = "Named here, so: the notes are updated too.",
+			bot = { id = "Umi", name = "Umi", handle = "ada" },
+			turn = "p3",
 		},
 	}
 end)

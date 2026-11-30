@@ -639,8 +639,6 @@ return {
 	["ds.bot_message.label"] = "{name}'s answer",
 	["ds.bot_message.answering_handle"] = "answering @{handle}",
 	["ds.bot_message.answering_unnamed_note"] = "answering a mention",
-	["ds.bot_message.wrote"] = "wrote here",
-	["ds.bot_message.replied"] = "replied here",
 	["ds.bot_message.mail_label"] = "Message from {name}",
 	["ds.reply_picture.not_a_picture"] = "Not a picture this can show",
 	["ds.reply_picture.gone"] = "Its file has gone",
