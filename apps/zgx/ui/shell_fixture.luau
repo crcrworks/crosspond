@@ -557,8 +557,39 @@ ui.command {
 		publish()
 	end,
 }
+-- Bots of each shape a row must read (issue #104): one working and counting
+-- its threads, one idle with nothing trailing it, one whose name and handle
+-- are longer than a narrow sidebar's row can hold.
+ui.command {
+	id = "fixture.bot_rows",
+	title = "Fixture: an idle bot, a working one with threads, a long name",
+	run = function()
+		model.bots = {
+			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora" },
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+			{ id = "nimbus", name = "Nimbus Collective", handle = "nimbus-collective", device = "mac", here = true, conversation = "bot-nimbus" },
+		}
+		local chats = {
+			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 2, working_side_chats = 1 },
+			-- (No state: an idle bot, with no badge and no count of threads.)
+			{ id = "bot-umi", title = "Umi's conversation" },
+			{ id = "bot-nimbus", title = "Nimbus's conversation" },
+		}
+		for _, c in chats do
+			if not find(c.id) then
+				c.project = "atlas"
+				c.device = "mac"
+				c.updated = NOW
+				c.created = NOW
+				c.agent = "claude"
+				table.insert(model.chats, c)
+			end
+		end
+		publish()
+	end,
+}
 -- One of those bots' conversations moving, as its chat's row does.
-for _, word in { "working", "input", "done" } do
+for _, word in { "working", "waiting", "input", "approval", "failed", "done" } do
 	ui.command {
 		id = `fixture.sora_{word}`,
 		title = `Fixture: Sora's conversation is {word}`,
