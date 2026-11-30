@@ -1,12 +1,16 @@
 -- A bot's own conversation, as issue #55 draws it (ds/transcript →
--- ds/speaker_card): the person's prompt, a machine notice (a thread it
--- started finished), Ada's reply — its thought, its work and its one working
--- state in one card — and mail from another bot (Pond), a speaker card of its
--- own. Mail comes twice: a `[message from Pond]` and the answer it brought,
--- then a `[reply from Pond]` opening the next turn with its answer, and an
--- answer posted back by a bot this chat named. The cards' rhythm is issue
--- #81's: a card opens a turn at 16, and keeps a smaller gap (8) above it
--- inside a turn it shares.
+-- ds/speaker_card): the person's prompt, Ada's reply — its thought, its work
+-- and its one working state in one card — and an answer posted back by a bot
+-- this chat named.
+--
+-- The machinery around it is backstage (issue #57, ds/backstage): a thread's
+-- result, mail from another bot (Pond) twice — a `[message from Pond]` and the
+-- answer it brought, then a `[reply from Pond]` opening the next turn — and
+-- Crosspond's wake of a settled child, each a compact row the reader opens.
+-- One result failed: it arrives open, in the warning ink, saying so.
+--
+-- The rows' rhythm is issue #81's: a row opens a turn at 16, and a reply that
+-- goes on in a turn already opened keeps a smaller gap (8) above it.
 --
 -- The rows are the engine's own: every row says who spoke (`speaker`) and
 -- which turn it is in (`turn`), and the machinery says only its fields
@@ -97,6 +101,10 @@ local messages = ui.computed(function(): { any }
 			role = "notice",
 			text = "",
 			notice = { kind = "result", about = "pond parser" },
+			-- (What the bot was given to read, folded under the row until the
+			-- reader opens it — never parsed from the row's words.)
+			detail = "A thread you started finished.\n\n<result thread=\"t4\" chat=\"c4\" status=\"completed\" title=\"pond parser\">\nAll green: the parser reads brackets in one pass.\n</result>",
+			group = "result:pond parser",
 			speaker = { kind = "system" },
 			turn = "n1",
 			at = "9:04 AM",
@@ -123,6 +131,9 @@ local messages = ui.computed(function(): { any }
 			copy = "Ada — the fixture needs the new name, and the notes are stale.",
 			speaker = { kind = "bot", name = "Pond" },
 			mail = "message",
+			backstage = true,
+			detail = "Ada — the fixture needs the new name, and the notes are stale.",
+			group = "mail:Pond",
 			turn = "p2",
 		},
 		{
@@ -142,6 +153,9 @@ local messages = ui.computed(function(): { any }
 			copy = "Ping — anything else on the parser?",
 			speaker = { kind = "bot", name = "Pond" },
 			mail = "reply",
+			backstage = true,
+			detail = "Ping — anything else on the parser?",
+			group = "mail:Pond",
 			turn = "p3",
 		},
 		{
@@ -163,6 +177,56 @@ local messages = ui.computed(function(): { any }
 			copy = "Named here, so: the notes are updated too.",
 			bot = { id = "Umi", name = "Umi", handle = "ada" },
 			turn = "p3",
+		},
+		{
+			-- (Crosspond's wake: its child came back, so the conversation goes
+			-- on. A compact row naming what came back; nothing of it is the
+			-- person's or Ada's speech.)
+			id = "n2",
+			role = "wake",
+			text = "",
+			notice = {
+				kind = "results",
+				tasks = { { id = "t7", title = "the notes sweep", chat = "c7", status = "done" } },
+				open = 0,
+			},
+			detail = "A thread you started finished.\n\n<result thread=\"t7\" chat=\"c7\" status=\"completed\" title=\"the notes sweep\">\nEvery note is current now.\n</result>",
+			group = "delegation",
+			speaker = { kind = "system" },
+			turn = "n2",
+			at = "9:20 AM",
+		},
+		{
+			id = "a4",
+			role = "assistant",
+			text = "Notes are swept; nothing else pending.",
+			at = "9:21 AM",
+			copy = "Notes are swept; nothing else pending.",
+			speaker = { kind = "bot", id = "Ada" },
+			turn = "n2",
+		},
+		{
+			-- (A thread that failed is the person's to know about: it arrives
+			-- open, marked as needing them.)
+			id = "n3",
+			role = "notice",
+			text = "",
+			notice = { kind = "result", about = "the migration" },
+			detail = "A thread you started failed.\n\n<result thread=\"t9\" chat=\"c9\" status=\"failed\" title=\"the migration\">\nThe schema dump timed out.\n</result>",
+			group = "result:the migration",
+			attention = true,
+			speaker = { kind = "system" },
+			turn = "n3",
+			at = "9:22 AM",
+		},
+		{
+			id = "a5",
+			role = "assistant",
+			text = "The migration failed at the schema dump; I'll try it again narrower.",
+			at = "9:23 AM",
+			copy = "The migration failed at the schema dump; I'll try it again narrower.",
+			speaker = { kind = "bot", id = "Ada" },
+			turn = "n3",
 		},
 	}
 end)

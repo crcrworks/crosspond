@@ -266,6 +266,21 @@ pub fn result_body(thread: &BotThread, reply: Option<&str>) -> String {
     body
 }
 
+/// The status a `[result for …]` turn's body carries, as [`result_body`]
+/// writes it in its `<result … status="…">` block: `completed`, `failed`,
+/// or `stopped before it finished`.
+///
+/// A transcript that collapses routine coordination still has to keep what
+/// needs the person (issue #57): the label says which thread, the block says
+/// how it ended, and a failed thread's row must not fold away. `None` for a
+/// body Crosspond did not write.
+pub fn result_status(body: &str) -> Option<&str> {
+    let rest = body.get(body.find("<result ")? + "<result ".len()..)?;
+    let rest = rest.get(rest.find(" status=\"")? + " status=\"".len()..)?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +311,19 @@ mod tests {
             settled_at: None,
             result_turn_id: None,
         }
+    }
+
+    #[test]
+    fn a_result_body_says_how_the_thread_ended() {
+        let done = result_body(&thread(BotThreadStatus::Completed), Some("all green"));
+        assert_eq!(result_status(&done), Some("completed"));
+        let failed = result_body(&thread(BotThreadStatus::Failed), None);
+        assert_eq!(result_status(&failed), Some("failed"));
+        let stopped = result_body(&thread(BotThreadStatus::Cancelled), None);
+        assert_eq!(result_status(&stopped), Some("stopped before it finished"));
+        // Not a result body at all: no status to read.
+        assert_eq!(result_status("fix the parser"), None);
+        assert_eq!(result_status("<result thread=\"t\">"), None);
     }
 
     #[test]

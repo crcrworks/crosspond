@@ -48,6 +48,7 @@ local UserMessage = require("@self/user_message")
 local BotMessage = require("@self/bot_message")
 local SpeakerCard = require("@self/speaker_card")
 local AutomationCard = require("@self/automation_card")
+local Backstage = require("@self/backstage")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
 local Visual = require("@self/visual")
@@ -71,24 +72,34 @@ export type Tool = Activity.Tool
 -- one, the name a turn's label gave it), the person, or the machinery. Never
 -- read from the words.
 export type Speaker = SpeakerCard.Speaker & { kind: string? }
--- Why a bot's turn started, where nothing of it is anyone's speech: a machine
--- event (ds/transcript's notice), never a speaker card.
-export type Notice = { kind: string, about: string?, chat: string?, to: string?, name: string? }
+-- A machine's own event (issue #55), as `chat.rs` reads it from the label:
+-- what it was, what it was about, and — for Crosspond's wake — the tasks that
+-- came back and how they ended (issue #57).
+export type Notice = {
+	kind: string,
+	about: string?,
+	chat: string?,
+	to: string?,
+	name: string?,
+	tasks: { { id: string?, title: string?, chat: string?, status: string? } }?,
+	open: number?,
+}
 export type Message = {
 	id: string,
 	-- A person's, a reply, or the seam where the chat moved to another
 	-- agent (`[mark] From → [mark] To` over the prompt that moved it).
 	-- ("wake": Crosspond's, not a person's: its subagents came to something, and
-	-- the agent goes on. Nothing of it shows but the working line while its
-	-- turn starts, as a native subagent's return shows nothing.)
+	-- the agent goes on. It shows as a backstage row naming the tasks and how
+	-- they ended — opened by itself when one wants the person — over the
+	-- working line while its turn starts. Issue #57.)
 	-- `bot`: a bot's answer to a mention, posted into the chat that named it
 	-- (the engine's `botReply` seam; ds/bot_message draws it).
 	-- `automation`: an automation's card, said in the conversation it was made
 	-- from (the engine's `automation` seam; ds/automation_card draws it).
 	-- `notice`: a machine's own event in a bot's conversation (a thread
 	-- finished, a mention, a promise due, an automation firing, mail that
-	-- didn't land): a quiet seam of its own, never a speaker's words (issue
-	-- #55).
+	-- didn't land): a backstage row of its own, never a speaker's words (issue
+	-- #55), folded to a compact row the reader opens (issue #57).
 	role: "user" | "assistant" | "switch" | "wake" | "bot" | "automation" | "notice",
 	text: string,
 	-- A person's: what came with it.
@@ -157,8 +168,18 @@ export type Message = {
 	-- a bot's card can name the reply it came from — even when the reply itself
 	-- answered something further up.
 	answers: string?,
-	-- Mail from another bot: which way it went ("message" | "reply").
+	-- Mail from another bot: which way it went ("message" | "reply"). Drawn
+	-- backstage too: a compact row that opens to the sender's card (issue #57).
 	mail: string?,
+	-- Behind a backstage row, kept for the reader who opens it: what the bot
+	-- was given to read, and whether it wants the person (a failed thread, a
+	-- child's question, mail that didn't land). Issue #57.
+	detail: string?,
+	attention: boolean?,
+	-- A run of one producer's events (an automation firing again, a bot writing
+	-- twice): the row's own fields are the newest event's, and every event is
+	-- kept here, in order, for the reader who opens it (issue #57).
+	events: { Message }?,
 }
 
 export type Props = {
@@ -336,7 +357,8 @@ local ROW_ESTIMATE: any = {
 	by = "role",
 	cases = {
 		user = { height = 64, text = { field = "text", size = 15, line = 24, most = 520 } },
-		wake = { height = 0 },
+		wake = { height = 28 },
+		notice = { height = 28 },
 		assistant = {
 			height = 40,
 			has = {
@@ -573,77 +595,6 @@ local function seam(m: Message): Node
 			},
 			switch_side(m.to, m.to_mark),
 		},
-	}
-end
-
--- A machine's own event in a bot's conversation (issue #55): why its turn
--- started when none of it is the person's or the bot's to say. Never a speaker
--- card — a thread finishing is not the bot speaking — so it reads as a quiet
--- seam of its own, its words the label's own fields (never parsed from text).
-local function notice_words(m: Message): string
-	local n = m.notice or { kind = "" }
-	if n.kind == "result" then
-		return locale.s("ds.transcript.notice.result", { about = if (n.about or "") ~= "" then n.about else "a thread" })
-	elseif n.kind == "mention" then
-		return if (n.chat or "") ~= ""
-			then locale.s("ds.transcript.notice.mention", { chat = n.chat })
-			else locale.s("ds.transcript.notice.mentioned")
-	elseif n.kind == "owed" then
-		return locale.s("ds.transcript.notice.owed")
-	elseif n.kind == "undelivered" then
-		return locale.s("ds.transcript.notice.undelivered", { to = if (n.to or "") ~= "" then n.to else "a bot" })
-	elseif n.kind == "automation" then
-		return locale.s("ds.transcript.notice.automation", { name = if (n.name or "") ~= "" then n.name else "an automation" })
-	end
-	return locale.s("ds.transcript.notice.other")
-end
-
--- The glyph that says which machine event it is, in the seam's quiet ink.
-local function notice_icon(m: Message): string
-	local kind = (m.notice or {}).kind
-	if kind == "result" then
-		return "check-circle"
-	elseif kind == "mention" then
-		return "bot"
-	elseif kind == "owed" then
-		return "clock-circle"
-	elseif kind == "undelivered" then
-		return "danger-triangle"
-	elseif kind == "automation" then
-		return "calendar"
-	end
-	return "bell"
-end
-
-local function notice_row(m: Message): Node
-	return ui.row {
-		role = "group",
-		label = locale.t("ds.transcript.notice.label"),
-		-- What it is, for a plugin's selector (and the message it is in).
-		class = "message message-notice",
-		provide = { message = m.id },
-		w_full = true,
-		items = "center",
-		gap = ui.raw(6, "Crosspond's caption gap"),
-		selectable = false,
-		Icon { name = notice_icon(m), size = 12, color = "$text.tertiary" },
-		ui.text {
-			function(): string
-				return notice_words(m)
-			end,
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-		},
-		ui.show(function(): boolean
-			return (m.at or "") ~= ""
-		end, ui.text {
-			function(): string
-				return m.at or ""
-			end,
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-			opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
-		}),
 	}
 end
 
@@ -2843,11 +2794,6 @@ local function Transcript(props: Props): Node
 		-- Crosspond's gaps: a message opens 16 under the lane of the one before;
 		-- a prompt sits 6 under the switch seam over it.
 		local function pt(): number
-			-- (A wake takes no room of its own: the reply after it goes on
-			-- from the one before.)
-			if m.role == "wake" then
-				return 0
-			end
 			if mine and index:get() > 1 then
 				local prev = messages:at(index:get() - 1)
 				if prev and prev.role == "switch" then
@@ -3058,23 +3004,21 @@ local function Transcript(props: Props): Node
 					end,
 				if m.role == "switch" then seam(m)
 					elseif m.role == "bot" then BotMessage { m = m }
-					elseif m.role == "notice" then notice_row(m)
+					-- (The machinery that woke it, and mail from another bot:
+					-- backstage coordination, a compact row the reader opens
+					-- for the rest — never the person's words and never the
+					-- bot speaking. Issue #57.)
+					elseif m.role == "notice" then Backstage { m = m }
 					elseif m.role == "automation" then AutomationCard { m = m }
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
-						provide = { message = m.id },
+						Backstage { m = m },
+						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
 					}
-					-- (Mail from another bot in its own conversation: the sender
-					-- speaks, as its card's header says — never the person's
-					-- bubble (issue #55).)
 					elseif mine and m.speaker and m.speaker.kind == "bot" then ui.column {
 						w_full = true,
-						-- (No gap of its own: the wait line brings its own room,
-						-- and the card's row carries the gap above it (issue
-						-- #81) — an empty one would leave a phantom gap under
-						-- every mail card.)
-						BotMessage { m = m },
+						Backstage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
 					}
