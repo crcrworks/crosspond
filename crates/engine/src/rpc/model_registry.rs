@@ -72,6 +72,13 @@ impl EngineRpc {
     /// optional in the same sense a binding's are: absent means *the harness's
     /// own default*, never a guess.
     ///
+    /// One label is **reserved**: `default` (in any case or spacing, stored in
+    /// that one spelling) is the registry's fallback, not a purpose (issue
+    /// #78): a thread started with no purpose, or with one nothing answers,
+    /// runs the default of its bot's scope — the bot's own first, then the
+    /// shared one. It is one entry like the others, so it is checked the same
+    /// way and two scopes hold at most one each.
+    ///
     /// Refused by name: an empty label, a harness this device does not run, a
     /// model or effort level that harness does not declare, and (for an agent) a
     /// `botId` that is not its own.

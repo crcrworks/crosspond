@@ -101,6 +101,8 @@ pub(crate) fn spawn_thread(
         harness: binding.harness,
         model: binding.model.clone(),
         label: None,
+        model_entry_id: None,
+        model_requested: None,
         reasoning: binding.reasoning,
         workspace: child_workspace,
         status: BotThreadStatus::Queued,

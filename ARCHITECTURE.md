@@ -227,7 +227,11 @@ picker sets one model on every selected bot at once, the bulk edit a settings
 bot makes by calling `configure_bot_model` per bot. The registry itself is
 edited here: a purpose label is added with the model it means and its scope
 (shared, or one bot's own, which wins over a shared label of the same name),
-and deleted from the row that lists it. Both surfaces are views of the same
+and deleted from the row that lists it. The **Default thread model** has a
+section of its own above them (issue #78, ADR 0024): one picker for the shared
+default and one per bot for its own, standing even with no purpose labels at
+all — it is the fallback a person sets first, and what a spawn that names no
+purpose (or one nothing answers) runs. Both surfaces are views of the same
 rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the
 same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
 `DeleteModelRegistryEntry`), so nothing they do is UI-only: the settings bot's
@@ -317,6 +321,17 @@ work went. The chosen binding becomes the child's chat config and its row
 (`harness`, `model`, `reasoning`, `label`); the bot's own binding is untouched,
 and an agent may only register or delete within its own bot's scope or the
 shared one ([ADR 0021](docs/adr/0021-a-thread-runs-a-registered-model-entry.md)).
+
+`default` is a reserved label: an ordinary entry (same IPC, same scopes, same
+catalog checks) that a spawn falls back to. Resolution is a purpose label that
+answers, then the default in this bot's scope (its own first, then the shared
+one), then what was there before — the bot's binding for an unnamed spawn, a
+refusal by name for one that named something nothing answers. A refusal that
+says what to name (another bot's entry, an ambiguous prefix) is never papered
+over by the default, and a default whose model left the catalog is refused by
+name rather than skipped. The row records which entry ran (`model_entry_id`)
+and, when the default answered, the label that was asked for
+(`model_requested`) ([ADR 0024](docs/adr/0024-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)).
 
 ### A bot's threads work in a home, or in a linked project (ADR 0013)
 

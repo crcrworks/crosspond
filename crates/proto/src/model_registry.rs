@@ -9,6 +9,14 @@
 //! something the harness on this device actually offers (the same catalog the
 //! composer's picker reads), and refuses the rest by name.
 //!
+//! **One label is reserved.** [`ModelRegistryEntry::DEFAULT_LABEL`] is not a
+//! purpose but the registry's fallback (issue #78): a thread started without a
+//! purpose, or with a purpose nothing answers, runs the default entry of its
+//! bot's scope — the bot's own default first, then the shared one. It is not a
+//! second catalog either: it is one entry like the others, so it goes through
+//! the same catalog check, and a default whose model has left the catalog is
+//! refused by name rather than swapped for the bot's own binding.
+//!
 //! Two scopes, because both arrangements are real:
 //!
 //! - **shared** (`bot_id` absent): a preset defined once and referenced by every
@@ -62,6 +70,23 @@ impl ModelRegistryEntry {
     /// one short purpose, not a description.
     pub const MAX_LABEL_BYTES: usize = 60;
 
+    /// The reserved label of the fallback entry (issue #78): what a thread
+    /// runs when the spawn named no purpose, or named one nothing answers. Read
+    /// in the same normalized sense as any other label — `Default` and
+    /// ` default ` are this label too.
+    pub const DEFAULT_LABEL: &'static str = "default";
+
+    /// Whether `label` is the reserved default label, in any case or spacing
+    /// a person would write it with.
+    pub fn is_default_label(label: &str) -> bool {
+        label.trim().eq_ignore_ascii_case(Self::DEFAULT_LABEL)
+    }
+
+    /// Whether this entry is the scope's default rather than a purpose.
+    pub fn is_default(&self) -> bool {
+        Self::is_default_label(&self.label)
+    }
+
     /// The label as stored: trimmed, one line, bounded to
     /// [`Self::MAX_LABEL_BYTES`] bytes on a char boundary.
     pub fn normalized_label(label: &str) -> String {
@@ -73,7 +98,12 @@ impl ModelRegistryEntry {
             }
             out.push(c);
         }
-        out
+        // The reserved label is stored in one spelling, so the listing and a
+        // refusal read the same however it was typed.
+        match Self::is_default_label(&out) {
+            true => Self::DEFAULT_LABEL.to_string(),
+            false => out,
+        }
     }
 
     /// What a spawn naming this entry runs: the bot's binding shape, with the

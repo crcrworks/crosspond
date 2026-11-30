@@ -1058,6 +1058,20 @@ impl Rig {
         )
         .await
     }
+
+    /// A spawn naming no model entry at all: what a bot asks for when it wants
+    /// a thread and leaves the model to the arrangement (issue #78).
+    async fn spawn_plain(
+        &self,
+        bot_id: &str,
+        brief: &str,
+    ) -> Result<serde_json::Value, String> {
+        self.rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": bot_id, "brief": brief }),
+        )
+        .await
+    }
 }
 
 /// A registered entry is what the thread runs, and the bot's binding is not
@@ -1313,5 +1327,195 @@ async fn an_over_long_label_is_refused_not_shortened() {
         .await
         .expect("listModelRegistry");
     assert_eq!(listed["entries"].as_array().map(Vec::len), Some(0));
+    rig.core.shutdown().await;
+}
+
+/// Issue #78: an unnamed spawn runs the scope's **default** entry when one is
+/// registered — the bot's own default first, then the shared one — and the
+/// bot's own binding when none is, which is the inheritance #33 left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_spawn_runs_the_default_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    // No default configured: the bot's binding answers, as it always did.
+    let inherited = rig
+        .spawn_plain("ada", "inherit it")
+        .await
+        .expect("a thread on the bot's binding");
+    assert!(inherited["label"].is_null(), "{inherited}");
+    assert_eq!(inherited["reasoning"], "high");
+
+    // A shared default is what an unnamed spawn of any bot falls back to. Its
+    // label is stored in one spelling, however the person typed it.
+    let shared = rig
+        .register(" Default ", None, Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+    assert_eq!(shared["label"], "default");
+    let spawned = rig
+        .spawn_plain("ada", "read the diff")
+        .await
+        .expect("the default answers an unnamed spawn");
+    assert_eq!(spawned["label"], "default");
+    assert_eq!(spawned["modelEntryId"], shared["id"]);
+    assert_eq!(spawned["reasoning"], "minimal");
+    assert!(spawned["modelRequested"].is_null(), "{spawned}");
+
+    // Ada's own default wins over the shared one — for Ada.
+    let own = rig
+        .register("Default", Some("ada"), Some("mock-1"), Some(ReasoningLevel::High))
+        .await;
+    let spawned = rig
+        .spawn_plain("ada", "review the diff")
+        .await
+        .expect("ada's own default");
+    assert_eq!(spawned["modelEntryId"], own["id"]);
+    assert_eq!(spawned["reasoning"], "high");
+    // The bot's own binding is untouched: a default is a thread's model.
+    assert_eq!(backend(&rig, "ada").reasoning, Some(ReasoningLevel::High));
+    rig.core.shutdown().await;
+}
+
+/// Issue #78: a purpose label that resolves still wins over the default, and a
+/// label nothing answers takes the default while the row records what was
+/// asked — the substitution is visible, not silent. The other door into a
+/// thread (`StartTask`) resolves the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_purpose_wins_and_an_unknown_label_falls_back_to_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    let default = rig
+        .register("default", None, Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+    rig.register("review", None, Some("mock-1"), Some(ReasoningLevel::High))
+        .await;
+
+    let purpose = rig
+        .spawn_on("ada", "review it", "review")
+        .await
+        .expect("a purpose that resolves");
+    assert_eq!(purpose["label"], "review");
+    assert_eq!(purpose["reasoning"], "high");
+    assert!(purpose["modelRequested"].is_null(), "{purpose}");
+
+    let fallback = rig
+        .spawn_on("ada", "build it", "implementation")
+        .await
+        .expect("the default answers a label nothing holds");
+    assert_eq!(fallback["label"], "default");
+    assert_eq!(fallback["modelEntryId"], default["id"]);
+    assert_eq!(fallback["modelRequested"], "implementation");
+
+    // A task's thread is an ordinary thread: it takes the default too.
+    let task = rig
+        .rpc(
+            methods::START_TASK,
+            json!({ "botId": "ada", "title": "Group the work", "brief": "group it" }),
+        )
+        .await
+        .expect("a task");
+    assert_eq!(task["thread"]["label"], "default");
+    assert_eq!(task["thread"]["modelEntryId"], default["id"]);
+
+    rig.wait_for("the thread ran", |rig| {
+        rig.ran_containing("build it") == 1
+    })
+    .await;
+    rig.core.shutdown().await;
+}
+
+/// Issue #78: without a default, an unmatched label is still refused by name —
+/// and a default that *is* configured never answers a name that belongs to
+/// another bot, because that refusal says what to do instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_default_answers_unknown_labels_but_not_another_bot_s_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada = rig.bot("ada").await;
+    rig.bot("bo").await;
+    rig.register("review", None, Some("mock-1"), None).await;
+
+    let error = rig
+        .spawn_on("ada", "build it", "implementation")
+        .await
+        .expect_err("no default is configured, so the label is refused");
+    assert!(error.contains("implementation"), "{error}");
+    assert!(rig.threads(&ada).await.is_empty());
+
+    rig.register("default", None, Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+    rig.register("deploy", Some("bo"), Some("mock-1"), None).await;
+    let error = rig
+        .spawn_on("ada", "ship it", "deploy")
+        .await
+        .expect_err("bo's entry is not ada's, default or not");
+    assert!(error.contains("bo"), "{error}");
+
+    // The default still answers a label nobody holds.
+    let spawned = rig
+        .spawn_on("ada", "ship it properly", "implementation")
+        .await
+        .expect("the default answers");
+    assert_eq!(spawned["label"], "default");
+    rig.core.shutdown().await;
+}
+
+/// Issue #78: `default` is an ordinary entry on the IPC, not a special call —
+/// registered under one spelling however it is typed, retuned in place by
+/// listing and registering again, and deleted like any other, after which the
+/// spawns it answered are the ones #33 left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_default_is_registered_listed_and_deleted_like_any_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    let first = rig
+        .register("  DeFaUlt  ", None, Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .await;
+    assert_eq!(first["label"], "default");
+    assert_eq!(
+        rig.rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+            .await
+            .expect("listModelRegistry")["entries"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+
+    // The same label in the same scope retunes the entry it already is.
+    let retuned = rig
+        .register("default", None, Some("mock-1"), Some(ReasoningLevel::High))
+        .await;
+    assert_eq!(retuned["id"], first["id"]);
+    let listed = rig
+        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+        .await
+        .expect("listModelRegistry");
+    let entries = listed["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["reasoning"], "high");
+
+    // Deleting it leaves the registry empty, and an unnamed spawn back on the
+    // bot's binding.
+    rig.rpc(
+        methods::DELETE_MODEL_REGISTRY_ENTRY,
+        json!({ "entry": "default" }),
+    )
+    .await
+    .expect("deleteModelRegistryEntry");
+    assert_eq!(
+        rig.rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+            .await
+            .expect("listModelRegistry")["entries"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    let inherited = rig
+        .spawn_plain("ada", "inherit it again")
+        .await
+        .expect("the bot's binding answers again");
+    assert!(inherited["label"].is_null(), "{inherited}");
     rig.core.shutdown().await;
 }
