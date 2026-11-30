@@ -45,10 +45,9 @@ pub(super) const WORKFLOW_VERDICT: &str = "workflow_verdict";
 const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 const VERDICT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
-const DEFAULT_JUDGMENT_NOTE: &str = "The judgment runs in a chat of its own, built read-only for \
-     this stage: it reads your deliverables and the frozen criteria, and records a verdict. You \
-     cannot record this verdict yourself: your own chat is refused by name — that is the separation, \
-     not a formality.";
+const STILL_JUDGING_NOTE: &str = "The judgment is still running — it was not abandoned, and its \
+     verdict lands in the run. Read `workflow_state` again before you move: its `unspentVerdict` is \
+     the answer, and `judgmentRunning` says whether it is still going.";
 
 const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
      (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \
@@ -332,8 +331,10 @@ impl Tools {
             .to_string();
         let note = reply
             .get("note")
-            .cloned()
-            .unwrap_or_else(|| Value::from(DEFAULT_JUDGMENT_NOTE));
+            .and_then(Value::as_str)
+            .filter(|note| !note.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| STILL_JUDGING_NOTE.to_string());
         // The verdict lands in the run, not in this conversation: wait for it
         // rather than end the turn guessing. The wait is bounded — a judgment
         // that has not finished is read again with `workflow_state`, and its id
@@ -378,7 +379,7 @@ impl Tools {
             "judgment": judgment,
             "verdict": Value::Null,
             "run": Value::Null,
-            "note": "The judgment is still running — it was not abandoned, and its verdict lands in the run. Read `workflow_state` again before you move: its `unspentVerdict` is the answer, and `judgmentRunning` says whether it is still going.",
+            "note": note,
         }))
     }
 

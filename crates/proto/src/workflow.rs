@@ -268,17 +268,25 @@ impl WorkflowRun {
         self.artifacts.iter().filter(move |artifact| artifact.stage == stage)
     }
 
-    /// The verdict a move out of `stage` may still be made on: the oldest
-    /// verdict for that stage no step has spent yet.
+    /// The verdict a move out of `stage` may still be made on: the newest
+    /// verdict recorded for that stage, while no step has spent it.
+    ///
+    /// Newest, not oldest, because a later verdict supersedes an earlier one:
+    /// an `escalate` is a wait rather than a move, and the person's answer to it
+    /// has to be able to move the run. The superseded verdicts stay in
+    /// `verdicts`, where they are still the record of what was judged.
     pub fn unspent_verdict(&self, stage: &str) -> Option<&WorkflowVerdict> {
         let spent: Vec<&str> = self
             .history
             .iter()
             .filter_map(|step| step.verdict.as_deref())
             .collect();
-        self.verdicts
+        let newest = self
+            .verdicts
             .iter()
-            .find(|verdict| verdict.stage == stage && !spent.contains(&verdict.id.as_str()))
+            .rev()
+            .find(|verdict| verdict.stage == stage)?;
+        (!spent.contains(&newest.id.as_str())).then_some(newest)
     }
 
     /// The judgment of the stage the run is in, while it is still unanswered:
@@ -398,6 +406,52 @@ mod tests {
             row.unspent_verdict("review").is_none(),
             "the move spent the verdict"
         );
+    }
+
+    #[test]
+    fn a_later_verdict_supersedes_an_escalated_one() {
+        let mut row = row();
+        let now = row.created_at;
+        row.stage = "review".into();
+        row.verdicts.push(WorkflowVerdict {
+            id: "verdict-1".into(),
+            stage: "review".into(),
+            verdict: Verdict::Escalate,
+            reason: "the person has to decide this one".into(),
+            inputs: Vec::new(),
+            judge: "judge-chat".into(),
+            at: now,
+        });
+        assert_eq!(
+            row.unspent_verdict("review").map(|verdict| verdict.id.as_str()),
+            Some("verdict-1")
+        );
+        // The person answers the escalation: their verdict is the one a move
+        // reads, and the escalation stays in the ledger as its own record.
+        row.verdicts.push(WorkflowVerdict {
+            id: "verdict-2".into(),
+            stage: "review".into(),
+            verdict: Verdict::Advance,
+            reason: "I read the report and accept it".into(),
+            inputs: vec!["implementation-report".into()],
+            judge: "person".into(),
+            at: now,
+        });
+        assert_eq!(
+            row.unspent_verdict("review").map(|verdict| verdict.id.as_str()),
+            Some("verdict-2"),
+            "the person's answer supersedes the escalation it answers"
+        );
+        row.history.push(WorkflowStep {
+            from: Some("review".into()),
+            to: "merge-proposal".into(),
+            edge: Some("review-merge".into()),
+            note: None,
+            verdict: Some("verdict-2".into()),
+            at: now,
+        });
+        assert!(row.unspent_verdict("review").is_none(), "the move spent it");
+        assert_eq!(row.verdicts.len(), 2, "the escalation is still readable");
     }
 
     #[test]

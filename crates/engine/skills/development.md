@@ -133,12 +133,15 @@ given.
 - A stage does not move while a deliverable it declares is missing; the refusal
   names the artifact. A name the stage does not declare is refused by name, so a
   deliverable cannot be invented halfway through.
-- One deliverable per stage and name: it is what crossed the boundary, not a
-  scratchpad. The content is written under the run, and a reader gets the
-  artifact, not a summary of it.
+- One deliverable per stage and visit: it is what crossed the boundary, not a
+  scratchpad, and a second round hands over its own report rather than
+  rewriting the first. The content is written under the run, and a reader gets
+  the artifact, not a summary of it.
 - A judged stage does not move without an unconsumed verdict from a context that
   is not the run's own chat; the verdict is spent by the move it allowed, and an
-  `escalate` verdict stops the walk instead of allowing it.
+  `escalate` verdict stops the walk instead of allowing it. An `escalate` is a
+  question to the person: their own verdict answers it, supersedes it, and is
+  what the next move is made on.
 - Loop counts only go up, and they survive a restart: a fix round is never
   silently reset. A capped edge (`review-fix`, at most three) is refused past its
   cap, so three rounds is the most a run records however long it takes.

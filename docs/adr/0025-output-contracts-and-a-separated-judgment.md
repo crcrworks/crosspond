@@ -84,7 +84,10 @@ still cannot say whether the work is any good.
    allowed and the next visit to that stage needs a fresh one. `escalate` is a
    durable outcome: the run stays where it is and waits for the person, who
    records their own verdict through the app's connection with
-   `judge: "person"`.
+   `judge: "person"`. That answer supersedes the escalation it responds to —
+   the newest verdict for a stage is the one a move reads — while the escalation
+   itself stays in `verdicts` as the record of what could not be judged in the
+   run.
 
 6. **The skill says what the machine keeps, and the machine keeps it.** The
    bundled `development.md` now describes both primitives at the stage where they

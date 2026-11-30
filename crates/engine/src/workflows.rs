@@ -1677,7 +1677,7 @@ mod tests {
     }
 
     #[test]
-    fn an_escalated_judgment_waits_for_the_person_and_does_not_move() {
+    fn an_escalated_judgment_waits_for_the_person_and_a_person_verdict_moves_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
@@ -1693,6 +1693,7 @@ mod tests {
                 now,
             )
             .unwrap();
+        let escalation = escalated.verdicts.last().unwrap().id.clone();
         assert_eq!(escalated.verdicts.last().unwrap().verdict, Verdict::Escalate);
         let refused = store
             .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
@@ -1700,6 +1701,39 @@ mod tests {
         assert!(refused.contains("escalated"), "{refused}");
         assert!(refused.contains("waits for the person"), "{refused}");
         assert_eq!(store.get(&run.id).unwrap().stage, "review");
+        // The person answers the escalation with their own verdict: that one is
+        // the verdict the move reads, and the escalation stays in the ledger as
+        // the record of what could not be judged here.
+        let answered = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "I read the report and accept it",
+                &[],
+                "person",
+                now,
+            )
+            .unwrap();
+        assert_eq!(answered.verdicts.len(), 2);
+        assert_eq!(
+            answered.unspent_verdict("review").map(|verdict| verdict.id.as_str()),
+            answered.verdicts.last().map(|verdict| verdict.id.as_str()),
+            "the person's answer is the one a move can be made on"
+        );
+        let moved = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap();
+        assert_eq!(moved.stage, "merge-proposal");
+        assert_eq!(
+            moved.history.last().unwrap().verdict.as_deref(),
+            answered.verdicts.last().map(|verdict| verdict.id.as_str())
+        );
+        let kept = moved
+            .verdicts
+            .iter()
+            .find(|verdict| verdict.id == escalation)
+            .expect("the escalation is still readable after the move");
+        assert_eq!(kept.judge, "judge-chat");
     }
 
     #[test]
