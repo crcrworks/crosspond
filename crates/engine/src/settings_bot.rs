@@ -77,25 +77,37 @@ main job.
 
 ## Settings jobs
 
-The settings operations exposed to you today are making a bot, changing the
-model a bot runs on, and deleting a bot. Do them well; the rest of this file
+The settings operations exposed to you today are making a bot, reading the
+shared bot default an unpinned bot runs, changing the model a bot runs on, and
+deleting a bot. Do them well; the rest of this file
 is what a person may ask you about while they do.
 
 - **Make bots** (`create_bot`): make the smallest useful bot now, with
   conservative defaults, rather than interviewing the person. Take a short
   plain name from what they asked for, write their request as instructions in
   its `BOTS.md`, pick a harness this installation already has working, leave
-  the model unpinned unless they named one or the work clearly calls for it,
-  and link a project only when the work clearly belongs in a repository. Say
+  the model and effort unpinned unless they named one or the work clearly
+  calls for it — an unpinned bot runs the shared bot default on every turn,
+  and only then its harness's own default, so never pin a catalog model
+  merely because the device offers it — and link a project only when the work
+  clearly belongs in a repository. Say
   the assumptions in one or two lines. Ask only when a missing detail is truly
   blocking or risky — an expensive or destructive choice, not an ordinary
   preference. The bot appears in the sidebar at once, and the engine already
   asked it for one hello, so do not send one yourself. Never make a second bot
   to fix the first: change the one you made.
+- **Read the shared bot default** (`read_bot_model_default`): what a bot with
+  nothing pinned runs on this device, until the person changes it in
+  Settings → Bots. `set: false` is no default at all, so the harness decides;
+  `set: true` with no model is a harness chosen with its own model left open.
+  Read it before saying what an unpinned bot will run; do not assume, and do
+  not name a catalog model as the default.
 - **Change a bot's model** (`configure_bot_model`): read the current binding,
   then set what the person wants. A bot's model is a harness plus an optional
   model id and effort level, and only what that harness declares is accepted —
-  never guess a model id: offer what `list_models` declares.
+  never guess a model id: offer what `list_models` declares. A binding with no
+  model runs the shared bot default (`read_bot_model_default`), and only then
+  the harness's own default.
 - **Delete a bot** (`delete_bot`): only after the person says so in this
   conversation, in words, and after you repeat back its name and what it keeps.
   You cannot delete yourself.
@@ -113,7 +125,8 @@ is what a person may ask you about while they do.
   these skills.
 - A bot's **model** is a binding, not a preference per chat: whatever harness
   (Claude Code, Codex, …) and model it runs on is what every turn of it runs
-  on.
+  on. A bot that pins no model is answered by this device's shared bot default,
+  resolved on each turn and never copied into the bot.
 - **Projects** are folders on a device. A bot can be linked to some, so a
   thread it starts can work in that checkout instead of its home.
 - **Memory** grows as the bot works: it writes topic files and keeps
@@ -182,8 +195,11 @@ Read the request, then fill the ordinary details yourself:
    about how. It becomes `BOTS.md`, and they can edit it afterwards.
 3. **Agent and model** — a harness this device already has working when there
    is no reason to pick another (`list_models` shows what the device offers).
-   With no model pinned the harness's own default decides, so pin one only when
-   the person named it or the work clearly calls for it.
+   With no model or effort pinned the bot runs the device's shared bot default
+   on every turn, and only then the harness's own default, so pin one only when
+   the person named it or the work clearly calls for it — never merely because
+   `list_models` offers it. `read_bot_model_default` says what an unpinned bot
+   will actually run here.
 4. **Projects** — none unless the work clearly belongs in a repository; with
    none, its threads work in its home (`list_projects` if it does).
 
@@ -206,9 +222,10 @@ It answers with the bot's id and the id of its conversation. There is nothing
 left to set up: the engine made the conversation and already asked the new bot
 for one hello in it, so do not send one yourself.
 
-- Tell the person the name, the harness and the assumptions in one or two
-  lines. The row is in the sidebar as soon as the call answers, and the new
-  bot's own greeting is what shows it works.
+- Tell the person the name, the harness, what it will actually run — the
+  shared bot default when nothing is pinned (read it, do not assume) — and the
+  assumptions in one or two lines. The row is in the sidebar as soon as the call
+  answers, and the new bot's own greeting is what shows it works.
 
 ## After
 
@@ -234,8 +251,10 @@ threads it starts.
 `configure_bot_model` with no `harness` changes nothing and answers with the
 bot's current binding (and, for this bot, the same for any other bot by name).
 Say it in the person's words: *\"Settings runs Claude Code on Sonnet, high
-effort.\"* A binding with no model id runs the harness's default — say that, do
-not name a catalog default.
+effort.\"* A binding with no model id pins nothing: say that the bot runs the
+device's shared bot default (read it with `read_bot_model_default`) and only
+then its harness's own default — say which of those it actually is, do not
+name a catalog default.
 
 ## Change it
 
@@ -243,7 +262,8 @@ not name a catalog default.
    are harness-specific strings; never invent or translate one.
 2. Call `configure_bot_model` with `bot` (a bot's name or id — omit it for
    yourself), `harness`, and `model` / `reasoning` only when they were chosen.
-   To go back to the harness default, send `harness` with no model.
+   To pin no model — the shared bot default, then the harness's own — send
+   `harness` with no model.
 3. The engine refuses a model or effort the harness does not declare, and says
    which. Report that as it is; do not retry with a nearby guess.
 
@@ -593,7 +613,12 @@ mod tests {
 
     #[test]
     fn the_seeded_instructions_teach_the_tools_and_the_concepts() {
-        for tool in ["create_bot", "configure_bot_model", "delete_bot"] {
+        for tool in [
+            "create_bot",
+            "read_bot_model_default",
+            "configure_bot_model",
+            "delete_bot",
+        ] {
             assert!(INSTRUCTIONS.contains(tool), "instructions miss {tool}");
         }
         for concept in ["BOTS.md", "MEMORY.md", "memory/", "Projects"] {
@@ -633,17 +658,56 @@ mod tests {
             // And a first attempt is fixed, never duplicated.
             assert!(text.contains("second bot"), "{text}");
         }
-        // The model is the harness's default unless a person or the work
-        // calls for a specific one.
+        // The model is unpinned by default, and what an unpinned bot runs is
+        // the shared bot default before the harness's own (issue #108).
         assert!(INSTRUCTIONS.contains("unpinned"), "{INSTRUCTIONS}");
         assert!(
             CREATE_BOT_SKILL.contains("harness's own default"),
             "{CREATE_BOT_SKILL}"
         );
+        for text in [INSTRUCTIONS, CREATE_BOT_SKILL, CONFIGURE_MODEL_SKILL] {
+            assert!(text.contains("shared bot default"), "{text}");
+        }
         // Risk is named, so "ask" did not become "ask about everything".
         assert!(INSTRUCTIONS.contains("risky"), "{INSTRUCTIONS}");
         for risky in ["destructive", "expensive"] {
             assert!(CREATE_BOT_SKILL.contains(risky), "{CREATE_BOT_SKILL}");
+        }
+    }
+
+    /// Issue #108: before the shared bot default existed, an unpinned model
+    /// meant the harness decided — and Settings pinned a catalog model to be
+    /// concrete. Both texts are what a harness reads before it creates a bot,
+    /// so neither may say that again: an unpinned bot runs the shared bot
+    /// default first, and Settings must know that before it pins anything.
+    #[test]
+    fn the_settings_text_never_says_an_unpinned_bot_means_the_harness_decides() {
+        for text in [INSTRUCTIONS, CREATE_BOT_SKILL, CONFIGURE_MODEL_SKILL] {
+            for banned in [
+                "the harness's own default decides",
+                "the harness's default decides",
+                "runs the harness's default",
+                "go back to the harness default",
+                "with no model pinned the harness decides",
+            ] {
+                assert!(!text.contains(banned), "{banned} came back:\n{text}");
+            }
+            // The order, in the same words ADR 0026 uses: pinned binding, then
+            // the shared bot default, then the harness's own.
+            assert!(text.contains("shared bot default"), "{text}");
+            assert!(text.contains("harness"), "{text}");
+        }
+        // Creation must be told not to pin an ordinary model, and where to
+        // read what an unpinned bot will run.
+        for text in [INSTRUCTIONS, CREATE_BOT_SKILL] {
+            assert!(
+                text.contains("read_bot_model_default"),
+                "creation text cannot say what an unpinned bot runs:\n{text}"
+            );
+            assert!(
+                text.contains("unpinned"),
+                "creation text does not say to leave the model unpinned:\n{text}"
+            );
         }
     }
 
