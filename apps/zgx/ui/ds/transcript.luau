@@ -168,12 +168,13 @@ export type Message = {
 	-- a bot's card can name the reply it came from — even when the reply itself
 	-- answered something further up.
 	answers: string?,
-	-- Mail from another bot: which way it went ("message" | "reply"). Drawn
-	-- backstage too: a compact row that opens to the sender's card (issue #57).
+	-- Mail from another bot: which way it went ("message" | "reply"). Drawn as
+	-- the sender's speaker card, by default (issue #112); not backstage, and
+	-- never the person's bubble. Issue #55.
 	mail: string?,
 	-- Behind a backstage row, kept for the reader who opens it: what the bot
 	-- was given to read, and whether it wants the person (a failed thread, a
-	-- child's question, mail that didn't land). Issue #57.
+	-- child's question, a message that didn't land). Issue #57.
 	detail: string?,
 	attention: boolean?,
 	-- A run of one producer's events (an automation firing again, a bot writing
@@ -3006,10 +3007,9 @@ local function Transcript(props: Props): Node
 					end,
 				if m.role == "switch" then seam(m)
 					elseif m.role == "bot" then BotMessage { m = m }
-					-- (The machinery that woke it, and mail from another bot:
-					-- backstage coordination, a compact row the reader opens
-					-- for the rest — never the person's words and never the
-					-- bot speaking. Issue #57.)
+					-- (The machinery that woke it: backstage coordination, a compact
+					-- row the reader opens for the rest — never the person's words
+					-- and never the bot speaking. Issue #57.)
 					elseif m.role == "notice" then Backstage { m = m }
 					elseif m.role == "automation" then AutomationCard { m = m }
 					elseif m.role == "wake" then ui.column {
@@ -3018,9 +3018,14 @@ local function Transcript(props: Props): Node
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
 					}
+					-- Mail from another bot (issue #112): the sender speaking, in
+					-- their own card — never the person's bubble, and not a
+					-- backstage row to open. The header names them (issue #55);
+					-- the label and the machinery note under it are not on the
+					-- page (`chat.rs` cuts the note, never the words).
 					elseif mine and m.speaker and m.speaker.kind == "bot" then ui.column {
 						w_full = true,
-						Backstage { m = m },
+						BotMessage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
 					}

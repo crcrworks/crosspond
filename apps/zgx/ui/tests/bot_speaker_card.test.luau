@@ -4,11 +4,14 @@
 -- and its one working state sit inside the same card.
 --
 -- What the machinery did around it is backstage (issue #57, ds/backstage): a
--- thread's result, mail from another bot, Crosspond's wake of a settled child
--- — each a compact row saying who produced it and when, folded to its summary
--- and opened on a click for what the bot was given to read (for mail, the
--- sender's card whole). What needs the person is never folded away unseen: a
--- failed thread arrives open, in the warning ink, saying so.
+-- thread's result and Crosspond's wake of a settled child — each a compact row
+-- saying who produced it and when, folded to its summary and opened on a click
+-- for what the bot was given to read. What needs the person is never folded
+-- away unseen: a failed thread arrives open, in the warning ink, saying so.
+--
+-- Mail from another bot is not backstage (issue #112): `[message from Pond]`
+-- and `[reply from Pond]` are Pond's own speaker cards, on the page by default,
+-- attributed to Pond by the header — no disclosure to click.
 --
 -- Its rhythm is issue #81's: a row opens a turn at 16, and a reply that goes on
 -- in a turn already opened keeps a smaller gap (8) above it.
@@ -44,9 +47,9 @@ test("its work and its status are inside the card, and it is one working state",
 	-- below the activity stream (the work it is doing is in there too).
 	expect(app:count('"Working"')).to_be(1)
 	expect(app:has('.message-bot-speech >> "Working"')).to_be(true)
-	-- One card each (Ada's five replies, Umi's answer posted back): its work
-	-- isn't a speaker, and neither is the machinery's traffic.
-	expect(app:count('.message-bot-speech')).to_be(6)
+	-- One card each (Ada's five replies, Umi's answer posted back, and Pond's two
+	-- mails): its work isn't a speaker, and neither is the machinery's traffic.
+	expect(app:count('.message-bot-speech')).to_be(8)
 	-- Settled, the status goes with the turn: the card keeps the words only.
 	app:set_state("test_bot_card_streaming", false)
 	app:frames(30)
@@ -55,24 +58,20 @@ test("its work and its status are inside the card, and it is one working state",
 	expect(app:error()).to_be(nil)
 end)
 
-test("mail from another bot is backstage: a row saying who wrote, opened to their card", function()
+test("mail from another bot is its sender's card, on the page with no disclosure", function()
 	local app = open()
-	-- One compact row per mail, naming the counterpart: never the person's
-	-- bubble and not free-standing text of the other bot's.
-	expect(app:count('.message-backstage')).to_be(5)
-	expect(app:has('.message-backstage >> "Pond wrote here"')).to_be(true)
-	expect(app:has('.message-backstage >> "Pond replied here"')).to_be(true)
-	expect(app:count('.message-user')).to_be(1)
-	-- Folded, its words are not on the page; opened, the sender speaks in its
-	-- own card (issue #55's card, as mail drew it before it folded).
-	expect(app:has('~"the fixture needs the new name"')).to_be(false)
-	app:click(".backstage-toggle[2]")
-	app:frames(30)
+	-- Pond's message and reply, each drawn where it stands: never the person's
+	-- bubble, and no backstage row to open first (issue #112). The header names
+	-- the sender on the card itself.
 	expect(app:has('.message-bot-speech >> "Pond"')).to_be(true)
 	expect(app:has('.message-bot-speech >> ~"the fixture needs the new name"')).to_be(true)
-	expect(app:count('.message-bot-speech')).to_be(7)
-	-- Its header is all the card says about itself: no `wrote here` under it.
-	expect(app:has('.message-bot-speech >> "wrote here"')).to_be(false)
+	expect(app:has('.message-bot-speech >> ~"anything else on the parser"')).to_be(true)
+	expect(app:count('.message-bot-speech')).to_be(8)
+	expect(app:count('.message-user')).to_be(1)
+	expect(app:has('.message-backstage >> "wrote here"')).to_be(false)
+	expect(app:has('.message-backstage >> "replied here"')).to_be(false)
+	-- Only the machinery folds: three rows (a result, a wake, a failed result).
+	expect(app:count('.message-backstage')).to_be(3)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -148,8 +147,7 @@ test("backstage rows keep the cards' rhythm: 16 above a turn's row, 8 inside a t
 	-- a turn), Ada's answer, Pond's reply (opens one), Ada's answer, Umi's
 	-- answer, the wake (opens one), Ada's answer, the failed result (opens
 	-- one), Ada's answer.
-	expect(#all).to_be(11)
-	local gaps = {}
+	expect(#all).to_be(11)	local gaps = {}
 	for i = 2, #all do
 		table.insert(gaps, all[i].y - (all[i - 1].y + all[i - 1].h))
 	end
