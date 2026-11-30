@@ -1164,10 +1164,37 @@ impl ChatDocHandle {
         text: &str,
         created_at: i64,
     ) -> Result<(), DocError> {
-        if self.doc.read_entries_shared()?.iter().any(|e| e.id == message_id) {
+        self.write_user_message_with_reply(message_id, text, created_at, None)
+    }
+
+    /// [`Self::write_user_message`], carrying what the message answers (issue
+    /// #64): the target's id and the snapshot the sender took of it. The
+    /// snapshot is data, never inferred from the words.
+    pub fn write_user_message_with_reply(
+        &self,
+        message_id: &str,
+        text: &str,
+        created_at: i64,
+        reply_to: Option<&zeron_proto::ReplyTarget>,
+    ) -> Result<(), DocError> {
+        let entries = self.doc.read_entries_shared()?;
+        if entries.iter().any(|e| e.id == message_id) {
             return Ok(());
         }
+        // The snapshot's moment, where the sender couldn't know it (a row
+        // that only says its time as a clock does): the doc's own, from the
+        // entry the reply names. The rest of the snapshot is the sender's.
+        let reply_to = reply_to.cloned().map(|mut target| {
+            if target.created_at == 0
+                && let Some(answered) = entries.iter().find(|e| e.id == target.id)
+            {
+                target.created_at = answered.created_at;
+            }
+            target
+        });
         self.doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to,
             id: message_id.to_string(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -1222,6 +1249,8 @@ impl ChatDocHandle {
                 .count(),
         };
         self.doc.insert_message_before_last(before, &SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.clone(),
             role: MessageRole::System,
             parts: vec![MessagePart::Switch {
@@ -1294,6 +1323,8 @@ impl ChatDocHandle {
             return Ok(());
         }
         self.doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.clone(),
             role: MessageRole::Assistant,
             parts: Vec::new(),
@@ -7056,10 +7087,11 @@ impl DocHost {
                 // id, so the dispatch path's own execution-time write dedupes
                 // to a no-op. A provider switch's seam lands with it, above.
                 sessions.note_provider_switch(chat_id, harness, handle, Some(message_id));
-                if let Err(err) = handle.write_user_message(
+                if let Err(err) = handle.write_user_message_with_reply(
                     message_id,
                     &request.prompt,
                     entry.issued_at.min(now_ms()),
+                    request.reply_to.as_ref(),
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
                 }
@@ -7555,6 +7587,7 @@ impl DocHost {
         };
         let config = chat.config;
         Some(zeron_proto::RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: prompt.to_string(),
             harness: config.as_ref().map(|c| c.harness),
@@ -7799,6 +7832,8 @@ mod transfer_progress_tests {
         for i in 0..3000 {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
+                    answers: None,
+                    reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,
                     parts: vec![zeron_doc::MessagePart::Text {
@@ -7861,6 +7896,8 @@ mod transfer_progress_tests {
         for i in 0..3000 {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
+                    answers: None,
+                    reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,
                     parts: vec![zeron_doc::MessagePart::Text {
@@ -7902,6 +7939,8 @@ mod transfer_progress_tests {
         for i in 0..2000 {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
+                    answers: None,
+                    reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,
                     parts: vec![zeron_doc::MessagePart::Text {

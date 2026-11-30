@@ -264,6 +264,8 @@ impl Host {
 
 fn message(id: &str, role: MessageRole, device: &str, text: &str) -> SessionMessageEntry {
     SessionMessageEntry {
+        answers: None,
+        reply_to: None,
         id: id.into(),
         role,
         parts: vec![MessagePart::Text { id: "t0".into(), text: text.into() }],

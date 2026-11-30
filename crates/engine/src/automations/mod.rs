@@ -1292,6 +1292,8 @@ pub fn card_entry(
     device_id: &str,
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
+        answers: None,
+        reply_to: None,
         id: entry_id(row, card),
         role: zeron_doc::MessageRole::System,
         parts: vec![zeron_doc::MessagePart::Automation {

@@ -221,6 +221,8 @@ fn seed(core: &EngineCore) {
         handle
             .doc()
             .push_message(&SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: format!("m-{i}"),
                 role: if i % 2 == 0 {
                     MessageRole::User

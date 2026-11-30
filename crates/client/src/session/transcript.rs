@@ -350,6 +350,8 @@ mod tests {
 
     fn user(id: &str, text: &str) -> SessionMessageEntry {
         SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {

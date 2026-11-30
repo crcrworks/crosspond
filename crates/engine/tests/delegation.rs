@@ -229,6 +229,7 @@ fn config(harness: HarnessId) -> ChatConfig {
 
 fn run_request(harness: HarnessId, prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         prompt: prompt.into(),
         harness: Some(harness),
         model: None,

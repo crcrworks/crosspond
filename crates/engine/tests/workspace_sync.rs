@@ -145,6 +145,7 @@ where
 
 fn run_request(prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: None,
@@ -501,6 +502,7 @@ async fn claim_resolves_a_worktree_cwd_to_the_repo_root_space() {
         .expect("create space");
 
     let request = RunRequest {
+        reply_to: None,
         cwd: wt.to_string_lossy().into_owned(),
         ..run_request("go do it")
     };
@@ -534,6 +536,7 @@ async fn claimed_chat_row_records_the_run_harness() {
     let core = assemble(dir.path(), "dev-a");
 
     let request = RunRequest {
+        reply_to: None,
         harness: Some(HarnessId::Cursor),
         ..run_request("go do it")
     };

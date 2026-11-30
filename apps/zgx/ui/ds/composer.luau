@@ -51,6 +51,7 @@ local Lightbox = require("@self/lightbox")
 local dock = require("@self/composer_dock")
 local ask = require("@self/composer_ask")
 local mentions = require("@self/composer_mentions")
+local ReplyRef = require("@self/reply_ref")
 local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
 local VoiceWave = require("@self/voice_wave").VoiceWave
@@ -219,6 +220,13 @@ export type Props = {
 	project: State<string?>?,
 	projects: ({ Project } | State<{ Project }> | () -> { Project })?,
 	on_new_project: (() -> ())?,
+
+	-- What the draft answers (issue #64): a message's Reply pins its target
+	-- over the draft — who said it and an excerpt — until the message goes,
+	-- or `on_cancel_reply` calls it off. (The target's id is the reference;
+	-- the rest is what was taken of it then.)
+	reply: State<ReplyRef.Target?>?,
+	on_cancel_reply: (() -> ())?,
 
 	-- What the message carries (chips over the draft), and what to do about
 	-- one: take it off, try its upload again, open it.
@@ -1208,6 +1216,10 @@ return ui.component(function(props: Props): Node
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
 	end
+	-- What the draft answers, if anything (issue #64).
+	local function reply_target(): ReplyRef.Target?
+		return if props.reply then props.reply:get() else nil
+	end
 	local function picked(): number
 		local n = 0
 		if props.chosen then
@@ -1332,7 +1344,7 @@ return ui.component(function(props: Props): Node
 			header_height = head_h_seen:get(),
 			header_gap = head_gap(),
 			expanded = read(props.expanded) == true,
-			cargo = has_cargo(),
+			cargo = has_cargo() or reply_target() ~= nil,
 			asking = asking(),
 			dictating = dictating(),
 			multiline = Draft.multiline(value),
@@ -1929,7 +1941,7 @@ return ui.component(function(props: Props): Node
 	-- unmounting mid-shrink.
 	local head: Node = ui.column {
 		on_resize = function(size: Size)
-			local v = if has_cargo() or asking() then size.h else 0
+			local v = if has_cargo() or asking() or reply_target() ~= nil then size.h else 0
 			if math.abs(head_h_seen:peek() - v) >= 0.5 then
 				head_h_seen:set(v)
 			end
@@ -1968,6 +1980,26 @@ return ui.component(function(props: Props): Node
 			enter = { opacity = { 0, 1 }, duration = 200, ease = "outCubic" },
 			exit = { opacity = 0, duration = 120 },
 		}),
+		-- What the draft answers (issue #64), pinned over it: the target's
+		-- who and excerpt, and the way to call the reply off. It holds no
+		-- room when it isn't there (the head's own height says how much).
+		ui.presence(function(): string?
+			local t = reply_target()
+			if t == nil or asking() then
+				return nil
+			end
+			-- (Another message answered is another target, built afresh.)
+			return `reply:{t.id}`
+		end, function(): Node
+			return ui.column {
+				class = "composer-reply-head",
+				w_full = true,
+				ReplyRef.Preview {
+					target = reply_target() :: ReplyRef.Target,
+					on_cancel = props.on_cancel_reply,
+				},
+			}
+		end),
 		cargo_strip,
 	}
 

@@ -1537,7 +1537,12 @@ impl SessionsEngine {
                     lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
                 }
                 let handle = self.doc_handle(chat_id)?;
-                handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                handle.write_user_message_with_reply(
+                    &user_id,
+                    &request.prompt,
+                    now_ms(),
+                    request.reply_to.as_ref(),
+                )?;
                 self.note_turn_start(chat_id, &request.cwd);
                 if self.is_live(chat_id, &run_id) {
                     if bootstrap.is_some() {
@@ -1613,7 +1618,12 @@ impl SessionsEngine {
             // the resume lookup below turns the foreign session id away.
             self.inner
                 .note_provider_switch(chat_id, harness_id, &handle, Some(&user_id));
-            handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+            handle.write_user_message_with_reply(
+                &user_id,
+                &request.prompt,
+                now_ms(),
+                request.reply_to.as_ref(),
+            )?;
         }
         let credential = self.inner.registry.run_credential(harness_id, Some(chat_id)).await;
         let binary = {
@@ -2751,6 +2761,7 @@ impl SessionsEngine {
             .or_else(|| {
                 let (_, cwd, _) = self.inner.journal_harness_session(chat_id)?;
                 Some(RunRequest {
+                    reply_to: None,
                     mcp: None,
                     prompt: String::new(),
                     harness: None,
@@ -4886,6 +4897,8 @@ impl SubagentSink {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent segment close failed");
         }
         let entry = SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: new_id(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -5044,6 +5057,7 @@ fn sync_segment<'a>(
     doc: &'a SessionDoc,
     writer: &mut Option<SegmentWriter<'a>>,
     entry_id: &str,
+    answers: &str,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5053,7 +5067,12 @@ fn sync_segment<'a>(
     }
     let rendered = render_parts(folded);
     if writer.is_none() {
-        *writer = Some(SegmentWriter::begin(doc, entry_id, device_id, started_at)?);
+        let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
+        // The prompt whose turn opened this entry (issue #64): a bot's answer
+        // names the user message it came from, so the transcript can show which
+        // reply it answers.
+        w.set_answers(answers)?;
+        *writer = Some(w);
     }
     if let Some(w) = writer.as_mut() {
         w.sync(&rendered)?;
@@ -5065,6 +5084,7 @@ fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
+    answers: &str,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5074,7 +5094,9 @@ fn finish_segment<'a>(
     match writer {
         Some(w) => w.finish(&rendered, status),
         None if !folded.is_empty() => {
-            SegmentWriter::begin(doc, entry_id, device_id, started_at)?.finish(&rendered, status)
+            let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
+            w.set_answers(answers)?;
+            w.finish(&rendered, status)
         }
         None => Ok(()),
     }
@@ -5241,6 +5263,7 @@ async fn drive_run(
     // the event loop) can take ownership. Taken before the MCP stamp, which
     // the retry's own dispatch redoes with the settings of its time.
     let mut retry_request = Some(RunRequest {
+        reply_to: None,
         resume: None,
         ..request.clone()
     });
@@ -5444,6 +5467,10 @@ async fn drive_run(
     let mut entry_id = new_id();
     let mut segment_started = now_ms();
     let mut writer: Option<SegmentWriter<'_>> = None;
+    // The user message whose turn these segments answer (issue #64): stamped on
+    // every assistant entry the run writes, so a bot's answer can name the reply
+    // it came from (a steer boundary starts a new entry, still this turn's).
+    let answers = resume_state.user_message_id.clone();
     // A Cloud session machine's own setup (started or woke, cloning,
     // checked out) opens its first answer after it boots, as tool chips
     // under the message that brought it up, updated live while the clone
@@ -5470,6 +5497,7 @@ async fn drive_run(
                 doc_ref,
                 &mut writer,
                 &entry_id,
+                &answers,
                 &device_id,
                 segment_started,
                 &folded,
@@ -5546,6 +5574,15 @@ async fn drive_run(
                     && let Some(prompt) = host.bot_prompt(&chat_id)
                 {
                     wire_request.prompt = format!("{prompt}\n---\n\n{}", wire_request.prompt);
+                }
+                // What this prompt answers (issue #64): the harness reads the
+                // target's speaker, words and stable id as their own block,
+                // ahead of the person's text — never inferred from quote
+                // formatting in it, and never written into the doc (which
+                // keeps the words as they were said).
+                if let Some(reply) = wire_request.reply_to.as_ref() {
+                    wire_request.prompt =
+                        format!("{}\n---\n\n{}", reply.prompt_block(), wire_request.prompt);
                 }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
@@ -5689,6 +5726,7 @@ async fn drive_run(
                     doc_ref,
                     writer.take(),
                     &entry_id,
+                    &answers,
                     &device_id,
                     segment_started,
                     &folded,
@@ -5785,6 +5823,7 @@ async fn drive_run(
                 doc_ref,
                 writer.take(),
                 &entry_id,
+                &answers,
                 &device_id,
                 started_at,
                 &parts,
@@ -6275,7 +6314,8 @@ async fn drive_run(
                     if dirty {
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &device_id, segment_started, &folded,
+                            doc_ref, &mut writer, &entry_id, &answers, &device_id,
+                            segment_started, &folded,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
                         }
@@ -6335,6 +6375,7 @@ async fn drive_run(
                             doc_ref,
                             writer.take(),
                             &entry_id,
+                            &answers,
                             &device_id,
                             segment_started,
                             &folded,
@@ -6906,6 +6947,7 @@ async fn drive_run(
                 doc_ref,
                 writer.take(),
                 &entry_id,
+                &answers,
                 &device_id,
                 segment_started,
                 &folded,
@@ -7045,6 +7087,7 @@ async fn drive_run(
                     doc_ref,
                     writer.take(),
                     &entry_id,
+                    &answers,
                     &device_id,
                     segment_started,
                     &folded,
@@ -7358,6 +7401,8 @@ mod tests {
         .link();
         let previous = format!("Previous {skill}\nSecond line with \\ and \"quotes\"");
         doc.push_message(&zeron_doc::SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "u1".into(),
             role: zeron_doc::MessageRole::User,
             parts: vec![zeron_doc::MessagePart::Text {
@@ -7399,6 +7444,8 @@ mod tests {
             ("u3", zeron_doc::MessageRole::User, "future pending request"),
         ] {
             doc.push_message(&zeron_doc::SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: id.into(),
                 role,
                 parts: vec![zeron_doc::MessagePart::Text {
@@ -7859,6 +7906,7 @@ mod tests {
     fn auto_is_refused_where_it_would_become_full_access() {
         use zeron_proto::AccessMode::{self, *};
         let asking = |access: AccessMode, auto_approve: bool| RunRequest {
+            reply_to: None,
             access,
             auto_approve,
             ..request()
@@ -7873,6 +7921,7 @@ mod tests {
 
     fn request() -> RunRequest {
         RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: "first".into(),
             harness: None,
@@ -8517,6 +8566,8 @@ mod tests {
     #[test]
     fn answered_in_needs_content_after_the_message() {
         let entry = |id: &str, role: MessageRole, text: &str| SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.into(),
             role,
             parts: vec![MessagePart::Text {

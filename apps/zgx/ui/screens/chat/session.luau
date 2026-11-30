@@ -343,6 +343,9 @@ local function Session(id: Id?): Node
 							return prefs.compact_transcript:get()
 						end,
 						on_mention = shared.mention,
+						-- Reply in a message's lane (issue #64): its target is
+						-- pinned over the composer's draft until it's sent.
+						on_reply = shared.reply_to,
 						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)
 							local s = which()

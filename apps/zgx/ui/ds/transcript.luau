@@ -60,6 +60,7 @@ local Mark = require("@self/mark")
 local glass = require("@self/glass")
 local control = require("@self/control")
 local Quote = require("@self/quote")
+local ReplyRef = require("@self/reply_ref")
 local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
@@ -144,6 +145,18 @@ export type Message = {
 	-- Why a bot's turn started, where none of it is anyone's speech: a machine
 	-- event, drawn as a quiet seam.
 	notice: Notice?,
+	-- What it answers (issue #64): the target's id and the snapshot taken
+	-- when it was written (`ds/reply_ref`'s target), drawn over its words
+	-- and read even where the target can't be found.
+	reply: ReplyRef.Target?,
+	-- When it was said, in milliseconds (`at` is the same moment, as a strip
+	-- says it): what a reply's snapshot keeps of when.
+	ms: number?,
+	-- The user message whose turn this answer closed (issue #64): the engine
+	-- stamps every assistant entry it writes with the prompt that caused it, so
+	-- a bot's card can name the reply it came from — even when the reply itself
+	-- answered something further up.
+	answers: string?,
 	-- Mail from another bot: which way it went ("message" | "reply").
 	mail: string?,
 }
@@ -259,6 +272,10 @@ export type Props = {
 	-- A subagent's spawn (an agent row naming its doc): what opens it (a
 	-- lane of its own). Without it, the row opens its call as any does.
 	on_open_subagent: ((sub: { ref: string, title: string?, status: string? }) -> ())?,
+	-- A message answered (issue #64): Reply in its lane hands it over as a
+	-- target — its id, and the snapshot taken now — for the composer to hold
+	-- over the draft. Without it, no message offers Reply.
+	on_reply: ((t: ReplyRef.Target) -> ())?,
 }
 export type Anchor = { id: string, dy: number }
 export type TranscriptFind = {
@@ -383,7 +400,25 @@ local LANE_TOP = 8
 -- holding only those, not a state per message.
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+-- The entry a reply just took the reader back to, marked a moment so it's
+-- found as it comes into view: one map, as the copied one, not a state per
+-- message. (`FLASH_MS`: long enough to be seen, short enough not to linger.)
+local FLASHED = ui.state("transcript_flashed", {} :: { [string]: boolean })
+local FLASH_MS = 1400
+local function flash(id: string)
+	local all = table.clone(FLASHED:peek())
+	all[id] = true
+	FLASHED:set(all)
+	ui.after(FLASH_MS, function()
+		local now = table.clone(FLASHED:peek())
+		if now[id] then
+			now[id] = nil
+			FLASHED:set(now)
+		end
+	end)
+end
+
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_reply: (() -> ())?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -436,6 +471,40 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 					color = "$text.secondary",
 					opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
 				},
+				-- A message this row answers, chosen (issue #64): the composer
+				-- holds it over the draft until it's sent or called off.
+				ui.show(
+					function(): boolean
+						return on_reply ~= nil and not row:get().streaming
+					end,
+					ui.button {
+						label = locale.t("ds.transcript.reply"),
+						tooltip = locale.s("ds.reply_ref.answer_hint"),
+						class = "message-reply-action",
+						h = 24,
+						px = ui.raw(6, "a word's inside air, as the strip's Copy is 24 square"),
+						p = 0,
+						items = "center",
+						justify = "center",
+						rounded = "$radius.md",
+						bg = "#00000000",
+						color = "$text.secondary",
+						hover = { bg = "$zeron.secondary.bg" },
+						active = { bg = "$zeron.secondary.hover" },
+						focus = control.ring,
+						cursor = "pointer",
+						on_click = function()
+							if on_reply then
+								on_reply()
+							end
+						end,
+						ui.text {
+							locale.t("ds.transcript.reply"),
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+						},
+					}
+				),
 				ui.show(
 					function(): boolean
 						return row:get().copy ~= nil
@@ -1548,7 +1617,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered),
+			strip(m, row, hovered, if view and view.on_reply then view.on_reply else nil),
 		},
 	}
 end
@@ -2800,6 +2869,118 @@ local function Transcript(props: Props): Node
 		local function hovered(): boolean
 			return hover:get() == m.id
 		end
+
+		-- What this row is, answered (issue #64): the entry's id and the
+		-- snapshot taken of it now — how it reads (a person, a bot by its
+		-- name, the machinery) and a short excerpt of its words. The id is
+		-- the reference; the rest is presentation, kept with the reply.
+		local function target(): ReplyRef.Target
+			local role = "user"
+			local name: string? = nil
+			if mine and m.speaker and m.speaker.kind == "bot" then
+				-- Mail from another bot is a bot speaking (issue #55), though
+				-- it landed in the person's place on the transcript.
+				role = "assistant"
+				name = m.speaker.name
+			elseif m.role == "assistant" or m.role == "bot" then
+				role = "assistant"
+				local s = if props.speaker then props.speaker() else nil
+				name = if s then s.name else nil
+			elseif m.role == "notice" then
+				role = "system"
+			end
+			return {
+				id = m.id,
+				role = role,
+				name = name,
+				excerpt = Quote.excerpt(state:peek().copy or m.text or "", 96),
+				createdAt = state:peek().ms,
+			}
+		end
+		-- Whether this row is something to answer at all: a person's, or a
+		-- bot's speech — never the machinery between turns.
+		local function answerable(): boolean
+			return props.on_reply ~= nil and (mine or m.role == "assistant" or m.role == "bot") and not state:peek().streaming
+		end
+		local function choose_reply()
+			local say = props.on_reply
+			if say then
+				say(target())
+			end
+		end
+		-- Back to what a reply answers: the entry scrolled into the view and
+		-- marked a moment, so the eye finds it among the rows. One not laid
+		-- out yet (the list virtualizes) is scrolled to first, as a find's
+		-- match is.
+		local function show_target(id: string)
+			local index = messages:index_of("id", id)
+			local el = list:peek()
+			if not index or not el then
+				return
+			end
+			local laid = rows[id]
+			if laid and laid.outer:peek() then
+				el:scroll_to_row(index, { align = "center" })
+				flash(id)
+				return
+			end
+			ui.after(0, function()
+				local list_now = list:peek()
+				if list_now then
+					list_now:scroll_to_row(index, { align = "center" })
+				end
+				flash(id)
+			end)
+		end
+		-- The user message this answer came from (issue #64): drawn only where
+		-- that message is itself a reply — an ordinary turn's answer sits right
+		-- under its prompt, and a strip there would only repeat it. One the
+		-- transcript doesn't hold (another device's, a compacted doc) draws
+		-- nothing: there is no snapshot to read it from.
+		local function answered(): Node?
+			local said_id = m.answers
+			if not said_id or m.reply then
+				return nil
+			end
+			local n = messages:len()
+			local found: Message? = nil
+			for i = 1, n do
+				local other = messages:at(i)
+				if other.id == said_id then
+					found = other
+					break
+				end
+			end
+			local said = found
+			if not said or not said.reply then
+				return nil
+			end
+			return ReplyRef.Ref {
+				target = {
+					id = said.id,
+					role = "user",
+					name = if said.speaker and said.speaker.kind == "bot" then said.speaker.name else nil,
+					excerpt = Quote.excerpt(said.copy or said.text or "", 96),
+					createdAt = said.ms,
+				},
+				on_open = function(): ()
+					show_target(said.id)
+				end,
+			}
+		end
+		-- What it answers (issue #64): the reference over its own words.
+		local function reference(): Node?
+			if not m.reply then
+				return nil
+			end
+			local r = m.reply :: ReplyRef.Target
+			return ReplyRef.Ref {
+				target = r,
+				on_open = function()
+					show_target(r.id)
+				end,
+			}
+		end
 		if mine or m.role == "switch" then
 			tops[m.id] = outer
 			ui.on_cleanup(function()
@@ -2905,6 +3086,7 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
+						reference(),
 						UserMessage {
 							id = m.id,
 							text = m.text,
@@ -2919,12 +3101,16 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered),
+						strip(m, state, hovered, if answerable() then choose_reply else nil),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					-- A bot's own reply (issue #55): its speaker card, with its work
 					-- and its one working state inside the same boundary.
-					elseif props.speaker and props.speaker() ~= nil then SpeakerCard {
+					elseif props.speaker and props.speaker() ~= nil then ui.column {
+						w_full = true,
+						reference(),
+						answered(),
+						SpeakerCard {
 						speaker = props.speaker() :: Speaker,
 						id = m.id,
 						-- (Still a reply to a plugin's selector: the card is what a
@@ -2932,11 +3118,39 @@ local function Transcript(props: Props): Node
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }, true)
+							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil }, true)
 						end,
+						},
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else ui.column {
+						w_full = true,
+						reference(),
+						answered(),
+						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil }),
+					},
 			},
+			-- Where a reply just took the reader (issue #64): the entry it
+			-- answers, marked a moment as it comes into view, so the eye finds
+			-- it. Over the row, taking no room and no pointer.
+			ui.show(
+				function(): boolean
+					return FLASHED:get()[m.id] == true
+				end,
+				ui.div {
+					-- (A class a test can see the moment by: it is over the
+					-- row for `FLASH_MS` and then gone.)
+					class = "message-flash",
+					absolute = true,
+					left = 0,
+					right = 0,
+					top = 0,
+					bottom = 0,
+					rounded = "$radius.lg",
+					bg = "$zeron.secondary.bg",
+					pointer_events = "none",
+					aria_hidden = true,
+				}
+			),
 		}
 	end
 

@@ -1285,6 +1285,7 @@ async fn a_message_that_waited_days_for_its_machine_goes_once_when_woken() {
     let now = chrono::Utc::now().timestamp_millis();
     let run = |prompt: &str, message: &str| SessionCommandPayload::Run {
         request: zeron_proto::RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: prompt.into(),
             harness: None,

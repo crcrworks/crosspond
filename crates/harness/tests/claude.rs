@@ -38,6 +38,7 @@ fn harness() -> ClaudeHarness {
 
 fn request(prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: None,
@@ -672,6 +673,7 @@ async fn missing_working_directory_is_not_a_missing_binary() {
     let err = harness()
         .run(
             RunRequest {
+                reply_to: None,
                 cwd: gone.to_string_lossy().into_owned(),
                 ..request("scenario:happy")
             },

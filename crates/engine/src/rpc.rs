@@ -4265,6 +4265,8 @@ impl RpcService for EngineRpc {
                     target
                         .doc()
                         .push_message(&zeron_doc::SessionMessageEntry {
+                            answers: None,
+                            reply_to: None,
                             duration_ms: None,
                             id: marker_id.clone(),
                             role: zeron_doc::MessageRole::System,
@@ -7275,6 +7277,8 @@ mod tests {
         handle
             .doc()
             .push_message(&zeron_doc::SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: "turn".into(),
                 role: zeron_doc::MessageRole::Assistant,
                 parts: (0..500)
@@ -7767,6 +7771,8 @@ mod context_usage_tests {
         let append = |id: &str| {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
+                    answers: None,
+                    reply_to: None,
                     id: id.into(),
                     role: zeron_doc::MessageRole::Assistant,
                     parts: vec![zeron_doc::MessagePart::Text {
@@ -7888,6 +7894,8 @@ mod context_usage_tests {
         sink.apply_checkpoint(&source.export_snapshot().unwrap(), 0)
             .unwrap();
         let entry = |id: &str| zeron_doc::SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.into(),
             role: zeron_doc::MessageRole::Assistant,
             parts: vec![zeron_doc::MessagePart::Text {
@@ -8248,6 +8256,8 @@ mod cold_open_tests {
         let id = format!("e{i:06}");
         if i.is_multiple_of(2) {
             return SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: id.clone(),
                 role: MessageRole::User,
                 parts: vec![MessagePart::Text { id: format!("{id}-t"), text: words.text(300) }],
@@ -8274,6 +8284,8 @@ mod cold_open_tests {
         }
         parts.push(MessagePart::Text { id: format!("{id}-t1"), text: words.text(800) });
         SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id,
             role: MessageRole::Assistant,
             parts,

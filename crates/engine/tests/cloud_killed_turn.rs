@@ -38,6 +38,7 @@ fn now_ms() -> i64 {
 
 fn run_request(prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: None,
@@ -142,6 +143,8 @@ impl Disk {
     fn user_message(self, id: &str, created_at: i64) -> Self {
         self.doc
             .push_message(&SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: id.into(),
                 role: MessageRole::User,
                 parts: vec![MessagePart::Text {
@@ -161,6 +164,8 @@ impl Disk {
     fn streaming_reply(self, id: &str, created_at: i64) -> Self {
         self.doc
             .push_message(&SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: id.into(),
                 role: MessageRole::Assistant,
                 parts: vec![MessagePart::Text {

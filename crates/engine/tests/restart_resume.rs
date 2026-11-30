@@ -37,6 +37,7 @@ type RequestLog = Arc<Mutex<Vec<RunRequest>>>;
 
 fn run_request(prompt: &str, cwd: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: None,
@@ -345,6 +346,8 @@ async fn kill_crash_recovers_resume_from_journal_and_stamps_aborted() {
         let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
         let doc = SessionDoc::init(CHAT).unwrap();
         doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "msg-user-1".into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -359,6 +362,8 @@ async fn kill_crash_recovers_resume_from_journal_and_stamps_aborted() {
         })
         .unwrap();
         doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "msg-assistant-1".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Text {
@@ -901,6 +906,8 @@ fn seed_fresh_crash(dir: &std::path::Path) {
         let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
         let doc = SessionDoc::init(CHAT).unwrap();
         doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "msg-user-1".into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -915,6 +922,8 @@ fn seed_fresh_crash(dir: &std::path::Path) {
         })
         .unwrap();
         doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "msg-assistant-1".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Text {
@@ -1100,6 +1109,8 @@ async fn a_crash_before_the_reply_reached_disk_still_auto_resumes() {
         let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
         let doc = SessionDoc::init(CHAT).unwrap();
         doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "msg-user-1".into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -1200,6 +1211,8 @@ async fn a_crash_recovers_the_conversation_through_a_symlinked_folder() {
         let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
         let doc = SessionDoc::init(CHAT).unwrap();
         doc.push_message(&SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "msg-user-1".into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -1419,6 +1432,7 @@ async fn real_claude_remembers_codeword_across_engine_restart() {
     let cwd = cwd.to_string_lossy().to_string();
 
     let real_request = |prompt: &str| RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: None,

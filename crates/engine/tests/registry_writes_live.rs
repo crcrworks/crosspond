@@ -107,6 +107,7 @@ impl Harness for FeedHarness {
 
 fn run_request() -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: PROMPT.into(),
         harness: None,

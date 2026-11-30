@@ -32,6 +32,7 @@ fn harness() -> AcpHarness {
 
 fn request(mode: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: "hello".into(),
         harness: None,

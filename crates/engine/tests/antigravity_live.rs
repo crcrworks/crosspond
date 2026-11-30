@@ -122,6 +122,7 @@ fn make_request(
     let mut env = std::collections::BTreeMap::new();
     env.insert("GEMINI_HOME".into(), gemini_home.display().to_string());
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: Some(HarnessId::Antigravity),
