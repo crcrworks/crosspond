@@ -1179,6 +1179,7 @@ impl Supervisor {
             },
             body: run.reason.clone(),
             reply_to: None,
+            expectation_id: None,
         });
         self.automations.update_run(&run.id, |run| {
             run.status = AutomationRunStatus::Running;

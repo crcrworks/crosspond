@@ -56,6 +56,7 @@ pub mod commands;
 pub mod commit_credit;
 pub mod commitments;
 pub mod delegation;
+pub mod reply_expectations;
 pub mod orchestration;
 pub mod credentials;
 pub mod deferred;
@@ -490,10 +491,17 @@ impl EngineCore {
         // the engine was up when they were written.
         let bot_turns = bot_turns::BotTurns::open(profile.store_root());
         doc_host.set_bot_turns(bot_turns.clone());
+        // Reply expectations (issue #79): the durable wait under a question one
+        // bot asked another. The queue needs it too — a message that can never
+        // be delivered closes the wait it opened — so it is wired before the
+        // queue starts. The watchdog itself is spawned after the ledger below.
+        let reply_expectations = reply_expectations::ReplyExpectationStore::open(profile.store_root());
+        doc_host.set_reply_expectations(reply_expectations.clone());
         bot_turns::Supervisor {
             turns: bot_turns.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
+            expectations: Some(reply_expectations.clone()),
         }
         .spawn();
         // A bot's own threads: its brief is sent by one task, and the result
@@ -546,6 +554,18 @@ impl EngineCore {
         doc_host.set_commitments(commitments.clone());
         commitments::Supervisor {
             commitments: commitments.clone(),
+            doc_host: doc_host.clone(),
+            workspace: workspace.clone(),
+            sessions: sessions.clone(),
+        }
+        .spawn();
+        // Reply expectations (issue #79): the calls write the ledger and close
+        // it as answers, declines, cancellations and undeliverable mail happen;
+        // the watchdog raises one `[owed]` turn per window while a wait has
+        // gone quiet. It runs after the turn queue, because a wake is one of
+        // its turns.
+        reply_expectations::Supervisor {
+            expectations: reply_expectations.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
             sessions: sessions.clone(),

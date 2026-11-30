@@ -67,6 +67,7 @@ mod commitments;
 mod device_stats;
 mod model_registry;
 mod remote_plugins;
+mod reply_expectations;
 mod settings_bot;
 mod tasks;
 mod workflows;
@@ -4886,6 +4887,9 @@ impl RpcService for EngineRpc {
                 self.bot_settings(params)
             }
             methods::MESSAGE_BOT => self.message_bot(params),
+            methods::LIST_REPLY_EXPECTATIONS => self.list_reply_expectations(params),
+            methods::DECLINE_REPLY => self.decline_reply(params),
+            methods::CANCEL_REPLY => self.cancel_reply(params),
             methods::CREATE_AUTOMATION => self.create_automation(params),
             methods::LIST_AUTOMATIONS => self.list_automations(params),
             methods::SET_AUTOMATION_PAUSED => self.set_automation_paused(params),

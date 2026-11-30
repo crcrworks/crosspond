@@ -31,6 +31,7 @@ pub mod redact;
 pub mod relay_gen;
 pub mod providers;
 pub mod run_errors;
+pub mod reply_expectation;
 pub mod skill;
 pub mod sidebar_pins;
 pub mod task;

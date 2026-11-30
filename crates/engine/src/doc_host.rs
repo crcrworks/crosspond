@@ -370,6 +370,10 @@ struct DocHostInner {
     /// Commitments (engine assembly): the durable ledger of open obligations,
     /// and the watchdog that raises them (issue #63, ADR 0018).
     commitments: OnceLock<crate::commitments::CommitmentStore>,
+    /// Reply expectations (engine assembly): the durable ledger of questions
+    /// bots are waiting on, and the watchdog that raises the quiet ones
+    /// (issue #79).
+    reply_expectations: OnceLock<crate::reply_expectations::ReplyExpectationStore>,
     /// Workflows (engine assembly): the thin ledger of where a task stands in a
     /// skill-driven procedure — its stage, its loop counts and its frozen
     /// acceptance criteria (issue #46, ADR 0021).
@@ -1431,6 +1435,7 @@ impl DocHost {
                 bot_mentions: OnceLock::new(),
                 automations: OnceLock::new(),
                 commitments: OnceLock::new(),
+                reply_expectations: OnceLock::new(),
                 workflows: OnceLock::new(),
                 task_ledger: OnceLock::new(),
                 connectivity: OnceLock::new(),
@@ -1852,6 +1857,21 @@ impl DocHost {
     /// The commitments ledger, when this assembly has one.
     pub fn commitments(&self) -> Option<crate::commitments::CommitmentStore> {
         self.inner.commitments.get().cloned()
+    }
+
+    /// Wire the reply-expectation ledger (engine assembly): `MessageBot`
+    /// writes to it, the reply and decline calls close rows, and its watchdog
+    /// raises the waits nothing is closing.
+    pub fn set_reply_expectations(
+        &self,
+        expectations: crate::reply_expectations::ReplyExpectationStore,
+    ) {
+        let _ = self.inner.reply_expectations.set(expectations);
+    }
+
+    /// The reply-expectation ledger, when this assembly has one.
+    pub fn reply_expectations(&self) -> Option<crate::reply_expectations::ReplyExpectationStore> {
+        self.inner.reply_expectations.get().cloned()
     }
 
     /// Wire the workflow ledger (engine assembly): the `workflow_state`,

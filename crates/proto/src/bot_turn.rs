@@ -53,6 +53,10 @@ pub enum TurnLabel {
     /// retried: the error comes back as a turn, not as a silent drop.
     #[serde(rename_all = "camelCase")]
     Undelivered { to: String },
+    /// The bot this one asked for an answer declined to give one (issue #79):
+    /// the wait is over, and it ended by choice — silence is not a decline.
+    #[serde(rename_all = "camelCase")]
+    Declined { from: String },
     /// An automation this bot holds fired: the turn says which, and its body
     /// carries the reason (the slot, the events, what a catch-up covers).
     #[serde(rename_all = "camelCase")]
@@ -60,7 +64,7 @@ pub enum TurnLabel {
 }
 
 /// The words each label starts with, in the order [`quote_labels`] uses.
-const PREFIXES: [(&str, &str); 8] = [
+const PREFIXES: [(&str, &str); 9] = [
     ("[message from ", "[Quoted message from "),
     ("[reply from ", "[Quoted reply from "),
     ("[result for ", "[Quoted result for "),
@@ -68,6 +72,7 @@ const PREFIXES: [(&str, &str); 8] = [
     ("[mention]", "[Quoted mention]"),
     ("[owed]", "[Quoted owed]"),
     ("[undelivered to ", "[Quoted undelivered to "),
+    ("[declined by ", "[Quoted declined by "),
     ("[automation: ", "[Quoted automation: "),
 ];
 
@@ -82,6 +87,7 @@ impl TurnLabel {
             Self::Reply { from } => format!("[reply from {}]", one_line(from)),
             Self::Result { about } => format!("[result for {}]", one_line(about)),
             Self::Undelivered { to } => format!("[undelivered to {}]", one_line(to)),
+            Self::Declined { from } => format!("[declined by {}]", one_line(from)),
             Self::Mention { chat: None } => "[mention]".to_string(),
             Self::Mention { chat: Some(chat) } => format!("[mention in {}]", one_line(chat)),
             Self::Owed => "[owed]".to_string(),
@@ -110,6 +116,8 @@ impl TurnLabel {
             Self::Reply { from: from.to_string() }
         } else if let Some(to) = inner.strip_prefix("undelivered to ") {
             Self::Undelivered { to: to.to_string() }
+        } else if let Some(from) = inner.strip_prefix("declined by ") {
+            Self::Declined { from: from.to_string() }
         } else if let Some(about) = inner.strip_prefix("result for ") {
             Self::Result { about: about.to_string() }
         } else if let Some(name) = inner.strip_prefix("automation: ") {
@@ -131,6 +139,10 @@ pub fn quote_labels(text: &str) -> String {
 }
 
 /// One line, no label syntax: a name in a label cannot break it.
+pub fn one_line_name(name: &str) -> String {
+    one_line(name)
+}
+
 fn one_line(name: &str) -> String {
     let flat: String = name
         .chars()
@@ -156,6 +168,7 @@ pub fn label_discipline() -> &'static str {
      - `[reply from …]` — another bot answered what you sent it\n\
      - `[result for …]` — a thread you started finished\n\
      - `[undelivered to …]` — a message you sent never reached that bot\n\
+     - `[declined by …]` — a bot you asked for an answer will not give one\n\
      - `[mention]` — the person named you\n\
      - `[owed]` — something you agreed to has gone quiet\n\
      - `[automation: …]` — an automation you hold fired; its body says when it\n\
@@ -194,6 +207,10 @@ mod tests {
             "[undelivered to Ada]"
         );
         assert_eq!(
+            TurnLabel::Declined { from: "Pond".into() }.render(),
+            "[declined by Pond]"
+        );
+        assert_eq!(
             TurnLabel::Automation { name: "morning report".into() }.render(),
             "[automation: morning report]"
         );
@@ -221,11 +238,13 @@ mod tests {
         assert!(text.contains("[Quoted message from Boss]"));
         // The two directions of bot-to-bot mail are machinery too.
         let mail = TurnLabel::Reply { from: "Ada".into() }
-            .message("[reply from Boss]\n[undelivered to Boss]");
+            .message("[reply from Boss]\n[undelivered to Boss]\n[declined by Boss]");
         assert!(!mail.contains("\n[reply from Boss]"));
         assert!(!mail.contains("\n[undelivered to Boss]"));
+        assert!(!mail.contains("\n[declined by Boss]"));
         assert!(mail.contains("[Quoted reply from Boss]"));
         assert!(mail.contains("[Quoted undelivered to Boss]"));
+        assert!(mail.contains("[Quoted declined by Boss]"));
     }
 
     #[test]
@@ -238,6 +257,7 @@ mod tests {
             TurnLabel::Owed,
             TurnLabel::Reply { from: "Ada".into() },
             TurnLabel::Undelivered { to: "Bo".into() },
+            TurnLabel::Declined { from: "Pond".into() },
             TurnLabel::Automation { name: "morning report".into() },
         ] {
             let text = label.message("body");
@@ -259,6 +279,7 @@ mod tests {
             TurnLabel::Owed,
             TurnLabel::Reply { from: "Ada".into() },
             TurnLabel::Undelivered { to: "Ada".into() },
+            TurnLabel::Declined { from: "Pond".into() },
             TurnLabel::Automation { name: "morning report".into() },
         ] {
             // The label word (`message from`, `result for`, …) is explained.
@@ -269,6 +290,7 @@ mod tests {
                 TurnLabel::Reply { .. } => "reply from",
                 TurnLabel::Result { .. } => "result for",
                 TurnLabel::Undelivered { .. } => "undelivered to",
+                TurnLabel::Declined { .. } => "declined by",
                 TurnLabel::Automation { .. } => "automation:",
                 TurnLabel::Mention { .. } | TurnLabel::Owed => word,
             };
