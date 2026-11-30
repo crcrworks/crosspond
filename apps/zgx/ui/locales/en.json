@@ -1736,6 +1736,17 @@
       "title": "Bots",
       "description": "Every bot this profile knows: the model its own turns run, and the models its threads may be started on.",
       "terms": "bots agents models threads settings",
+      "defaults": {
+        "title": "Defaults",
+        "terms": "default fallback bot thread model when nothing is pinned",
+        "description": "Two settings for the whole device, above every bot: what a bot runs when its own model is Agent default, and what a thread runs when no purpose label applies.",
+        "bot": "Bot default model",
+        "bot_description": "Every bot whose own model is Agent default runs this — from its next turn, with no restart. A bot's pinned model wins over it; with nothing set here, the agent's own default decides.",
+        "bot_none": "Agent default",
+        "bot_failed": "The bot default wasn't changed",
+        "thread": "Thread default model",
+        "thread_description": "What a thread runs when its spawn names no purpose, or one nothing answers — the shared `default` entry of the thread-model registry. A purpose label wins, then a bot's own default, then this, then the bot's own model; with nothing set here, an unknown purpose is refused with what is registered."
+      },
       "table": {
         "title": "All bots",
         "description": "One bot's own turns run its model; its threads run the model their spawn names, and the bot's model otherwise.",

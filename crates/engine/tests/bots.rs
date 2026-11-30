@@ -224,6 +224,56 @@ impl Rig {
     fn last_prompt(&self) -> String {
         self.prompts.lock().unwrap().last().cloned().unwrap_or_default()
     }
+
+    /// The request the last turn actually ran with (what the harness saw).
+    fn last_run(&self) -> RunRequest {
+        self.requests
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("a run")
+    }
+
+    /// A bot whose binding pins no model — what the shared bot default is for
+    /// (issue #85) — with its conversation, as a client makes one.
+    async fn unpinned_bot(&self, id: &str) -> String {
+        let chat_id = format!("{id}-chat");
+        self.rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": id,
+                "name": "Ada",
+                "backend": { "harness": "mock" },
+                "conversationChatId": chat_id,
+            }),
+        )
+        .await
+        .expect("createBot");
+        self.rpc(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "deviceId": self.core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+        self.core
+            .workspace
+            .rename_chat(&chat_id, "Ada")
+            .expect("pre-title so no title run starts");
+        let row = self.core.workspace.chat(&chat_id).unwrap().unwrap();
+        assert_eq!(row.bot_id.as_deref(), Some(id));
+        assert_eq!(
+            row.config.as_ref().and_then(|config| config.model.as_deref()),
+            None,
+            "an unpinned bot's conversation pins no model"
+        );
+        chat_id
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1023,4 +1073,164 @@ async fn two_bots_hold_the_skills_and_mcp_servers_each_was_given() {
     assert!(refused.contains("nope"), "{refused}");
 
     rig.core.shutdown().await;
+}
+
+/// Issue #85: a bot whose binding pins no model runs the device's **shared bot
+/// default** in its own conversation — resolved at each turn, so a change
+/// lands on the next turn with no restart — and clearing it hands the turn
+/// back to the harness's own default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpinned_bot_runs_the_shared_bot_default_from_its_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+
+    // Nothing set: the harness's own default decides, exactly as before.
+    rig.send(&chat, "no default yet").await;
+    assert_eq!(rig.last_run().model, None);
+
+    // The shared default is what an unpinned bot runs from the next turn.
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+    rig.send(&chat, "the default answers").await;
+    let request = rig.last_run();
+    assert_eq!(request.harness, Some(HarnessId::Mock));
+    assert_eq!(request.model.as_deref(), Some("mock-narrow"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal));
+    // The bot still pins nothing: the default sits above its binding, it is
+    // not written into it.
+    let row = rig.core.workspace.bot("ada").unwrap().expect("ada");
+    assert_eq!(row.backend.model, None);
+
+    // Clearing it restores the harness's own default.
+    let cleared = rig
+        .rpc(methods::SET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("setBotModelDefault with no backend");
+    assert!(cleared["backend"].is_null(), "{cleared}");
+    rig.send(&chat, "cleared again").await;
+    assert_eq!(rig.last_run().model, None);
+    let read = rig
+        .rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("getBotModelDefault");
+    assert!(read["backend"].is_null(), "{read}");
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #85: a bot that pinned a model is unaffected by the default, whatever
+/// the default says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_bot_keeps_its_model_when_the_default_names_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let pinned = rig.bot_with_instructions("bo", "Be terse.").await;
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+
+    rig.send(&pinned, "pinned").await;
+    let request = rig.last_run();
+    assert_eq!(request.model.as_deref(), Some("mock-1"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::High));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #85: a blank model on the binding pins nothing — a client may send
+/// one, and the catalog check already reads it as "no model" — so the shared
+/// bot default answers it as it answers an absent one, instead of such a bot
+/// silently never picking the default up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blank_pinned_model_pins_nothing_and_takes_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    rig.rpc(
+        methods::SET_BOT_BINDING,
+        json!({ "botId": "ada", "backend": { "harness": "mock", "model": "" } }),
+    )
+    .await
+    .expect("setBotBinding with a blank model");
+    let row = rig.core.workspace.bot("ada").unwrap().expect("ada");
+    assert_eq!(
+        row.backend.model.as_deref(),
+        Some(""),
+        "the blank model is stored as sent"
+    );
+
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+
+    rig.send(&chat, "blank pins nothing").await;
+    let request = rig.last_run();
+    assert_eq!(request.model.as_deref(), Some("mock-narrow"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #85: the bot default goes through the same catalog check a bot's own
+/// binding does (a model this device does not offer is refused by name), and
+/// it is a setting of its own — it writes no registry entry — that a restart
+/// reads back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bot_default_is_checked_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_MODEL_DEFAULT,
+            json!({ "backend": { "harness": "mock", "model": "nowhere" } }),
+        )
+        .await
+        .expect_err("a model this device does not offer is refused");
+    assert!(refused.contains("nowhere"), "{refused}");
+    let read = rig
+        .rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("getBotModelDefault");
+    assert!(read["backend"].is_null(), "a refused write stored nothing: {read}");
+
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+    // The two defaults are separate: a bot default is not a thread default.
+    let registry = rig
+        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
+        .await
+        .expect("listModelRegistry");
+    assert_eq!(
+        registry["entries"].as_array().map(Vec::len),
+        Some(0),
+        "the bot default writes no registry entry: {registry}"
+    );
+
+    rig.core.shutdown().await;
+    drop(rig);
+
+    let second = Rig::assemble(dir.path(), None);
+    let read = second
+        .rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("getBotModelDefault after a restart");
+    assert_eq!(read["backend"]["model"], "mock-1");
+    assert_eq!(read["backend"]["reasoning"], "high");
+    second.core.shutdown().await;
 }

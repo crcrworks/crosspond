@@ -19,6 +19,13 @@
 --   models.purposes_of_bot(bot)  the same, without the default
 --   models.default_of(bot)  the default that answers it: `{ entry, scope }`,
 --                           `scope` being "bot" (its own) or "shared"
+--   models.bot_default      the device's shared **bot default** (issue #85):
+--                           the binding an unpinned bot's own conversation
+--                           runs; nil when the person set none (the agent's
+--                           own default decides)
+--   models.load_default()   read it (the pages' first look, and after a write)
+--   models.set_bot_default(binding?)  a promise of the default now (nil clears
+--                           it, back to the agent's own default)
 --   models.set(entry)       a promise of the stored entry (the engine checks
 --                           the agent, model and effort, and refuses the rest
 --                           by name)
@@ -44,7 +51,15 @@ export type Entry = {
 
 export type Now = { state: string, entries: { Entry } }
 
+-- A binding as the engine keeps one: the agent, and the model and effort when
+-- the person pinned them.
+export type Binding = { harness: string, model: string?, reasoning: string? }
+
 M.now = ui.shared("models.registry", { state = "looking", entries = {} } :: Now)
+
+-- The device's shared bot default (issue #85): what a bot whose own binding
+-- pins no model runs in its conversation. nil: the agent's own default does.
+M.bot_default = ui.shared("models.bot_default", nil :: Binding?)
 
 -- The reserved label of the fallback entry (issue #78).
 M.DEFAULT = "default"
@@ -180,6 +195,41 @@ end
 
 function M.remove(entry: string, bot: string?): any
 	return ui.call("models.remove", { entry = entry, bot = bot })
+end
+
+-- The engine's binding row as the app keeps one (a binding, or nothing).
+local function binding(row: any): Binding?
+	if type(row) ~= "table" or type(row.harness) ~= "string" or row.harness == "" then
+		return nil
+	end
+	return {
+		harness = row.harness,
+		model = if type(row.model) == "string" and row.model ~= "" then row.model else nil,
+		reasoning = if type(row.reasoning) == "string" and row.reasoning ~= "" then row.reasoning else nil,
+	}
+end
+
+-- The shared bot default, read again (the page's first look, and after a
+-- write). A host without the action keeps what it has, as the registry does.
+function M.load_default()
+	local ok, promise = pcall(ui.call, "models.bot_default", {})
+	if not ok then
+		return
+	end
+	promise:after(function(answer: any)
+		M.bot_default:set(binding(answer))
+	end, function() end)
+end
+
+-- Set the shared bot default (nil clears it: back to the agent's own default).
+-- The engine checks the agent, model and effort exactly as it checks a bot's
+-- own binding, and refuses the rest by name.
+function M.set_bot_default(b: Binding?): any
+	return ui.call("models.set_bot_default", {
+		harness = if b then b.harness else nil,
+		model = if b then b.model else nil,
+		reasoning = if b then b.reasoning else nil,
+	})
 end
 
 -- (A fixture's: the entries it was given, and no engine behind them.)

@@ -3,6 +3,11 @@
 Date: 2026-11-30
 Status: accepted
 
+Amended by: [0026](0026-a-shared-bot-default-above-the-harnesss-own.md) — the
+  shared default's picker is also on the **Defaults** card at the top of the
+  page (issue #85); the section below keeps the every-bot row and the per-bot
+  rows, unchanged.
+
 ## Context
 
 ADR 0021 made a thread run a **registered model entry**, named by its free-form
@@ -61,7 +66,10 @@ starting a thread cannot disagree about precedence.
 **Both management surfaces show it.** Settings → Bots has a **Default thread
 model** section before the purpose labels — one picker for every bot (the shared
 default) and one per bot (its own, which wins) — and it stands even with no
-purpose labels at all, because it is the thing a person sets first. The bot's
+purpose labels at all, because it is the thing a person sets first. The shared
+default also has a picker on the **Defaults** card above the bots (amended by
+[0026](0026-a-shared-bot-default-above-the-harnesss-own.md)): both doors write
+the registry's one `default` entry, so what one shows the other shows. The bot's
 own sidepane shows the default it would run and says which scope answered: its
 own override, or the shared one it inherits (and, with neither, that its
 threads run the bot's model).

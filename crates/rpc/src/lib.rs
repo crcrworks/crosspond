@@ -309,6 +309,19 @@ pub mod methods {
     /// `entry` names one by id, a unique id prefix, or its label; threads
     /// already running keep what they were started on.
     pub const DELETE_MODEL_REGISTRY_ENTRY: &str = "DeleteModelRegistryEntry";
+    /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
+    /// default** (issue #85) — the binding a bot whose own binding pins no
+    /// model runs in its conversation, above the harness's own default.
+    /// `backend` is absent when none is set (the harness decides, as before).
+    pub const GET_BOT_MODEL_DEFAULT: &str = "GetBotModelDefault";
+    /// `SetBotModelDefault {backend?}` → `{backend}`: set the shared bot
+    /// default, or clear it (no `backend`) so the harness's own default
+    /// decides again. Checked against the catalog exactly as a bot's own
+    /// binding is (`SetBotBinding`), and refused by name. A change reaches
+    /// every unpinned bot from its next turn: nothing is restarted, and a bot
+    /// that pinned a model is untouched. The same gate as the binding — the
+    /// person's app, and the settings bot's own conversation.
+    pub const SET_BOT_MODEL_DEFAULT: &str = "SetBotModelDefault";
     /// `CreateAutomation {botId?, name, prompt, trigger, whenMissed?, thread?,
     /// keepRunning?, model?, reasoning?, chatId?}` → the row: a standing wiring
     /// that wakes the bot when a schedule comes round, at one moment, or on an

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use zeron_proto::ModelRegistryEntry;
+use zeron_proto::{BotBinding, ModelRegistryEntry};
 
 use crate::EngineError;
 
@@ -34,6 +34,10 @@ use crate::EngineError;
 #[serde(default, rename_all = "camelCase")]
 struct State {
     entries: Vec<ModelRegistryEntry>,
+    /// The device's **shared bot default** (issue #85): the binding an
+    /// unpinned bot's own conversation runs, above the harness's own default.
+    /// Absent means the harness decides, exactly as before it existed.
+    bot_default: Option<BotBinding>,
 }
 
 /// The durable store (the RPC writes it, a spawn reads it).
@@ -194,6 +198,23 @@ impl ModelRegistry {
         let entries = lock(&self.inner.state).entries.clone();
         let index = pick(&entries, Some(bot_id), named).map_err(Rejection::into_error)?;
         Ok(entries[index].clone())
+    }
+
+    /// The device's shared bot default (issue #85): what a bot whose binding
+    /// pins no model runs in its own conversation. `None` when the person set
+    /// none, which leaves the harness's own default deciding.
+    pub fn bot_default(&self) -> Option<BotBinding> {
+        lock(&self.inner.state).bot_default.clone()
+    }
+
+    /// Set (or clear, with `None`) the shared bot default, answering what is
+    /// stored now. One row of the same file: the model choices of this device
+    /// live together, and a reader of either sees one consistent state.
+    pub fn set_bot_default(&self, binding: Option<BotBinding>) -> Option<BotBinding> {
+        self.update(|state| {
+            state.bot_default = binding;
+            state.bot_default.clone()
+        })
     }
 
     /// The default entry `bot_id`'s threads fall back to (issue #78): the

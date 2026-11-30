@@ -20,7 +20,7 @@
 //! as the person's app does, so the two surfaces' cross-bot scope has a tool
 //! behind it.
 
-use zeron_proto::ModelRegistryEntry;
+use zeron_proto::{BotBinding, ModelRegistryEntry};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -148,6 +148,53 @@ impl EngineRpc {
         self.check_binding(&entry.binding()).await?;
         let saved = self.model_registry()?.upsert(entry).map_err(failed)?;
         RpcReply::value(&saved)
+    }
+
+    /// `GetBotModelDefault {}` → `{backend}`: the device's shared bot default
+    /// (issue #85). Read-only, and the same for every caller: what an unpinned
+    /// bot runs is a device setting, not a secret.
+    pub(super) fn get_bot_model_default(
+        &self,
+        _params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let backend = self.model_registry()?.bot_default();
+        RpcReply::value(&serde_json::json!({ "backend": backend }))
+    }
+
+    /// `SetBotModelDefault {backend?}` → `{backend}`: the shared bot default
+    /// an unpinned bot's own conversation runs (issue #85). No `backend`
+    /// clears it, and the harness's own default decides again — which is
+    /// today's behaviour, unchanged.
+    ///
+    /// Checked the way a bot's own binding is (`SetBotBinding`, through the
+    /// same [`Self::check_binding`]): a harness this device does not run, or a
+    /// model or effort level it does not declare, is refused by name, never
+    /// swapped for something else.
+    pub(super) async fn set_bot_model_default(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            backend: Option<BotBinding>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let backend = match p.backend {
+            Some(mut backend) => {
+                // An empty model is *not pinned*, the reading a binding has.
+                backend.model = backend
+                    .model
+                    .map(|model| model.trim().to_string())
+                    .filter(|model| !model.is_empty());
+                self.check_binding(&backend).await?;
+                Some(backend)
+            }
+            None => None,
+        };
+        let saved = self.model_registry()?.set_bot_default(backend);
+        RpcReply::value(&serde_json::json!({ "backend": saved }))
     }
 
     /// `DeleteModelRegistryEntry {entry}` → the entry that went: `entry` names

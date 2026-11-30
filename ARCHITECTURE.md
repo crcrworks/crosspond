@@ -237,7 +237,21 @@ and deleted from the row that lists it. The **Default thread model** has a
 section of its own above them (issue #78, ADR 0025): one picker for the shared
 default and one per bot for its own, standing even with no purpose labels at
 all — it is the fallback a person sets first, and what a spawn that names no
-purpose (or one nothing answers) runs. Both surfaces are views of the same
+purpose (or one nothing answers) runs. Above every bot the page opens with a
+**Defaults** card (issue #85, ADR 0026) holding the two device-wide fallbacks
+in one place. **Bot default model** is what a bot whose own binding pins no
+model runs in its own conversation: a bot's own turns run, in order, its pinned
+binding → the shared bot default → the harness's own default. It is resolved
+from the bot row and the registry on each turn, so a change lands on every
+unpinned bot's next turn with no restart and nothing rewritten, and a bot that
+pinned a model keeps it whatever the default says (`GetBotModelDefault` /
+`SetBotModelDefault` in `model-registry.json`, checked against the catalog like
+a bot's own binding). **Thread default model** is that same shared `default`
+entry, edited in two places that read and write it through the registry's own
+calls — the card and the section's every-bot row — so neither keeps a copy and
+the two doors always agree
+(`the_card_and_the_every_bot_row_show_the_one_shared_default`). Both
+surfaces are views of the same
 rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the
 same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
 `DeleteModelRegistryEntry`), so nothing they do is UI-only: the settings bot's
@@ -355,6 +369,21 @@ name rather than skipped. The row records which entry ran (`model_entry_id`)
 and, when the default answered, the label that was asked for
 (`model_requested`) ([ADR 0025](docs/adr/0025-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)).
 
+### A bot's own turns fall back to the shared bot default (ADR 0026)
+
+What a bot's own conversation runs — the chat row that is the bot's
+`conversationChatId`, not a thread it spawned — is its binding; where the
+binding pins no model, the device's **shared bot default** answers, and only
+then the harness's own default. It is one binding in the same store
+(`botDefault` in `model-registry.json`), written by `SetBotModelDefault` (read
+by `GetBotModelDefault`, checked against the catalog exactly as `SetBotBinding`
+is, and gated like the rest of Settings → Bots), and it is resolved per turn in
+the host (`harness_for_turn`) rather than written into any bot's binding: a
+change reaches every unpinned bot's next turn with no restart, and a bot that
+pinned a model is untouched. Threads are not this — they resolve through the
+registry's labels and their own default (above) — and a bot's composer keeps
+showing the bot's own binding, since that is what the bot holds, not what this
+device would have it run on ([ADR 0026](docs/adr/0026-a-shared-bot-default-above-the-harnesss-own.md)).
 ### A bot's threads work in a home, or in a linked project (ADR 0013)
 
 Design 3.6's chain has one override: a thread with a repository runs in that

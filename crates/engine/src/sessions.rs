@@ -2783,7 +2783,7 @@ impl SessionsEngine {
                 })
             })?;
         request.prompt = prompt.to_owned();
-        let harness_id = host.harness_for_request(chat_id, &request);
+        let harness_id = host.harness_for_turn(chat_id, &mut request);
         Some((request, harness_id))
     }
 

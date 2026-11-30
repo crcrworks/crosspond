@@ -4878,6 +4878,13 @@ impl RpcService for EngineRpc {
                 Box::pin(self.set_model_registry_entry(params)).await
             }
             methods::DELETE_MODEL_REGISTRY_ENTRY => self.delete_model_registry_entry(params),
+            methods::GET_BOT_MODEL_DEFAULT => self.get_bot_model_default(params),
+            // The shared bot default (issue #85): the same gate a bot's own
+            // binding has — the person's app, and the settings bot.
+            methods::SET_BOT_MODEL_DEFAULT => {
+                self.settings_writer()?;
+                Box::pin(self.set_bot_model_default(params)).await
+            }
             methods::LIST_BOTS => self.list_bots(params),
             methods::NEW_BOT => {
                 self.settings_caller()?;

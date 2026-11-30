@@ -5,6 +5,9 @@
 //!   models.set { id?, label, botId, harness, model?, reasoning? }
 //!                                      the stored entry
 //!   models.remove { entry, botId? }    the entry that went
+//!   models.bot_default                 `{backend?}`, the device's shared bot default
+//!   models.set_bot_default { harness?, model?, reasoning? }
+//!                                      the default now (none clears it)
 //!
 //! (The Luau store spells the scope `bot` and translates it to the engine's
 //! `botId` here.) The engine is the one that checks an entry: a harness it
@@ -59,6 +62,32 @@ pub fn install(host: &ScriptHost) {
         }
         let removed = engine::get().call("DeleteModelRegistryEntry", params).await?;
         Ok(value(&removed))
+    });
+    // The device's shared **bot default** (issue #85): the binding an unpinned
+    // bot's own conversation runs, above the harness's own default. Read and
+    // written here as two doors of one setting — the Default card's bot picker
+    // — and nil (`GetBotModelDefault`'s absent backend) when none is set.
+    host.async_action("models.bot_default", |_| async move {
+        let found = engine::get().call("GetBotModelDefault", json!({})).await?;
+        Ok(value(found.get("backend").unwrap_or(&Json::Null)))
+    });
+    // Setting needs a harness to go with the model (a model is its agent's);
+    // sending none clears it, and the harness's own default decides again.
+    host.async_action("models.set_bot_default", |arg| async move {
+        let harness = arg.field("harness").map(text).unwrap_or_default();
+        let mut params = json!({});
+        if !harness.trim().is_empty() {
+            let mut backend: serde_json::Map<String, Json> = serde_json::Map::new();
+            backend.insert("harness".into(), Json::from(harness));
+            for key in ["model", "reasoning"] {
+                if let Some(v) = arg.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+                    backend.insert(key.into(), Json::from(v));
+                }
+            }
+            params["backend"] = Json::Object(backend);
+        }
+        let saved = engine::get().call("SetBotModelDefault", params).await?;
+        Ok(value(saved.get("backend").unwrap_or(&Json::Null)))
     });
 }
 
