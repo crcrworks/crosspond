@@ -271,6 +271,16 @@ to the bot, so a machine event never pretends to be bot speech. The person's own
 chat keeps its transcript unchanged; a bot's mention answer posted back into it
 (`role = "bot"`) is a speaker card there too, since the words are a bot's.
 
+### A bot's conversation appends on send (ADR 0024)
+A bot's own conversation has no synchronous turn to frame the view around, so
+sending there does not run the transcript's send glide: the prompt joins the
+conversation where it is (`ds/transcript`'s `bot_conversation` prop, set by the
+session page from the chat's `botId`), no runway is held under it, and at the
+end the list keeps following the new row. Scrolled up in the history, the
+reader's place and reading anchor stay put and `Jump to latest` is the way
+down. An ordinary chat — the person's own, or a thread a bot started (issue
+#33) — is a command and its reply, and keeps the glide.
+
 ### A bot's working folder is its home (ADR 0012)
 
 A bot's home (`{data}/bots/<botId>`, ADR 0004) is the bot's only permanent place, so it is also where the bot works (ADR 0012, design 3.6). A bot conversation's chat row stores the cwd home-relative (`~/.zeron/bots/<botId>`), exactly as a projectless chat stores a scratch folder, and the host resolves it under its own data dir and creates it when the run spawns (`repos::resolve_chat_cwd`) — so a staging or isolated profile gets its own `bots/` tree rather than `~/.zeron`. Both creation paths carry it: `create_chat_hosted` (a client's `createChat`, and `OpenBotConversation`'s chat) and `claim_chat` (a run that outran its `createChat`), keyed on the bot row naming that chat as its `conversationChatId` — a child thread carries the same `botId` but is not the conversation, so it inherits its parent's cwd like any other child, and with no project that cwd is the home (threads share the home; there is no `home/threads`). A pair created the other way round — the chat first, the bot row after — is repaired when the row lands (`attach_conversation`): a conversation that still runs in a scratch folder or `~` is moved to the home, one that already has a folder of its own keeps it. Ordinary chats keep the scratch folder unchanged. Because the home is stored home-relative but lives under the host's data dir, `repos::resolve_chat_cwd` resolves `~/.zeron/bots/<name>[/…]` under `{data}/bots` (every run, warm start, terminal cwd, file search and workspace-files root goes through it), and `chat_image_folder` admits the home by its existing rule (it refuses a folder that holds the data dir or the home, not one below them), applied to the canonical folder and strictly below `{data}/bots` — a cwd-text test would let `~/.zeron/bots/ada/../..` canonicalize to the data dir itself. `BotStore::MEMORY_TEMPLATE` carries the other half of the convention: a fixed `## This home` topic where the bot records the layout and its intent, so a fresh context does not drift the structure.

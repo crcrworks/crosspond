@@ -314,6 +314,14 @@ local function Session(id: Id?): Node
 							end
 							return { kind = "bot", id = id }
 						end,
+						-- A bot's own conversation is a room, not a command line
+						-- (issue #56): a send appends where the conversation is
+						-- instead of gliding to the top. The thread a bot started is
+						-- an ordinary chat of its own (issue #33) and keeps the glide.
+						bot_conversation = function(): boolean
+							local s = store.session:get()
+							return s ~= nil and s.bot ~= nil and s.bot ~= "" and s.bot_thread ~= true
+						end,
 						-- (A chat switched back to: whether it was left at its end.)
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil
