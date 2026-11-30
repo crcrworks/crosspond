@@ -70,7 +70,19 @@ local function long(n: number): { any }
 end
 local TRANSCRIPTS: { [string]: { any } } = {
 	s1 = long(30),
-	s2 = { { id = "x1", role = "user", text = "Hello there" }, { id = "x2", role = "assistant", text = "Hi! What shall we work on?", model = "Opus" } },
+	s2 = {
+		{ id = "x1", role = "user", text = "Hello there", at = "9:02 AM", copy = "Hello there", ms = 1700000000000 },
+		{
+			id = "x2",
+			role = "assistant",
+			text = "Hi! What shall we work on?",
+			model = "Opus",
+			at = "9:03 AM",
+			copy = "Hi! What shall we work on?",
+			ms = 1700000060000,
+			blocks = { { id = "x2:t", kind = "text", text = "Hi! What shall we work on?" } },
+		},
+	},
 }
 local META: { [string]: any } = {
 	s1 = { title = "Long chat", project = "atlas", model = "opus", effort = "high", access = "full", plan = false },
@@ -646,6 +658,11 @@ stub.warm_taken = function(id: string)
 end
 stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
+	-- What the message answers (issue #64): the target's id and the snapshot
+	-- the page took of it, as the run carries them.
+	if req.reply then
+		note(`reply:{req.reply.id or "-"}|{req.reply.role or "-"}|{req.reply.name or "-"}|{req.reply.excerpt or "-"}`)
+	end
 	-- A send carries no time of its own: the host starts its clock when it
 	-- gets it (a message held back goes with its week starting then).
 	if req.at or req.issued_at or req.sent_at or req.expires_at then
@@ -1741,6 +1758,64 @@ do
 			TRANSCRIPTS.s7 = now
 			if store.session:peek() and (store.session:peek() :: any).id == "s7" then
 				store.messages:set(now)
+			end
+		end,
+	}
+	-- `reply_given`: Short chat with messages that answer one (issue #64) —
+	-- a prompt answering the reply above it, the answer that turn got (stamped
+	-- with the prompt it answers), and a prompt answering an entry this device
+	-- never got (its snapshot the only thing left to read).
+	ui.command {
+		id = "reply_given",
+		title = "Short chat answers its messages",
+		run = function()
+			local rows = {
+				{ id = "x1", role = "user", text = "Morning — did the parser fix land?", at = "9:02 AM", copy = "Morning — did the parser fix land?", ms = 1700000000000 },
+				{
+					id = "x2",
+					role = "assistant",
+					text = "It did: the label parses in one pass now.",
+					model = "Opus",
+					at = "9:05 AM",
+					copy = "It did: the label parses in one pass now.",
+					ms = 1700000180000,
+					blocks = { { id = "x2:t", kind = "text", text = "It did: the label parses in one pass now." } },
+				},
+				{
+					id = "x3",
+					role = "user",
+					text = "And the fuzz run?",
+					at = "9:07 AM",
+					copy = "And the fuzz run?",
+					ms = 1700000220000,
+					reply = { id = "x2", role = "assistant", excerpt = "It did: the label parses in one pass now.", createdAt = 1700000180000 },
+				},
+				{
+					-- (The answer that turn got: the engine stamps it with the
+					-- prompt it answers, so the card can name the reply.)
+					id = "x4",
+					role = "assistant",
+					text = "It passed: 41 seeds, no crashes.",
+					model = "Opus",
+					at = "9:08 AM",
+					copy = "It passed: 41 seeds, no crashes.",
+					ms = 1700000240000,
+					answers = "x3",
+					blocks = { { id = "x4:t", kind = "text", text = "It passed: 41 seeds, no crashes." } },
+				},
+				{
+					id = "x5",
+					role = "user",
+					text = "About that label —",
+					at = "9:09 AM",
+					copy = "About that label —",
+					ms = 1700000280000,
+					reply = { id = "gone", role = "assistant", name = "Ada", excerpt = "the message this device never got", createdAt = 1699999000000 },
+				},
+			}
+			TRANSCRIPTS.s2 = rows
+			if store.session:peek() and (store.session:peek() :: any).id == "s2" then
+				store.messages:set(rows)
 			end
 		end,
 	}

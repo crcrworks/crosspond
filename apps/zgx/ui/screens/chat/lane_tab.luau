@@ -1245,6 +1245,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end,
 		on_mention = quote,
 		on_attach = attach_quote,
+		-- (A message answered: pinned over the composer that sends here. A
+		-- lane's own composer is the window's, so its draft is shared.)
+		on_reply = if tab.kind == "subagent" then nil else Shared.reply_to,
 		find = if split then nil else find.marks(),
 		-- (A subagent's liveness is its own doc's: no session of its own.)
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any

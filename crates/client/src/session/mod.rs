@@ -1086,6 +1086,8 @@ fn derive_pending(
                         id: pending.message_id.clone(),
                         rev,
                         message: Arc::new(SessionMessageEntry {
+                            answers: None,
+                            reply_to: None,
                             id: pending.message_id.clone(),
                             role: MessageRole::User,
                             parts: vec![MessagePart::Text {
@@ -1187,6 +1189,8 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
             id: setup_id.clone(),
             rev: st.tracker.next_rev(),
             message: Arc::new(SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: setup_id,
                 role: MessageRole::Assistant,
                 parts: vec![MessagePart::Tool {
@@ -1498,6 +1502,7 @@ impl SessionHandle {
             } else {
                 let config = chat.config.as_ref();
                 let request = RunRequest {
+                    reply_to: None,
                     prompt: content,
                     harness: config.map(|c| c.harness),
                     model: config.and_then(|c| c.model.clone()),
@@ -2108,6 +2113,8 @@ mod setup_placeholder_tests {
                 id: "m1".into(),
                 rev: 1,
                 message: Arc::new(SessionMessageEntry {
+                    answers: None,
+                    reply_to: None,
                     id: "m1".into(),
                     role: MessageRole::User,
                     parts: vec![MessagePart::Text { id: "t0".into(), text: pending.text.clone() }],

@@ -416,6 +416,8 @@ pub fn reply_entry(
     device_id: &str,
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
+        answers: None,
+        reply_to: None,
         id: row.id.clone(),
         role: zeron_doc::MessageRole::System,
         parts: vec![zeron_doc::MessagePart::BotReply {
@@ -551,6 +553,8 @@ mod tests {
 
     fn entry(id: &str, role: zeron_doc::MessageRole, text: &str) -> std::sync::Arc<zeron_doc::SessionMessageEntry> {
         std::sync::Arc::new(zeron_doc::SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.into(),
             role,
             parts: vec![zeron_doc::MessagePart::Text {

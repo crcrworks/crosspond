@@ -1165,6 +1165,9 @@ local function Composer(): Node
 				end, function() end)
 			end
 		end
+		-- What the draft answers (issue #64), read before the send clears it:
+		-- the message goes with it, and one that doesn't send puts it back.
+		local reply = shared.reply:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
@@ -1187,7 +1190,7 @@ local function Composer(): Node
 			-- its binding, which each turn reads for itself: nothing of the
 			-- composer's goes with a message sent from there.)
 			local pick = if bot_bound(store.session:peek()) then nil else shared.picks:peek()[id]
-			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
+			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried), reply = reply }
 			if pick then
 				for k, v in pick do
 					req[k] = v
@@ -1225,8 +1228,12 @@ local function Composer(): Node
 					if shared.text:peek() == "" then
 						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 					end
-					-- Its files too, before any added since.
+					-- Its files too, before any added since, and what it
+					-- answered (still there: it goes with the message).
 					shared.restore_cargo_of(id, carried)
+					if reply and shared.reply:peek() == nil then
+						shared.reply:set(reply)
+					end
 				end)
 			end
 			-- Its machine can't take it yet: kept, in the queue, till it can.
@@ -1268,6 +1275,9 @@ local function Composer(): Node
 							role = "user",
 							text = words,
 							attachments = Carried.shown(pack),
+							-- (What it answers reads over it from the first
+							-- frame, before the engine's copy comes.)
+							reply = reply,
 							-- On its way from this moment: the line under it
 							-- says so at once.
 							waiting = "sending",
@@ -1656,6 +1666,10 @@ local function Composer(): Node
 			reach = reach,
 			reach_default = cloud.reach,
 			cargo = shared.cargo,
+			-- What the draft answers (issue #64): a message's Reply pins its
+			-- target over the draft until the message goes, or is called off.
+			reply = shared.reply,
+			on_cancel_reply = shared.clear_reply,
 			on_remove_cargo = shared.remove_cargo,
 			cargo_chip = Carried.chip_spec,
 			on_attach = function()

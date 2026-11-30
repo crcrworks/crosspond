@@ -78,6 +78,7 @@ fn server(name: &str, command: &Path, tool: &str) -> McpServer {
 
 fn request(prompt: &str, cwd: &Path, env: &[(&str, &str)]) -> RunRequest {
     RunRequest {
+        reply_to: None,
         prompt: prompt.into(),
         harness: None,
         model: None,

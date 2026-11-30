@@ -186,7 +186,7 @@ not in flight is rejected with "interrupted before completion").
 | container | shape |
 | --- | --- |
 | `meta` | `{chatId, schemaVersion}` — host-only writer |
-| `messages` | list of maps: `id, role, parts, createdAt, deviceId, status?, continuationOf?, durationMs?` |
+| `messages` | list of maps: `id, role, parts, createdAt, deviceId, status?, continuationOf?, durationMs?, replyTo?, answers?` (`replyTo`: what a message answers, with the snapshot it showed then — ADR 0025; `answers`: the user message an assistant entry's turn came from) |
 | `commands` | list of maps: `id, kind, payload(json), issuedBy, issuedAt, basedOn?, expiresAt?, status, resolution?` |
 | `queue` | movable list: `{id, text, attachments?, issuedBy, issuedAt, editedAt?}` — any device may write |
 

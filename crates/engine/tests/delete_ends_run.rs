@@ -179,6 +179,7 @@ fn create_chat(core: &EngineCore, chat: &str, parent: Option<(&str, ChildKind)>)
 
 fn request(prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         env: Default::default(),
         prompt: prompt.into(),

@@ -743,6 +743,8 @@ async fn a_restart_settles_open_runs_before_anything_fires() {
         entries
             .doc()
             .push_message(&zeron_doc::SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: "run-handed".into(),
                 role: zeron_doc::MessageRole::User,
                 parts: vec![zeron_doc::MessagePart::Text {

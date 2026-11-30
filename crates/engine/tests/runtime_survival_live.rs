@@ -99,6 +99,7 @@ fn run(
     cwd: &str,
 ) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         env: Default::default(),
         prompt: prompt.into(),

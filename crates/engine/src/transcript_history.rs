@@ -141,6 +141,8 @@ mod tests {
 
     fn entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Text {

@@ -10,6 +10,7 @@
 -- the next one's (empty if none), in place: the composer stays one node.
 
 local Quote = require("@ds/quote")
+local ReplyRef = require("@ds/reply_ref")
 local Annotation = require("@ds/annotation")
 local sessions = require("@account/sessions")
 local agents = require("@account/agents")
@@ -34,6 +35,11 @@ M.atoms = ui.shared("chat.composer.atoms", {} :: { ComposerAtoms.AtomEntry })
 M.cargo = ui.shared("chat.composer.cargo", {} :: { any })
 M.quotes = ui.shared("chat.composer.quotes", {} :: { [string]: string })
 M.chosen = ui.shared("chat.composer.chosen", {} :: { [string]: boolean })
+-- The message the draft answers (issue #64): what Reply in a message's lane
+-- chose — the entry's id, and a snapshot of it taken then — held over the
+-- draft until the message goes or the reply is called off. Part of the
+-- draft: it's put away and taken out with it (`show`), and a send clears it.
+M.reply = ui.shared("chat.composer.reply", nil :: ReplyRef.Target?)
 -- Each session's agent, model, effort and Fast picked in its composer but
 -- not yet sent with (`model`, `effort`, `fast`), by session id: part of its
 -- draft, as the text is. The session takes them only when a message goes
@@ -290,8 +296,9 @@ function M.show(key: string)
 	ui.batch(function()
 		local all = table.clone(kept:peek())
 		local text, atoms, cargo, quotes, chosen = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek(), M.chosen:peek()
-		if text ~= "" or #cargo > 0 or next(chosen) ~= nil then
-			all[was] = { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen }
+		local reply = M.reply:peek()
+		if text ~= "" or #cargo > 0 or next(chosen) ~= nil or reply ~= nil then
+			all[was] = { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen, reply = reply }
 		else
 			all[was] = nil
 		end
@@ -308,6 +315,7 @@ function M.show(key: string)
 		M.cargo:set(if now then now.cargo else {})
 		M.quotes:set(if now and now.quotes then now.quotes else {})
 		M.chosen:set(if now and now.chosen then now.chosen else {})
+		M.reply:set(if now then now.reply else nil)
 	end)
 end
 
@@ -326,6 +334,9 @@ function M.take(): (string, { any }, string, { ComposerAtoms.AtomEntry })
 		M.atoms:set({})
 		M.cargo:set({})
 		M.quotes:set({})
+		-- (The message carries it now: ds/transcript's send hands it to the
+		-- composer's request first.)
+		M.reply:set(nil)
 	end)
 	-- A new chat's draft, sent: saved empty at once, not on the throttle's
 	-- next turn, which a quit in between would never reach (the message
@@ -339,9 +350,10 @@ end
 -- The draft shown, lifted out whole to be put back later (a plugin's
 -- `zeron.take_draft`): its words as typed, its chips and the passages
 -- quoted in it, the composer cleared. Nil when there's nothing to lift.
-function M.lift(): { text: string, atoms: { ComposerAtoms.AtomEntry }, cargo: { any }, quotes: { [string]: string } }?
+function M.lift(): { text: string, atoms: { ComposerAtoms.AtomEntry }, cargo: { any }, quotes: { [string]: string }, reply: ReplyRef.Target? }?
 	local text, atoms, cargo, quotes = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek()
-	if text == "" and #cargo == 0 then
+	local reply = M.reply:peek()
+	if text == "" and #cargo == 0 and reply == nil then
 		return nil
 	end
 	ui.batch(function()
@@ -349,17 +361,23 @@ function M.lift(): { text: string, atoms: { ComposerAtoms.AtomEntry }, cargo: { 
 		M.atoms:set({})
 		M.cargo:set({})
 		M.quotes:set({})
+		M.reply:set(nil)
 	end)
-	return { text = text, atoms = atoms, cargo = cargo, quotes = quotes }
+	return { text = text, atoms = atoms, cargo = cargo, quotes = quotes, reply = reply }
 end
 
 -- A lifted draft put back on the draft shown (`zeron.put_draft`). Onto an
 -- empty composer it's as it was; onto words already there, its words follow
 -- them after a blank line and its chips follow theirs, its files numbered
 -- after those there.
-function M.lay(d: { text: string, atoms: { ComposerAtoms.AtomEntry }?, cargo: { any }, quotes: { [string]: string } })
+function M.lay(d: { text: string, atoms: { ComposerAtoms.AtomEntry }?, cargo: { any }, quotes: { [string]: string }, reply: ReplyRef.Target? })
 	local here_text, here_atoms, here_cargo = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek()
 	ui.batch(function()
+		-- (What it answered goes with it, unless the draft here answers
+		-- something of its own already.)
+		if d.reply and M.reply:peek() == nil then
+			M.reply:set(d.reply)
+		end
 		if here_text == "" and #here_cargo == 0 then
 			ComposerAtoms.apply(M.text, M.atoms, d.text, if type(d.atoms) == "table" then d.atoms else {})
 			M.cargo:set(d.cargo)
@@ -400,6 +418,22 @@ function M.mention(q: Quote.Quote)
 		M.quotes:set(quotes)
 		M.text:set(Quote.add(M.text:peek(), line))
 	end)
+	M.focus:add(1)
+end
+
+-- A message answered (issue #64): Reply in its lane hands over the entry's
+-- id and a snapshot of it. The composer holds it over the draft, and the
+-- message it sends carries it. Choosing another replaces it (one message
+-- answers one thing), and nothing of the draft is put away: the words
+-- already typed stay, and now say what they answer.
+function M.reply_to(t: ReplyRef.Target)
+	M.reply:set(t)
+	M.focus:add(1)
+end
+
+-- The reply called off: the draft stays, it just answers nothing.
+function M.clear_reply()
+	M.reply:set(nil)
 	M.focus:add(1)
 end
 

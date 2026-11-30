@@ -3416,6 +3416,7 @@ mod tests {
 
     fn run_request(access: AccessMode, plan: bool) -> RunRequest {
         RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: String::new(),
             harness: None,

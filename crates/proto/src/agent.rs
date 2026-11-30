@@ -589,10 +589,64 @@ pub struct ModelOptionChoice {
     pub label: String,
 }
 
+/// The transcript entry a message answers (issue #64): a stable reference to
+/// the entry, plus an immutable snapshot of it so a row still reads when the
+/// target can't be resolved (deleted, or not arrived on this device yet).
+///
+/// The snapshot is presentation/context, never identity: `id` is the link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyTarget {
+    /// The answered entry's id (`SessionMessageEntry.id`).
+    pub id: String,
+    /// Its role, as the doc spells it: `user`, `assistant` or `system`.
+    pub role: String,
+    /// The speaker's name where the row had one (a bot's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A short excerpt of what it said, on one line.
+    pub excerpt: String,
+    /// When it was said (epoch millis).
+    pub created_at: i64,
+}
+
+impl ReplyTarget {
+    /// The block the harness reads ahead of the person's words: who is being
+    /// answered, what they said, and the id that names them. Never the only
+    /// copy of the words (the person's text follows it), just their context.
+    pub fn prompt_block(&self) -> String {
+        let who = match self.role.as_str() {
+            "assistant" => self.name.clone().unwrap_or_else(|| "the assistant".into()),
+            "system" => "a system notice".into(),
+            _ => self.name.clone().unwrap_or_else(|| "the person".into()),
+        };
+        let mut block = String::from("[reply]\nReplying to ");
+        block.push_str(&who);
+        block.push_str(" (message id ");
+        block.push_str(&self.id);
+        block.push_str(", ");
+        block.push_str(&self.role);
+        block.push_str("):\n");
+        for line in self.excerpt.lines() {
+            block.push_str("> ");
+            block.push_str(line);
+            block.push('\n');
+        }
+        block.push_str("[/reply]");
+        block
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunRequest {
     pub prompt: String,
+    /// The message this run's prompt answers (issue #64). Additive +
+    /// serde-defaulted: an old host ignores it, and the run is an ordinary
+    /// prompt; the engine stamps it on the transcript entry as `replyTo` and
+    /// hands the harness the block it makes, never into the doc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyTarget>,
     /// The harness picked at send time. Rides the command plane so
     /// claim-on-first-command (chat row still in flight on the registry
     /// channel) dispatches — and records — the picked harness instead of the
@@ -701,9 +755,11 @@ impl std::fmt::Debug for RunRequest {
             mcp,
             env,
             extra_mcp,
+            reply_to,
         } = self;
         f.debug_struct("RunRequest")
             .field("prompt", prompt)
+            .field("reply_to", reply_to)
             .field("harness", harness)
             .field("model", model)
             .field("reasoning", reasoning)
@@ -1591,6 +1647,7 @@ mod tests {
         assert!(json.get("attachments").is_none());
         // Populated lists round-trip.
         let req = RunRequest {
+            reply_to: None,
             attachments: vec!["/tmp/a.png".into()],
             ..req
         };
@@ -1610,6 +1667,7 @@ mod tests {
         assert!(json.get("worktree").is_none());
         // A populated spec round-trips camelCased.
         let req = RunRequest {
+            reply_to: None,
             worktree: Some(WorktreeSpec {
                 repo_path: "/repos/comet".into(),
                 base: "main".into(),
@@ -1622,6 +1680,49 @@ mod tests {
         assert_eq!(json["worktree"]["spaceId"], "space-1");
         let round: RunRequest = serde_json::from_value(json).unwrap();
         assert_eq!(round.worktree, req.worktree);
+    }
+
+    /// A reply target rides the run request additively (issue #64): old-wire
+    /// JSON parses without it, `None` serializes away, a target round-trips
+    /// camelCased, and the harness's block names the speaker, the words and
+    /// the stable id.
+    #[test]
+    fn run_request_reply_target_default_round_trip_and_block() {
+        let old = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#;
+        let req: RunRequest = serde_json::from_str(old).unwrap();
+        assert!(req.reply_to.is_none());
+        let json = serde_json::to_value(&req).unwrap();
+        assert!(json.get("replyTo").is_none());
+        let req = RunRequest {
+            reply_to: Some(ReplyTarget {
+                id: "m-7".into(),
+                role: "assistant".into(),
+                name: Some("Ada".into()),
+                excerpt: "the parser fix is in".into(),
+                created_at: 1_700_000_000_000,
+            }),
+            ..req
+        };
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["replyTo"]["id"], "m-7");
+        assert_eq!(json["replyTo"]["createdAt"], 1_700_000_000_000i64);
+        let round: RunRequest = serde_json::from_value(json).unwrap();
+        assert_eq!(round.reply_to, req.reply_to);
+        let block = req.reply_to.as_ref().unwrap().prompt_block();
+        assert!(block.contains("Replying to Ada"), "{block}");
+        assert!(block.contains("message id m-7"), "{block}");
+        assert!(block.contains("> the parser fix is in"), "{block}");
+        // A person's message with no name still reads as the person.
+        let block = ReplyTarget {
+            id: "m-8".into(),
+            role: "user".into(),
+            name: None,
+            excerpt: "why\ndoes it\nbreak".into(),
+            created_at: 0,
+        }
+        .prompt_block();
+        assert!(block.contains("Replying to the person"), "{block}");
+        assert!(block.contains("> why\n> does it\n> break"), "{block}");
     }
 
     /// Credential-broker secrets ride `RunRequest::env` from the host to the

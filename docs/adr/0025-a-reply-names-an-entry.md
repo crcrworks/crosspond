@@ -1,0 +1,74 @@
+# ADR 0025: A reply names an entry, and carries what it said
+
+- Status: Accepted
+- Date: 2026-12-02
+- Issue: #64
+
+## Context
+
+A conversation is read as a line of turns, and a person often answers one part
+of it: a prompt three replies back, a bot's claim, a line of mail from another
+bot. Until now the only way to say so was to quote it in the message's own
+words — the harness then sees a message that begins with someone else's text and
+cannot tell a citation from a fact.
+
+Two things had to be decided before the affordance could exist:
+
+1. **What identifies the answered message.** A transcript entry already has one
+   stable thing: `SessionMessageEntry.id`, the id the engine writes and every
+   later entry, lane and child thread refers to. Everything else about a row —
+   its role, the name it speaks under, its words, its time — either changes as
+   the entry settles (a streaming reply's text) or is absent from the device
+   that reads it (mail from a bot, a message from before this device was
+   paired).
+2. **Where the reference is rendered from.** A row's answerer must be able to
+   draw the reference without being able to read the transcript around it — on
+   another device, after the session's doc was compacted, or when the target is
+   simply gone.
+
+## Decision
+
+1. **The id is the reference.** `SessionMessageEntry.reply_to` is a
+   `zeron_proto::ReplyTarget`: `id` (the answered entry's `SessionMessageEntry.id`),
+   plus `role`, `name`, `excerpt` and `created_at`. The id is never derived from
+   the excerpt, and the excerpt is never parsed back into anything; it is
+   presentation, captured at the moment the reply is chosen.
+
+2. **The snapshot is captured with the reference.** Choosing Reply in the
+   transcript's lane takes the target's role, the name it speaks under, its
+   first words (an excerpt, one line) and its time, and the composer pins that
+   under a `Replying to <who>` preview. The engine backfills `created_at` from
+   the answered entry when the sender had only a clock time (a row's `at` is a
+   formatted time, not an instant).
+
+3. **The reference is additive on the wire and in the doc.** Both
+   `RunRequest.reply_to` and `SessionMessageEntry.reply_to` are optional and
+   skipped when absent (`replyTo`). An old host ignores it; an old doc reads as
+   messages that answer nothing. A doc whose `replyTo` doesn't parse keeps its
+   entry and loses only the reference (`doc/schema.rs`): a reference is not
+   worth a message.
+
+4. **The harness gets a block, the doc keeps the words.** Prompt construction
+   (`engine/src/sessions.rs`) prepends `ReplyTarget::prompt_block()` to the wire
+   prompt — a `[reply] … [/reply]` block naming who is being answered, the entry
+   id, and the excerpt as a quote — and never writes it into the transcript. The
+   doc records what the person said; the harness is told what it answers.
+
+5. **A row that answers something wears the reference; the target is optional.**
+   `ds/transcript` draws a compact strip (`ds/reply_ref`) above the message's
+   words. Activating it moves the view to the target's row and briefly lights it
+   when the row is in the transcript; when it isn't — another device's message,
+   a compacted doc — the stored snapshot is what reads, and the activation is
+   quiet (nothing to go to, nothing to say about it).
+
+## Consequences
+
+- A reply survives a restart, another device, and a compacted transcript: the
+  strip is drawn from the entry's own fields.
+- The engine, the harness adapters and the transcript all read one type, and the
+  wire and the doc differ in one field rather than in shape.
+- A reply's excerpt can go stale relative to the target's settled text (a
+  streaming reply keeps growing). That is accepted: the strip is a pointer, not
+  a copy — the row it points at is the message.
+- Not in this change: replying to a selection of a message, threads branching
+  from a reply, and any change to how a harness displays the block.

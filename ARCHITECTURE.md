@@ -197,22 +197,28 @@ surface (`ui/screens/panel/bot_info.luau`) rather than the panel's home, and it
 has no tab bar while no tab is open on it (ADR 0016, issue #38). Its
 operational view is who the bot is (avatar, name, `bot` badge, `@handle`,
 device, its conversation's state dot), its tools as icons alone (browser,
-terminal, files) with what its turns run (its binding's harness) at the row's
-end, then **Running** (its open threads, newest first — newest *created*, the
-archive's own order — each with a state glyph,
-when it moved and a badge, a click opening the child's chat), **Automations**
-(a standing empty state until the engine has them, issue #31) and the **All
-threads** row with every thread it ever started counted, which opens the
-archive tab. The gear at the pane's top right swaps the same pane to the bot's
-settings — collapsible groups of profile, model (its binding; the purpose
-labels its threads may be started on, read here and edited on the Bots page),
-MCP servers, skills (the agent's own list for this conversation, through
-`chat.invocations`), memory and automations — and the gear or the back control
-returns. The profile's name is a field (`RenameBot`) and the model group's
-picker and effort write `SetBotBinding`; the thread models are read-only here,
-because a label is shared or a bot's own and that scope belongs where it can be
-seen (ADR 0022). Narrow first: every value wraps under
-its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
+terminal, files) at its action row's end, and then the bot at work in cards of
+their own (issue #84) — the settings pages' card worn at the pane's width:
+**Running** and **Automations** each with a title and its count over a
+hairline, the archive in a card of its own holding its one row: **Running**
+(its open threads, newest first — newest *created*, the archive's own order —
+each with a state glyph, when it moved and a badge, a click opening the child's
+chat),
+**Automations** (a quiet line until the engine has them, issue #31) and the
+**All threads** row with every thread it ever started counted, in a card of its
+own, which opens the archive tab. What its turns run is the model group's to
+say rather than a status label under its name: the pane's trailing corner is
+spent on the bot's own tools. The gear at the pane's top right swaps the same
+pane to the bot's settings — collapsible groups, each one card whose open
+content stands in from its edge under the group's hairline: profile, model (its
+binding; the purpose labels its threads may be started on, read here and edited
+on the Bots page), MCP servers, skills (the agent's own list for this
+conversation, through `chat.invocations`), memory and automations — and the
+gear or the back control returns. The profile's name is a field (`RenameBot`)
+and the model group's picker and effort write `SetBotBinding`; the thread
+models are read-only here, because a label is shared or a bot's own and that
+scope belongs where it can be seen (ADR 0022). Narrow first: every value wraps
+under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
 
@@ -227,24 +233,25 @@ picker sets one model on every selected bot at once, the bulk edit a settings
 bot makes by calling `configure_bot_model` per bot. The registry itself is
 edited here: a purpose label is added with the model it means and its scope
 (shared, or one bot's own, which wins over a shared label of the same name),
-and deleted from the row that lists it. The page opens with a **Defaults**
-card (issue #85, ADR 0026) above every bot, holding the two device-wide
-fallbacks in one place. **Bot default model** is what a bot whose own binding
-pins no model runs in its own conversation: a bot's own turns run, in order,
-its pinned binding → the shared bot default → the harness's own default. It is
-resolved from the bot row and the registry on each turn, so a change lands on
-every unpinned bot's next turn with no restart and nothing rewritten, and a bot
-that pinned a model keeps it whatever the default says (`GetBotModelDefault` /
-`SetBotModelDefault` in `model-registry.json`, checked against the catalog
-like a bot's own binding). **Thread default model** is the shared `default`
-entry of the registry (issue #78, ADR 0025), and what a thread whose spawn
-names no purpose, or names one nothing answers, falls back to. The card keeps no
-copy: it reads and writes that entry through the registry's own calls, exactly
-as the **Thread models** section's every-bot row below does, so the two doors
-always agree (`the_card_and_the_every_bot_row_show_the_one_shared_default`).
-The per-bot thread defaults stand in the section below the card, one picker per
-bot for its own, which wins over the shared one and stands even with no purpose
-labels at all. Both surfaces are views of the same
+and deleted from the row that lists it. The **Default thread model** has a
+section of its own above them (issue #78, ADR 0025): one picker for the shared
+default and one per bot for its own, standing even with no purpose labels at
+all — it is the fallback a person sets first, and what a spawn that names no
+purpose (or one nothing answers) runs. Above every bot the page opens with a
+**Defaults** card (issue #85, ADR 0026) holding the two device-wide fallbacks
+in one place. **Bot default model** is what a bot whose own binding pins no
+model runs in its own conversation: a bot's own turns run, in order, its pinned
+binding → the shared bot default → the harness's own default. It is resolved
+from the bot row and the registry on each turn, so a change lands on every
+unpinned bot's next turn with no restart and nothing rewritten, and a bot that
+pinned a model keeps it whatever the default says (`GetBotModelDefault` /
+`SetBotModelDefault` in `model-registry.json`, checked against the catalog like
+a bot's own binding). **Thread default model** is that same shared `default`
+entry, edited in two places that read and write it through the registry's own
+calls — the card and the section's every-bot row — so neither keeps a copy and
+the two doors always agree
+(`the_card_and_the_every_bot_row_show_the_one_shared_default`). Both
+surfaces are views of the same
 rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the
 same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
 `DeleteModelRegistryEntry`), so nothing they do is UI-only: the settings bot's
@@ -377,7 +384,6 @@ pinned a model is untouched. Threads are not this — they resolve through the
 registry's labels and their own default (above) — and a bot's composer keeps
 showing the bot's own binding, since that is what the bot holds, not what this
 device would have it run on ([ADR 0026](docs/adr/0026-a-shared-bot-default-above-the-harnesss-own.md)).
-
 ### A bot's threads work in a home, or in a linked project (ADR 0013)
 
 Design 3.6's chain has one override: a thread with a repository runs in that

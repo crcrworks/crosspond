@@ -205,6 +205,8 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
     let mut w = worker(390.0);
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
             parts: vec![
@@ -250,6 +252,8 @@ fn work_handed_over_shows_a_line_per_chat() {
     (*resolved, *chats) = (true, vec!["c1".into(), String::new()]);
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
             parts,
@@ -295,6 +299,8 @@ fn work_handed_over_says_how_each_chat_stands() {
     *chats = vec!["chat-release-audit".into(), "chat-release-notes".into(), "chat-release-bench".into()];
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
             parts,
@@ -339,6 +345,8 @@ fn question_chip_reads_what_was_answered() {
         let mut w = worker(390.0);
         w.input = TranscriptInput {
             entries: vec![Arc::new(SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: "a".into(),
                 role: MessageRole::Assistant,
                 parts: vec![MessagePart::Input { id: "r1".into(), request_id: "r1".into(), questions, resolved, answers }],
@@ -412,6 +420,8 @@ fn thinking_renders_styled_markdown_not_markers() {
     let mut w = worker(390.0);
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Reasoning { id: "r0".into(), text: reasoning.into() }],
@@ -452,6 +462,8 @@ fn thinking_renders_styled_markdown_not_markers() {
         let mut w = worker(width);
         w.input = TranscriptInput {
             entries: vec![Arc::new(SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: "a".into(),
                 role: MessageRole::Assistant,
                 parts: vec![MessagePart::Reasoning { id: "r0".into(), text: reasoning.into() }],
@@ -485,6 +497,8 @@ fn streaming_thought_markdown_settles_to_the_fresh_parse() {
     let text = "**Checking** the `parser`\n\n1. first step\n2. second with [docs](https://example.com)\n\n> note\n\n```rust\nfn main() {}\n```";
     let entry = |status: MessageStatus, text: &str| {
         Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Reasoning { id: "r0".into(), text: text.to_owned() }],
@@ -535,6 +549,8 @@ fn thought_input(text: &str, streaming: bool) -> TranscriptInput {
     use zeron_doc::schema::{MessageRole, SessionMessageEntry};
     TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Reasoning { id: "r0".into(), text: text.to_owned() }],
@@ -677,6 +693,8 @@ fn bench_layout_passes() {
         text.push_str(["word ", "more ", "text\n\n", "`code` ", "**bold** "][i % 5]);
         let mut e = entries.clone();
         e.push(Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "live".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Text { id: "t0".into(), text: text.clone() }],
@@ -816,6 +834,8 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
         let mut w = worker(390.0);
         w.input = TranscriptInput {
             entries: vec![Arc::new(SessionMessageEntry {
+                answers: None,
+                reply_to: None,
                 id: "a".into(),
                 role: MessageRole::Assistant,
                 parts: vec![spawn(status)],
@@ -882,6 +902,8 @@ fn visual_rows_take_the_height_their_worker_measures() {
     view.set_viewport(390.0, 1.0);
     view.set_input(TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: "a1".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Visual { id: "v1".into(), path: "up/v1-visual.luau".into(), title: "Chart".into() }],
@@ -1522,6 +1544,8 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
     use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
     let error = |id: &str, message: &str| {
         Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Error { id: "e".into(), message: message.into() }],

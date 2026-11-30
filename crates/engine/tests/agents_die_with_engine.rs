@@ -90,6 +90,7 @@ impl Drop for Cleanup {
 
 fn request(mode: &str, work: &Path) -> RunRequest {
     RunRequest {
+        reply_to: None,
         prompt: "hello".into(),
         harness: None,
         model: None,
