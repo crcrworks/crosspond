@@ -1593,6 +1593,18 @@ ui.command {
 		seed()
 	end,
 }
+-- Ada's own conversation with a history to read (issue #56): a bot's
+-- conversation long enough that its view can be scrolled up from its end.
+ui.command {
+	id = "bot_history",
+	title = "Ada's conversation has a history",
+	run = function()
+		TRANSCRIPTS.z1 = long(12)
+		if opened == "z1" then
+			store.messages:set(TRANSCRIPTS.z1)
+		end
+	end,
+}
 -- A session of long messages (each folds to five lines).
 do
 	local long_chat = {}
