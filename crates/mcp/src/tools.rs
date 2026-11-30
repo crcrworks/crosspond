@@ -51,8 +51,10 @@ use tasks::{
     START_TASK, TASKS, UPDATE_TASK, StartTaskArgs, TasksArgs, UpdateTaskArgs,
 };
 use workflows::{
-    WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CRITERIA, WORKFLOW_JUDGMENT, WORKFLOW_SKILL,
-    WORKFLOW_STATE, WORKFLOW_VERDICT, WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowCriteriaArgs,
+    WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CHILD_REPORT, WORKFLOW_CRITERIA,
+    WORKFLOW_FANOUT, WORKFLOW_JUDGMENT, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_VERDICT,
+    WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs, WorkflowCriteriaArgs,
+    WorkflowFanoutArgs,
     WorkflowJudgmentArgs, WorkflowSkillArgs, WorkflowStateArgs, WorkflowVerdictArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
@@ -164,6 +166,10 @@ const WORKFLOW_JUDGMENT_DESCRIPTION: &str = "Ask for this stage to be judged, wh
 
 const WORKFLOW_VERDICT_DESCRIPTION: &str = "Record your judgment of the stage you were built to judge. `advance` if it is complete against the frozen criteria, `loopBack` if it needs another round, `escalate` if it cannot be judged here or the person has to decide. Read the deliverables in full first — the run's artifacts are files, and their summaries are not a substitute. `reason` is what you checked and what you found, and `inputs` names the deliverables the verdict rests on. This is the one write a judging chat has: it does not edit, it does not advance the run, and a verdict from the chat that did the work is refused by name.";
 
+const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: abandon` with a `reason` gives up on the children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again.";
+
+const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the parent whose fan-out you are one child of. Call it once, when the work is done or stopped: `outcome` is `succeeded` (you produced the work), `failed` (you could not) or `cancelled`; `reason` says what you did or what stopped you; `content` is the work itself — the change, the findings, the evidence — not a promise to write it. The engine writes it to the parent run's own directory and records it against your child row, and the parent's join reads it with the other children's reports. This is your one write: you cannot move the run, record deliverables, judge it or fan it out — the parent joins and moves, and independence is what makes your report worth reading.";
+
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
 /// the boundary and brief discipline the engine states in the bot's prompt
@@ -192,6 +198,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     let bot = origin_bot_id(origin);
     let bot_workspace = origin.bot_workspace;
     let workflow_judge = is_workflow_judge(origin);
+    let workflow_child = is_workflow_child(origin);
     let waits = origin.chat_id.is_some() && origin.waits_on_background;
     let delegation = match origin.chat_id {
         Some(_) => origin.delegation,
@@ -234,11 +241,14 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // The judging chat reads the same position (issue #87) but may
             // record nothing but the verdict, so it gets the read tools and
             // the verdict and none of the writes.
-            WORKFLOW_STATE | WORKFLOW_SKILL => bot_workspace || workflow_judge,
-            WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_JUDGMENT => {
-                bot_workspace
-            }
+            // A fan-out child reads the run it works for and reports its own
+            // outcome; it is refused the writes, the fan-out and the verdict
+            // (issue #89), so several children cannot move one stage.
+            WORKFLOW_STATE | WORKFLOW_SKILL => bot_workspace || workflow_judge || workflow_child,
+            WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_JUDGMENT
+            | WORKFLOW_FANOUT => bot_workspace,
             WORKFLOW_VERDICT => workflow_judge,
+            WORKFLOW_CHILD_REPORT => workflow_child,
             // Making and configuring bots is the settings bot's job, not
             // every bot's (design 3.9): offered only in its conversation,
             // and the engine refuses any other caller as well.
@@ -253,6 +263,13 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
 /// conversation, and an empty id is nobody.
 fn origin_bot_id(origin: &Origin) -> Option<&str> {
     origin.bot_id.as_deref().filter(|bot| !bot.is_empty())
+}
+
+fn is_workflow_child(origin: &Origin) -> bool {
+    origin
+        .workflow_child
+        .as_deref()
+        .is_some_and(|child| !child.is_empty())
 }
 
 fn is_workflow_judge(origin: &Origin) -> bool {
@@ -632,6 +649,33 @@ fn catalog() -> Vec<ToolDef> {
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "The deliverable names this verdict rests on." }
                 },
                 "required": ["verdict", "reason"]
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_FANOUT,
+            description: WORKFLOW_FANOUT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "join", "abandon"], "description": "`start` (default): build the children and send them their briefs. `join`: collect them once they have reported. `abandon`: give up on them on the record, with a reason." },
+                    "children": { "type": "array", "description": "For start: two or more independent children, each with its own `label` (how the join names it) and `brief` (what it is to do, self-contained — it sees none of the others' work).", "items": { "type": "object", "properties": { "label": { "type": "string", "description": "Unique within the fan-out, e.g. `verifier-a`." }, "brief": { "type": "string", "description": "The one thing this child does, self-contained." }, "readOnly": { "type": "boolean", "description": "Default true: a read-only child cannot edit what it checks. `false` lets it edit within this chat's sandbox — for parallel implementation, not for review." } }, "required": ["label", "brief"] } },
+                    "join": { "type": "string", "enum": ["all", "any", "quorum"], "description": "For start: how the children must end for the stage to move. `all` (default): every child succeeded. `any`: one success is enough. `quorum`: `quorum` successes are." },
+                    "quorum": { "type": "integer", "description": "For start with `join: \"quorum\"`: how many children must succeed." },
+                    "reason": { "type": "string", "description": "For abandon: why the children are given up on. The running ones are cancelled with it." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_CHILD_REPORT,
+            description: WORKFLOW_CHILD_REPORT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "outcome": { "type": "string", "enum": ["succeeded", "failed", "cancelled"], "description": "`succeeded`: you produced the work. `failed`: you could not. `cancelled`: you stopped on instruction." },
+                    "reason": { "type": "string", "description": "What you did, or what stopped you. Required unless you succeeded." },
+                    "content": { "type": "string", "description": "What you produced: the work itself, written to the parent run's directory." }
+                },
+                "required": ["outcome"]
             }),
         },
         ToolDef {
@@ -1610,6 +1654,12 @@ impl Tools {
             }
             WORKFLOW_VERDICT => {
                 Box::pin(self.workflow_verdict(parse::<WorkflowVerdictArgs>(args)?)).await
+            }
+            WORKFLOW_FANOUT => {
+                Box::pin(self.workflow_fanout(parse::<WorkflowFanoutArgs>(args)?)).await
+            }
+            WORKFLOW_CHILD_REPORT => {
+                Box::pin(self.workflow_child_report(parse::<WorkflowChildReportArgs>(args)?)).await
             }
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
@@ -3583,7 +3633,11 @@ mod tests {
                 | methods::SET_WORKFLOW_CRITERIA
                 | methods::RECORD_WORKFLOW_ARTIFACT
                 | methods::START_WORKFLOW_JUDGMENT
-                | methods::RECORD_WORKFLOW_VERDICT => {
+                | methods::RECORD_WORKFLOW_VERDICT
+                | methods::START_WORKFLOW_FAN_OUT
+                | methods::RECORD_WORKFLOW_CHILD_OUTCOME
+                | methods::JOIN_WORKFLOW_FAN_OUT
+                | methods::ABANDON_WORKFLOW_FAN_OUT => {
                     self.writes
                         .lock()
                         .unwrap()
@@ -4201,6 +4255,40 @@ mod tests {
             );
         }
 
+        // A stage that fans out (issue #89): the work chat is offered the
+        // tool, and the child the engine builds is offered its report and the
+        // read side, and nothing that moves or judges the run.
+        assert!(thread.has(WORKFLOW_FANOUT), "the work chat fans out");
+        let child = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-child".into()),
+                device_id: Some("dev-local".into()),
+                workflow_child: Some("child-1".into()),
+                ..Default::default()
+            },
+        );
+        for name in [WORKFLOW_STATE, WORKFLOW_SKILL, WORKFLOW_CHILD_REPORT] {
+            assert!(child.list().iter().any(|def| def.name == name), "a child gets {name}");
+        }
+        for name in [
+            WORKFLOW_ADVANCE,
+            WORKFLOW_CRITERIA,
+            WORKFLOW_ARTIFACT,
+            WORKFLOW_JUDGMENT,
+            WORKFLOW_FANOUT,
+            WORKFLOW_VERDICT,
+        ] {
+            assert!(
+                !child.list().iter().any(|def| def.name == name),
+                "a child moves nothing: {name}"
+            );
+        }
+        assert!(
+            !plain.list().iter().any(|def| def.name == WORKFLOW_CHILD_REPORT),
+            "only a chat built as a fan-out child reports one"
+        );
+
         let read = tools
             .call(WORKFLOW_STATE, json!({}))
             .await
@@ -4272,6 +4360,53 @@ mod tests {
             .expect_err("a verdict needs its reason");
         assert!(refused.to_string().contains("reason"), "{refused}");
 
+        // The fan-out tools (issue #89): children are named, not implied.
+        let refused = tools
+            .call(
+                WORKFLOW_FANOUT,
+                json!({ "action": "start", "children": [{ "label": "a", "brief": "look" }] }),
+            )
+            .await
+            .expect_err("one child is just the stage");
+        assert!(refused.to_string().contains("two or more"), "{refused}");
+        let fanned = tools
+            .call(
+                WORKFLOW_FANOUT,
+                json!({
+                    "action": "start",
+                    "children": [
+                        { "label": "verifier-a", "brief": "check the diff" },
+                        { "label": "verifier-b", "brief": "run the suite" },
+                    ],
+                }),
+            )
+            .await
+            .expect("fan out");
+        assert!(fanned["fanout"].is_null() || fanned["fanout"]["open"].is_boolean(), "{fanned}");
+        let refused = tools
+            .call(WORKFLOW_FANOUT, json!({ "action": "abandon" }))
+            .await
+            .expect_err("abandoning needs its reason");
+        assert!(refused.to_string().contains("reason"), "{refused}");
+        let joined = tools
+            .call(WORKFLOW_FANOUT, json!({ "action": "join" }))
+            .await
+            .expect("join");
+        assert_eq!(joined["joined"], true, "{joined}");
+        let reported = child
+            .call(
+                WORKFLOW_CHILD_REPORT,
+                json!({ "outcome": "succeeded", "reason": "checked it", "content": "no findings" }),
+            )
+            .await
+            .expect("a child reports");
+        assert!(reported.get("run").is_some(), "{reported}");
+        let refused = child
+            .call(WORKFLOW_CHILD_REPORT, json!({ "outcome": "failed" }))
+            .await
+            .expect_err("a failure needs its reason");
+        assert!(refused.to_string().contains("reason"), "{refused}");
+
         let writes = world.writes.lock().unwrap().clone();
         let by_method = |method: &str| {
             writes
@@ -4295,6 +4430,22 @@ mod tests {
             by_method(methods::RECORD_WORKFLOW_ARTIFACT)["content"],
             "what changed"
         );
+        assert_eq!(
+            by_method(methods::START_WORKFLOW_FAN_OUT)["children"][0]["label"],
+            "verifier-a"
+        );
+        assert_eq!(
+            by_method(methods::START_WORKFLOW_FAN_OUT)["children"][0]["readOnly"],
+            json!(true),
+            "a child is read-only unless the caller says otherwise"
+        );
+        assert_eq!(
+            by_method(methods::RECORD_WORKFLOW_CHILD_OUTCOME)["outcome"],
+            "succeeded"
+        );
+        assert!(writes
+            .iter()
+            .any(|(method, _)| method == methods::JOIN_WORKFLOW_FAN_OUT));
         let reads = world.reads.lock().unwrap();
         assert!(
             reads.iter().any(|(method, _)| method == methods::GET_WORKFLOW_STATE),

@@ -166,6 +166,230 @@ pub struct WorkflowJudgment {
     pub sent_at: Option<DateTime<Utc>>,
 }
 
+/// How a fan-out's children are joined (issue #89). The machine only counts
+/// outcomes and compares them to the rule; what a `succeeded` child means is
+/// still the parent stage's business.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JoinRule {
+    /// Every child has to succeed: one failure leaves the join unsatisfied.
+    All,
+    /// The first success is enough: the other children are cancelled by the
+    /// join itself, and that cancellation is recorded, not silent.
+    Any,
+    /// At least `quorum` successes: the rest are cancelled the same way.
+    Quorum,
+}
+
+impl JoinRule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JoinRule::All => "all",
+            JoinRule::Any => "any",
+            JoinRule::Quorum => "quorum",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<JoinRule> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "all" | "every" => Some(JoinRule::All),
+            "any" | "first" => Some(JoinRule::Any),
+            "quorum" | "most" => Some(JoinRule::Quorum),
+            _ => None,
+        }
+    }
+
+    /// Whether `succeeded` successes satisfy this rule on their own. `all`
+    /// needs the child count, so it is answered by `WorkflowFanOut::satisfied`
+    /// rather than here.
+    pub fn satisfied_by(self, succeeded: usize, quorum: u32) -> bool {
+        match self {
+            JoinRule::All => false,
+            JoinRule::Any => succeeded >= 1,
+            JoinRule::Quorum => succeeded >= quorum.max(1) as usize,
+        }
+    }
+}
+
+/// What a child execution ended with. Every child that stops has one of these
+/// in the ledger: a failure or a cancellation is an outcome the join reads, not
+/// a silence the parent hangs on (issue #89).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChildOutcome {
+    /// It handed its work over.
+    Succeeded,
+    /// It could not: the reason says what it hit.
+    Failed,
+    /// It was stopped — by the join that no longer needed it, or by the parent
+    /// that gave up on it.
+    Cancelled,
+}
+
+impl ChildOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChildOutcome::Succeeded => "succeeded",
+            ChildOutcome::Failed => "failed",
+            ChildOutcome::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ChildOutcome> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "succeeded" | "succeed" | "success" | "ok" | "done" => Some(ChildOutcome::Succeeded),
+            "failed" | "fail" | "error" => Some(ChildOutcome::Failed),
+            "cancelled" | "canceled" | "cancel" | "stopped" => Some(ChildOutcome::Cancelled),
+            _ => None,
+        }
+    }
+
+    /// Whether this outcome is the work the join was waiting for.
+    pub fn succeeded(self) -> bool {
+        matches!(self, ChildOutcome::Succeeded)
+    }
+}
+
+/// What one child handed back, recorded in the parent's run: the outcome, why,
+/// and where its content lives (a file in the run's own directory — an
+/// immutable reference once the join has read it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowChildOutcomeRow {
+    pub outcome: ChildOutcome,
+    /// The child's own words about what it produced or what it hit.
+    #[serde(default)]
+    pub reason: String,
+    /// The content it handed over, relative to the profile's `workflow-artifacts`
+    /// directory. `None` when it produced nothing (a failure, a cancellation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub bytes: u64,
+    /// The context that recorded it: the child itself, or the parent reporting a
+    /// child that could not report.
+    pub by: String,
+    pub at: DateTime<Utc>,
+}
+
+/// One independent child execution of a stage (issue #89): a chat the engine
+/// built for it, what it was told, and what it ended with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowChild {
+    pub id: String,
+    /// Its position in the fan-out, 1-based: what a replacement reuses.
+    pub slot: u32,
+    /// The caller's short name for it (`verifier-a`): how the join names it.
+    pub label: String,
+    /// The context that runs it — never the run's own chat.
+    pub chat_id: String,
+    /// Built read-only: the child can read and report, and cannot edit. This is
+    /// the construction, not an instruction it is asked to follow.
+    pub read_only: bool,
+    /// What it was told to do, kept so a restart resumes the same brief.
+    pub brief: String,
+    pub started_at: DateTime<Utc>,
+    /// When its brief reached the durable queue. `None` on a crash between the
+    /// row and the send, so a retry sends it once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<DateTime<Utc>>,
+    /// Its outcome, once it stopped — the one thing the join reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<WorkflowChildOutcomeRow>,
+}
+
+impl WorkflowChild {
+    /// Whether the child is still running (nothing has been recorded for it).
+    pub fn running(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    /// Whether its work is the work the join waits for.
+    pub fn succeeded(&self) -> bool {
+        self.outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.outcome.succeeded())
+    }
+}
+
+/// The children one stage of one visit spawned, and the join that collects
+/// them (issue #89). A fan-out is a row of its own rather than a flag on the
+/// stage, so its children, their identities and their outcomes survive a
+/// restart as data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowFanOut {
+    pub id: String,
+    /// The stage that fanned out.
+    pub stage: String,
+    /// Which visit to it: a loop revisits `review`, and its second round fans
+    /// out its own children rather than reusing the first round's.
+    #[serde(default = "one_visit")]
+    pub visit: u32,
+    pub join: JoinRule,
+    /// The successes a `quorum` join needs (ignored by the other rules).
+    #[serde(default)]
+    pub quorum: u32,
+    pub children: Vec<WorkflowChild>,
+    /// When the join was satisfied: after it, the outcomes are read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_at: Option<DateTime<Utc>>,
+    /// Why the parent gave up on it instead of joining: a child that will never
+    /// report must not hang the stage, and a join that timed out silently would
+    /// be the silence the ledger exists to prevent. `Some` only with
+    /// `joined_at`, and then the abandonment is what the stage moved on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned: Option<String>,
+    pub started_at: DateTime<Utc>,
+}
+
+impl WorkflowFanOut {
+    /// The children that produced the work the join waits for.
+    pub fn succeeded(&self) -> usize {
+        self.children.iter().filter(|child| child.succeeded()).count()
+    }
+
+    /// The children still running: the ones a refusal names as missing.
+    pub fn running(&self) -> Vec<&WorkflowChild> {
+        self.children.iter().filter(|child| child.running()).collect()
+    }
+
+    /// The children that stopped without the work (failed or cancelled).
+    pub fn failed(&self) -> Vec<&WorkflowChild> {
+        self.children
+            .iter()
+            .filter(|child| {
+                child
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|outcome| !outcome.outcome.succeeded())
+            })
+            .collect()
+    }
+
+    /// Whether the rule is satisfied by what has been recorded so far.
+    pub fn satisfied(&self) -> bool {
+        match self.join {
+            JoinRule::All => self.children.iter().all(WorkflowChild::succeeded),
+            JoinRule::Any => self.succeeded() >= 1,
+            JoinRule::Quorum => self.succeeded() >= self.quorum.max(1) as usize,
+        }
+    }
+
+    /// Whether it is still collecting children (`joined_at` unset).
+    pub fn open(&self) -> bool {
+        self.joined_at.is_none()
+    }
+
+    /// The child `chat_id` is running, when it is one of these.
+    pub fn child_of_chat(&self, chat_id: &str) -> Option<&WorkflowChild> {
+        self.children
+            .iter()
+            .find(|child| child.chat_id == chat_id)
+    }
+}
+
 /// A task's position in a workflow, as the durable ledger keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,6 +432,9 @@ pub struct WorkflowRun {
     /// The separate context judging the stage it is in, while one is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judgment: Option<WorkflowJudgment>,
+    /// The fan-outs this run spawned, oldest first (issue #89).
+    #[serde(default)]
+    pub fanouts: Vec<WorkflowFanOut>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -305,6 +532,36 @@ impl WorkflowRun {
         (!answered).then_some(judgment)
     }
 
+    /// The fan-out the run is collecting children for right now: the open one
+    /// of the stage and visit it is in. A fan-out of an earlier visit stays in
+    /// `fanouts` as the record of what those children produced.
+    pub fn live_fanout(&self) -> Option<&WorkflowFanOut> {
+        let visit = self.visit_of(&self.stage);
+        self.fanouts.iter().rev().find(|fanout| {
+            fanout.open()
+                && fanout.visit == visit
+                && fanout.stage.eq_ignore_ascii_case(&self.stage)
+        })
+    }
+
+    /// The fan-out `chat_id` is a child of, when it is one — what makes a child
+    /// session a child (a marker read back from the ledger, not a claim).
+    pub fn fanout_of_child(&self, chat_id: &str) -> Option<&WorkflowFanOut> {
+        self.fanouts
+            .iter()
+            .rev()
+            .find(|fanout| fanout.child_of_chat(chat_id).is_some())
+    }
+
+    /// The child `chat_id` is running, with the fan-out that built it.
+    pub fn child_of_chat(&self, chat_id: &str) -> Option<(&WorkflowFanOut, &WorkflowChild)> {
+        self.fanouts.iter().rev().find_map(|fanout| {
+            fanout
+                .child_of_chat(chat_id)
+                .map(|child| (fanout, child))
+        })
+    }
+
     /// One line for a log or a list: `implement · review-fix ×2`.
     pub fn summary(&self) -> String {
         let mut line = self.stage.clone();
@@ -347,6 +604,7 @@ mod tests {
             artifacts: Vec::new(),
             verdicts: Vec::new(),
             judgment: None,
+            fanouts: Vec::new(),
             created_at: now,
             updated_at: now,
         }
@@ -500,5 +758,111 @@ mod tests {
         assert!(Verdict::LoopBack.allows_a_move());
         assert!(!Verdict::Escalate.allows_a_move());
         assert_eq!(Verdict::LoopBack.as_str(), "loopBack");
+    }
+
+    fn child(slot: u32, label: &str, outcome: Option<ChildOutcome>) -> WorkflowChild {
+        WorkflowChild {
+            id: format!("child-{slot}"),
+            slot,
+            label: label.into(),
+            chat_id: format!("chat-{label}"),
+            read_only: true,
+            brief: "check it".into(),
+            started_at: Utc::now(),
+            sent_at: None,
+            outcome: outcome.map(|outcome| WorkflowChildOutcomeRow {
+                outcome,
+                reason: "what it found".into(),
+                file: None,
+                bytes: 0,
+                by: format!("chat-{label}"),
+                at: Utc::now(),
+            }),
+        }
+    }
+
+    fn fanout(join: JoinRule, quorum: u32, children: Vec<WorkflowChild>) -> WorkflowFanOut {
+        WorkflowFanOut {
+            id: "fanout-1".into(),
+            stage: "review".into(),
+            visit: 1,
+            join,
+            quorum,
+            children,
+            joined_at: None,
+            abandoned: None,
+            started_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn a_fanout_knows_which_children_the_join_is_waiting_for() {
+        let collected = fanout(
+            JoinRule::All,
+            0,
+            vec![
+                child(1, "verifier-a", Some(ChildOutcome::Succeeded)),
+                child(2, "verifier-b", None),
+                child(3, "verifier-c", Some(ChildOutcome::Failed)),
+            ],
+        );
+        assert_eq!(collected.succeeded(), 1);
+        assert_eq!(collected.running().len(), 1, "verifier-b is still out");
+        assert_eq!(collected.failed().len(), 1, "verifier-c failed, and says so");
+        assert!(!collected.satisfied(), "all needs the one still running");
+        assert!(collected.open());
+        assert_eq!(
+            collected.child_of_chat("chat-verifier-b").map(|child| child.slot),
+            Some(2)
+        );
+        // `any` and `quorum` can be satisfied while a child still runs: the
+        // join then cancels it, and that cancellation is recorded.
+        assert!(fanout(JoinRule::Any, 0, collected.children.clone()).satisfied());
+        assert!(fanout(JoinRule::Quorum, 1, collected.children.clone()).satisfied());
+        assert!(!fanout(JoinRule::Quorum, 2, collected.children.clone()).satisfied());
+        // A rule nothing satisfies yet names what is missing rather than
+        // silently hanging: the refusal reads the same rows.
+        assert!(!fanout(JoinRule::All, 0, vec![child(2, "verifier-b", None)]).satisfied());
+        assert!(JoinRule::parse("Quorum") == Some(JoinRule::Quorum));
+        assert_eq!(ChildOutcome::parse("failed"), Some(ChildOutcome::Failed));
+        assert_eq!(ChildOutcome::Cancelled.as_str(), "cancelled");
+        assert!(!ChildOutcome::Cancelled.succeeded());
+    }
+
+    #[test]
+    fn a_child_is_found_by_its_chat_and_the_live_fanout_is_the_current_visit() {
+        let mut row = row();
+        row.stage = "review".into();
+        row.history.push(WorkflowStep {
+            from: Some("implement".into()),
+            to: "review".into(),
+            edge: Some("implement-review".into()),
+            note: None,
+            verdict: None,
+            at: row.created_at,
+        });
+        let mut first = fanout(
+            JoinRule::All,
+            0,
+            vec![
+                child(1, "verifier-a", Some(ChildOutcome::Succeeded)),
+                child(2, "verifier-b", Some(ChildOutcome::Succeeded)),
+            ],
+        );
+        first.joined_at = Some(row.created_at);
+        row.fanouts.push(first);
+        assert!(row.live_fanout().is_none(), "a joined fan-out is history");
+        let mut second = fanout(JoinRule::Any, 0, vec![child(3, "fixer", None)]);
+        second.id = "fanout-2".into();
+        row.fanouts.push(second);
+        let live = row.live_fanout().expect("the open one of this visit");
+        assert_eq!(live.id, "fanout-2");
+        assert_eq!(
+            row.child_of_chat("chat-verifier-a")
+                .map(|(fanout, child)| (fanout.id.clone(), child.label.clone())),
+            Some(("fanout-1".to_string(), "verifier-a".to_string())),
+            "a joined fan-out's children stay readable as identities"
+        );
+        assert_eq!(row.child_of_chat("chat-nobody"), None);
     }
 }

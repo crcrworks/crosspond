@@ -87,6 +87,34 @@ the third, say plainly what keeps failing and stop guessing — that is a questi
 for the person, not a fourth round. Leave the loop by proposing the merge
 (`review-merge`), or stop and ask.
 
+### When one review is not enough: fan out the stage
+
+Some stages are honestly several independent pieces of work: two implementations
+to compare, or verification by contexts that wrote none of what they read
+(fan-out, issue #89). `workflow_fanout` is that machine:
+
+- `action: "start"` with two or more `children` — each a `label` and a
+  self-contained `brief` — builds one chat per child, read-only unless the child
+  says `readOnly: false`, and sends each its brief plus the frozen criteria and
+  the deliverables handed over so far. The children do not see each other; that
+  independence is the whole point, so do not hand one child another's answer.
+- `join` is `all` (default), `any`, or `quorum` with a number. `action: "join"`
+  waits a bounded time and then collects them: it refuses while a child is still
+  running (naming it) and while the rule is unsatisfied (naming the ones that
+  failed). You can do your own part of the stage while they run.
+- A child reports with `workflow_child_report` — `succeeded`, `failed` or
+  `cancelled`, with the work in `content` — and cannot move the run, hand over
+  deliverables, judge or fan out. A child that cannot report is recorded
+  `failed`/`cancelled` on its behalf (never `succeeded`): a dead session is an
+  outcome, not a silence to wait on.
+- `action: "abandon"` with a `reason` gives up on the children on the record
+  (the running ones are cancelled with it). Say so in the `advance` note: an
+  abandoned fan-out is a decision, never a success.
+
+You may also fan out to implement: children with `readOnly: false` inherit this
+chat's sandbox, and you still join and move the stage yourself. Use it when the
+work truly splits; one stage done once is just `advance`.
+
 ## 4. `fix` — and hand over `fix-report`
 
 Change exactly what the findings name, and nothing that they do not. Re-run what
@@ -137,6 +165,14 @@ given.
   scratchpad, and a second round hands over its own report rather than
   rewriting the first. The content is written under the run, and a reader gets
   the artifact, not a summary of it.
+- A stage does not move on an unjoined fan-out: the refusal names the children
+  the join is still waiting on, and `workflow_state` → `fanout` shows the same
+  debt before you try. One fan-out per stage visit, and asking again returns the
+  same children rather than building them twice.
+- A fan-out child is a different context by construction: no bot, read-only
+  unless asked otherwise, and offered the run's read tools and
+  `workflow_child_report` alone. Only the child reports its own success; the
+  parent may record a child as failed or cancelled.
 - A judged stage does not move without an unconsumed verdict from a context that
   is not the run's own chat; the verdict is spent by the move it allowed, and an
   `escalate` verdict stops the walk instead of allowing it. An `escalate` is a

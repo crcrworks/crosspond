@@ -921,6 +921,17 @@ impl McpServer {
     /// session's construction, not by asking the model to be careful.
     pub const WORKFLOW_JUDGE_ENV: &'static str = "ZERON_WORKFLOW_JUDGE";
 
+    /// Set to a child's id on a chat the engine built as one independent child
+    /// execution of a workflow stage (issue #89).
+    ///
+    /// The child is a *different* context from the chat that fanned it out and
+    /// from its siblings: that is what makes several independent attempts (or
+    /// several reviewers who wrote none of what they read) possible. A session
+    /// carrying it is offered the run's read tools and `workflow_child_report`
+    /// alone — no `advance`, no deliverables, no verdict — and the ledger pins
+    /// its outcome to its own child row.
+    pub const WORKFLOW_CHILD_ENV: &'static str = "ZERON_WORKFLOW_CHILD";
+
     /// Set to `1` on Crosspond's own server for a chat's run when the runtime
     /// brings its agent back on its own as background work ends: only then
     /// is the agent offered `wait_on_background` (anywhere else a turn that
@@ -954,6 +965,16 @@ impl McpServer {
     pub fn workflow_judge(&self) -> Option<&str> {
         self.env
             .get(Self::WORKFLOW_JUDGE_ENV)
+            .map(String::as_str)
+            .filter(|id| !id.is_empty())
+    }
+
+    /// The child execution this session is, when it is one (issue #89): the
+    /// child's id, which offers it `workflow_child_report` and nothing that
+    /// moves or certifies the run.
+    pub fn workflow_child(&self) -> Option<&str> {
+        self.env
+            .get(Self::WORKFLOW_CHILD_ENV)
             .map(String::as_str)
             .filter(|id| !id.is_empty())
     }
