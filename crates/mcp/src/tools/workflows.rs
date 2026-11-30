@@ -2,6 +2,14 @@
 //! (read, or start), `advance` (record a stage transition), `workflow_criteria`
 //! (read, or freeze once) and `workflow_skill` (the bundled procedure).
 //!
+//! Two of these are issue #87's primitives, and they are what makes a stage
+//! mean something rather than a claim: `workflow_artifact` hands over the
+//! deliverable the stage declares (the content itself, written to the run's own
+//! directory) and `workflow_judgment` asks for a context built to judge it —
+//! `workflow_verdict` is that context's one write. A stage can therefore refuse
+//! to move while its deliverable is missing, and a judged stage refuses without
+//! a verdict from a chat that did not do the work.
+//!
 //! The shape is deliberate (issue #46, ADR 0021): **behaviour lives in the
 //! skill, state lives in the machine**. The skill markdown says how to
 //! implement, review and fix; the engine keeps the three things a model loses
@@ -26,6 +34,26 @@ pub(super) const WORKFLOW_STATE: &str = "workflow_state";
 pub(super) const WORKFLOW_ADVANCE: &str = "advance";
 pub(super) const WORKFLOW_CRITERIA: &str = "workflow_criteria";
 pub(super) const WORKFLOW_SKILL: &str = "workflow_skill";
+/// Hand over a stage's declared deliverable (issue #87).
+pub(super) const WORKFLOW_ARTIFACT: &str = "workflow_artifact";
+/// Ask for a judgment in a chat built for it (issue #87).
+pub(super) const WORKFLOW_JUDGMENT: &str = "workflow_judgment";
+/// The judging context's one write (issue #87).
+pub(super) const WORKFLOW_VERDICT: &str = "workflow_verdict";
+
+/// How long `workflow_judgment` waits for the verdict, and how often it looks.
+const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+const VERDICT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
+const DEFAULT_JUDGMENT_NOTE: &str = "The judgment runs in a chat of its own, built read-only for \
+     this stage: it reads your deliverables and the frozen criteria, and records a verdict. You \
+     cannot record this verdict yourself: your own chat is refused by name — that is the separation, \
+     not a formality.";
+
+const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
+     (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \
+     says `loopBack` — and its reason is what the next round fixes. `escalate` moves nothing: say what \
+     needs the person's decision and ask.";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +99,33 @@ pub(super) struct WorkflowCriteriaArgs {
 pub(super) struct WorkflowSkillArgs {
     /// The workflow to read the procedure of (`development` when omitted).
     workflow: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowArtifactArgs {
+    /// The deliverable's name, as the stage's contract declares it
+    /// (`implementation-report`, `fix-report`, `merge-proposal`).
+    name: String,
+    /// The deliverable itself: the report, the proposal, the evidence.
+    content: String,
+    /// One line about what it covers, for a reader choosing what to read.
+    summary: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowJudgmentArgs {}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowVerdictArgs {
+    /// `advance`, `loopBack` or `escalate`.
+    verdict: String,
+    /// What you checked and what you found, in your words.
+    reason: String,
+    /// The deliverable names this verdict rests on.
+    inputs: Option<Vec<String>>,
 }
 
 impl Tools {
@@ -222,6 +277,142 @@ impl Tools {
         Ok(json!({
             "workflow": reply,
             "note": "The procedure as bundled data: read it before you start, and follow it stage by stage. Your position lives in the engine (`workflow_state`), never in your memory of this conversation.",
+        }))
+    }
+
+    /// Hand over the deliverable the current stage declares (issue #87).
+    pub(super) async fn workflow_artifact(
+        &self,
+        args: WorkflowArtifactArgs,
+    ) -> anyhow::Result<Value> {
+        let name = args.name.trim();
+        anyhow::ensure!(
+            !name.is_empty(),
+            "workflow_artifact needs the deliverable's `name`: what this stage declares it hands over \
+             (see `workflow_state` → `contract.produces`)"
+        );
+        anyhow::ensure!(
+            !args.content.trim().is_empty(),
+            "workflow_artifact needs the deliverable itself in `content`: the report, the proposal, \
+             the evidence — not a promise to write it"
+        );
+        let reply = self
+            .zeron
+            .call(
+                methods::RECORD_WORKFLOW_ARTIFACT,
+                json!({
+                    "name": name,
+                    "summary": args.summary,
+                    "content": args.content,
+                }),
+            )
+            .await?;
+        Ok(json!({
+            "artifact": reply.get("artifact").cloned().unwrap_or(Value::Null),
+            "run": reply.get("run").cloned().unwrap_or(Value::Null),
+            "note": "Handed over: the content is written to the run's own directory under this run, so the next stage and the judging context read the artifact itself. A stage's declared deliverable is recorded once — a second write of the same name on the same stage is refused, because it is what crossed the boundary, not a scratchpad. `workflow_state` → `owed` lists what this stage still owes.",
+        }))
+    }
+
+    /// Ask for a judgment of the stage the run is in, and wait for its verdict
+    /// (issue #87).
+    pub(super) async fn workflow_judgment(
+        &self,
+        _args: WorkflowJudgmentArgs,
+    ) -> anyhow::Result<Value> {
+        let reply = self
+            .zeron
+            .call(methods::START_WORKFLOW_JUDGMENT, json!({}))
+            .await?;
+        let judgment = reply.get("judgment").cloned().unwrap_or(Value::Null);
+        let stage = judgment
+            .get("stage")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let note = reply
+            .get("note")
+            .cloned()
+            .unwrap_or_else(|| Value::from(DEFAULT_JUDGMENT_NOTE));
+        // The verdict lands in the run, not in this conversation: wait for it
+        // rather than end the turn guessing. The wait is bounded — a judgment
+        // that has not finished is read again with `workflow_state`, and its id
+        // is in `judgment` either way.
+        let deadline = std::time::Instant::now() + VERDICT_WAIT;
+        while std::time::Instant::now() < deadline {
+            let state = self
+                .zeron
+                .call(methods::GET_WORKFLOW_STATE, json!({}))
+                .await?;
+            let run = state.get("run").cloned().unwrap_or(Value::Null);
+            if let Some(verdict) = run
+                .get("unspentVerdict")
+                .filter(|verdict| !verdict.is_null())
+                .filter(|verdict| verdict.get("stage").and_then(Value::as_str) == Some(&stage))
+            {
+                return Ok(json!({
+                    "judgment": judgment,
+                    "verdict": verdict,
+                    "verdictKind": verdict.get("verdict").cloned().unwrap_or(Value::Null),
+                    "run": run,
+                    "note": ACT_ON_VERDICT_NOTE,
+                }));
+            }
+            // A stage that is no longer the one judged did not move on this
+            // call's account: say what the run says now.
+            if run
+                .get("stage")
+                .and_then(Value::as_str)
+                .is_some_and(|now| !now.eq_ignore_ascii_case(&stage))
+            {
+                return Ok(json!({
+                    "judgment": judgment,
+                    "verdict": Value::Null,
+                    "run": run,
+                    "note": "The run is no longer in the stage this judgment was asked for: read `workflow_state` before acting.",
+                }));
+            }
+            tokio::time::sleep(VERDICT_POLL).await;
+        }
+        Ok(json!({
+            "judgment": judgment,
+            "verdict": Value::Null,
+            "run": Value::Null,
+            "note": "The judgment is still running — it was not abandoned, and its verdict lands in the run. Read `workflow_state` again before you move: its `unspentVerdict` is the answer, and `judgmentRunning` says whether it is still going.",
+        }))
+    }
+
+    /// The judging context's one write (issue #87).
+    pub(super) async fn workflow_verdict(
+        &self,
+        args: WorkflowVerdictArgs,
+    ) -> anyhow::Result<Value> {
+        let verdict = args.verdict.trim();
+        anyhow::ensure!(
+            !verdict.is_empty(),
+            "workflow_verdict needs `verdict`: `advance`, `loopBack` or `escalate`"
+        );
+        anyhow::ensure!(
+            !args.reason.trim().is_empty(),
+            "workflow_verdict needs `reason`: what you checked and what you found. A verdict without \
+             one is a claim, and this tool exists so the judgment can be read afterwards"
+        );
+        let reply = self
+            .zeron
+            .call(
+                methods::RECORD_WORKFLOW_VERDICT,
+                json!({
+                    "verdict": verdict,
+                    "reason": args.reason,
+                    "inputs": args.inputs.unwrap_or_default(),
+                }),
+            )
+            .await?;
+        let run = reply.get("run").cloned().unwrap_or(Value::Null);
+        Ok(json!({
+            "verdict": reply.get("verdict").cloned().unwrap_or(Value::Null),
+            "run": run,
+            "note": "Recorded, with your chat as the identity that produced it. `advance` lets this stage leave; `loopBack` sends it round again; `escalate` stops the walk for the person to decide. The verdict is spent by the move it allowed — a later question is a new judgment.",
         }))
     }
 }

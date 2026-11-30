@@ -50,8 +50,9 @@ use tasks::{
     START_TASK, TASKS, UPDATE_TASK, StartTaskArgs, TasksArgs, UpdateTaskArgs,
 };
 use workflows::{
-    WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL, WORKFLOW_STATE, WorkflowAdvanceArgs,
-    WorkflowCriteriaArgs, WorkflowSkillArgs, WorkflowStateArgs,
+    WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CRITERIA, WORKFLOW_JUDGMENT, WORKFLOW_SKILL,
+    WORKFLOW_STATE, WORKFLOW_VERDICT, WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowCriteriaArgs,
+    WorkflowJudgmentArgs, WorkflowSkillArgs, WorkflowStateArgs, WorkflowVerdictArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
 
@@ -144,6 +145,12 @@ const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. 
 const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen when this task's run started. They are the standard of done for every stage, so read them before judging. `action: set` freezes them, for a run that started without any: the engine accepts that write once and refuses it afterwards, because a changed goal is a new task, not a rewrite of this one.";
 
 const WORKFLOW_SKILL_DESCRIPTION: &str = "A bundled workflow's procedure, as markdown: the stages, what each one requires, the fix-round limit and what to do when it is reached. `development` ships with this engine (implement → review → fix loop → merge-proposal → done). Read it before the first move of a task, then follow it stage by stage, recording each move with `advance`.";
+
+const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the judge to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
+
+const WORKFLOW_JUDGMENT_DESCRIPTION: &str = "Ask for this stage to be judged, when the workflow says it is judged (`review`, `merge-proposal`). The engine builds a chat of its own for it — read-only, no bot, a child of this one — hands it the frozen acceptance criteria and your deliverables, and lets it record a verdict. Do not judge your own stage: this chat cannot record a verdict on its own run, because the judge is a different context by construction, not by instruction. A declared deliverable missing is refused by name; the same judgment already running is returned rather than started twice. The verdict lands in the run: `advance` consumes it, and `escalate` waits for the person.";
+
+const WORKFLOW_VERDICT_DESCRIPTION: &str = "Record your judgment of the stage you were built to judge. `advance` if it is complete against the frozen criteria, `loopBack` if it needs another round, `escalate` if it cannot be judged here or the person has to decide. Read the deliverables in full first — the run's artifacts are files, and their summaries are not a substitute. `reason` is what you checked and what you found, and `inputs` names the deliverables the verdict rests on. This is the one write a judging chat has: it does not edit, it does not advance the run, and a verdict from the chat that did the work is refused by name.";
 
 /// A bot's own tool: hand work to a thread of its own. Offered only in a bot's
 /// conversation (a plain chat has no bot to report back to), and described with
@@ -460,6 +467,40 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "workflow": { "type": "string", "description": "The workflow's id (`development` when omitted)." }
                 }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_ARTIFACT,
+            description: WORKFLOW_ARTIFACT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The deliverable the stage declares: `implementation-report` while implementing, `fix-report` while fixing (see `workflow_state` → `contract.produces`)." },
+                    "content": { "type": "string", "description": "The deliverable itself — the whole report, the proposal, the evidence, with links to the branch, diff and test run." },
+                    "summary": { "type": "string", "description": "One line about what it covers, for a reader choosing what to read in full." }
+                },
+                "required": ["name", "content"]
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_JUDGMENT,
+            description: WORKFLOW_JUDGMENT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_VERDICT,
+            description: WORKFLOW_VERDICT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "verdict": { "type": "string", "enum": ["advance", "loopBack", "escalate"], "description": "`advance`: the stage is complete. `loopBack`: it needs another round. `escalate`: it cannot be judged here, or the person has to decide." },
+                    "reason": { "type": "string", "description": "What you checked and what you found, in your words — the judgment a person reads afterwards." },
+                    "inputs": { "type": "array", "items": { "type": "string" }, "description": "The deliverable names this verdict rests on." }
+                },
+                "required": ["verdict", "reason"]
             }),
         },
         ToolDef {
@@ -1372,9 +1413,14 @@ impl Tools {
                 // (ADR 0020: threads own the work): offered in a bot's own
                 // conversation and in a thread it started, which is where the
                 // task's stages are actually recorded (issue #46, ADR 0021).
-                WORKFLOW_STATE | WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_SKILL => {
+                // The judging chat reads the same position (issue #87) but may
+                // record nothing but the verdict, so it gets the read tools and
+                // the verdict and none of the writes.
+                WORKFLOW_STATE | WORKFLOW_SKILL => self.bot_workspace() || self.workflow_judge(),
+                WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_JUDGMENT => {
                     self.bot_workspace()
                 }
+                WORKFLOW_VERDICT => self.workflow_judge(),
                 // Making and configuring bots is the settings bot's job, not
                 // every bot's (design 3.9): offered only in its conversation,
                 // and the engine refuses any other caller as well.
@@ -1402,6 +1448,18 @@ impl Tools {
     /// offered there, and nowhere else.
     fn bot_workspace(&self) -> bool {
         self.zeron.origin().bot_workspace
+    }
+
+    /// Whether this server's agent is the judging context the engine built for
+    /// a workflow stage ([`zeron_proto::McpServer::WORKFLOW_JUDGE_ENV`], issue
+    /// #87): such a session reads the run and records the verdict, and writes
+    /// nothing else.
+    fn workflow_judge(&self) -> bool {
+        self.zeron
+            .origin()
+            .workflow_judge
+            .as_deref()
+            .is_some_and(|run| !run.is_empty())
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -1438,6 +1496,15 @@ impl Tools {
                 Box::pin(self.workflow_criteria(parse::<WorkflowCriteriaArgs>(args)?)).await
             }
             WORKFLOW_SKILL => Box::pin(self.workflow_skill(parse::<WorkflowSkillArgs>(args)?)).await,
+            WORKFLOW_ARTIFACT => {
+                Box::pin(self.workflow_artifact(parse::<WorkflowArtifactArgs>(args)?)).await
+            }
+            WORKFLOW_JUDGMENT => {
+                Box::pin(self.workflow_judgment(parse::<WorkflowJudgmentArgs>(args)?)).await
+            }
+            WORKFLOW_VERDICT => {
+                Box::pin(self.workflow_verdict(parse::<WorkflowVerdictArgs>(args)?)).await
+            }
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
@@ -3131,11 +3198,22 @@ mod tests {
                 }
                 methods::START_WORKFLOW
                 | methods::ADVANCE_WORKFLOW
-                | methods::SET_WORKFLOW_CRITERIA => {
+                | methods::SET_WORKFLOW_CRITERIA
+                | methods::RECORD_WORKFLOW_ARTIFACT
+                | methods::START_WORKFLOW_JUDGMENT
+                | methods::RECORD_WORKFLOW_VERDICT => {
                     self.writes
                         .lock()
                         .unwrap()
                         .push((method.into(), params.clone()));
+                    let artifact = json!({
+                        "name": params["name"],
+                        "stage": "implement",
+                        "summary": params["summary"],
+                        "file": "workflow-1/implement-v1-implementation-report.md",
+                        "bytes": 13,
+                        "at": "2026-12-01T07:00:00Z",
+                    });
                     RpcReply::Value(json!({
                         "id": "workflow-1",
                         "taskId": "chat:chat-ada",
@@ -3148,6 +3226,13 @@ mod tests {
                         "criteria": params["criteria"].clone(),
                         "createdAt": "2026-12-01T07:00:00Z",
                         "updatedAt": "2026-12-01T07:00:00Z",
+                        "artifact": artifact,
+                        "judgment": {
+                            "id": "judgment-1",
+                            "stage": "review",
+                            "chatId": "chat-judge",
+                            "startedAt": "2026-12-01T07:00:00Z",
+                        },
                     }))
                 }
                 methods::START_TASK => {
@@ -3578,13 +3663,50 @@ mod tests {
                 ..Default::default()
             },
         );
-        for name in [WORKFLOW_STATE, WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL] {
+        for name in [
+            WORKFLOW_STATE,
+            WORKFLOW_ADVANCE,
+            WORKFLOW_CRITERIA,
+            WORKFLOW_SKILL,
+            WORKFLOW_ARTIFACT,
+            WORKFLOW_JUDGMENT,
+        ] {
             assert!(thread.list().iter().any(|def| def.name == name), "{name}");
         }
+        assert!(
+            !thread.list().iter().any(|def| def.name == WORKFLOW_VERDICT),
+            "a work chat is not offered the verdict: judging is another context's job"
+        );
         assert!(
             !thread.list().iter().any(|def| def.name == CREATE_THREAD),
             "a thread still starts none of its own: the workflow marker grants no authority"
         );
+
+        // The judging context the engine builds (issue #87): the same run's
+        // read side and the verdict, and none of the writes.
+        let judge = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-judge".into()),
+                device_id: Some("dev-local".into()),
+                workflow_judge: Some("workflow-1".into()),
+                ..Default::default()
+            },
+        );
+        for name in [WORKFLOW_STATE, WORKFLOW_SKILL, WORKFLOW_VERDICT] {
+            assert!(judge.list().iter().any(|def| def.name == name), "{name}");
+        }
+        for name in [
+            WORKFLOW_ADVANCE,
+            WORKFLOW_CRITERIA,
+            WORKFLOW_ARTIFACT,
+            WORKFLOW_JUDGMENT,
+        ] {
+            assert!(
+                !judge.list().iter().any(|def| def.name == name),
+                "a judge writes nothing but the verdict: {name}"
+            );
+        }
 
         let read = tools
             .call(WORKFLOW_STATE, json!({}))
@@ -3636,6 +3758,27 @@ mod tests {
         let skill = tools.call(WORKFLOW_SKILL, json!({})).await.expect("skill");
         assert_eq!(skill["workflow"]["stages"][0], "implement", "{skill}");
 
+        // The two primitives reach their own methods (issue #87), and a verdict
+        // from this chat is the engine's to refuse, not this crate's to hide.
+        let handed = tools
+            .call(
+                WORKFLOW_ARTIFACT,
+                json!({ "name": "implementation-report", "content": "what changed" }),
+            )
+            .await
+            .expect("artifact");
+        assert_eq!(handed["artifact"]["name"], "implementation-report", "{handed}");
+        let refused = tools
+            .call(WORKFLOW_ARTIFACT, json!({ "name": "implementation-report" }))
+            .await
+            .expect_err("a deliverable needs its content");
+        assert!(refused.to_string().contains("content"), "{refused}");
+        let refused = judge
+            .call(WORKFLOW_VERDICT, json!({ "verdict": "advance" }))
+            .await
+            .expect_err("a verdict needs its reason");
+        assert!(refused.to_string().contains("reason"), "{refused}");
+
         let writes = world.writes.lock().unwrap().clone();
         let by_method = |method: &str| {
             writes
@@ -3651,6 +3794,14 @@ mod tests {
             "implement-review"
         );
         assert_eq!(by_method(methods::SET_WORKFLOW_CRITERIA)["criteria"][0], "tests pass");
+        assert_eq!(
+            by_method(methods::RECORD_WORKFLOW_ARTIFACT)["name"],
+            "implementation-report"
+        );
+        assert_eq!(
+            by_method(methods::RECORD_WORKFLOW_ARTIFACT)["content"],
+            "what changed"
+        );
         let reads = world.reads.lock().unwrap();
         assert!(
             reads.iter().any(|(method, _)| method == methods::GET_WORKFLOW_STATE),

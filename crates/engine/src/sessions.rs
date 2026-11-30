@@ -3536,6 +3536,14 @@ impl Inner {
         (!bot.is_archived()).then_some(bot)
     }
 
+    /// The run whose judging context `chat_id` is, when it is one (issue #87).
+    /// Read from the ledger rather than the chat row: the assignment is what
+    /// makes the chat a judge, so a removed one is a chat judged no more.
+    fn workflow_judged_by(&self, chat_id: &str) -> Option<String> {
+        let store = self.doc_host()?.workflows()?;
+        store.of_judge(chat_id).map(|run| run.id)
+    }
+
     /// A message the user already sent follows the turn that is ending
     /// (see [`crate::doc_host::ChatDocHandle::continues_with_sent_message`]).
     fn continues_with_sent_message(&self, chat_id: &str) -> bool {
@@ -3682,6 +3690,17 @@ impl Inner {
                 "1".to_owned(),
             );
         }
+        // A chat the engine built to judge one stage of a run (issue #87): the
+        // marker names the run, and the session is offered the read tools and
+        // the verdict rather than the tools that move or write. The judging
+        // chat is never a bot's conversation, so the two markers never meet.
+        let workflow_judge = self.workflow_judged_by(chat_id);
+        if let Some(run_id) = workflow_judge.as_deref() {
+            env.insert(
+                zeron_proto::McpServer::WORKFLOW_JUDGE_ENV.to_owned(),
+                run_id.to_owned(),
+            );
+        }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
             let origin = zeron_mcp::Origin {
@@ -3692,6 +3711,7 @@ impl Inner {
                 delegation,
                 bot_id: bot.as_ref().map(|bot| bot.id.clone()),
                 bot_workspace,
+                workflow_judge,
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {
