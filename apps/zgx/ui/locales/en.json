@@ -3729,14 +3729,12 @@
         "mcp": "MCP servers",
         "skills": "Skills",
         "memory": "Memory",
-        "automations": "Automations",
-        "threads": "Thread models"
+        "automations": "Automations"
       },
       "field": {
         "device": "Device",
         "instructions": "Instructions",
         "instructions_note": "Where it behaves from: BOTS.md in the bot's home.",
-        "agent": "Agent",
         "model": "Model",
         "effort": "Effort",
         "name": "Name"

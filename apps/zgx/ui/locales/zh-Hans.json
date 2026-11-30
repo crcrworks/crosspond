@@ -3729,14 +3729,12 @@
         "mcp": "MCP 服务器",
         "skills": "技能",
         "memory": "记忆",
-        "automations": "自动化",
-        "threads": "会话模型"
+        "automations": "自动化"
       },
       "field": {
         "device": "设备",
         "instructions": "指令",
         "instructions_note": "行为规则写在这里：机器人主目录的 BOTS.md。",
-        "agent": "代理",
         "model": "模型",
         "effort": "思考量",
         "name": "名称"

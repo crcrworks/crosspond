@@ -34,7 +34,7 @@ harness name as a row of its own are gone. The rows carry a precedence line
 instead — purpose label, then this bot's default, then the shared default, then
 this bot's model — which is the order the engine already resolves a spawn in.
 
-**The pane edits the bot's own scope, and only it.** A pick on a purpose label
+**The pane edits the entries its rows show.** A pick on a purpose label
 rewrites that entry with `SetModelRegistryEntry`, keeping its id, label and
 scope; a pick on the default writes this bot's own `default` entry; the default
 picker's **Not set** deletes that entry with `DeleteModelRegistryEntry`, so the
@@ -49,9 +49,12 @@ writes through the same two engine calls the Bots page and the settings bot's
 `register_model` make. Precedence stays the engine's — a bot's own entry first,
 then the shared one, then the bot's binding — and a label nothing answers is
 still refused at spawn. ADR 0022's "one editor per field" becomes "one editor
-per scope": the pane writes the bot's own entries, the Bots page writes shared
-ones and any bot's. The shared `default` has no row in the pane (the pane's row
-is this bot's own override of it), so it stays the page's.
+per entry": each surface writes the entries it shows. The pane writes every
+entry it lists — this bot's `default` and purpose labels, and the shared
+purpose labels its rows carry, which it adds, renames, retunes and deletes as
+the Bots page does — while the Bots page writes any scope, the shared `default`
+included. The shared `default` has no row in the pane (the pane's row is this
+bot's own override of it), so it stays the page's.
 
 **No UI-only state.** What stands open — the add form, the label being
 renamed — is a UI state; the entries are the store's. A refusal from the engine
@@ -65,8 +68,9 @@ back to what is stored.
   what it configures. The `ui.bot_info.threads.*` copy is the precedence rule
   and the scopes, not a second explanation of the registry.
 - A person can fix a bot's thread models where they notice them wrong, without
-  going to Settings → Bots; shared labels still need the page (or the settings
-  bot), where their scope is visible across bots.
+  going to Settings → Bots. A shared label is editable from either surface; the
+  page (or the settings bot) is still where its effect across bots is visible,
+  and where the shared `default` is edited.
 - Clearing a bot's own default never deletes the shared one; the shared default
   has no clear action in the pane, since it is not the pane's entry.
 - Every write is the registry's, so a change made in the pane shows on the Bots
