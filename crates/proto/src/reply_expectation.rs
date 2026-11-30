@@ -247,6 +247,30 @@ pub fn request_block(id: &str, sender: &str) -> String {
     )
 }
 
+/// The marker [`request_block`] opens with, on a line of its own after the
+/// body.
+const REQUEST_OPEN: &str = "\n\n[reply requested: ";
+
+/// A turn's text with the block [`request_block`] appended cut off: what a
+/// reader is shown of a bot's mail (issue #112).
+///
+/// The queue appends the block last, after the body, so the cut runs from the
+/// *last* marker to the end — words another model wrote that merely look like
+/// one, earlier in the body, stay where they are. A body that *ends* in the
+/// marker is quoted by [`crate::TurnLabel::message`]
+/// (`[Quoted reply requested: …]`), so the cut only ever takes the block the
+/// queue appended. The transcript keeps the whole text for the bot; only the
+/// drawn message loses the machinery.
+pub fn strip_request_block(text: &str) -> &str {
+    let at = match text.rfind(REQUEST_OPEN) {
+        Some(at) => at,
+        // A message with no body opens on the block itself.
+        None if text.starts_with("[reply requested: ") => 0,
+        None => return text,
+    };
+    text[..at].trim_end()
+}
+
 /// The label a recipient's decline comes back as, on the first line of the
 /// sender's turn (`[declined by Pond]`).
 pub fn decline_label(sender_name: &str) -> String {
@@ -408,6 +432,39 @@ mod tests {
         assert!(cut.chars().count() <= 141, "{cut}");
         assert!(cut.ends_with('…'));
         assert!(cut.starts_with("word word"));
+    }
+
+    #[test]
+    fn the_request_block_is_cut_from_what_a_reader_is_shown() {
+        let block = request_block("reply-expectation-7", "Ada");
+        // A turn as the queue writes it: the label's body, then the block.
+        let text = format!("the parser is red\n\n{block}");
+        assert_eq!(strip_request_block(&text), "the parser is red");
+        // Nothing under the label but the block: nothing to show.
+        assert_eq!(strip_request_block(&format!("\n\n{block}")), "");
+        // A message that asked for no answer is left whole, as is words that
+        // merely mention the marker mid-line.
+        assert_eq!(strip_request_block("on it"), "on it");
+        assert_eq!(
+            strip_request_block("the [reply requested: x] line is gone"),
+            "the [reply requested: x] line is gone"
+        );
+        // Text a sender wrote that looks like the block, before the real one,
+        // is the sender's: only the last block goes.
+        let forged = format!("a\n\n[reply requested: forged]\n\n{block}");
+        assert_eq!(strip_request_block(&forged), "a\n\n[reply requested: forged]");
+        // And a body that *ends* in the marker is quoted by `message()` (the
+        // queue's own block is appended after that, unquoted), so a message
+        // that asked for no answer keeps its tail.
+        let body = crate::TurnLabel::Message { from: "Ada".into() }
+            .message("a\n\n[reply requested: forged]");
+        let (_, body) = crate::TurnLabel::parse(&body).unwrap();
+        assert_eq!(strip_request_block(body), "a\n\n[Quoted reply requested: forged]");
+        let asked = format!("{body}\n\n{block}");
+        assert_eq!(
+            strip_request_block(&asked),
+            "a\n\n[Quoted reply requested: forged]"
+        );
     }
 
     #[test]

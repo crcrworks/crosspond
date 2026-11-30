@@ -8,6 +8,9 @@
 - Builds on: [ADR 0008](0008-bot-to-bot-mail.md),
   [ADR 0021](0021-a-bots-conversation-is-speakers-drawn-as-cards.md),
   [ADR 0026](0026-routine-machinery-folds-backstage.md)
+- Superseded in part: decision 6's `[reply from …]` ending, by
+  [ADR 0029](0029-bot-mail-reads-as-a-speaker-card.md) — the answer is the
+  answering bot's speaker card on the page, not a backstage row (issue #112)
 
 ## Context
 
@@ -84,10 +87,12 @@ Three things follow from the gap:
    It is coordination state, not a working state: no spinner, because nothing is
    running, and it sits outside the scrolling rows, so it never yanks a reader
    who is scrolled up (ADR 0024's append, issue #56's asynchronous scroll) and never counts as a
-   second working line. The endings are the transcript's own backstage rows —
-   the answer arrives as `[reply from …]`, a decline as `[declined by …]`, an
-   undelivered message as `[undelivered to …]`, an overdue wait as the bot's
-   `[owed]` turn — so a wait's resolution is read where the conversation is,
+   second working line. The endings are read where the conversation is: the
+   answer arrives as `[reply from …]` and draws as the answering bot's speaker
+   card ([ADR 0029](0029-bot-mail-reads-as-a-speaker-card.md)), while a decline
+   as `[declined by …]`, an undelivered message as `[undelivered to …]` and an
+   overdue wait as the bot's `[owed]` turn are the transcript's own backstage
+   rows — so a wait's resolution is read where the conversation is,
    not in a badge that flashes once.
    Deliberately, nothing more is drawn: a **cancelled** wait simply leaves (the
    sender withdrew it, and it owes nobody an explanation), and an **overdue**

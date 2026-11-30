@@ -1,12 +1,12 @@
 -- Backstage coordination in a bot's conversation (issue #57): a thread's
--- result, a bot-to-bot message, Crosspond's wake of settled children, an
--- automation firing, a promise come due — routine machine traffic that is the
--- machinery's, never the bot speaking to the person.
+-- result, Crosspond's wake of settled children, an automation firing, a promise
+-- come due — routine machine traffic that is the machinery's, never the bot
+-- speaking to the person. (Mail from another bot is not here: it is that bot's
+-- own speech, drawn as their speaker card by default — issue #112.)
 --
 -- One compact row says who or what produced it and when, with the summary
--- that names it (the thread's title, the counterpart bot, the automation),
--- and its details open on a click: what the bot was given to read, or — for
--- mail — the sender's speaker card, whole (issue #55's card, folded here).
+-- that names it (the thread's title, the automation), and its details open on
+-- a click: what the bot was given to read.
 --
 -- What needs the person is never folded away unseen (issue #57): a row marked
 -- `attention` — a message that did not land, a thread that failed, a child
@@ -18,12 +18,11 @@
 --
 -- The fields are the engine's, never read from the words (`chat.rs`
 -- `message_in`): `notice = { kind, about?, chat?, to?, name?, tasks?, open? }`,
--- `detail`, `attention`, `events`, and mail's `speaker`/`mail`.
+-- `detail`, `attention`, `events`.
 --
 --   Backstage { m }
 
 local Icon = require("@self/icon")
-local BotMessage = require("@self/bot_message")
 local FoldButton = require("@self/fold_button")
 local locale = require("@self/locale")
 
@@ -53,8 +52,6 @@ export type Message = {
 	role: string?,
 	text: string?,
 	at: string?,
-	mail: string?,
-	speaker: { kind: string?, id: string?, name: string? }?,
 	notice: Notice?,
 	detail: string?,
 	attention: boolean?,
@@ -95,13 +92,6 @@ end
 
 -- One event's summary, from its own fields.
 local function words(m: Message): string
-	if m.mail ~= nil then
-		local name = (m.speaker or {}).name or ""
-		local reply = m.mail == "reply"
-		return if name ~= ""
-			then locale.s(if reply then "ds.backstage.replied" else "ds.backstage.wrote", { name = name })
-			else locale.s(if reply then "ds.backstage.replied_someone" else "ds.backstage.wrote_someone")
-	end
 	local n = m.notice or { kind = "" }
 	if n.kind == "result" then
 		local about = n.about or ""
@@ -146,9 +136,6 @@ end
 
 -- The glyph that says which machine event it is, in the row's own ink.
 local function glyph(m: Message): string
-	if m.mail ~= nil then
-		return "inbox"
-	end
 	local kind = (m.notice or {}).kind
 	if kind == "result" then
 		return "check-circle"
@@ -176,25 +163,17 @@ local function needs(m: Message): boolean
 	return m.attention == true
 end
 
--- Whether opening the row would show anything: a body to read, a sender's
--- card, or more events than the one the row already says.
+-- Whether opening the row would show anything: a body to read, or more
+-- events than the one the row already says.
 local function opens(m: Message): boolean
 	if #events(m) > 1 then
 		return true
 	end
-	return (m.detail or "") ~= "" or m.mail ~= nil
+	return (m.detail or "") ~= ""
 end
 
 -- One event's details: what it was, under the row's line.
 local function detail(m: Message, named: boolean): Node?
-	if m.mail ~= nil then
-		-- The sender's card, whole, as mail drew it before it folded.
-		return ui.column {
-			w_full = true,
-			mt = if named then "$space.1" else nil,
-			BotMessage { m = m },
-		}
-	end
 	local text = m.detail or ""
 	if text == "" then
 		return nil

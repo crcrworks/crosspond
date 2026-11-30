@@ -4,10 +4,12 @@
 -- this chat named.
 --
 -- The machinery around it is backstage (issue #57, ds/backstage): a thread's
--- result, mail from another bot (Pond) twice — a `[message from Pond]` and the
--- answer it brought, then a `[reply from Pond]` opening the next turn — and
--- Crosspond's wake of a settled child, each a compact row the reader opens.
--- One result failed: it arrives open, in the warning ink, saying so.
+-- result, Crosspond's wake of a settled child, and one result that failed: it
+-- arrives open, in the warning ink, saying so.
+--
+-- Mail from another bot is not backstage (issue #112): Pond's `[message from
+-- Pond]` and `[reply from Pond]` are Pond's own speaker cards, on the page by
+-- default, each opening the turn the reply under it goes on in.
 --
 -- The rows' rhythm is issue #81's: a row opens a turn at 16, and a reply that
 -- goes on in a turn already opened keeps a smaller gap (8) above it.
@@ -131,9 +133,6 @@ local messages = ui.computed(function(): { any }
 			copy = "Ada — the fixture needs the new name, and the notes are stale.",
 			speaker = { kind = "bot", name = "Pond" },
 			mail = "message",
-			backstage = true,
-			detail = "Ada — the fixture needs the new name, and the notes are stale.",
-			group = "mail:Pond",
 			turn = "p2",
 		},
 		{
@@ -153,9 +152,6 @@ local messages = ui.computed(function(): { any }
 			copy = "Ping — anything else on the parser?",
 			speaker = { kind = "bot", name = "Pond" },
 			mail = "reply",
-			backstage = true,
-			detail = "Ping — anything else on the parser?",
-			group = "mail:Pond",
 			turn = "p3",
 		},
 		{

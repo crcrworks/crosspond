@@ -1149,12 +1149,11 @@ fn one_row_per_id(list: &mut Vec<Value>) {
 }
 
 /// A row that is backstage coordination in a bot's conversation (issue #57):
-/// the machinery's own rows (a notice, Crosspond's wake of a settled child)
-/// and the mail another bot sent. Never the person's words, never the bot's
-/// speech.
+/// the machinery's own rows — a notice, Crosspond's wake of a settled child.
+/// Never the person's words, and never a bot's: mail from another bot is that
+/// bot's speech, drawn as their speaker card (issue #112).
 fn backstage_row(row: &Value) -> bool {
     matches!(row.field("role"), Some(Value::Str(role)) if &**role == "notice" || &**role == "wake")
-        || matches!(row.field("backstage"), Some(Value::Bool(true)))
 }
 
 /// The thread, automation or producer a backstage row belongs to.
@@ -5907,7 +5906,6 @@ pub(crate) fn message_in(
                 Value::Nil
             };
             let mut mail: Option<&str> = None;
-            let mut mail_from: Option<String> = None;
             let mut text = text;
             if in_bot
                 && let Some((label, body)) = zeron_proto::TurnLabel::parse(&text)
@@ -5925,8 +5923,13 @@ pub(crate) fn message_in(
                             zeron_proto::TurnLabel::Reply { .. } => "reply",
                             _ => "message",
                         });
-                        mail_from = Some(from.clone());
-                        text = body.to_owned();
+                        // What the page shows is the sender's words, whole
+                        // (issue #112): the machinery note the queue appends to
+                        // a question (`[reply requested: …]`, its id and the
+                        // tools that close it) is the bot's to read, never
+                        // prose on the card. The row keeps it for nobody: the
+                        // prompt the bot was handed still carries it.
+                        text = zeron_proto::reply_expectation::strip_request_block(body).to_owned();
                     }
                     // Every other label is Crosspond's machinery (a thread's
                     // result, a mention, a promise, an automation, a message
@@ -5983,15 +5986,12 @@ pub(crate) fn message_in(
             // it: the person, or the bot whose mail woke it. Issue #55.)
             if in_bot {
                 fields.push(("speaker", speaker));
+                // (Mail is the sender's own speech, drawn as their speaker card
+                // (issue #112): the row keeps which way it went and nothing
+                // backstage — no `detail` to open, no `group` to fold a run of
+                // one bot's mail into.)
                 if let Some(mail) = mail {
                     fields.push(("mail", Value::from(mail)));
-                    // Mail from another bot is backstage coordination (issue
-                    // #57): a compact row the reader can open to the sender's
-                    // card, and a run of one bot's mail is one row.
-                    let from = mail_from.unwrap_or_default();
-                    fields.push(("backstage", Value::Bool(true)));
-                    fields.push(("detail", Value::from(words.as_str())));
-                    fields.push(("group", Value::from(format!("mail:{from}").as_str())));
                 }
             }
             Some(Value::record(fields))
@@ -9166,10 +9166,12 @@ mod tests {
 
     /// Mail from another bot, in its own conversation: the label is machinery
     /// (never shown), the words are the sender's — and the row says who spoke
-    /// (issue #55), so it is never the person's bubble; folded backstage
-    /// (issue #57), it opens to that speaker's card. Every other label is a
-    /// machine event: a notice row of its own, with its fields, no words to
-    /// mistake for speech.
+    /// (issue #55), so it is never the person's bubble. It is the sender's
+    /// speech, not backstage coordination (issue #112): drawn as their speaker
+    /// card by default, with no detail to open and no run to fold into. The
+    /// note a question carries (`[reply requested: …]`) is the bot's to read,
+    /// never prose on the card. Every other label is a machine event: a notice
+    /// row of its own, with its fields, no words to mistake for speech.
     #[test]
     fn mail_from_another_bot_is_a_speakers_row_and_machinery_is_a_notice() {
         // The shape the engine writes: an entry names no bot; the *chat row*
@@ -9188,16 +9190,26 @@ mod tests {
         assert!(is(speaker.field("name"), "Ada"), "{speaker:?}");
         assert!(is(m.field("mail"), "message"), "{m:?}");
         assert!(is(m.field("text"), "the pond test is red"));
-        // (Backstage: a compact row grouped by who wrote, its words kept under
-        // it for the reader who opens the sender's card.)
-        assert!(backstage_row(&m), "{m:?}");
-        assert!(is(m.field("group"), "mail:Ada"), "{m:?}");
-        assert!(is(m.field("detail"), "the pond test is red"), "{m:?}");
+        // (Speech: nothing to open, no producer's run to fold it into.)
+        assert!(!backstage_row(&m), "{m:?}");
+        assert!(m.field("group").is_none_or(|g| matches!(g, Value::Nil)), "{m:?}");
+        assert!(m.field("detail").is_none_or(|d| matches!(d, Value::Nil)), "{m:?}");
         assert!(is(m.field("copy"), "the pond test is red"), "the label is not copied as words");
         let m = in_bot(&said(&zeron_proto::TurnLabel::Reply { from: "Bo".into() }.message("on it"))).unwrap();
         assert!(is(m.field("speaker").and_then(|s| s.field("name")), "Bo"));
         assert!(is(m.field("mail"), "reply"));
         assert!(is(m.field("text"), "on it"));
+        // A question: the expectation's note goes with the prompt, not on the
+        // page (issue #112).
+        let asked = format!(
+            "{}\n\n{}",
+            zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the parser is red"),
+            zeron_proto::reply_expectation::request_block("reply-expectation-7", "Ada")
+        );
+        let m = in_bot(&said(&asked)).unwrap();
+        assert!(is(m.field("text"), "the parser is red"), "{m:?}");
+        assert!(is(m.field("copy"), "the parser is red"), "{m:?}");
+        assert!(!backstage_row(&m), "{m:?}");
         // A mention, an owed promise, an undelivered turn, a thread's result, an
         // automation: a notice, the label's own fields saying why the bot woke
         // — and none of the words, which were the bot's to read.
@@ -9254,7 +9266,8 @@ mod tests {
 
     /// Backstage coordination (issue #57): the machinery's rows keep what the
     /// bot was given to read, say which run they belong to, and mark what the
-    /// person has to act on — and mail from another bot is backstage too.
+    /// person has to act on — and mail from another bot is not one of them
+    /// (issue #112: it is the sender's speech).
     #[test]
     fn backstage_rows_keep_their_detail_and_flag_what_needs_the_person() {
         let said = |text: &str| json!({ "id": "u", "role": "user",
@@ -9282,13 +9295,13 @@ mod tests {
         // The person's own words are never backstage.
         assert!(!backstage_row(&in_bot(&said("hi"))));
 
-        // Mail from another bot is backstage too: a compact row that opens to
-        // its sender's card, grouped by who wrote.
+        // Mail from another bot is a speaker's row, not backstage coordination:
+        // nothing folded, nothing to open (issue #112).
         let mail = zeron_proto::TurnLabel::Message { from: "Pond".into() }.message("the parser is red");
         let row = in_bot(&said(&mail));
-        assert!(backstage_row(&row), "{row:?}");
-        assert!(is(row.field("group"), "mail:Pond"), "{row:?}");
-        assert!(is(row.field("detail"), "the parser is red"), "{row:?}");
+        assert!(!backstage_row(&row), "{row:?}");
+        assert!(row.field("group").is_none_or(|g| matches!(g, Value::Nil)), "{row:?}");
+        assert!(is(row.field("text"), "the parser is red"), "{row:?}");
     }
 
     /// Crosspond's wake of a chat whose children settled (issue #57): a compact

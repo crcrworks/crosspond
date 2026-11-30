@@ -8,7 +8,8 @@
   a rhythm of their own (issue #81); [0026](0026-routine-machinery-folds-backstage.md)
   — a notice, a wake and mail draw as one compact backstage row, opened for
   their words or the sender's card, and what needs the person stays open
-  (issue #57).
+  (issue #57); [0029](0029-bot-mail-reads-as-a-speaker-card.md) — mail is that
+  bot's card on the page again, with nothing to open first (issue #112).
 
 ## Context
 
