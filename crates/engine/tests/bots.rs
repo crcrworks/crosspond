@@ -1145,6 +1145,43 @@ async fn a_pinned_bot_keeps_its_model_when_the_default_names_another() {
     rig.core.shutdown().await;
 }
 
+/// Issue #85: a blank model on the binding pins nothing — a client may send
+/// one, and the catalog check already reads it as "no model" — so the shared
+/// bot default answers it as it answers an absent one, instead of such a bot
+/// silently never picking the default up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blank_pinned_model_pins_nothing_and_takes_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    rig.rpc(
+        methods::SET_BOT_BINDING,
+        json!({ "botId": "ada", "backend": { "harness": "mock", "model": "" } }),
+    )
+    .await
+    .expect("setBotBinding with a blank model");
+    let row = rig.core.workspace.bot("ada").unwrap().expect("ada");
+    assert_eq!(
+        row.backend.model.as_deref(),
+        Some(""),
+        "the blank model is stored as sent"
+    );
+
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+
+    rig.send(&chat, "blank pins nothing").await;
+    let request = rig.last_run();
+    assert_eq!(request.model.as_deref(), Some("mock-narrow"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal));
+
+    rig.core.shutdown().await;
+}
+
 /// Issue #85: the bot default goes through the same catalog check a bot's own
 /// binding does (a model this device does not offer is refused by name), and
 /// it is a setting of its own — it writes no registry entry — that a restart

@@ -6540,7 +6540,9 @@ impl DocHost {
         };
         // The conversation, not a thread the bot spawned: those inherit or
         // are pinned from the registry, per spawn.
-        if bot.conversation_chat_id.as_deref() != Some(chat_id) || bot.backend.model.is_some() {
+        if bot.conversation_chat_id.as_deref() != Some(chat_id)
+            || crate::bots::pins_model(&bot.backend)
+        {
             return;
         }
         let Some(default) = self.model_registry().and_then(|registry| registry.bot_default()) else {

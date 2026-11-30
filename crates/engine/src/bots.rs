@@ -250,6 +250,16 @@ impl LinkedProject {
     }
 }
 
+/// Whether a bot's binding pins a model of its own. A blank model — what a
+/// client may send, and what the catalog check already reads as "no model" —
+/// pins nothing, so the resolution below must read it the same way.
+pub fn pins_model(binding: &BotBinding) -> bool {
+    binding
+        .model
+        .as_deref()
+        .is_some_and(|model| !model.trim().is_empty())
+}
+
 /// What a bot's own conversation runs, resolved per turn (issue #85): the
 /// bot's binding when it pins a model, else the device's shared bot default,
 /// else the binding again — the harness's own default decides, as before.
@@ -258,7 +268,7 @@ impl LinkedProject {
 /// every unpinned bot from its next turn without a restart, and a bot that
 /// pinned a model is never touched.
 pub fn effective_binding(binding: &BotBinding, default: Option<&BotBinding>) -> BotBinding {
-    match (binding.model.is_some(), default) {
+    match (pins_model(binding), default) {
         (false, Some(default)) => default.clone(),
         _ => binding.clone(),
     }
