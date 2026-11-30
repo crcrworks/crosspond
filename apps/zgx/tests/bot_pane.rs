@@ -27,6 +27,13 @@ fn pane() -> TestApp {
 }
 
 fn pane_with_calls() -> (TestApp, Calls) {
+    pane_with(false)
+}
+
+/// The pane's fixture, with the engine refusing a registry write when `refuse`
+/// says so (a model this device does not offer, refused from the engine's
+/// side rather than by the catalog the picker offers).
+fn pane_with(refuse: bool) -> (TestApp, Calls) {
     let path = ui_dir().join("bot_pane_fixture.luau");
     let calls: Calls = Rc::default();
     let seen = calls.clone();
@@ -44,9 +51,15 @@ fn pane_with_calls() -> (TestApp, Calls) {
             "models.remove",
         ] {
             let seen = seen.clone();
+            let refuses = refuse && name == "models.set";
             host.async_action(name, move |arg: Value| {
                 seen.borrow_mut().push((name.to_owned(), arg.to_json()));
-                async move { Ok(arg) }
+                async move {
+                    if refuses {
+                        return Err("the catalog offers no such model".to_owned());
+                    }
+                    Ok(arg)
+                }
             });
         }
         host
@@ -856,6 +869,77 @@ fn the_pane_renames_a_purpose_label() {
         wrote[0].get("botId").is_none(),
         "a rename moved a shared label into a bot: {:?}",
         wrote[0]
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #106: a preset's model and effort are the row's own picker, so a
+/// retune rewrites that entry in place — its label and its scope untouched.
+#[test]
+fn the_pane_retunes_a_purpose_label_through_its_picker() {
+    let (mut app, calls) = pane_with_calls();
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    app.scroll("#panel-bot-info-body", 200.);
+    app.frames(20);
+    open_picker(&mut app, "#panel-bot-info-preset-model-m1");
+    pick(
+        &mut app,
+        "#panel-bot-info-preset-model-m1",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    assert!(
+        waited(&mut app, &calls, "models.set", 1),
+        "the label was not retuned: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set");
+    assert_eq!(wrote[0]["id"], "m1");
+    assert_eq!(wrote[0]["label"], "implementation");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(
+        wrote[0].get("botId").is_none(),
+        "a retune moved a shared label into a bot: {:?}",
+        wrote[0]
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #106: a refusal from the engine (the model this device does not run)
+/// says why where the write was made, and leaves the form standing to fix.
+#[test]
+fn a_refused_write_says_why_and_leaves_the_form_open() {
+    let (mut app, calls) = pane_with(true);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    app.scroll("#panel-bot-info-body", 200.);
+    app.frames(20);
+    app.click("#panel-bot-info-preset-add");
+    app.frames(20);
+    app.fill("role:textbox \"Purpose\"", "delivery");
+    open_picker(&mut app, "#panel-bot-info-preset-add-model");
+    pick(
+        &mut app,
+        "#panel-bot-info-preset-add-model",
+        "Claude Code",
+        "Sonnet 5",
+    );
+    app.click("#panel-bot-info-preset-add-save");
+    assert!(
+        waited(&mut app, &calls, "models.set", 1),
+        "no models.set: {:?}",
+        calls.borrow()
+    );
+    assert!(
+        shows(&mut app, "the catalog offers no such model"),
+        "the refusal is not where the write was made: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-preset-add-save").is_some(),
+        "the form closed on a refusal: {}",
+        app.tree()
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
