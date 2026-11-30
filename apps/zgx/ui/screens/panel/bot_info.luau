@@ -1215,6 +1215,39 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 	}
 end
 
+-- A card's title row: what the part is, and how many it holds.
+local function heading(id: string, words: string, count: (() -> string)?): Node
+	return ui.row {
+		id = id,
+		w_full = true,
+		h = 30,
+		px = CARD_PAD,
+		items = "center",
+		gap = "$space.2",
+		ui.text { words, grow = 1, min_w = 0, truncate = true, text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
+		if count
+			then ui.text { count :: any, text_size = SUB, color = "$text.tertiary", tabular = true }
+			else nil,
+	}
+end
+
+-- The threads doing a task's work, newest first: the store's rows for the
+-- child chats the task holds (a thread the read has not brought yet is the
+-- task's still, just without a row to draw).
+local function threads_of(t: TasksStore.Task): { BotThreadsStore.Thread }
+	local rows = BotThreadsStore.of(t.chat)
+	local out: { BotThreadsStore.Thread } = {}
+	for i = #t.threads, 1, -1 do
+		for _, r in rows do
+			if r.chat == t.threads[i].chat then
+				table.insert(out, r)
+				break
+			end
+		end
+	end
+	return out
+end
+
 export type Props = {
 	chat: () -> string?,
 	-- Whether the pane shows (a closed panel builds nothing that calls).
@@ -1500,21 +1533,6 @@ function M.Pane(props: Props): Node
 	-- way into every thread it ever started — a card each, so no two parts of
 	-- it read as one flat list (issue #84).
 	local function ops(): Node
-		-- A card's title row: what the part is, and how many it holds.
-		local function heading(id: string, words: string, count: (() -> string)?): Node
-			return ui.row {
-				id = id,
-				w_full = true,
-				h = 30,
-				px = CARD_PAD,
-				items = "center",
-				gap = "$space.2",
-				ui.text { words, grow = 1, min_w = 0, truncate = true, text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
-				if count
-					then ui.text { count :: any, text_size = SUB, color = "$text.tertiary", tabular = true }
-					else nil,
-			}
-		end
 		local total = ui.computed(function(): number
 			return #BotThreadsStore.all(chat:get())
 		end)
@@ -1539,22 +1557,6 @@ function M.Pane(props: Props): Node
 		local function first_task(id: string): boolean
 			local head = active:get()[1]
 			return head ~= nil and head.id == id
-		end
-		-- The threads doing a task's work, newest first: the store's rows for
-		-- the child chats the task holds (a thread the read has not brought
-		-- yet is the task's still, just without a row to draw).
-		local function threads_of(t: TasksStore.Task): { BotThreadsStore.Thread }
-			local rows = BotThreadsStore.of(t.chat)
-			local out: { BotThreadsStore.Thread } = {}
-			for i = #t.threads, 1, -1 do
-				for _, r in rows do
-					if r.chat == t.threads[i].chat then
-						table.insert(out, r)
-						break
-					end
-				end
-			end
-			return out
 		end
 		-- One task in the card: its state, its title, where it stands and when
 		-- it last moved. A click opens its detail in this pane.

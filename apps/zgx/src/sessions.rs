@@ -1018,7 +1018,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 return Ok(Value::record([("tasks", Value::List(Vec::new().into()))]));
             }
             let answer = engine::get().call("ListTasks", json!({ "chatId": chat })).await?;
-            let secs = |at: &Value| Value::from(at.as_str().and_then(unix_seconds).map_or(0.0, |at| at as f64));
+            let secs = |at: &serde_json::Value| Value::from(at.as_str().and_then(unix_seconds).map_or(0.0, |at| at as f64));
             let tasks: Vec<Value> = answer["tasks"]
                 .as_array()
                 .into_iter()

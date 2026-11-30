@@ -151,8 +151,9 @@ function M.stamp(chat: string?): string
 end
 
 -- The conversation a chat's tasks belong to: a bot's own conversation is its
--- own, and a thread it started answers with its parent's (`bot` on both rows,
--- ADR 0009). nil for an ordinary chat, which holds no tasks.
+-- own, and a thread it started answers with its parent's (`parent` on a
+-- child's row, ADR 0009 — the task's own `parentChatId`). A chat the list has
+-- not brought yet (a side chat just opened) holds its own.
 function M.conversation_of(chat: string?): string?
 	if chat == nil or chat == "" then
 		return nil
@@ -160,17 +161,14 @@ function M.conversation_of(chat: string?): string?
 	local now = sessions.now:get()
 	for _, c in now.chats or {} do
 		if c.id == chat then
-			local bot = (c :: any).bot
-			if type(bot) ~= "string" or bot == "" then
-				return nil
-			end
-			-- (A thread's row carries its parent conversation: the task's own
-			-- `parentChatId`.)
 			local parent = (c :: any).parent
-			return if type(parent) == "string" and parent ~= "" then parent else chat
+			if type(parent) == "string" and parent ~= "" then
+				return parent
+			end
+			return chat
 		end
 	end
-	return nil
+	return chat
 end
 
 return M
