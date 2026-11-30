@@ -10,7 +10,9 @@
 --
 -- `test_bot_card_streaming`: Ada's reply is being written (its work live, its
 -- working state in the card), else settled. `test_bot_card_scroll`: the
--- conversation's length, for a view whose rows move.
+-- conversation's length, for a view whose rows move. `test_bot_card_waits`:
+-- the strip above the transcript, where Ada's unanswered question sits
+-- (issue #79).
 --
 -- Here, beside app.luau, as a mounted script loads modules from its own
 -- directory down.
@@ -19,8 +21,10 @@ ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
 local T = require("@ds/transcript")
+local ReplyWait = require("@ds/reply_wait")
 
 local streaming = ui.state("test_bot_card_streaming", false)
+local waiting = ui.state("test_bot_card_waits", true)
 
 local REPLY = [[The parser fix is in, and the fuzz run that failed yesterday passes.
 
@@ -136,6 +140,24 @@ end)
 return ui.column {
 	w_full = true,
 	h_full = true,
+	-- The coordination state above the conversation: Ada asked Pond for the
+	-- fixture's new name and has no answer yet. Not a working state — the
+	-- wait says who and how long.
+	ReplyWait.Strip {
+		waits = function(): { ReplyWait.Wait }
+			if not waiting:get() then
+				return {}
+			end
+			return {
+				{
+					id = "reply-expectation-1",
+					to = "Pond",
+					waiting = "12m",
+					subject = "the fixture needs the new name",
+				},
+			}
+		end,
+	},
 	-- (Made as a component, as a mounted screen would be.)
 	ui.presence(function(): string
 		return "one"

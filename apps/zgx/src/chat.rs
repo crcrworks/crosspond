@@ -5681,6 +5681,12 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel) -> Value {
         zeron_proto::TurnLabel::Automation { name } => {
             notice = vec![("kind".into(), Value::from("automation")), ("name".into(), Value::from(name.as_str()))];
         }
+        // A bot that was asked and will not answer (issue #79): the wait it
+        // was holding ends, and its sender reads it as a seam of its own — the
+        // words under it are the reason, when it gave one.
+        zeron_proto::TurnLabel::Declined { from } => {
+            notice = vec![("kind".into(), Value::from("declined")), ("from".into(), Value::from(from.as_str()))];
+        }
         // (Mail is a speaker's own row, never a notice.)
         zeron_proto::TurnLabel::Message { .. } | zeron_proto::TurnLabel::Reply { .. } => {}
     }

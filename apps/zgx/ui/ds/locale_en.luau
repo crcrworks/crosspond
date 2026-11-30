@@ -624,6 +624,7 @@ return {
 	["ds.transcript.notice.mentioned"] = "Named in this conversation",
 	["ds.transcript.notice.owed"] = "A promise came due",
 	["ds.transcript.notice.undelivered"] = "Undelivered to {to}",
+	["ds.transcript.notice.declined"] = "{from} declined to answer",
 	["ds.transcript.notice.automation"] = "Automation ran: {name}",
 	["ds.transcript.notice.other"] = "A machine event",
 	["ds.user_message.open_named"] = "Open {name}",

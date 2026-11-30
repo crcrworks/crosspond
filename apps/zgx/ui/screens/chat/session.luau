@@ -27,6 +27,10 @@ local boundary = require("@app/screens/shell/boundary")
 -- A bot's child threads: read again as this conversation moves (the right
 -- sidebar's archive lists them, ADR 0009).
 local BotThreads = require("@account/bot_threads")
+-- The questions this conversation's bot asked and has no answer to yet
+-- (issue #79): a strip above the transcript, read as the conversation moves.
+local ReplyWaits = require("@account/reply_waits")
+local ReplyWait = require("@ds/reply_wait")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -138,6 +142,14 @@ local function Session(id: Id?): Node
 		local chat = which()
 		if chat then
 			BotThreads.follow(chat, BotThreads.stamp(chat))
+		end
+	end)
+	-- Its reply waits, read the same way (a turn moving is a send, an answer
+	-- or a decline landing).
+	ui.effect(function()
+		local chat = which()
+		if chat then
+			ReplyWaits.follow(chat, ReplyWaits.stamp(chat))
 		end
 	end)
 	local room = Dock.room(function(): number
@@ -271,6 +283,32 @@ local function Session(id: Id?): Node
 				min_h = 0,
 				-- Under the composer, to its footer's line.
 				pb = Dock.page_pad(),
+				-- What this bot is waiting on (issue #79): who asked, how long,
+				-- and what it asked — not a working state, a coordination one.
+				-- (Only a bot's own conversation has waits: a plain chat, a
+				-- thread or a side chat reads none.)
+				ReplyWait.Strip {
+					waits = function(): { ReplyWait.Wait }
+						local out: { ReplyWait.Wait } = {}
+						local s = store.session:get()
+						if not s or not s.bot or s.bot == "" or s.bot_thread == true then
+							return out
+						end
+						local names: { [string]: string } = {}
+						for _, bot in sessions.bots:get() do
+							names[bot.id] = bot.name
+						end
+						for _, wait in ReplyWaits.of(which()) do
+							table.insert(out, {
+								id = wait.id,
+								to = names[wait.toBot] or wait.toBot,
+								waiting = wait.waiting,
+								subject = wait.subject,
+							})
+						end
+						return out
+					end,
+				},
 				ui.column {
 					w_full = true,
 					grow = 1,

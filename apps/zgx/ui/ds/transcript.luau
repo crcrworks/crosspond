@@ -520,6 +520,8 @@ local function notice_words(m: Message): string
 		return locale.s("ds.transcript.notice.owed")
 	elseif n.kind == "undelivered" then
 		return locale.s("ds.transcript.notice.undelivered", { to = if (n.to or "") ~= "" then n.to else "a bot" })
+	elseif n.kind == "declined" then
+		return locale.s("ds.transcript.notice.declined", { from = if (n.from or "") ~= "" then n.from else "a bot" })
 	elseif n.kind == "automation" then
 		return locale.s("ds.transcript.notice.automation", { name = if (n.name or "") ~= "" then n.name else "an automation" })
 	end
@@ -537,6 +539,8 @@ local function notice_icon(m: Message): string
 		return "clock-circle"
 	elseif kind == "undelivered" then
 		return "danger-triangle"
+	elseif kind == "declined" then
+		return "close-circle"
 	elseif kind == "automation" then
 		return "calendar"
 	end
