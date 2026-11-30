@@ -5,7 +5,10 @@
 - Issue: #55
 - Amended by: [0024](0024-cards-keep-a-rhythm-and-mail-cards-no-note.md) — the
   mail note it describes (`wrote here` / `replied here`) is gone, and cards keep
-  a rhythm of their own (issue #81).
+  a rhythm of their own (issue #81); [0026](0026-routine-machinery-folds-backstage.md)
+  — a notice, a wake and mail draw as one compact backstage row, opened for
+  their words or the sender's card, and what needs the person stays open
+  (issue #57).
 
 ## Context
 

@@ -1148,6 +1148,62 @@ fn one_row_per_id(list: &mut Vec<Value>) {
     });
 }
 
+/// A row that is backstage coordination in a bot's conversation (issue #57):
+/// the machinery's own rows (a notice, Crosspond's wake of a settled child)
+/// and the mail another bot sent. Never the person's words, never the bot's
+/// speech.
+fn backstage_row(row: &Value) -> bool {
+    matches!(row.field("role"), Some(Value::Str(role)) if &**role == "notice" || &**role == "wake")
+        || matches!(row.field("backstage"), Some(Value::Bool(true)))
+}
+
+/// The thread, automation or producer a backstage row belongs to.
+fn backstage_group(row: &Value) -> Option<Rc<str>> {
+    match row.field("group") {
+        Some(Value::Str(group)) if !group.is_empty() => Some(group.clone()),
+        _ => None,
+    }
+}
+
+/// Fold a run of one producer's backstage events into one row (issue #57): a
+/// thread's repeated results, an automation firing again, a bot writing twice.
+/// The row keeps the run's identity (its first event's id, so nothing
+/// remounts), its newest event's words and time, and every event it stands for
+/// in `events`, for the reader who opens it. One event the person has to act on
+/// keeps the whole run open.
+fn coalesce_backstage(list: &mut Vec<Value>) {
+    let mut out: Vec<Value> = Vec::with_capacity(list.len());
+    let mut events: Vec<Vec<Value>> = Vec::with_capacity(list.len());
+    for row in list.drain(..) {
+        let group = backstage_group(&row);
+        let merge = group.is_some()
+            && backstage_row(&row)
+            && out
+                .last()
+                .is_some_and(|head| backstage_row(head) && backstage_group(head) == group);
+        if !merge {
+            out.push(row.clone());
+            events.push(vec![row]);
+            continue;
+        }
+        let at = out.len() - 1;
+        let id = out[at].field("id").cloned().unwrap_or(Value::from(""));
+        let mut all = std::mem::take(&mut events[at]);
+        all.push(row.clone());
+        let attention = all.iter().any(|event| matches!(event.field("attention"), Some(Value::Bool(true))));
+        out[at] = with_fields(
+            row,
+            [
+                ("id", id),
+                ("events", Value::List(all.clone().into())),
+                ("attention", Value::Bool(attention)),
+            ],
+        );
+        events[at] = all;
+    }
+    *list = out;
+}
+
 /// An edit lease on a queued message (the engine's `BeginQueuedMessageEdit`).
 #[derive(Clone)]
 struct Lease {
@@ -3146,6 +3202,7 @@ impl View {
                 list.extend(pending.iter().map(Pending::value));
             }
             one_row_per_id(&mut list);
+            coalesce_backstage(&mut list);
             chats.apply_pending_switches(&open.id, &mut list);
             list
         };
@@ -5671,19 +5728,68 @@ impl Subagents {
     }
 }
 
-/// Crosspond's wake of a chat that delegated (`role = "wake"`): nobody's words,
-/// and nothing to show of what came back (the agent goes on with it, as with
-/// a native subagent's return). A row only so the working line has somewhere
-/// to be while its turn starts.
-fn wake_row(id: &str) -> Value {
-    Value::record([("id", Value::from(id)), ("role", Value::from("wake")), ("text", Value::from(""))])
+/// Crosspond's wake of a chat that delegated (`role = "wake"`): nobody's
+/// words, but the machinery of a backstage exchange all the same — the tasks
+/// that settled, how they ended, and what the agent was told (issue #57).
+/// A bot's conversation draws it as a compact backstage row it can open; a
+/// question a child asks is an escalation, so it stays open.
+fn wake_row(id: &str, created: f64, wake: &zeron_proto::delegation::WakeNotice, body: &str) -> Value {
+    use zeron_proto::delegation::{DelegatedStatus, WakeKind};
+    let status = |status: DelegatedStatus| match status {
+        DelegatedStatus::Queued => "queued",
+        DelegatedStatus::Running => "running",
+        DelegatedStatus::AwaitingInput => "input",
+        DelegatedStatus::Completed => "done",
+        DelegatedStatus::Failed => "failed",
+        DelegatedStatus::Cancelled => "stopped",
+    };
+    let tasks: Vec<Value> = wake
+        .tasks
+        .iter()
+        .map(|task| {
+            Value::record([
+                ("id", Value::from(task.task_id.as_str())),
+                ("title", Value::from(task.title.as_str())),
+                ("chat", Value::from(task.chat_id.as_str())),
+                ("status", Value::from(status(task.status))),
+            ])
+        })
+        .collect();
+    let delegation = Value::record([
+        ("kind", Value::from(match wake.kind {
+            WakeKind::Results => "results",
+            WakeKind::Question => "question",
+        })),
+        ("open", Value::Num(wake.open as f64)),
+        ("tasks", Value::List(tasks.into())),
+    ]);
+    // What needs a person: a child asking something, or a task that failed.
+    let attention = wake.kind == WakeKind::Question
+        || wake.tasks.iter().any(|task| task.status == DelegatedStatus::Failed);
+    Value::record([
+        ("id", Value::from(id)),
+        ("role", Value::from("wake")),
+        ("text", Value::from("")),
+        ("notice", delegation),
+        ("speaker", Value::record([("kind", Value::from("system"))])),
+        ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+        ("detail", Value::from(body)),
+        ("group", Value::from("delegation")),
+        ("attention", Value::Bool(attention)),
+    ])
 }
 
 /// Why a bot's turn started, as a row of its own (`role = "notice"`): the
 /// machinery is neither the person's words nor the bot's speech, so it is a
 /// quiet seam in a bot's conversation (issue #55). The words are the UI's
 /// (`ds/transcript`'s notice), from the label's own fields.
-fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel) -> Value {
+///
+/// What the bot was given to read is kept as `detail`, for a reader who opens
+/// the row: the seam itself says only who and when (issue #57). `group` is
+/// what coalesces a run of the same producer's events, and `attention` marks
+/// what the person has to act on (a message that did not land, a thread that
+/// failed) — those never fold away unseen.
+fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &str) -> Value {
     let mut notice: Vec<(std::rc::Rc<str>, Value)> = vec![("kind".into(), Value::from(""))];
     match label {
         zeron_proto::TurnLabel::Result { about } => {
@@ -5707,6 +5813,20 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel) -> Value {
         // (Mail is a speaker's own row, never a notice.)
         zeron_proto::TurnLabel::Message { .. } | zeron_proto::TurnLabel::Reply { .. } => {}
     }
+    // What a run of them belongs to: the same thread, automation or producer.
+    let group = match label {
+        zeron_proto::TurnLabel::Result { about } => format!("result:{about}"),
+        zeron_proto::TurnLabel::Automation { name } => format!("automation:{name}"),
+        zeron_proto::TurnLabel::Mention { .. } => "mention".to_string(),
+        zeron_proto::TurnLabel::Owed => "owed".to_string(),
+        zeron_proto::TurnLabel::Undelivered { .. } => "undelivered".to_string(),
+        zeron_proto::TurnLabel::Message { .. } | zeron_proto::TurnLabel::Reply { .. } => String::new(),
+    };
+    // A thread that failed, or a message that never landed, is the person's
+    // to know about: those rows stay open.
+    let attention = matches!(label, zeron_proto::TurnLabel::Undelivered { .. })
+        || matches!(label, zeron_proto::TurnLabel::Result { .. }
+            if zeron_proto::bot_thread::result_status(detail) == Some("failed"));
     Value::record([
         ("id", Value::from(id)),
         ("role", Value::from("notice")),
@@ -5714,6 +5834,9 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel) -> Value {
         ("notice", Value::record(notice)),
         ("speaker", Value::record([("kind", Value::from("system"))])),
         ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+        ("detail", Value::from(detail)),
+        ("group", Value::from(group.as_str())),
+        ("attention", Value::Bool(attention)),
     ])
 }
 
@@ -5750,9 +5873,11 @@ pub(crate) fn message_in(
                 return None;
             }
             // What a chat's children came to, as Crosspond woke it with: a row of
-            // its own, never the person's bubble (its words are the agent's).
-            if zeron_proto::delegation::wake_notice(&text).is_some() {
-                return Some(wake_row(id));
+            // its own, never the person's bubble (its words are the agent's),
+            // and backstage coordination the reader can open (issue #57).
+            if let Some((wake, body)) = zeron_proto::delegation::wake_notice(&text) {
+                let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+                return Some(wake_row(id, created, &wake, body));
             }
             // Mail from another bot arrives as a labelled turn (`[message from
             // Ada]`, `[reply from Ada]`): the label is Crosspond's, not anyone's
@@ -5774,6 +5899,7 @@ pub(crate) fn message_in(
                 Value::Nil
             };
             let mut mail: Option<&str> = None;
+            let mut mail_from: Option<String> = None;
             let mut text = text;
             if in_bot
                 && let Some((label, body)) = zeron_proto::TurnLabel::parse(&text)
@@ -5791,12 +5917,14 @@ pub(crate) fn message_in(
                             zeron_proto::TurnLabel::Reply { .. } => "reply",
                             _ => "message",
                         });
+                        mail_from = Some(from.clone());
                         text = body.to_owned();
                     }
                     // Every other label is Crosspond's machinery (a thread's
                     // result, a mention, a promise, an automation, a message
-                    // that didn't land): a notice row, not speech.
-                    _ => return Some(notice_row(id, entry["createdAt"].as_f64().unwrap_or(0.) / 1000., &label)),
+                    // that didn't land): a backstage row, not speech, its body
+                    // kept for a reader who opens it (issue #57).
+                    _ => return Some(notice_row(id, entry["createdAt"].as_f64().unwrap_or(0.) / 1000., &label, body)),
                 }
             }
             let text = text.as_str();
@@ -5849,6 +5977,13 @@ pub(crate) fn message_in(
                 fields.push(("speaker", speaker));
                 if let Some(mail) = mail {
                     fields.push(("mail", Value::from(mail)));
+                    // Mail from another bot is backstage coordination (issue
+                    // #57): a compact row the reader can open to the sender's
+                    // card, and a run of one bot's mail is one row.
+                    let from = mail_from.unwrap_or_default();
+                    fields.push(("backstage", Value::Bool(true)));
+                    fields.push(("detail", Value::from(words.as_str())));
+                    fields.push(("group", Value::from(format!("mail:{from}").as_str())));
                 }
             }
             Some(Value::record(fields))
@@ -9023,9 +9158,10 @@ mod tests {
 
     /// Mail from another bot, in its own conversation: the label is machinery
     /// (never shown), the words are the sender's — and the row says who spoke
-    /// (issue #55), so the UI draws a speaker card, never the person's bubble.
-    /// Every other label is a machine event: a notice row of its own, with its
-    /// fields, no words to mistake for speech.
+    /// (issue #55), so it is never the person's bubble; folded backstage
+    /// (issue #57), it opens to that speaker's card. Every other label is a
+    /// machine event: a notice row of its own, with its fields, no words to
+    /// mistake for speech.
     #[test]
     fn mail_from_another_bot_is_a_speakers_row_and_machinery_is_a_notice() {
         // The shape the engine writes: an entry names no bot; the *chat row*
@@ -9044,6 +9180,11 @@ mod tests {
         assert!(is(speaker.field("name"), "Ada"), "{speaker:?}");
         assert!(is(m.field("mail"), "message"), "{m:?}");
         assert!(is(m.field("text"), "the pond test is red"));
+        // (Backstage: a compact row grouped by who wrote, its words kept under
+        // it for the reader who opens the sender's card.)
+        assert!(backstage_row(&m), "{m:?}");
+        assert!(is(m.field("group"), "mail:Ada"), "{m:?}");
+        assert!(is(m.field("detail"), "the pond test is red"), "{m:?}");
         assert!(is(m.field("copy"), "the pond test is red"), "the label is not copied as words");
         let m = in_bot(&said(&zeron_proto::TurnLabel::Reply { from: "Bo".into() }.message("on it"))).unwrap();
         assert!(is(m.field("speaker").and_then(|s| s.field("name")), "Bo"));
@@ -9065,6 +9206,11 @@ mod tests {
             assert!(is(m.field("text"), ""), "{text}: {m:?}");
             assert!(is(m.field("notice").and_then(|n| n.field("kind")), kind), "{text}: {m:?}");
             assert!(is(m.field("speaker").and_then(|s| s.field("kind")), "system"), "{m:?}");
+            // (Issue #57: the words it woke the bot with stay behind the row,
+            // which coalesces a run of its producer's events.)
+            assert!(matches!(m.field("detail"), Some(Value::Str(_))), "{text}: {m:?}");
+            assert!(matches!(m.field("group"), Some(Value::Str(_))), "{text}: {m:?}");
+            assert!(backstage_row(&m), "{text}: {m:?}");
         }
         // The person's own words, in their own chat (no `botId` on the row):
         // text that merely starts like mail keeps its first line and is nobody
@@ -9096,6 +9242,134 @@ mod tests {
         assert!(is(row.field("speaker").and_then(|s| s.field("id")), "ada"));
         let prompt = in_bot(&said("hello")).unwrap();
         assert!(is(prompt.field("speaker").and_then(|s| s.field("kind")), "person"));
+    }
+
+    /// Backstage coordination (issue #57): the machinery's rows keep what the
+    /// bot was given to read, say which run they belong to, and mark what the
+    /// person has to act on — and mail from another bot is backstage too.
+    #[test]
+    fn backstage_rows_keep_their_detail_and_flag_what_needs_the_person() {
+        let said = |text: &str| json!({ "id": "u", "role": "user",
+            "parts": [{ "kind": "text", "id": "t", "text": text }] });
+        let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
+        let flagged = |v: Option<&Value>| matches!(v, Some(Value::Bool(b)) if *b);
+        let in_bot = |entry: &Json| message(entry, None, Some("ada")).unwrap();
+
+        // A thread's result: the body is kept for the row's expansion.
+        let done = zeron_proto::TurnLabel::Result { about: "the parser".into() }.message("all green");
+        let row = in_bot(&said(&done));
+        assert!(is(row.field("role"), "notice"), "{row:?}");
+        assert!(is(row.field("detail"), "all green"), "{row:?}");
+        assert!(is(row.field("group"), "result:the parser"), "{row:?}");
+        assert!(!flagged(row.field("attention")), "{row:?}");
+
+        // One that failed is the person's to know about, so it does not fold
+        // away unseen; so is a message that never landed.
+        let failed = zeron_proto::TurnLabel::Result { about: "the parser".into() }.message(
+            "A thread you started failed.\n\n<result thread=\"t\" chat=\"c\" status=\"failed\" title=\"x\">\nred\n</result>",
+        );
+        assert!(flagged(in_bot(&said(&failed)).field("attention")), "{failed}");
+        let gone = zeron_proto::TurnLabel::Undelivered { to: "Ada".into() }.message("no such bot");
+        assert!(flagged(in_bot(&said(&gone)).field("attention")), "{gone}");
+        // The person's own words are never backstage.
+        assert!(!backstage_row(&in_bot(&said("hi"))));
+
+        // Mail from another bot is backstage too: a compact row that opens to
+        // its sender's card, grouped by who wrote.
+        let mail = zeron_proto::TurnLabel::Message { from: "Pond".into() }.message("the parser is red");
+        let row = in_bot(&said(&mail));
+        assert!(backstage_row(&row), "{row:?}");
+        assert!(is(row.field("group"), "mail:Pond"), "{row:?}");
+        assert!(is(row.field("detail"), "the parser is red"), "{row:?}");
+    }
+
+    /// Crosspond's wake of a chat whose children settled (issue #57): a compact
+    /// row naming the tasks, with the body the agent was given; a child's
+    /// question or a failed task is the person's to see.
+    #[test]
+    fn crossponds_wake_is_a_backstage_row_with_its_tasks_and_question() {
+        use zeron_proto::delegation::{DelegatedStatus, WakeItem, WakeKind, WakeNotice, wake_message};
+        let said = |text: &str| json!({ "id": "u", "role": "user",
+            "parts": [{ "kind": "text", "id": "t", "text": text }] });
+        let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
+        let flagged = |v: Option<&Value>| matches!(v, Some(Value::Bool(b)) if *b);
+        let in_bot = |entry: &Json| message(entry, None, Some("ada")).unwrap();
+        let task = |status| WakeItem {
+            task_id: "t1".into(),
+            chat_id: "c1".into(),
+            device_id: "d".into(),
+            title: "the parser".into(),
+            harness: zeron_proto::HarnessId::Mock,
+            status,
+        };
+        let results = WakeNotice {
+            kind: WakeKind::Results,
+            tasks: vec![task(DelegatedStatus::Completed)],
+            open: 1,
+        };
+        let row = in_bot(&said(&wake_message(&results, "what came back")));
+        assert!(is(row.field("role"), "wake"), "{row:?}");
+        assert!(is(row.field("group"), "delegation"), "{row:?}");
+        assert!(is(row.field("detail"), "what came back"), "{row:?}");
+        assert!(is(row.field("notice").and_then(|n| n.field("kind")), "results"), "{row:?}");
+        let tasks = row.field("notice").and_then(|n| n.field("tasks")).unwrap();
+        assert!(matches!(tasks, Value::List(t) if t.len() == 1 && is(t[0].field("title"), "the parser")), "{tasks:?}");
+        assert!(matches!(tasks, Value::List(t) if is(t[0].field("status"), "done")), "{tasks:?}");
+        assert!(!flagged(row.field("attention")), "{row:?}");
+        // A child's question is an escalation; a failed task is one too.
+        for (wake, body) in [
+            (
+                WakeNotice { kind: WakeKind::Question, tasks: vec![task(DelegatedStatus::AwaitingInput)], open: 0 },
+                "which branch?",
+            ),
+            (WakeNotice { kind: WakeKind::Results, tasks: vec![task(DelegatedStatus::Failed)], open: 0 }, "broken"),
+        ] {
+            let row = in_bot(&said(&wake_message(&wake, body)));
+            assert!(flagged(row.field("attention")), "{row:?}");
+        }
+    }
+
+    /// A run of one producer's backstage events is one row (issue #57): its
+    /// first id, its newest words and time, every event kept under it.
+    #[test]
+    fn a_run_of_one_producers_backstage_events_is_one_row_with_its_events_kept() {
+        let event = |id: &str, group: &str, at: &str, attention: bool| {
+            Value::record([
+                ("id", Value::from(id)),
+                ("role", Value::from("notice")),
+                ("group", Value::from(group)),
+                ("at", Value::from(at)),
+                ("attention", Value::Bool(attention)),
+                ("detail", Value::from(format!("{id} body").as_str())),
+            ])
+        };
+        let mut list = vec![
+            event("a", "automation:the sweep", "9:00", false),
+            event("b", "automation:the sweep", "10:00", false),
+            event("c", "result:the parser", "10:05", true),
+            event("d", "automation:the sweep", "11:00", false),
+        ];
+        coalesce_backstage(&mut list);
+        assert_eq!(list.len(), 3);
+        let run = &list[0];
+        assert!(matches!(run.field("id"), Some(Value::Str(id)) if id.as_ref() == "a"), "{run:?}");
+        assert!(matches!(run.field("at"), Some(Value::Str(at)) if at.as_ref() == "10:00"), "{run:?}");
+        assert!(matches!(run.field("events"), Some(Value::List(events)) if events.len() == 2), "{run:?}");
+        assert!(!matches!(run.field("attention"), Some(Value::Bool(true))), "{run:?}");
+        assert!(matches!(list[1].field("group"), Some(Value::Str(g)) if g.as_ref() == "result:the parser"));
+        // One event that needs the person keeps the whole run open.
+        let mut asks = vec![event("e", "delegation", "9:00", false), event("f", "delegation", "9:01", true)];
+        coalesce_backstage(&mut asks);
+        assert_eq!(asks.len(), 1);
+        assert!(matches!(asks[0].field("events"), Some(Value::List(events)) if events.len() == 2));
+        assert!(matches!(asks[0].field("attention"), Some(Value::Bool(true))), "{asks:?}");
+        // A person's words and a bot's replies are left alone, even named alike.
+        let mut rows = vec![
+            Value::record([("id", Value::from("p")), ("role", Value::from("user")), ("group", Value::from("x"))]),
+            Value::record([("id", Value::from("q")), ("role", Value::from("user")), ("group", Value::from("x"))]),
+        ];
+        coalesce_backstage(&mut rows);
+        assert_eq!(rows.len(), 2);
     }
 
     /// Chats attached travel in a block after the words (carried.luau

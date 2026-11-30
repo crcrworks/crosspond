@@ -421,7 +421,8 @@ do
 				{ id = "t1", kind = "text", text = "I'll split this up." },
 				{ id = "d:many", kind = "delegated", what = "subagents", live = false, tasks = handed },
 			} }
-			store.messages:push { id = "many2", role = "wake", text = "", wake = { kind = "results", open = 8, tasks = results } }
+			store.messages:push { id = "many2", role = "wake", text = "", notice = { kind = "results", open = 8, tasks = results },
+				group = "delegation", detail = "The threads you started came back; their results are in the conversation above.", attention = false }
 			store.messages:push { id = "many3", role = "assistant", text = "Four are back.", model = "Opus" }
 		end,
 	}
@@ -448,11 +449,13 @@ do
 		id = "delegated_woke",
 		title = "s2 is woken with its children's results",
 		run = function()
+			-- (Issue #57: a wake is a backstage row naming what came back; a
+			-- failed task is the person's to see, so the row starts open.)
 			store.messages:push {
 				id = "wake1",
 				role = "wake",
 				text = "",
-				wake = {
+				notice = {
 					kind = "results",
 					open = 1,
 					tasks = {
@@ -461,6 +464,9 @@ do
 						{ chat = "gone", title = "Time the benchmark", agent = "claude", status = "stopped" },
 					},
 				},
+				group = "delegation",
+				detail = "Draft the release notes failed: Cursor isn't signed in on this device.",
+				attention = true,
 			}
 			store.messages:push { id = "wake2", role = "assistant", text = "The parser audit came back clean. The release notes run failed, so I'm writing those here while the benchmark finishes.", model = "Opus" }
 		end,

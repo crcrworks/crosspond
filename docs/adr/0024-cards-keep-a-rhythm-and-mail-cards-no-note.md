@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-11-30
 - Issue: #81
+- Amended by: [0026](0026-routine-machinery-folds-backstage.md) — mail folds to
+  a backstage row (opened for this card), and a wake takes its own row instead
+  of none; the 16/8 rhythm itself is unchanged (issue #57).
 
 ## Context
 
