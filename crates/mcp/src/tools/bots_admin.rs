@@ -23,6 +23,7 @@ use zeron_rpc::methods;
 use super::Tools;
 
 pub(super) const CREATE_BOT: &str = "create_bot";
+pub(super) const READ_BOT_MODEL_DEFAULT: &str = "read_bot_model_default";
 pub(super) const CONFIGURE_BOT_MODEL: &str = "configure_bot_model";
 pub(super) const CONFIGURE_BOT_CAPABILITIES: &str = "configure_bot_capabilities";
 pub(super) const LIST_SHARED_SKILLS: &str = "list_shared_skills";
@@ -111,6 +112,39 @@ impl Tools {
         }))
     }
 
+    /// Read the device's shared bot default: what an unpinned bot's own turns
+    /// run before the harness's own default. Read-only, and answered even when
+    /// none is set, so Settings can say which of the two cases it is.
+    pub(super) async fn read_bot_model_default(&self) -> anyhow::Result<Value> {
+        let read = self
+            .zeron
+            .call_rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to read the shared bot default: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        // `set` is the first distinction: no default at all (the harness's own
+        // default decides) is not the same statement as a default that names a
+        // harness and deliberately pins no model.
+        let default = read["backend"].clone();
+        let set = !default.is_null();
+        let note = if !set {
+            "No shared bot default is set on this device: a bot that pins no model runs its harness's own default. Say that, and do not name a model as though one were chosen."
+        } else if default["model"].is_null() {
+            "The shared bot default names a harness and no model: a bot that pins no model runs that harness and lets it choose its own model. It is not the same as no default at all."
+        } else {
+            "A bot that pins no model runs this binding on every turn, with no restart and nothing written into the bot. A bot that pinned its own model keeps it."
+        };
+        Ok(json!({
+            "set": set,
+            "default": default,
+            "note": note,
+        }))
+    }
+
     /// Read a bot's binding, or change it. The engine refuses a model or effort
     /// level the harness does not declare (native parity: never guessed, never
     /// swapped), and applies a change to the bot's conversation at once.
@@ -128,12 +162,13 @@ impl Tools {
         let Some(harness) = args.harness else {
             return Ok(json!({
                 "bot": current,
-                "note": "Nothing changed: say the current binding in the person's words (a binding with no model runs the harness's default).",
+                "note": "Nothing changed: say the current binding in the person's words (a binding with no model runs the device's shared bot default — see read_bot_model_default — and only then the harness's own default).",
             }));
         };
-        // A model the person cleared goes back to the harness default, which is
-        // `model: null` rather than `model: ""` (the engine refuses neither, but
-        // an empty string reads as a pinned model that is not one).
+        // A model the person cleared goes back to no model pinned, which is
+        // `model: null` rather than `model: ""` (the engine refuses neither,
+        // but an empty string reads as a pinned model that is not one). An
+        // unpinned bot runs the shared bot default, then the harness's own.
         let model = args
             .model
             .map(|model| model.trim().to_string())

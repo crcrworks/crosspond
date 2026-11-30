@@ -148,6 +148,181 @@ fn a_bot_row_is_one_line_tall_with_its_content_centred() {
     }
 }
 
+/// The shell with the bots the row's layout is read on (`fixture.bot_rows`):
+/// one working and counting its threads, one idle, one with a long name.
+fn shell_with_bot_rows() -> TestApp {
+    let mut app = shell();
+    assert!(app.host.run_command("fixture.bot_rows"), "no command fixture.bot_rows");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    app
+}
+
+/// The selector of the row of the bot named `name`.
+fn row_of(name: &str) -> String {
+    format!("#shell-sidebar >> #sidebar-bots >> role:button \"{name}\"")
+}
+
+/// Where the bot's name and its handle were laid out in its row: the two
+/// halves of its identity (issue #104).
+fn identity(app: &mut TestApp, name: &str, handle: &str) -> (zgx::scene::Rect, zgx::scene::Rect) {
+    let id = app.find(&row_of(name)).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
+    let mut name_at = None;
+    let mut handle_at = None;
+    for (word, at) in texts(app, id) {
+        if word == name {
+            name_at = Some(at);
+        } else if word == handle {
+            handle_at = Some(at);
+        }
+    }
+    match (name_at, handle_at) {
+        (Some(name_at), Some(handle_at)) => (name_at, handle_at),
+        _ => panic!("{name} and its {handle} in its row:\n{}", app.tree()),
+    }
+}
+
+/// The gap between the name's right edge and the handle's left, as the row
+/// lays them out: the row's own small gap (`space.tight`, 6), wherever the
+/// bot's state and its threads put the row's trailing edge.
+fn identity_gap(app: &mut TestApp, name: &str, handle: &str) -> f32 {
+    let (name_at, handle_at) = identity(app, name, handle);
+    handle_at.x - (name_at.x + name_at.width)
+}
+
+#[test]
+fn a_bots_handle_sits_beside_its_name() {
+    // (Issue #104. The handle reads as part of the bot's identity — a small
+    // gap after its name — rather than as a trailing status element: the
+    // row's free width opens after both, not between them.)
+    let mut app = shell_with_bot_rows();
+    for (name, handle) in [("Sora", "@sora"), ("Umi", "@umi")] {
+        let gap = identity_gap(&mut app, name, handle);
+        assert!(
+            (gap - 6.).abs() < 1.5,
+            "{name}'s handle sits one small gap after its name, not {gap}:\n{}",
+            app.tree()
+        );
+        // (And it is not pushed out to the row's trailing edge: Sora's row
+        // carries its state and its threads after the handle.)
+        let row_at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
+        let (_name_at, handle_at) = identity(&mut app, name, handle);
+        assert!(
+            handle_at.x + handle_at.width <= row_at.x + row_at.width - 1.,
+            "{name}'s handle stays in its row: {handle_at:?} vs {row_at:?}"
+        );
+    }
+    // (The working bot's threads are still the row's last words: the count
+    // did not take the handle's place beside the name.)
+    let (_name_at, sora_handle) = identity(&mut app, "Sora", "@sora");
+    let count = app
+        .bounds(&format!("{} >> \"3 subagents running\"", row_of("Sora")));
+    assert!(sora_handle.x + sora_handle.width <= count.x, "the handle is before the count: {sora_handle:?} vs {count:?}");
+}
+
+#[test]
+fn a_bots_handle_keeps_its_place_through_every_state() {
+    // (Issue #104: idle, working, waiting, asking, failed, done, and with a
+    // running-thread count — none of them moves the handle away from the
+    // name, though each trails the row with words of its own width.)
+    let mut app = shell_with_bot_rows();
+    let idle = identity_gap(&mut app, "Umi", "@umi");
+    assert!((idle - 6.).abs() < 1.5, "Umi is idle, its handle one gap after its name: {idle}");
+    let mut seen = vec![];
+    for command in [
+        "fixture.sora_working",
+        "fixture.sora_waiting",
+        "fixture.sora_input",
+        "fixture.sora_approval",
+        "fixture.sora_failed",
+        "fixture.sora_done",
+        "fixture.sora_threads",
+    ] {
+        assert!(app.host.run_command(command), "no command {command}");
+        app.frames(20);
+        assert!(app.error().is_none(), "{command}: {:?}", app.error());
+        seen.push((command, identity_gap(&mut app, "Sora", "@sora")));
+    }
+    for (command, gap) in seen {
+        assert!(
+            (gap - idle).abs() < 1.,
+            "after {command} Sora's handle is {gap} from its name, not {idle} as when idle:\n{}",
+            app.tree()
+        );
+    }
+}
+
+#[test]
+fn a_long_name_fades_before_the_handle_as_the_row_narrows() {
+    // (Issue #104: the identity gives up its width before what trails the
+    // row does. The name fades — what a row's long title does — and the
+    // handle keeps its whole text beside what is left of the name; neither
+    // runs under the row's trailing indicators.)
+    let mut app = shell_with_bot_rows();
+    let name = "Nimbus Collective";
+    let handle = "@nimbus-collective";
+    let (name_wide, handle_wide) = identity(&mut app, name, handle);
+    let wide_row = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
+    // (The sidebar's narrowest, ds.Sidebar's MIN_W.)
+    app.host
+        .set_state("shell_sidebar_width", Value::Num(242.))
+        .expect("the sidebar's width");
+    app.frames(30);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let row_at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
+    // (ds.Sidebar's MIN_W is 242: the sidebar lays its rows 226 wide there.)
+    assert!(
+        row_at.width <= 230. && row_at.width < wide_row.width - 10.,
+        "the sidebar at its narrowest: {row_at:?} against {wide_row:?}"
+    );
+    let (name_narrow, handle_narrow) = identity(&mut app, name, handle);
+    // (The name gave way: it shows less than it did with room.)
+    assert!(
+        name_narrow.width < name_wide.width - 8.,
+        "the name fades as the row narrows: {name_narrow:?} against {name_wide:?}\n{}",
+        app.tree()
+    );
+    assert!(name_narrow.width > 8., "the name is still read, not gone: {name_narrow:?}");
+    // (The handle kept its whole width, beside the name and inside the row.)
+    assert!(
+        (handle_narrow.width - handle_wide.width).abs() < 1.,
+        "the handle is whole: {handle_narrow:?} against {handle_wide:?}"
+    );
+    assert!(
+        handle_narrow.x + handle_narrow.width <= row_at.x + row_at.width - 1.,
+        "the handle stays in its row: {handle_narrow:?} vs {row_at:?}"
+    );
+    let gap = handle_narrow.x - (name_narrow.x + name_narrow.width);
+    assert!(
+        (gap - 6.).abs() < 1.5,
+        "the handle is still one small gap after the name, not {gap}:\n{}",
+        app.tree()
+    );
+}
+
+#[test]
+fn a_compact_bot_row_keeps_its_content_and_height() {
+    // (Issue #104: a compact row shows no handle, as it showed none before
+    // — one line, its name alone.)
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui_dir().join("bot_row_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(300., 200.);
+    app.frames(20);
+    assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
+    // (The row's own name: what a click or a reader finds it by.)
+    let full = "#bot-row-full >> role:button \"Sora\"";
+    let compact = "#bot-row-compact >> role:button \"Sora\"";
+    for (what, selector, handle_shown) in [("full", full, true), ("compact", compact, false)] {
+        let at = app.bounds(selector);
+        assert!((at.height - 30.).abs() < 1., "the {what} row is one line tall: {at:?}");
+        assert_eq!(
+            app.find(&format!("{selector} >> \"@sora\"")).is_some(),
+            handle_shown,
+            "the {what} row's handle:\n{}",
+            app.tree()
+        );
+    }
+}
+
 #[test]
 fn a_bot_made_while_the_app_runs_becomes_a_row_without_a_restart() {
     let mut app = shell();
