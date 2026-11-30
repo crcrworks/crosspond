@@ -234,6 +234,7 @@ fn rig(stops_tool: bool) -> Rig {
 
 fn request(prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         env: Default::default(),
         prompt: prompt.into(),

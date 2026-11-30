@@ -2688,6 +2688,7 @@ mod tests {
     #[test]
     fn runs_turn_off_the_clis_own_session_titles() {
         let request = RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: "Read src/paginate.ts and list every bug".into(),
             harness: None,
@@ -2729,6 +2730,7 @@ mod tests {
     #[test]
     fn zeron_mcp_only_launches_strict_without_connectors() {
         let request = |only: bool| RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: "hi".into(),
             harness: None,
@@ -2772,6 +2774,7 @@ mod tests {
     #[test]
     fn runs_ask_the_cli_to_forward_subagent_text() {
         let request = RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: "hi".into(),
             harness: None,
@@ -2804,6 +2807,7 @@ mod tests {
     fn a_chats_run_is_told_when_to_say_it_waits_and_nothing_else_is() {
         let appended = |mcp: Option<McpServer>| {
             let request = RunRequest {
+                reply_to: None,
                 mcp,
                 prompt: "hi".into(),
                 harness: None,
@@ -2861,6 +2865,7 @@ mod access_tests {
 
     fn request(access: AccessMode, auto_approve: bool, plan: bool) -> RunRequest {
         RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: "hi".into(),
             harness: None,
@@ -3256,6 +3261,7 @@ mod mcp_injection_tests {
 
     fn access_tests_request() -> RunRequest {
         RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: "hi".into(),
             harness: None,

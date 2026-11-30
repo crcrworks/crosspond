@@ -916,6 +916,10 @@ struct Pending {
     row: bool,
     /// The files the engine delivers for it, for a run sent again.
     transfers: Vec<Json>,
+    /// What it answers (issue #64): the target's id and the snapshot taken
+    /// when it was quoted, so the row reads the same before the transcript
+    /// has it and after.
+    reply: Option<Json>,
 }
 
 impl Pending {
@@ -941,6 +945,7 @@ impl Pending {
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
             ("copy", copy_value(&words)),
+            ("reply", self.reply.clone().map_or(Value::Nil, json_value)),
         ])
     }
 }
@@ -1342,6 +1347,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             held: false,
             row: false,
             transfers: Vec::new(),
+            reply: req.field("reply").and_then(json_of).filter(|j| j.is_object()),
         });
     });
     let c = chats.clone();
@@ -3222,6 +3228,7 @@ impl View {
             held: false,
             row: false,
             transfers: Vec::new(),
+            reply: req.field("reply").and_then(json_of).filter(|j| j.is_object()),
         });
         drop(pending);
         if !fresh && !chats.running(&id) {
@@ -3397,6 +3404,13 @@ impl View {
             .unwrap_or_else(|| "~".into());
         let mut request = run_request(&config, &cwd);
         request["prompt"] = json!(prompt);
+        // What this answers (issue #64): the target's id and the snapshot the
+        // page took of it when the person quoted it. The engine stamps both on
+        // the transcript entry and reads the harness its own block from them —
+        // never inferred from the words, never quoted back into them.
+        if let Some(reply) = req.field("reply").and_then(json_of).filter(|j| j.is_object()) {
+            request["replyTo"] = reply;
+        }
         if !paths.is_empty() {
             request["attachments"] = json!(paths);
         }
@@ -3509,6 +3523,9 @@ impl View {
                             held: true,
                             row,
                             transfers: Vec::new(),
+                            // (The outbox says what was said, not what it
+                            // answers: the reference comes with the entry.)
+                            reply: None,
                         });
                         changed = true;
                     }
@@ -4099,6 +4116,12 @@ async fn warm_cleared(args: Value) -> Result<Value, Outcome> {
 
 fn json_value(json: Json) -> Value {
     Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
+}
+
+/// A script's value back as JSON (a page's field, sent on as it was), or nil
+/// where it isn't JSON at all.
+fn json_of(value: &Value) -> Option<Json> {
+    serde_json::from_str(&value.to_json()).ok()
 }
 
 /// An id a chat may be made with (`sessions.create`'s).
@@ -5812,6 +5835,13 @@ pub(crate) fn message_in(
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
+                // What it answers (issue #64): the target's id and the
+                // snapshot taken when it was written, as the doc keeps them.
+                // (A row that answers nothing has none.)
+                ("reply", json_value(entry["replyTo"].clone())),
+                // When it was said, in milliseconds (`at` is the same moment,
+                // as the strip says it): what a reply's snapshot keeps.
+                ("ms", Value::Num(entry["createdAt"].as_f64().unwrap_or(0.))),
             ];
             // (Who this row is from, only where a bot's own conversation reads
             // it: the person, or the bot whose mail woke it. Issue #55.)
@@ -5848,6 +5878,9 @@ pub(crate) fn message_in(
                 ("blocks", shown),
                 ("streaming", Value::Bool(streaming)),
                 ("started", Value::Num(created)),
+                // When it was said (a reply's snapshot keeps the moment): the
+                // assistant's own, for a message that answers it.
+                ("ms", Value::Num(entry["createdAt"].as_f64().unwrap_or(0.))),
             ];
             if let Some(model) = model {
                 fields.push(("model", Value::from(model)));
@@ -9995,6 +10028,7 @@ mod tests {
                 held: false,
                 row: false,
                 transfers: Vec::new(),
+                reply: None,
             }],
         );
         let ids = || -> Vec<String> {

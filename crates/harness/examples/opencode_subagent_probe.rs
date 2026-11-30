@@ -52,6 +52,7 @@ async fn main() {
             .into()
     });
     let request = RunRequest {
+        reply_to: None,
         mcp: None,
         prompt,
         harness: None,

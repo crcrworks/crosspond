@@ -49,6 +49,7 @@ async fn silent_agent_errors_via_the_prompt_stall_watchdog() {
         turn: Default::default(),
     };
     let request = RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: "scenario:prompt-stall".into(),
         harness: None,
@@ -153,6 +154,7 @@ for raw in sys.stdin:
         turn: Default::default(),
     };
     let agy_req = RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: "run long tool then stall".into(),
         harness: None,
@@ -282,6 +284,7 @@ for raw in sys.stdin:
         timer_home.path().to_string_lossy().into_owned(),
     );
     let timer_req = RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: "wait on schedule timer".into(),
         harness: None,
@@ -416,6 +419,7 @@ for raw in sys.stdin:
         format!("http://{mock_ccpa_addr}"),
     );
     let ccpa_req = RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: "run subagent via ccpa".into(),
         harness: None,

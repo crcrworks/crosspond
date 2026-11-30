@@ -190,6 +190,7 @@ fn send(core: &EngineCore, id: &str, prompt: &str) {
             CHAT,
             SessionCommandPayload::Run {
                 request: RunRequest {
+                    reply_to: None,
                     mcp: None,
                     prompt: prompt.into(),
                     harness: None,
@@ -527,6 +528,7 @@ async fn a_killed_turn_waits_for_the_check_too() {
         ),
     ] {
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role,
             parts: vec![MessagePart::Text {

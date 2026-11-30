@@ -25,6 +25,7 @@ fn entry(
     status: Option<MessageStatus>,
 ) -> SessionMessageEntry {
     SessionMessageEntry {
+        reply_to: None,
         id: id.into(),
         role,
         parts: vec![MessagePart::Text {

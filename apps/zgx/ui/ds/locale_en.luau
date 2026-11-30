@@ -973,4 +973,13 @@ return {
 	["common.back"] = "Back",
 	["common.retry"] = "Try again",
 	["common.edit"] = "Edit",
+	["ds.reply_ref.replying_to"] = "Replying to {who}",
+	["ds.reply_ref.the_person"] = "the person",
+	["ds.reply_ref.the_agent"] = "the agent",
+	["ds.reply_ref.a_notice"] = "a notice",
+	["ds.reply_ref.its_message"] = "its message",
+	["ds.reply_ref.answering"] = "Answering {who}: {excerpt}",
+	["ds.reply_ref.answer_hint"] = "Reply to this message",
+	["ds.reply_ref.open"] = "Go to the message this answers",
+	["ds.reply_ref.cancel_reply"] = "Cancel the reply",
 } :: { [string]: string }

@@ -63,6 +63,12 @@ pub struct SessionMessageEntry {
     /// the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// What this message answers (issue #64): the entry's own id and a
+    /// snapshot of it, so the row renders after a send, a sync, a restart, and
+    /// when the target is gone. Additive: old readers ignore the field, and an
+    /// entry without it is an ordinary message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<zeron_proto::ReplyTarget>,
 }
 
 /// The doc-resident flat part map (`DocMessagePart` in TS). Distinct from the app-layer
@@ -1652,6 +1658,12 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(duration_ms) = entry.duration_ms {
         map.insert("durationMs", duration_ms)?;
     }
+    if let Some(reply_to) = &entry.reply_to {
+        map.insert(
+            "replyTo",
+            loro_value_from_json(&serde_json::to_value(reply_to)?),
+        )?;
+    }
     Ok(())
 }
 
@@ -1805,9 +1817,12 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         continuation_of: Option<String>,
         #[serde(default)]
         duration_ms: Option<i64>,
+        #[serde(default)]
+        reply_to: Option<zeron_proto::ReplyTarget>,
     }
     match serde_json::from_value::<RawEntry>(v.clone()) {
         Ok(raw) => Ok(SessionMessageEntry {
+            reply_to: raw.reply_to,
             id: raw.id,
             role: raw.role,
             parts: raw.parts.into_iter().map(from_doc_part).collect(),
@@ -1881,6 +1896,11 @@ fn salvage_entry(
             .and_then(|s| serde_json::from_value(s.clone()).ok()),
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
+        // A reply's target is a snapshot the entry carries: one that doesn't
+        // parse costs the reference, never the entry.
+        reply_to: obj
+            .get("replyTo")
+            .and_then(|x| serde_json::from_value(x.clone()).ok()),
     })
 }
 
@@ -2075,6 +2095,7 @@ impl<'a> SegmentWriter<'a> {
         write_entry_scalar_fields(
             &map,
             &SessionMessageEntry {
+                reply_to: None,
                 id: entry_id.into(),
                 role: MessageRole::Assistant,
                 parts: vec![],
@@ -2408,6 +2429,7 @@ mod tests {
         let _slow = loro.subscribe_root(Arc::new(|_| std::thread::sleep(std::time::Duration::from_millis(3))));
         let doc = Arc::new(SessionDoc::from_doc(loro));
         let entry = |id: &str| SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text { id: format!("{id}-text"), text: "words".into() }],
@@ -2480,6 +2502,7 @@ mod tests {
     fn a_read_of_another_doc_during_an_import_still_checks_its_pending_changes() {
         use std::sync::{Arc, Mutex, OnceLock};
         let entry = |id: &str| SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text { id: format!("{id}-text"), text: "words".into() }],
@@ -2535,6 +2558,7 @@ mod tests {
     fn a_read_between_an_overlapping_import_and_its_events_is_whole() {
         use std::sync::{Arc, Mutex, OnceLock};
         let entry = |id: &str| SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text { id: format!("{id}-text"), text: "words".into() }],
@@ -2612,6 +2636,7 @@ mod tests {
             assert_eq!(doc.read_commands().unwrap(), doc.read_commands_whole().unwrap(), "commands, after {what}");
         };
         let entry = |id: &str, words: &str| SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text { id: format!("{id}-text"), text: words.into() }],
@@ -2733,6 +2758,7 @@ mod tests {
             cache.reads - before
         };
         let entry = |id: &str, continuation_of: Option<&str>| SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text { id: format!("{id}-text"), text: format!("{id} words") }],
@@ -2826,6 +2852,7 @@ mod tests {
             text: "the parser is fixed".into(),
         };
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             duration_ms: None,
             id: "mention-1".into(),
             role: MessageRole::System,
@@ -2855,6 +2882,7 @@ mod tests {
             source_title: "Main conversation".into(),
         };
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             duration_ms: None,
             id: "fork:side".into(),
             role: MessageRole::System,
@@ -2869,6 +2897,66 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].role, MessageRole::System);
         assert_eq!(entries[0].parts, vec![seam]);
+    }
+
+    #[test]
+    fn a_reply_target_rides_the_entry_and_round_trips() {
+        let doc = SessionDoc::init("reply").unwrap();
+        let target = zeron_proto::ReplyTarget {
+            id: "m-bot".into(),
+            role: "assistant".into(),
+            name: Some("Ada".into()),
+            excerpt: "the parser fix is in".into(),
+            created_at: 1_700_000_000_000,
+        };
+        doc.push_message(&SessionMessageEntry {
+            reply_to: Some(target.clone()),
+            duration_ms: None,
+            id: "m-answer".into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text { id: "t0".into(), text: "and the fuzz run?".into() }],
+            created_at: 1_700_000_001_000,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+        })
+        .unwrap();
+        // The id is the link; the snapshot is what a row renders from.
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].reply_to.as_ref(), Some(&target));
+        // Old readers see an ordinary message: the field is additive, and one
+        // written without it reads back as none.
+        doc.push_message(&SessionMessageEntry {
+            reply_to: None,
+            duration_ms: None,
+            id: "m-plain".into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text { id: "t0".into(), text: "hello".into() }],
+            created_at: 2,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+        })
+        .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert!(entries[1].reply_to.is_none());
+        assert!(!serde_json::to_string(&entries[1]).unwrap().contains("replyTo"));
+    }
+
+    #[test]
+    fn a_mangled_reply_target_costs_the_reference_not_the_entry() {
+        let entry = entry_from_json(serde_json::json!({
+            "id": "m1",
+            "role": "user",
+            "parts": [{ "id": "t0", "kind": "text", "text": "hi" }],
+            "createdAt": 5,
+            "deviceId": "dev",
+            "replyTo": { "id": 7 }
+        }))
+        .unwrap();
+        assert_eq!(entry.id, "m1");
+        assert!(entry.reply_to.is_none());
     }
 
     #[test]
@@ -2900,6 +2988,7 @@ mod tests {
             to_harness: Some("codex".into()),
         };
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             duration_ms: None,
             id: "switch:1".into(),
             role: MessageRole::System,
@@ -2921,6 +3010,7 @@ mod tests {
         let doc = SessionDoc::init("whale").unwrap();
         for segment in 0..4 {
             doc.push_message(&SessionMessageEntry {
+                reply_to: None,
                 id: format!("segment-{segment}"),
                 role: MessageRole::Assistant,
                 parts: (0..100)
@@ -2963,6 +3053,7 @@ mod tests {
         let doc = SessionDoc::init("tail").unwrap();
         let push = |id: &str, parts: usize, continuation_of: Option<&str>| {
             doc.push_message(&SessionMessageEntry {
+                reply_to: None,
                 id: id.into(),
                 role: MessageRole::Assistant,
                 parts: (0..parts)
@@ -3081,6 +3172,7 @@ mod tests {
 
     fn user_entry(id: &str, text: &str) -> SessionMessageEntry {
         SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -3353,6 +3445,7 @@ mod tests {
         };
         let doc = SessionDoc::init("chat-1").unwrap();
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             id: "m1".into(),
             role: MessageRole::Assistant,
             parts: vec![input("r1"), input("r2")],
@@ -3397,6 +3490,7 @@ mod tests {
         };
         let doc = SessionDoc::init("chat-1").unwrap();
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             id: "m1".into(),
             role: MessageRole::Assistant,
             parts: vec![answered.clone()],
@@ -3818,6 +3912,7 @@ mod tests {
     fn pre_strip_doc_parts_still_round_trip() {
         let doc = SessionDoc::init("chat-3").unwrap();
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             id: "m1".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Tool {

@@ -27,6 +27,7 @@ const VIEWER: &str = "viewer-device";
 
 fn run_request(prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: None,
@@ -1261,6 +1262,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
 
         let doc = SessionDoc::init(CHAT).unwrap();
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             id: "m-user".into(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -1369,6 +1371,7 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
     let doc = SessionDoc::init(CHAT).unwrap();
     for (id, device) in [("local", device_id), ("remote", "other-device")] {
         doc.push_message(&SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,
             parts: vec![
@@ -1440,6 +1443,7 @@ async fn subagent_done_without_a_live_sink_updates_a_persisted_chip() {
         .unwrap()
         .doc()
         .push_message(&SessionMessageEntry {
+            reply_to: None,
             id: "old-assistant".into(),
             role: MessageRole::Assistant,
             parts: vec![spawn_chip("old-spawn", SubagentStatus::Running)],
@@ -1752,6 +1756,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
     handle
         .doc()
         .push_message(&SessionMessageEntry {
+            reply_to: None,
             id: "old-assistant".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Input {
@@ -2642,6 +2647,7 @@ async fn real_claude_sees_uploaded_image_inline() {
          Attached images (local files — open them to view):\n- {path}"
     );
     let request = RunRequest {
+        reply_to: None,
         mcp: None,
         prompt,
         harness: None,

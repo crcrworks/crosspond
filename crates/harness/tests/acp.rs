@@ -37,6 +37,7 @@ fn harness() -> AcpHarness {
 
 fn request(prompt: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         mcp: None,
         prompt: prompt.into(),
         harness: None,
@@ -414,11 +415,13 @@ async fn resumed_first_class_model_is_switched_before_prompt() {
 #[test]
 fn grok_runtime_is_not_shared_across_always_approve_and_auto() {
     let auto = RunRequest {
+        reply_to: None,
         auto_approve: false,
         access: AccessMode::Auto,
         ..request("p")
     };
     let approved = RunRequest {
+        reply_to: None,
         auto_approve: true,
         ..auto.clone()
     };
@@ -1415,16 +1418,19 @@ fn only_antigravity_offers_access_modes_beyond_full_access() {
 #[test]
 fn a_new_access_mode_needs_a_new_agent_where_it_is_honored() {
     let full = RunRequest {
+        reply_to: None,
         auto_approve: false,
         ..request("hi")
     };
     let supervised = RunRequest {
+        reply_to: None,
         access: AccessMode::Supervised,
         ..full.clone()
     };
     assert!(!AcpHarness::antigravity().reconfigures_in_place(&full, &supervised));
     // Auto-approve is full access whatever the mode says.
     let auto_approved = RunRequest {
+        reply_to: None,
         auto_approve: true,
         ..supervised.clone()
     };
@@ -3107,6 +3113,7 @@ async fn auto_without_a_safe_fallback_refuses_before_launch() {
         (SandboxLevel::WorkspaceWrite, AccessMode::Auto),
     );
     let req = RunRequest {
+        reply_to: None,
         auto_approve: false,
         access: capped,
         ..request("must not run")
@@ -3130,15 +3137,18 @@ async fn auto_without_a_safe_fallback_refuses_before_launch() {
     // Supported stricter fallbacks remain usable, and explicit full access
     // retains the legacy auto_approve behavior.
     let edits = RunRequest {
+        reply_to: None,
         access: AccessMode::AutoAcceptEdits,
         ..req.clone()
     };
     assert!(AcpHarness::antigravity().reconfigures_in_place(&req, &edits));
     let explicit = RunRequest {
+        reply_to: None,
         auto_approve: true,
         ..req
     };
     let full = RunRequest {
+        reply_to: None,
         auto_approve: false,
         access: AccessMode::FullAccess,
         ..explicit.clone()

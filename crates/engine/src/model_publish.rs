@@ -292,6 +292,7 @@ impl ModelPublisher {
                     continue;
                 }
                 let mut request = zeron_proto::RunRequest {
+                    reply_to: None,
                     mcp: None,
                     prompt: String::new(),
                     harness: Some(harness),

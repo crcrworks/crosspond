@@ -210,6 +210,7 @@ fn host_marks(edge: &MockEdge, status: zeron_doc::SessionCommandStatus, ran: boo
     {
         session
             .push_message(&zeron_doc::SessionMessageEntry {
+                reply_to: None,
                 id: message_id.clone(),
                 role: zeron_doc::MessageRole::User,
                 parts: vec![zeron_doc::MessagePart::Text {

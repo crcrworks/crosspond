@@ -349,6 +349,7 @@ mod tests {
 
     fn run_request() -> RunRequest {
         RunRequest {
+            reply_to: None,
             mcp: None,
             prompt: "hello".into(),
             harness: None,

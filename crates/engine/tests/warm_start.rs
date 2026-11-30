@@ -186,6 +186,7 @@ impl Harness for WarmFixture {
 
 fn ask(model: &str, cwd: &str) -> RunRequest {
     RunRequest {
+        reply_to: None,
         prompt: String::new(),
         harness: Some(HarnessId::Mock),
         model: Some(model.into()),

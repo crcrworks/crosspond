@@ -156,6 +156,7 @@ mod tests {
 
     fn fat_entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
+            reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,
             parts: vec![
