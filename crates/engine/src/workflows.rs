@@ -1173,10 +1173,13 @@ impl WorkflowStore {
                 .iter_mut()
                 .find(|run| run.id == id)
                 .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            // Newest first: a label is per fan-out, so a loop that reused one
+            // must resolve to the stage's current children, not a past round's.
             let (index, slot_index) = run
                 .fanouts
                 .iter()
                 .enumerate()
+                .rev()
                 .find_map(|(index, fanout)| {
                     fanout
                         .children
@@ -1296,7 +1299,7 @@ impl WorkflowStore {
                 return Err(format!(
                     "fan-out {} ({}) cannot join yet: {} still running{} — read them with \
                      `workflow_state`, or record an outcome for one that will not report \
-                     (`workflow_child_report`) so the join is not a hang",
+                     (`workflow_fanout` action `record`) so the join is not a hang",
                     fanout.id,
                     join_line(fanout),
                     running.join(", "),
@@ -1547,8 +1550,8 @@ impl WorkflowStore {
                 return Err(format!(
                     "stage `{}` has an unjoined fan-out ({} with {} children): the join is what \
                      this stage moves on, and it is {}{}{} — join it with `workflow_fanout` \
-                     action `join`, abandon it with its reason, or record an outcome for a child \
-                     that will not report",
+                     action `join`, abandon it with its reason, or record the outcome of a child \
+                     that will not report (`workflow_fanout` action `record`)",
                     run.stage,
                     fanout.id,
                     fanout.children.len(),
@@ -2541,6 +2544,49 @@ mod tests {
             )
             .unwrap_err();
         assert!(refused.contains("no child"), "{refused}");
+    }
+
+    #[test]
+    fn a_label_reused_by_a_later_round_resolves_to_that_rounds_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let mut first = two_children();
+        first[0].label = "checker".into();
+        first[1].label = "other".into();
+        store.begin_fanout(&run.id, first.clone(), JoinRule::All, 0, now).unwrap();
+        // The round is given up on, and the stage moves to one that fans out
+        // again with the same labels: a round of a loop is not a new vocabulary.
+        store.abandon_fanout(&run.id, "the round stalled", "t1", now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        store.begin_fanout(&run.id, first, JoinRule::All, 0, now).unwrap();
+        // The outcome belongs to this round's `checker`, not the abandoned one.
+        let stored = store
+            .record_child_outcome(
+                &run.id,
+                "checker",
+                ChildOutcome::Cancelled,
+                Some("its session died"),
+                None,
+                "t1",
+                now,
+            )
+            .unwrap();
+        assert_eq!(stored.fanouts.len(), 2, "{stored:?}");
+        let earlier = stored.fanouts[0].children[0]
+            .outcome
+            .as_ref()
+            .expect("the abandonment already cancelled that round's children");
+        assert!(
+            earlier.reason.starts_with("the fan-out was abandoned"),
+            "the earlier round keeps its own rows: {earlier:?}"
+        );
+        let this_round = stored.live_fanout().expect("the second fan-out is open");
+        assert_eq!(
+            this_round.children[0].outcome.as_ref().map(|outcome| outcome.outcome),
+            Some(ChildOutcome::Cancelled)
+        );
     }
 
     #[test]

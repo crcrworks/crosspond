@@ -105,8 +105,9 @@ to compare, or verification by contexts that wrote none of what they read
 - A child reports with `workflow_child_report` — `succeeded`, `failed` or
   `cancelled`, with the work in `content` — and cannot move the run, hand over
   deliverables, judge or fan out. A child that cannot report is recorded
-  `failed`/`cancelled` on its behalf (never `succeeded`): a dead session is an
-  outcome, not a silence to wait on.
+  `failed`/`cancelled` on its behalf with `workflow_fanout` `action: "record"`
+  and its `child`, `outcome` and `reason` (never `succeeded`): a dead session is
+  an outcome, not a silence to wait on.
 - `action: "abandon"` with a `reason` gives up on the children on the record
   (the running ones are cancelled with it). Say so in the `advance` note: an
   abandoned fan-out is a decision, never a success.
@@ -172,7 +173,8 @@ given.
 - A fan-out child is a different context by construction: no bot, read-only
   unless asked otherwise, and offered the run's read tools and
   `workflow_child_report` alone. Only the child reports its own success; the
-  parent may record a child as failed or cancelled.
+  parent records a child that cannot report as failed or cancelled on it with
+  `workflow_fanout` `action: "record"`.
 - A judged stage does not move without an unconsumed verdict from a context that
   is not the run's own chat; the verdict is spent by the move it allowed, and an
   `escalate` verdict stops the walk instead of allowing it. An `escalate` is a

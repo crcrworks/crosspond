@@ -751,9 +751,10 @@ prose.
   `<store root>/workflow-artifacts/<run id>/<fanout id>-s<slot>-<label>.md`
   before the row, like an artifact, and one outcome per child is final.
 - **The parent may record a child's failure, never its success.** A session that
-  died is an outcome, not a silence: the chat walking the run (or the app) may
-  record `failed`/`cancelled` for a child that cannot report, and is refused
-  `succeeded` on its behalf.
+  died is an outcome, not a silence: the chat walking the run records it with
+  `workflow_fanout` `action: record` (the app over the same
+  `RecordWorkflowChildOutcome`), naming the child, `failed`/`cancelled` and what
+  stopped it, and is refused `succeeded` on its behalf.
 - **The join is the machine's.** `JoinWorkflowFanOut` refuses while a child it
   has not heard from is running (naming it) and while the declared rule is
   unsatisfied (naming the failures); under `any`/`quorum` it cancels the children
@@ -766,8 +767,9 @@ prose.
   same children and sends only the briefs a crash left unsent, so a restart
   never duplicates a child that already ran; the fan-out count on a run is
   pruned to the last 20.
-- **Tools and boundary.** `workflow_fanout` (`action: start | join | abandon`)
-  is offered where the stage's writes are offered (`ZERON_BOT_WORKSPACE`), and
+- **Tools and boundary.** `workflow_fanout` (`action: start | join | record |
+  abandon`) is offered where the stage's writes are offered
+  (`ZERON_BOT_WORKSPACE`), and
   `workflow_child_report` only where `ZERON_WORKFLOW_CHILD` is stamped. The IPC
   resolves the run from the calling chat: a child reads the run its stage
   belongs to and moves nothing, a judge still judges, and the parent's `join`

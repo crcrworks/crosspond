@@ -1177,17 +1177,21 @@ async fn a_stage_fans_out_into_read_only_children_and_the_join_moves_it() {
     .expect_err("the parent cannot report a child's success")
     .to_string();
     assert!(refusal.contains("only a child reports its own success"), "{refusal}");
-    // A child that died is an outcome the parent may record, though.
-    let recorded_failure = zeron_rpc::memory_client(zeron_rpc::agent_service(
-        rig.core.rpc_service(),
-        chat.clone(),
-    ))
-    .call(
-        methods::RECORD_WORKFLOW_CHILD_OUTCOME,
-        json!({ "child": sibling["label"], "outcome": "cancelled", "reason": "its session died" }),
+    // A child that died is an outcome the parent records through the tool it
+    // is offered: `workflow_fanout` `record`, the same tool that joins. The
+    // refusals tell this chat to record it, so recording has to be reachable
+    // from what this chat is actually given.
+    let recorded_failure = call(
+        &tools,
+        "workflow_fanout",
+        json!({
+            "action": "record",
+            "child": sibling["label"],
+            "outcome": "cancelled",
+            "reason": "its session died",
+        }),
     )
-    .await
-    .expect("the parent may record that a child stopped");
+    .await;
     assert_eq!(recorded_failure["child"]["outcome"]["outcome"], "cancelled");
 
     // The all-join is unsatisfied with a cancelled child, and says which one.

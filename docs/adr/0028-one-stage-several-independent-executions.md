@@ -46,9 +46,10 @@ deliverables, judges it or fans it out.
 `failed` or `cancelled`, with a reason and the work itself; the content is
 written to `<store root>/workflow-artifacts/<run id>/<fanout id>-s<slot>-<label>.md`
 before the row, and one outcome per child is final. A child's call resolves to
-its own row. The chat walking the run — and the app — may record `failed` or
-`cancelled` for a child that cannot report, and is refused `succeeded` on its
-behalf: a dead session must end in an outcome, not a parent waiting forever.
+its own row. The chat walking the run — and the app — records `failed` or
+`cancelled` for a child that cannot report with `workflow_fanout`
+`action: record` (the parent's tool), and is refused `succeeded` on its behalf:
+a dead session must end in an outcome, not a parent waiting forever.
 
 **The join is the machine's, and the stage moves only after it.** `JoinRule` is
 `All`, `Any` or `Quorum { n }`. `JoinWorkflowFanOut` refuses while a child it has
