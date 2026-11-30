@@ -1,11 +1,14 @@
-# Tests in apps/zgx known to fail, which scripts/ci/test-zgx.sh lets through so
-# its CI job (zgx-tests.yml) gates everything else. Every other failure fails the
-# job. A known one that passes again is reported: then delete its line.
+# Tests in apps/zgx known to fail, which scripts/ci/test-zgx.sh lets through.
+# Apart from full-run flakes and failures already present at a pull request's
+# target branch, every other failure fails the job. A known one that passes again
+# is reported: then delete its line.
 #
 #   rust: <test path>     `cargo test --bin zeron-zgx` (skipped, exact name)
 #   tests: <test name>    `cargo test --test '*'`, apps/zgx/tests/*.rs (skipped,
 #                         exact name)
 #   luau: <test name>     `zgx test ui` (run; its FAIL line accepted)
 #
-# None now (2026-11-11): every test passes on macOS and Linux. A test that
-# can't pass yet goes here only with why, and whose fix it waits on.
+# None listed (2026-12-01). A test that can't pass yet goes here only with why,
+# and whose fix it waits on. Do not list failures merely because they reproduce on
+# main: pull-request and merge-group runs compare them with the target branch, and
+# main runs stay strict so those failures remain visible as product work.

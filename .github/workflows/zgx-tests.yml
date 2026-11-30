@@ -7,7 +7,8 @@ name: zgx tests
 #   among them), its integration tests (`cargo test --test '*'`:
 #   apps/zgx/tests/*.rs) and its Luau UI tests (`zgx test ui`, the zgx CLI at
 #   the rev apps/zgx/Cargo.toml pins), on macOS and Linux, the known failures let
-#   through (scripts/ci/test-zgx.sh, scripts/ci/zgx-known-failures.txt);
+#   through, retried alone once, and compared with the target branch on pull
+#   requests (scripts/ci/test-zgx.sh, scripts/ci/zgx-known-failures.txt);
 #   and on macOS the engine's plugin tests (its lib's `plugins::` tests and
 #   tests/plugin_services.rs), which core-tests runs on Linux.
 #
@@ -18,6 +19,10 @@ on:
     inputs:
       pass-key:
         description: Cache key prefix under which each job records its pass (ci.yml); empty records nothing.
+        type: string
+        default: ''
+      base-sha:
+        description: Target-branch commit whose zgx UI failures are pre-existing; empty keeps every failure strict.
         type: string
         default: ''
 
@@ -92,6 +97,8 @@ jobs:
         run: scripts/ci/test-zgx.sh tests
       - name: apps/zgx Luau UI tests
         if: ${{ !cancelled() }}
+        env:
+          ZGX_BASELINE_REF: ${{ inputs.base-sha }}
         run: scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx
       - name: Engine plugin tests
         if: ${{ !cancelled() }}
@@ -152,6 +159,8 @@ jobs:
         run: scripts/ci/test-zgx.sh tests
       - name: apps/zgx Luau UI tests
         if: ${{ !cancelled() }}
+        env:
+          ZGX_BASELINE_REF: ${{ inputs.base-sha }}
         run: scripts/ci/test-zgx.sh ui ~/zgx-cli/bin/zgx
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''

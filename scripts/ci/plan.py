@@ -377,6 +377,7 @@ def main() -> int:
     # The nightly schedule and manual runs (and `ci:full`, below) also run the nightly-only checks.
     nightly = event in ("schedule", "workflow_dispatch")
     files: list[dict] | None = None
+    base_sha = ""
     why = ""
     # Refs whose recorded passes this run may reuse (none: run everything selected).
     trusted: set[str] = set()
@@ -403,6 +404,7 @@ def main() -> int:
                     why = "CI_PR_TIER=full"
                 else:
                     tier = "fast"
+            base_sha = (pr.get("base") or {}).get("sha", "")
             files = pull_request_files(repo, pr["number"], pr.get("changed_files", 0))
         elif event == "push":
             trusted = {"refs/heads/main"}
@@ -410,6 +412,7 @@ def main() -> int:
         elif event == "merge_group":
             # The last gate before main: run everything selected, reuse nothing.
             group = payload["merge_group"]
+            base_sha = group.get("base_sha", "")
             files = compare_files(repo, group["base_sha"], group["head_sha"])
         # workflow_dispatch and anything else: everything, nothing reused.
     except (OSError, KeyError, ValueError) as error:  # URLError, HTTPError, timeouts, bad JSON
@@ -465,6 +468,8 @@ def main() -> int:
         "flags": json.dumps(flags, separators=(",", ":")),
         # The admit job names its pull request, for ci:priority and ci:lock (scripts/ci/admit.py).
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
+        # Suites which compare a pull request or merge group with its target branch.
+        "base-sha": base_sha,
     }
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         for key, value in out.items():
