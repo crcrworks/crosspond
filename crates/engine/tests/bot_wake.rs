@@ -348,6 +348,7 @@ async fn a_restart_mid_delivery_does_not_deliver_twice() {
             label: zeron_proto::TurnLabel::Owed,
             body: "the pond is still unfixed".into(),
             reply_to: None,
+            expectation_id: None,
         });
         turn_id = turn.id.clone();
         rig.core

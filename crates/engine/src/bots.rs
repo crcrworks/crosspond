@@ -54,15 +54,21 @@ words. The person reads every exchange: each conversation shows what it sent\n\
 and received.\n\n\
 - `list_bots` says who is here (id, name, whether it is archived).\n\
 - `message_bot` writes to one, by id or exact name. Pass `reply: true` when you\n\
-  are answering a `[message from …]`:\n\
-  that is the whole of answering — the other bot then reads your words as your\n\
-  reply, and can answer you in turn.\n\
+  are answering a `[message from …]`: that is the whole of answering — the\n\
+  other bot then reads your words as your reply, and can answer you in turn.\n\
+- Pass `expects_reply: true` when your message asks for an answer. The wait is\n\
+  then a durable row the person sees (`waiting for Pond · 12m`); the recipient's\n\
+  turn tells it how to answer or decline, and if it goes quiet you are woken\n\
+  with `[owed]`. `reply_expectations` lists the waits you hold, `cancel_reply`\n\
+  closes one you no longer need, and `decline_reply` is how you tell another bot\n\
+  you will not answer a `[reply requested: …]` — silence is not a decline.\n\
 - Sending never blocks: the message is queued, you carry on with your turn and\n\
   the person. **Do not wait for an answer**, and do not poll for one — it\n\
-  arrives later, as a new turn starting `[reply from …]` (or `[undelivered to\n\
-  …]` if it could not be delivered).\n\
-- Answering is optional. Say what only you know, and keep it short: another bot\n\
-  reads it, not a person standing next to you.\n\
+  arrives later, as a new turn starting `[reply from …]` (a refusal as\n\
+  `[declined by …]`, or `[undelivered to …]` if it could not be delivered).\n\
+- Answering is optional, but a question that expects one is not silently\n\
+  droppable: answer it, or decline it. Say what only you know, and keep it\n\
+  short: another bot reads it, not a person standing next to you.\n\
 - You cannot message yourself, and you cannot answer a bot on another device;\n\
   `list_bots` marks whose turns run here.\n";
 
