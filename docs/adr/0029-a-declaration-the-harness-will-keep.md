@@ -38,6 +38,17 @@ compact form, and only that harness.**
   default and `required` membership. Only the prose moves out — into shorter
   descriptions, the tool's own error replies, and the tools that list what it
   acts on. Handlers, validation and dispatch are untouched.
+- Compaction describes the schema it ships with. A delegating parent — every
+  top-level chat, a bot's own conversation included — is offered `mode` and
+  `wake` where the default shape has `wait` (`tools/delegation.rs`), and that
+  adaptation also rewrites `create_chat` / `create_chats`' own text. The
+  compact description is therefore keyed by delegation where the delegation
+  adaptation touched the text, and `mode` / `wake` keep short descriptions of
+  their own: a compact text that named `wait` to a shape without it would be a
+  different declaration, not a shorter one. Tests hold that no compact
+  description names a property its own shape does not offer, and that every
+  property the full declaration described is still described (or named by hand
+  in the tool's text).
 - The budget is conservative on purpose. 2048 sits below the largest
   declaration Antigravity was seen to *keep* (2340), with ~13% of margin, rather
   than at the boundary it was seen to drop (2783). Nothing in the evidence says

@@ -145,6 +145,19 @@ transcript as context: the chat keeps its continuity, only the provider session
 is new. See
 [ADR 0027](adr/0027-a-resumed-session-whose-tool-list-moved-is-replaced.md).
 
+#### A declaration the harness will keep
+
+Antigravity also drops a tool declaration it finds too large, silently: a
+Settings bot offered 75 tools had 67 in its function table, and the eight
+missing ones were exactly the largest declarations (issue #107). So a harness
+that does this is handed the compact form of every declaration over a
+conservative budget (`zeron_mcp::offered`, `tools::declarations`): the same
+tools with the same schemas — names, types, enums, defaults, `required` — and
+shorter prose, the property descriptions of a delegating parent's `mode` /
+`wake` included. Every other harness, and a server started by hand, keeps the
+full text. See
+[ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md).
+
 ### Forks and the session card
 
 `ForkSideChat { chatId, sourceChatId, parentChatId? }` copies a chat's

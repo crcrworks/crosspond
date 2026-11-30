@@ -39,6 +39,7 @@ use serde_json::Value;
 use zeron_proto::HarnessId;
 
 use super::ToolDef;
+use crate::zeron::Delegation;
 
 /// The most bytes one declaration may take on a harness that drops oversized
 /// ones: the name, the description, and the serialized input schema, the same
@@ -75,7 +76,16 @@ pub(super) fn declaration_bytes(tool: &ToolDef) -> usize {
 
 /// Hand each tool to a harness that drops oversized declarations in a form it
 /// will keep: over budget only, and never the tools that already fit.
-pub(super) fn adapt(tools: &mut [ToolDef], harness: Option<HarnessId>) {
+///
+/// `delegation` is the shape the tools were adapted to (as [`offered`] decided
+/// it), because a delegating parent is offered a different `create_chat` /
+/// `create_chats`: `mode` and `wake` stand where `wait` did. The compact text
+/// has to describe the schema that ships with it, not the default one.
+pub(super) fn adapt(
+    tools: &mut [ToolDef],
+    harness: Option<HarnessId>,
+    delegation: Delegation,
+) {
     if !drops_oversized_declarations(harness) {
         return;
     }
@@ -83,7 +93,7 @@ pub(super) fn adapt(tools: &mut [ToolDef], harness: Option<HarnessId>) {
         if declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET {
             continue;
         }
-        let mut compacted = compact(tool);
+        let mut compacted = compact(tool, delegation);
         if declaration_bytes(&compacted) > DROPPED_DECLARATION_BUDGET {
             // Nothing left to say briefly: the fields keep their names, types
             // and choices, and the tool's own replies say what it needs.
@@ -95,19 +105,44 @@ pub(super) fn adapt(tools: &mut [ToolDef], harness: Option<HarnessId>) {
 
 /// The same declaration in fewer words: the compact description, and a schema
 /// whose property descriptions are the short ones (or none).
-fn compact(tool: &ToolDef) -> ToolDef {
+fn compact(tool: &ToolDef, delegation: Delegation) -> ToolDef {
     let mut compacted = ToolDef {
         name: tool.name,
-        description: compact_description(tool.name).unwrap_or(tool.description),
+        description: compact_description(tool.name, delegation).unwrap_or(tool.description),
         input_schema: tool.input_schema.clone(),
     };
     compact_schema(&mut compacted.input_schema, tool.name);
     compacted
 }
 
+/// A delegating parent's `create_chat`: the same schema as the default one
+/// except that `mode` and `wake` stand where `wait` did (the full parent text
+/// is `delegation::CREATE_CHAT`), so the words here say that and not `wait`.
+const CREATE_CHAT_PARENT: &str = "A child chat for work you hand off: `prompt` holds the whole \
+     task and it runs in the background, so the result wakes you (`mode`, `wake`). For several at \
+     once use `create_chats`.";
+
+/// A delegating parent's `create_chats`: one `wake` per request, so the text
+/// has to say what `all` means.
+const CREATE_CHATS_PARENT: &str = "Several children at once: each request takes `create_chat`'s \
+     arguments and its own `prompt`, and `wake: \"all\"` on each wakes you once, when every one has \
+     settled. Results keep request order and carry per-request errors.";
+
 /// The compact description of a tool whose full one is over budget. `None`
 /// leaves the description as it is (the schema alone is what made it large).
-fn compact_description(name: &str) -> Option<&'static str> {
+///
+/// Keyed by delegation only where the delegation adaptation rewrote the tool's
+/// own description (`crates/mcp/src/tools/delegation.rs`): that text describes
+/// the schema of its own shape, so a compact form borrowed from the other one
+/// would name properties the caller is not offered.
+fn compact_description(name: &str, delegation: Delegation) -> Option<&'static str> {
+    if delegation == Delegation::Parent {
+        match name {
+            "create_chat" => return Some(CREATE_CHAT_PARENT),
+            "create_chats" => return Some(CREATE_CHATS_PARENT),
+            _ => {}
+        }
+    }
     Some(match name {
         super::AUTOMATION => {
             "A standing wiring: when a moment comes (`once`), a schedule comes round \
@@ -150,18 +185,15 @@ fn compact_description(name: &str) -> Option<&'static str> {
              `update_task`."
         }
         "create_chat" => {
-            "Create a child chat to delegate work to: `kind` subagent (the default), side (a side \
-             conversation for the person) or chat (standalone, no parent). Any connected provider \
-             works (`list_harnesses`); delegation is one level deep. Name a `project` and/or \
-             `device` to put it elsewhere, `cloud` to run it on a Cloud machine. Give the work in \
-             `prompt`; it returns as soon as the chat starts unless you ask it to `wait` for the \
-             first reply. For several at once use `create_chats`."
+            "Create a child chat to delegate work to. Give the whole task in `prompt`; it returns \
+             as soon as the chat starts unless you ask it to `wait` for the first reply. `kind` \
+             subagent (the default), side, or chat; delegation is one level deep. For several at \
+             once use `create_chats`."
         }
         "create_chats" => {
             "Create several chats at once: each request takes `create_chat`'s arguments and its own \
-             `prompt`, and they all start together. Prefer it for parallel delegation, including \
-             harnesses that run tool calls one at a time. Results keep request order and carry \
-             per-request errors; successful requests are not rolled back."
+             `prompt`, and they all start together. Results keep request order and carry per-request \
+             errors; successful requests are not rolled back."
         }
         super::SHOW_VISUAL => {
             "Show an interactive visual (chart, table, dashboard, diagram, simulation, 3D view) \
@@ -235,18 +267,47 @@ fn compact_description(name: &str) -> Option<&'static str> {
 /// tool's schema under `requests`, and those fields are that tool's.
 fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
     match (tool, property) {
-        (super::SHOW_VISUAL, "script") => Some("The Luau visual script (see the description)."),
-        (super::SHOW_VISUAL, "assets") => {
-            Some("Files the script uses: name -> path on this machine.")
-        }
+        (super::SHOW_VISUAL, "script") => Some("The Luau script (see the description)."),
+        (super::SHOW_VISUAL, "assets") => Some("Files the script uses: name -> path."),
         ("create_chat", "kind") | ("create_chats", "kind") => {
-            Some("subagent (default), side, or chat.")
+            Some("subagent (default), side, chat.")
         }
-        ("create_chat", "wait") => Some("With prompt: wait for the first reply."),
+        ("create_chat" | "create_chats", "wait") => Some("Wait for the first reply."),
+        (super::COMMITMENT, "checkAt") => Some("When to check next (RFC 3339; an hour by default)."),
+        (super::COMMITMENT, "commitment") => Some("Its id, id prefix, or exact title."),
+        (super::COMMITMENT, "description") => Some("The detail your future self needs."),
+        (super::COMMITMENT, "note") => Some("For close: why, in one line."),
+        (super::COMMITMENT, "refs") => Some("Typed links the engine reads."),
+        (super::COMMITMENT, "resolution") => Some("For close: `done`, `cancelled`, `superseded`."),
+        (super::COMMITMENT, "sourceChatId") => Some("Where it was raised, if not here."),
+        (super::COMMITMENT, "sourceThreadId") => Some("The thread it was raised in."),
+        (super::COMMITMENT, "status") => Some("For update: `inProgress` or `waitingUser`."),
+        (super::COMMITMENT, "title") => Some("For create: what is owed, in one line."),
+        ("create_chat" | "create_chats", "mode") => Some("async (default) or wait (blocks)."),
+        ("create_chat" | "create_chats", "wake") => Some("each (default) or all."),
+        ("create_chat" | "create_chats", "prompt") => Some("The whole task for the child."),
+        ("create_chat" | "create_chats", "project") => Some("A linked project to work in."),
+        ("create_chat" | "create_chats", "device") => Some("Run it on that device."),
+        ("create_chat" | "create_chats", "cloud") => Some("A Cloud machine of its own."),
+        ("create_chat" | "create_chats", "branch") => Some("A branch label."),
+        ("create_chat" | "create_chats", "cwd") => Some("A directory there."),
+        ("create_chat" | "create_chats", "title") => Some("A title to record."),
+        ("create_chat" | "create_chats", "harness") => Some("A harness id."),
+        ("create_chat" | "create_chats", "model") => Some("A purpose label or id."),
+        ("create_chat" | "create_chats", "reasoning") => Some("Low, medium, high, max."),
+        ("create_chat" | "create_chats", "sandbox" | "access") => {
+            Some("No wider than this chat's.")
+        }
+        ("create_chat" | "create_chats", "plan") => Some("Plan before changing."),
+        ("create_chat" | "create_chats", "parent") => Some("Parent chat."),
+        // Its full declaration carries no description either.
+        ("create_chat" | "create_chats", "timeout_secs") => None,
         _ => match property {
             "action" => Some("What to do (see the description)."),
             "automation" => Some("Its id, id prefix, or exact name."),
             "name" => Some("What it is called."),
+            "title" => Some("A title to show."),
+            "label" => Some("For start: the child's label."),
             "prompt" => {
                 Some("The goal for your future self — what to do and how you will know it is done.")
             }
@@ -269,7 +330,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "reasoning" => Some("Low, medium, high, or max."),
             "sandbox" | "access" => Some("No wider than this chat's."),
             "plan" => Some("Plan before changing anything."),
-                        "cloud" => Some("A Cloud machine of its own."),
+            "cloud" => Some("A Cloud machine of its own."),
             "timeout_secs" => Some("How long to wait, in seconds."),
             "requests" => Some("One request per chat, each with this tool's single-chat arguments."),
             "id" => Some("Its id, from the listing tool."),
@@ -388,6 +449,92 @@ mod tests {
             .collect()
     }
 
+    /// The fields whose description the full declaration gave and the compact
+    /// one did not, by path (`requests[].prompt`).
+    fn described_properties(
+        before: &Value,
+        after: &Value,
+        named_text: &str,
+        path: &str,
+        out: &mut Vec<String>,
+    ) {
+        let described = |value: &Value| {
+            value
+                .get("description")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+        };
+        if let Some(properties) = before.get("properties").and_then(Value::as_object) {
+            let nothing = serde_json::Map::new();
+            let after_properties = after
+                .get("properties")
+                .and_then(Value::as_object)
+                .unwrap_or(&nothing);
+            for (name, definition) in properties {
+                let here = after_properties.get(name);
+                // The words may move into the tool's own description instead:
+                // a field it names by hand does not need its own sentence.
+                let named = named_text.contains(&format!("`{name}`"));
+                if described(definition) && !named && !here.is_some_and(described) {
+                    out.push(format!("{path}{name}"));
+                }
+                if let Some(here) = here {
+                    described_properties(
+                        definition,
+                        here,
+                        named_text,
+                        &format!("{path}{name}."),
+                        out,
+                    );
+                }
+            }
+        }
+        if let (Some(before), Some(after)) = (before.get("items"), after.get("items")) {
+            described_properties(before, after, named_text, &format!("{path}[]."), out);
+        }
+    }
+
+    /// Every property name a schema mentions, at any depth (a batched tool
+    /// embeds another tool's schema under `requests`).
+    fn property_names(schema: &Value) -> Vec<String> {
+        fn walk(schema: &Value, names: &mut Vec<String>) {
+            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+                for (name, definition) in properties {
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                    walk(definition, names);
+                }
+            }
+            if let Some(items) = schema.get("items") {
+                walk(items, names);
+            }
+        }
+        let mut names = Vec::new();
+        walk(schema, &mut names);
+        names
+    }
+
+    /// A delegating parent's `create_chat` is offered `mode` and `wake` where
+    /// the default one has `wait`, so its compact text has to name them: the
+    /// words `wait` had are not dropped, they are the other two fields'.
+    #[test]
+    fn a_parents_compact_create_chat_says_mode_and_wake() {
+        let parent = bot_origin(Some(HarnessId::Antigravity));
+        let parent = Origin { delegation: Delegation::Parent, ..parent };
+        let offered = offered(&parent);
+        let create = offered.iter().find(|tool| tool.name == "create_chat").unwrap();
+        for field in ["`mode`", "`wake`"] {
+            assert!(
+                create.description.contains(field),
+                "the compact create_chat of a delegating parent does not mention {field}"
+            );
+        }
+        assert!(!create.description.contains("`wait`"));
+        assert!(create.input_schema["properties"]["mode"].is_object());
+        assert!(create.input_schema["properties"]["wait"].is_null());
+    }
+
     /// The guard for issue #107: no declaration offered to Antigravity may
     /// reach the size at which it was seen dropping tools. A new tool, or a
     /// longer description on an old one, fails here rather than silently
@@ -498,24 +645,91 @@ mod tests {
         );
     }
 
-    /// Compaction by words alone is enough for every tool that needs it: the
-    /// fallback that drops property descriptions entirely is never reached
-    /// with the catalog as it stands. The catalog, not a surface, so a tool
-    /// that only some origin is offered is covered too.
+    /// Compaction by words alone is enough for every tool that needs it, in
+    /// every shape a run can be handed: the fallback that drops property
+    /// descriptions entirely is never reached with the catalog as it stands.
     #[test]
     fn words_alone_are_enough() {
-        let full = catalog();
         let mut over: Vec<String> = Vec::new();
-        for tool in full.iter() {
-            if declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET {
-                continue;
-            }
-            let compacted = compact(tool);
-            if declaration_bytes(&compacted) > DROPPED_DECLARATION_BUDGET {
-                over.push(format!("{}: {} bytes", tool.name, declaration_bytes(&compacted)));
+        for (shape, origin) in origins() {
+            let mut full = origin.clone();
+            full.harness = None;
+            for tool in offered(&full) {
+                if declaration_bytes(&tool) <= DROPPED_DECLARATION_BUDGET {
+                    continue;
+                }
+                let compacted = compact(&tool, origin.delegation);
+                if declaration_bytes(&compacted) > DROPPED_DECLARATION_BUDGET {
+                    over.push(format!(
+                        "{shape}: {} is {} bytes",
+                        tool.name,
+                        declaration_bytes(&compacted)
+                    ));
+                }
             }
         }
         assert!(over.is_empty(), "these need more than words: {over:?}");
+    }
+
+    /// Compaction takes prose away from a property only when the full text had
+    /// none: every field the caller was told about is still told about, in
+    /// every shape — a delegating parent's `mode` and `wake` included.
+    #[test]
+    fn a_compact_declaration_keeps_every_field_the_full_one_described() {
+        let mut lost: Vec<String> = Vec::new();
+        for (shape, compacted) in origins() {
+            let mut full = compacted.clone();
+            full.harness = None;
+            for (before, after) in offered(&full).iter().zip(offered(&compacted).iter()) {
+                let mut described = Vec::new();
+                described_properties(
+                    &before.input_schema,
+                    &after.input_schema,
+                    &after.description,
+                    "",
+                    &mut described,
+                );
+                for field in described {
+                    lost.push(format!("{} ({shape}): {field}", before.name));
+                }
+            }
+        }
+        assert!(
+            lost.is_empty(),
+            "compaction took the words for these fields: {lost:?}"
+        );
+    }
+
+    /// A compact description never names a property its own schema does not
+    /// offer. `wait` is the case that matters: a delegating parent's
+    /// `create_chat` has `mode` and `wake` instead, so the default text (which
+    /// names `wait`) must not be the one that ships there.
+    #[test]
+    fn a_compact_description_names_only_what_its_schema_offers() {
+        for (shape, compacted) in origins() {
+            let mut full = compacted.clone();
+            full.harness = None;
+            let full = offered(&full);
+            for (before, after) in full.iter().zip(offered(&compacted).iter()) {
+                if declaration_bytes(before) <= DROPPED_DECLARATION_BUDGET {
+                    continue;
+                }
+                let everywhere = property_names(&before.input_schema);
+                let here = property_names(&after.input_schema);
+                let named: Vec<&str> = everywhere
+                    .iter()
+                    .filter(|name| !here.contains(*name))
+                    .filter(|name| after.description.contains(&format!("`{name}`")))
+                    .map(String::as_str)
+                    .collect();
+                assert!(
+                    named.is_empty(),
+                    "{} ({shape}): the compact description names {named:?}, which this shape's \
+                     schema does not offer",
+                    after.name
+                );
+            }
+        }
     }
 
     /// A tool that already fits is handed exactly as it is: compaction is a fix
