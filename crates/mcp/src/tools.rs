@@ -97,6 +97,17 @@ pub struct Tools {
     command_state: commands::CommandState,
 }
 
+/// How long a wait has been open, in one short word (`12m`, `3h`, `2d`).
+fn elapsed(minutes: i64) -> String {
+    let minutes = minutes.max(0);
+    match minutes {
+        0 => "just now".to_string(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 60 * 24 => format!("{}h", m / 60),
+        m => format!("{}d", m / (60 * 24)),
+    }
+}
+
 fn chat_key_schema(extra: Value) -> Value {
     let mut properties = json!({
         "chat": {
@@ -309,9 +320,45 @@ fn catalog() -> Vec<ToolDef> {
                     "botId": { "type": "string", "description": "The bot's id, when `bot` is not used." },
                     "name": { "type": "string", "description": "The bot's exact name, when neither id is known (refused if two bots share it; see list_bots)." },
                     "text": { "type": "string", "description": "What to say, in your own words." },
-                    "reply": { "type": "boolean", "default": false, "description": "Set when this answers a `[message from …]` you were woken with: the other bot reads it as your reply, and its answer can come back to you." }
+                    "reply": { "type": "boolean", "default": false, "description": "Set when this answers a `[message from …]` you were woken with: the other bot reads it as your reply, and its answer can come back to you." },
+                    "expects_reply": { "type": "boolean", "default": false, "description": "Set when this asks for an answer. The wait becomes a durable row (the person sees `waiting for Bo · 12m`), the recipient's turn says how to answer or decline it, and a quiet wait is raised back to you as an `[owed]` turn." },
+                    "expectation_id": { "type": "string", "description": "With `reply: true`: the id from a `[reply requested: …]` block, or from `reply_expectations`. Closes exactly that wait; without it a reply closes the one open wait between you two, if there is exactly one." }
                 },
                 "required": ["text"]
+            }),
+        },
+        ToolDef {
+            name: REPLY_EXPECTATIONS,
+            description: REPLY_EXPECTATIONS_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "include_closed": { "type": "boolean", "default": false, "description": "Include waits that already ended, with how each ended (answered, declined, cancelled, undeliverable)." },
+                    "limit": { "type": "integer", "description": "How many rows to return, newest first (default 50)." }
+                }
+            }),
+        },
+        ToolDef {
+            name: DECLINE_REPLY,
+            description: DECLINE_REPLY_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "expectation_id": { "type": "string", "description": "The id from the `[reply requested: …]` block of the question you were asked." },
+                    "reason": { "type": "string", "description": "Why you will not answer, in your own words: the asking bot reads it." }
+                },
+                "required": ["expectation_id"]
+            }),
+        },
+        ToolDef {
+            name: CANCEL_REPLY,
+            description: CANCEL_REPLY_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "expectation_id": { "type": "string", "description": "The wait's id: pass it whole, or a unique prefix (reply_expectations shows them all)." }
+                },
+                "required": ["expectation_id"]
             }),
         },
         ToolDef {
@@ -720,6 +767,12 @@ const WAIT_ON_BACKGROUND: &str = "wait_on_background";
 const LIST_BOTS: &str = "list_bots";
 const MESSAGE_BOT: &str = "message_bot";
 
+/// The waits under bot mail (issue #79): what the sender is still waiting on,
+/// and the two ways to end one.
+const REPLY_EXPECTATIONS: &str = "reply_expectations";
+const DECLINE_REPLY: &str = "decline_reply";
+const CANCEL_REPLY: &str = "cancel_reply";
+
 const CREATE_BOT_DESCRIPTION: &str = "\
 Create a new Crosspond bot: its name, what it is for (this becomes its instructions), the agent and \
 model it runs on, and the projects its threads may work in. It appears in the sidebar at once, with \
@@ -773,6 +826,26 @@ with your own turn; never poll or wait for the reply. Answering a `[message from
 pass `reply: true` so the other bot reads it as your reply. Keep it short: the recipient is a bot, and what the person needs to know \
 belongs in your own answer to them.";
 
+const REPLY_EXPECTATIONS_DESCRIPTION: &str = "\
+The questions you asked other bots that are still waiting on an answer: the expectation id, the bot \
+asked, what it was about, how long ago, and when it was last raised back to you. A wait ends as \
+`answered`, `declined` (the other bot said it will not answer), `cancelled` (you closed it) or \
+`undeliverable` (the message never reached it). Only your own conversation's waits are listed. Read \
+this when the person asks what you are waiting on, or before phoning an answer back.";
+
+const DECLINE_REPLY_DESCRIPTION: &str = "\
+Say you will not answer a question another bot put to you: the one your turn shows as \
+`[reply requested: …]`. Pass its id, and in your own words why — the asking bot reads the reason, \
+as a `[declined by …]` turn. Declining is honest and closes the wait; silence does not, and the \
+other bot (and the person) would go on expecting an answer you already decided not to give. Answer \
+with `message_bot` when you can instead.";
+
+const CANCEL_REPLY_DESCRIPTION: &str = "\
+Close a reply expectation of your own: you no longer need the answer to a question you asked. The \
+wait stops being raised back to you and leaves the person's waiting row. The other bot is not told, \
+and nothing was owed to it. Use it when the answer stopped mattering (the work moved on, you found \
+out another way), not to hurry the other bot along.";
+
 #[derive(Deserialize)]
 struct MessageBotArgs {
     #[serde(default)]
@@ -785,6 +858,32 @@ struct MessageBotArgs {
     /// This is the answer to a `[message from …]` that woke it.
     #[serde(default)]
     reply: bool,
+    /// This message needs an answer: the wait becomes a durable row.
+    #[serde(default)]
+    expects_reply: bool,
+    /// The wait an answer closes.
+    #[serde(default)]
+    expectation_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReplyExpectationsArgs {
+    #[serde(default)]
+    include_closed: bool,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct DeclineReplyArgs {
+    expectation_id: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CancelReplyArgs {
+    expectation_id: String,
 }
 
 const WAIT_ON_BACKGROUND_DESCRIPTION: &str = "\
@@ -1348,7 +1447,12 @@ impl Tools {
         tools
             .into_iter()
             .filter(|tool| match tool.name {
-                LIST_BOTS | MESSAGE_BOT => self.zeron.origin().bot_id.is_some(),
+                // The waits under that mail are the same identity's business:
+                // a bot's own conversation reads, declines and cancels them,
+                // and the engine scopes every call to that conversation.
+                LIST_BOTS | MESSAGE_BOT | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
+                    self.zeron.origin().bot_id.is_some()
+                }
                 SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
                 // A thread reports back to a bot: only a bot's own
@@ -1456,6 +1560,9 @@ impl Tools {
             "archive_chat" => self.archive_chat(parse(args)?).await,
             LIST_BOTS => self.list_bots().await,
             MESSAGE_BOT => self.message_bot(parse(args)?).await,
+            REPLY_EXPECTATIONS => self.reply_expectations(parse(args)?).await,
+            DECLINE_REPLY => self.decline_reply(parse(args)?).await,
+            CANCEL_REPLY => self.cancel_reply(parse(args)?).await,
             CREATE_BOT_TOOL => self.create_bot(parse(args)?).await,
             CONFIGURE_BOT_MODEL => self.configure_bot_model(parse(args)?).await,
             CONFIGURE_BOT_CAPABILITIES => self.configure_bot_capabilities(parse(args)?).await,
@@ -2292,6 +2399,17 @@ impl Tools {
         if args.reply {
             params["reply"] = json!(true);
         }
+        if args.expects_reply {
+            params["expectsReply"] = json!(true);
+        }
+        if let Some(id) = args
+            .expectation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            params["expectationId"] = json!(id);
+        }
         let sent = self
             .zeron
             .call_rpc(methods::MESSAGE_BOT, params)
@@ -2302,13 +2420,202 @@ impl Tools {
                 ),
                 other => anyhow!("{other}"),
             })?;
+        let note = if args.reply {
+            if sent["expectationClosed"].is_string() {
+                "Queued, and that closes the wait you were answering. Don't wait for another \
+                 answer: carry on with your own work."
+            } else {
+                "Queued. It reads as your reply; no open wait between you two was closed by it, so \
+                 pass `expectationId` next time (the `[reply requested: …]` block names it)."
+            }
+        } else if args.expects_reply && sent["expectationId"].is_string() {
+            "Queued, and the wait is on the ledger. Its answer comes back to you later as a turn \
+             starting `[reply from …]`; if it goes quiet, you are woken with `[owed]`. Don't wait \
+             inside this turn."
+        } else {
+            "Queued. It goes to that bot's next turn; its answer, if it writes one, comes back to \
+             you later as a turn starting `[reply from …]`. Don't wait for it."
+        };
         Ok(json!({
             "botId": sent["botId"],
             "chatId": sent["chatId"],
             "delivered": "queued",
-            "note": "Queued. It goes to that bot's next turn; its answer, if it writes one, comes back to you later as a turn starting `[reply from …]`. Don't wait for it.",
+            "expectationId": sent["expectationId"],
+            "waitClosed": sent["expectationClosed"],
+            "note": note,
             "me": me,
         }))
+    }
+
+    /// The waits this conversation is holding: what it asked and has no answer
+    /// to yet, with the id, the bot, and how long each has waited.
+    async fn reply_expectations(&self, args: ReplyExpectationsArgs) -> anyhow::Result<Value> {
+        let origin = self.zeron.origin();
+        origin
+            .bot_id
+            .clone()
+            .context("reply_expectations only works from a bot's own conversation")?;
+        let mut params = json!({ "limit": args.limit.unwrap_or(50) });
+        if args.include_closed {
+            params["includeClosed"] = json!(true);
+        }
+        let listed = self
+            .zeron
+            .call_rpc(methods::LIST_REPLY_EXPECTATIONS, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to track reply expectations: \
+                     update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        let names = self.bot_names().await;
+        let now = chrono::Utc::now();
+        let rows: Vec<Value> = listed["expectations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                let recipient = row["recipientBotId"].as_str().unwrap_or_default();
+                let to = names
+                    .get(recipient)
+                    .cloned()
+                    .unwrap_or_else(|| recipient.to_string());
+                let minutes = row["createdAt"]
+                    .as_str()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| {
+                        now.signed_duration_since(at.with_timezone(&chrono::Utc))
+                            .num_minutes()
+                            .max(0)
+                    })
+                    .unwrap_or(0);
+                json!({
+                    "id": row["id"],
+                    "to": to,
+                    "toBotId": recipient,
+                    "subject": zeron_proto::reply_expectation::preview(
+                        row["subject"].as_str().unwrap_or_default()
+                    ),
+                    "status": row["status"],
+                    "askedAt": row["createdAt"],
+                    "waiting": elapsed(minutes),
+                    "waitingMinutes": minutes,
+                    "lastRaisedAt": row["wake"]["lastWakeAt"],
+                    "raisedCount": row["wake"]["count"],
+                    "checkAt": row["checkAt"],
+                    "endedAs": row["closing"]["resolution"],
+                    "endedBecause": row["closing"]["note"],
+                })
+            })
+            .collect();
+        Ok(json!({
+            "expectations": rows,
+            "note": "These are the questions you asked and are still waiting on. Don't wait inside \
+                     a turn for any of them: an answer arrives as a `[reply from …]` turn, a \
+                     decline as `[declined by …]`, and a quiet wait as `[owed]`. Close one you no \
+                     longer need with `cancel_reply`.",
+        }))
+    }
+
+    /// Say this conversation will not answer a question put to it.
+    async fn decline_reply(&self, args: DeclineReplyArgs) -> anyhow::Result<Value> {
+        let origin = self.zeron.origin();
+        let me = origin
+            .bot_id
+            .clone()
+            .context("decline_reply only works from a bot's own conversation")?;
+        let mut params = json!({
+            "expectationId": args.expectation_id,
+            "fromChatId": origin.chat_id.clone().unwrap_or_default(),
+        });
+        if let Some(reason) = args.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            params["reason"] = json!(reason);
+        }
+        let closed = self
+            .zeron
+            .call_rpc(methods::DECLINE_REPLY, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to decline replies: update \
+                     Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        let already = closed["alreadyClosed"] == json!(true);
+        Ok(json!({
+            "expectationId": closed["expectation"]["id"],
+            "status": closed["expectation"]["status"],
+            "senderTold": closed["senderTold"],
+            "note": if already {
+                "That wait was already closed; nothing changed."
+            } else if closed["senderTold"] == json!(true) {
+                "Declined. The bot that asked is told, and the person sees the wait end."
+            } else {
+                "Declined. The bot that asked could not be told just now, but the wait is closed \
+                 on the ledger."
+            },
+            "me": me,
+        }))
+    }
+
+    /// Close a wait of this conversation's own: the answer stopped mattering.
+    async fn cancel_reply(&self, args: CancelReplyArgs) -> anyhow::Result<Value> {
+        let origin = self.zeron.origin();
+        let me = origin
+            .bot_id
+            .clone()
+            .context("cancel_reply only works from a bot's own conversation")?;
+        let cancelled = self
+            .zeron
+            .call_rpc(
+                methods::CANCEL_REPLY,
+                json!({
+                    "expectationId": args.expectation_id,
+                    "fromChatId": origin.chat_id.clone().unwrap_or_default(),
+                }),
+            )
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to cancel replies: update \
+                     Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "expectationId": cancelled["expectation"]["id"],
+            "status": cancelled["expectation"]["status"],
+            "alreadyClosed": cancelled["alreadyClosed"],
+            "note": "Cancelled: it stops being raised back to you and leaves the waiting row. The \
+                     other bot is not told; if it answers anyway, that turn still reaches you.",
+            "me": me,
+        }))
+    }
+
+    /// Ids to names, for rows that name a bot: one list, best effort — a row
+    /// with an unresolved id still reads (it shows the id).
+    async fn bot_names(&self) -> std::collections::HashMap<String, String> {
+        let listed = match self.zeron.call_rpc(methods::LIST_BOTS, json!({})).await {
+            Ok(listed) => listed,
+            Err(_) => return Default::default(),
+        };
+        listed["bots"]
+            .as_array()
+            .map(|bots| {
+                bots.iter()
+                    .filter_map(|bot| {
+                        Some((
+                            bot["id"].as_str()?.to_string(),
+                            bot["name"].as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn show_visual(&self, args: ShowVisualArgs) -> anyhow::Result<Value> {
@@ -2908,6 +3215,63 @@ mod tests {
                         // As the engine resolves it: an id, whatever the call named.
                         "botId": if params["name"] == "Bo" { "bo" } else { "ada" },
                         "chatId": "bo-chat",
+                        "expectationId": params["expectsReply"]
+                            .as_bool()
+                            .map(|open| if open { json!("reply-expectation-1") } else { json!(null) })
+                            .unwrap_or(json!(params["expectationId"])),
+                        "expectationClosed": if params["reply"] == json!(true) {
+                            json!("reply-expectation-1")
+                        } else {
+                            json!(null)
+                        },
+                    }))
+                }
+                methods::LIST_REPLY_EXPECTATIONS => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    let open = params["includeClosed"] != json!(true);
+                    let mut rows = vec![json!({
+                        "id": "reply-expectation-1",
+                        "senderBotId": "ada",
+                        "senderChatId": "ada-chat",
+                        "recipientBotId": "bo",
+                        "recipientChatId": "bo-chat",
+                        "messageTurnId": "bot-turn-1",
+                        "subject": "the pond test is red\ncan you look",
+                        "status": "pending",
+                        "checkAt": "2026-09-01T00:30:00Z",
+                        "wake": { "count": 1, "lastWakeAt": "2026-09-01T00:30:00Z", "lastWakeTurnId": "bot-turn-4" },
+                        "createdAt": "2026-09-01T00:00:00Z",
+                        "updatedAt": "2026-09-01T00:30:00Z"
+                    })];
+                    if !open {
+                        rows.push(json!({
+                            "id": "reply-expectation-2",
+                            "senderBotId": "ada",
+                            "senderChatId": "ada-chat",
+                            "recipientBotId": "cy",
+                            "recipientChatId": "cy-chat",
+                            "messageTurnId": "bot-turn-2",
+                            "subject": "the deploy window",
+                            "status": "declined",
+                            "checkAt": "2026-09-01T01:00:00Z",
+                            "closing": { "resolution": "declined", "note": "not my area", "at": "2026-09-01T00:10:00Z" },
+                            "wake": { "count": 0, "lastWakeAt": null, "lastWakeTurnId": null },
+                            "createdAt": "2026-09-01T00:05:00Z",
+                            "updatedAt": "2026-09-01T00:10:00Z"
+                        }));
+                    }
+                    RpcReply::Value(json!({ "expectations": rows }))
+                }
+                methods::DECLINE_REPLY | methods::CANCEL_REPLY => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    let declined = method == methods::DECLINE_REPLY;
+                    RpcReply::Value(json!({
+                        "expectation": {
+                            "id": params["expectationId"],
+                            "status": if declined { "declined" } else { "cancelled" },
+                        },
+                        "alreadyClosed": false,
+                        "senderTold": declined,
                     }))
                 }
                 methods::UPDATE_DELEGATED_TASK => {
@@ -4632,6 +4996,97 @@ mod tests {
         // A recipient is named, and text is not empty.
         assert!(ada.call(MESSAGE_BOT, json!({ "text": "hi" })).await.is_err());
         assert!(ada.call(MESSAGE_BOT, json!({ "bot": "bo", "text": "  " })).await.is_err());
+    }
+
+    /// Reply expectations (issue #79): asking for an answer is explicit, the
+    /// answer names the wait it closes, and a bot can only see and end its own.
+    #[tokio::test]
+    async fn a_bot_tracks_the_answers_it_is_waiting_on() {
+        let world = Arc::new(World::default());
+        let plain = tools_from(&world, "chat-alpha-1");
+        for tool in [REPLY_EXPECTATIONS, DECLINE_REPLY, CANCEL_REPLY] {
+            assert!(!plain.has(tool), "a chat is nobody's bot");
+            assert!(plain.call(tool, json!({ "expectation_id": "x" })).await.is_err());
+        }
+        let ada = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("ada-chat".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        for tool in [REPLY_EXPECTATIONS, DECLINE_REPLY, CANCEL_REPLY] {
+            assert!(ada.has(tool), "{tool} is a bot's own business");
+        }
+
+        // Asking for an answer says so, and hands back the wait's id.
+        let asked = ada
+            .call(
+                MESSAGE_BOT,
+                json!({ "bot": "bo", "text": "the pond test is red", "expects_reply": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(asked["expectationId"], "reply-expectation-1", "{asked}");
+        assert!(asked["note"].as_str().unwrap().contains("ledger"), "{asked}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes.last().unwrap();
+            assert_eq!(params["expectsReply"], true);
+        }
+        // Answering names the wait, so exactly one closes.
+        let answered = ada
+            .call(
+                MESSAGE_BOT,
+                json!({
+                    "bot": "bo",
+                    "text": "on it",
+                    "reply": true,
+                    "expectation_id": "reply-expectation-1"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answered["waitClosed"], "reply-expectation-1", "{answered}");
+        assert!(answered["note"].as_str().unwrap().contains("closes the wait"), "{answered}");
+
+        // The list says who, how long, and what it was about, in one line.
+        let listed = ada
+            .call(REPLY_EXPECTATIONS, json!({ "include_closed": true }))
+            .await
+            .unwrap();
+        let rows = listed["expectations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{listed}");
+        assert_eq!(rows[0]["to"], "Bo", "names, not ids: {listed}");
+        assert_eq!(rows[0]["subject"], "the pond test is red can you look", "{listed}");
+        assert_eq!(rows[0]["status"], "pending");
+        assert!(rows[0]["waiting"].as_str().is_some(), "{listed}");
+        assert_eq!(rows[1]["endedAs"], "declined", "{listed}");
+        assert_eq!(rows[1]["endedBecause"], "not my area", "{listed}");
+
+        // Declining says who is declining and why; cancelling closes its own.
+        let declined = ada
+            .call(
+                DECLINE_REPLY,
+                json!({ "expectation_id": "reply-expectation-2", "reason": "not my area" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(declined["status"], "declined", "{declined}");
+        assert_eq!(declined["senderTold"], true, "{declined}");
+        let cancelled = ada
+            .call(CANCEL_REPLY, json!({ "expectation_id": "reply-expectation-1" }))
+            .await
+            .unwrap();
+        assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::CANCEL_REPLY);
+            // Signed by this conversation, whatever the model asked.
+            assert_eq!(params["fromChatId"], "ada-chat");
+        }
     }
 
     #[tokio::test]

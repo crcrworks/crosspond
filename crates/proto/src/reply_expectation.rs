@@ -226,8 +226,8 @@ pub fn request_block(id: &str, sender: &str) -> String {
     format!(
         "[reply requested: {id}]\n\
          {sender} is waiting for an answer to this. If these words answer it, send your answer \
-         with `message_bot` (`reply: true`, `expectationId: \"{id}\"`) — that closes the wait \
-         once. If you will not answer, say so with `decline_reply` (`expectationId: \"{id}\"`, \
+         with `message_bot` (`reply: true`, `expectation_id: \"{id}\"`) — that closes the wait \
+         once. If you will not answer, say so with `decline_reply` (`expectation_id: \"{id}\"`, \
          and why). Silence is not a decline: it keeps the wait open."
     )
 }
