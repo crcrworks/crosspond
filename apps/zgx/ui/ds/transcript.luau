@@ -2914,14 +2914,16 @@ local function Transcript(props: Props): Node
 				end,
 			}
 		end
-		-- What it answers (issue #64): the reference over its own words.
-		local function reference(): Node?
+		-- What it answers (issue #64): the reference over its own words —
+		-- inside a person's bubble (issue #111), over a bot's card.
+		local function reference(inline: boolean?): Node?
 			if not m.reply then
 				return nil
 			end
 			local r = m.reply :: ReplyRef.Target
 			return ReplyRef.Ref {
 				target = r,
+				inline = inline,
 				on_open = function()
 					show_target(r.id)
 				end,
@@ -3030,10 +3032,15 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
-						reference(),
+						-- (A prompt with no words has no bubble to hold its
+						-- reference (issue #111): it stands over the row.)
+						if m.text == "" then reference() else nil,
 						UserMessage {
 							id = m.id,
 							text = m.text,
+							-- What it answers (issue #111): inside the bubble, over
+							-- the message's own words.
+							reply = if m.text == "" then nil else reference(true),
 							attachments = m.attachments,
 							-- (Its pictures follow the message: sent from here,
 							-- this Mac's files, then the chat's copies.)

@@ -21,6 +21,7 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
+local ReplyRef = require("@self/reply_ref")
 local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
@@ -54,6 +55,11 @@ export type Props = {
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
 	pictures: ReplyPicture.Pictures?,
 	find: any?,
+	-- What it answers (issue #111): the reference strip, drawn inside the
+	-- bubble over the words, so the reference and the answer read as one
+	-- message box. (A prompt with no words has no bubble to hold it; its
+	-- caller draws the reference beside the row.)
+	reply: Node?,
 }
 
 -- What a prompt carries, by the name its words give each (an `@`
@@ -334,13 +340,27 @@ return ui.component(function(props: Props): Node
 		if #attachments > 0
 			then ui.row { selectable = false, max_w = "80%", flex_wrap = true, justify = "end", gap = "$space.2", attachments }
 			else nil,
-		if props.text == "" then nil else ui.column {
-			min_w = 0,
+		if props.text ~= "" then ui.column {
+			class = "message-bubble",
 			max_w = "80%",
 			px = "$space.4",
-			py = "$zeron.space.snug",
+			-- (What it answers (issue #111) lies inside, over the words: the
+			-- bubble keeps its room — the inside air, the strip's line, and
+			-- the air over the words — so the words never sit on it.)
+			pt = if props.reply
+				then ui.raw(ReplyRef.TOP + ReplyRef.LINE + ReplyRef.AIR, "a bubble's air, the reference's line, and its air over the words")
+				else "$zeron.space.snug",
+			pb = "$zeron.space.snug",
 			rounded = "$zeron.prose.bubble.radius",
 			bg = "$zeron.prose.bubble.bg",
+			-- (The strip's containing block: the bubble itself, not the row;
+			-- and a floor for it, so a one-word prompt still leaves the
+			-- strip its who and the start of what it answers — far inside
+			-- the 80% a bubble may take.)
+			relative = if props.reply then true else nil,
+			min_w = if props.reply then ui.raw(260, "room for a reference over a one-word prompt") else 0,
+			-- What it answers (issue #111): inside the bubble, over the words.
+			props.reply,
 			-- The clip over the whole text: five lines while folded, fading at
 			-- its foot; open, as tall as the text, the space easing between.
 			ui.column {
@@ -400,6 +420,6 @@ return ui.component(function(props: Props): Node
 					},
 				}
 			),
-		},
+		} else nil,
 	}
 end)
