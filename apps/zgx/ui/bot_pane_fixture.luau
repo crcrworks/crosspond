@@ -12,6 +12,7 @@ ds.setup()
 
 local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
+local automations = require("@account/automations")
 local models = require("@account/models")
 local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
@@ -115,6 +116,29 @@ threads.seed("z1", {
 		settled = at - 7000,
 	},
 })
+
+-- Ada's automations: none until a test asks for one (the card's state with
+-- rows — the one a bot's pane mostly shows — is the section under the title's
+-- hairline, and that hairline is the only one the card draws).
+ui.command {
+	id = "test.bot_pane_automation",
+	title = "An automation to list",
+	run = function()
+		automations.seed("Ada", {
+			{
+				id = "au1",
+				bot = "Ada",
+				name = "Read the nightly release notes",
+				trigger = "Every day at 09:00",
+				status = "active",
+				paused = false,
+				keepRunning = false,
+				next = os.time() + 3600,
+				lastAt = 0,
+			},
+		})
+	end,
+}
 
 local which = ui.state("test_bot_pane_session", "z1")
 -- (As the shell passes it: a state of the id, which the panel follows.)

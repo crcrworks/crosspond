@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-11-30
 - Issue: #55
+- Amended by: [0024](0024-cards-keep-a-rhythm-and-mail-cards-no-note.md) — the
+  mail note it describes (`wrote here` / `replied here`) is gone, and cards keep
+  a rhythm of their own (issue #81).
 
 ## Context
 

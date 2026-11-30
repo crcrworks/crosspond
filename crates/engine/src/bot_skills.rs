@@ -163,12 +163,18 @@ impl SyncOutcome {
 /// Only links that resolve inside the library are removed: a skill folder the
 /// person (or the bot, or the engine's own seeding) put in the home stays
 /// exactly as it is. Nothing here reads or writes a skill's text.
+///
+/// The home's `BOTS.md` / `MEMORY.md` are not seeded here (issue 80). Syncing
+/// runs before every bot turn, and `BotStore::ensure_home` would write a fresh
+/// template into a file the person deleted — which `BotStore::read_file`'s
+/// contract says means "no extra instructions", not "make one again". This
+/// creates only the skills folder it needs; a home with no `BOTS.md` stays one.
 pub fn sync(
     store: &BotStore,
     library: &SkillLibrary,
     bot: &zeron_proto::Bot,
 ) -> Result<SyncOutcome, EngineError> {
-    let root = store.ensure_home(&bot.id)?.join(SKILLS_DIR);
+    let root = store.home(&bot.id).join(SKILLS_DIR);
     std::fs::create_dir_all(&root)?;
     let library_root = std::fs::canonicalize(library.root()).ok();
     let mut outcome = SyncOutcome::default();
@@ -396,6 +402,41 @@ mod tests {
         sync(&store, &library, &bot("one", &[])).unwrap();
         assert!(home_skill.join(SKILL_FILE).exists());
         assert!(private.join(SKILL_FILE).exists());
+    }
+
+    #[test]
+    fn a_sync_does_not_reseed_a_deleted_instructions_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = SkillLibrary::new(dir.path());
+        let store = BotStore::new(dir.path());
+        write_skill(&library, "review", "Review a diff.");
+        let one = bot("one", &["review"]);
+        let home = store.ensure_home(&one.id).unwrap();
+        // The person deletes BOTS.md: from then on the bot has no extra
+        // instructions, and nothing may write the template back.
+        std::fs::remove_file(home.join(crate::bots::INSTRUCTIONS_FILE)).unwrap();
+
+        let outcome = sync(&store, &library, &one).unwrap();
+        assert_eq!(outcome.linked, vec!["review".to_string()]);
+        assert!(
+            !home.join(crate::bots::INSTRUCTIONS_FILE).exists(),
+            "sync must not resurrect a deleted BOTS.md"
+        );
+        let prompt = store.prompt(&one, true).unwrap();
+        assert!(!prompt.contains("## Your instructions"));
+        assert!(!prompt.contains("Replace this text with what the bot should do."));
+
+        // A bot whose home never existed gets the skills folder and nothing
+        // else: no home file is invented by a sync either.
+        let two = bot("two", &["review"]);
+        sync(&store, &library, &two).unwrap();
+        let two_home = store.home(&two.id);
+        assert!(two_home.join(SKILLS_DIR).join("review").exists());
+        assert!(!two_home.join(crate::bots::INSTRUCTIONS_FILE).exists());
+        assert!(!two_home.join(crate::bots::MEMORY_FILE).exists());
+        let prompt = store.prompt(&two, true).unwrap();
+        assert!(!prompt.contains("## Your instructions"));
+        assert!(!prompt.contains("## Your memory"));
     }
 
     #[test]

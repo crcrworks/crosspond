@@ -197,22 +197,28 @@ surface (`ui/screens/panel/bot_info.luau`) rather than the panel's home, and it
 has no tab bar while no tab is open on it (ADR 0016, issue #38). Its
 operational view is who the bot is (avatar, name, `bot` badge, `@handle`,
 device, its conversation's state dot), its tools as icons alone (browser,
-terminal, files) with what its turns run (its binding's harness) at the row's
-end, then **Running** (its open threads, newest first — newest *created*, the
-archive's own order — each with a state glyph,
-when it moved and a badge, a click opening the child's chat), **Automations**
-(a standing empty state until the engine has them, issue #31) and the **All
-threads** row with every thread it ever started counted, which opens the
-archive tab. The gear at the pane's top right swaps the same pane to the bot's
-settings — collapsible groups of profile, model (its binding; the purpose
-labels its threads may be started on, read here and edited on the Bots page),
-MCP servers, skills (the agent's own list for this conversation, through
-`chat.invocations`), memory and automations — and the gear or the back control
-returns. The profile's name is a field (`RenameBot`) and the model group's
-picker and effort write `SetBotBinding`; the thread models are read-only here,
-because a label is shared or a bot's own and that scope belongs where it can be
-seen (ADR 0022). Narrow first: every value wraps under
-its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
+terminal, files) at its action row's end, and then the bot at work in cards of
+their own (issue #84) — the settings pages' card worn at the pane's width:
+**Running** and **Automations** each with a title and its count over a
+hairline, the archive in a card of its own holding its one row: **Running**
+(its open threads, newest first — newest *created*, the archive's own order —
+each with a state glyph, when it moved and a badge, a click opening the child's
+chat),
+**Automations** (a quiet line until the engine has them, issue #31) and the
+**All threads** row with every thread it ever started counted, in a card of its
+own, which opens the archive tab. What its turns run is the model group's to
+say rather than a status label under its name: the pane's trailing corner is
+spent on the bot's own tools. The gear at the pane's top right swaps the same
+pane to the bot's settings — collapsible groups, each one card whose open
+content stands in from its edge under the group's hairline: profile, model (its
+binding; the purpose labels its threads may be started on, read here and edited
+on the Bots page), MCP servers, skills (the agent's own list for this
+conversation, through `chat.invocations`), memory and automations — and the
+gear or the back control returns. The profile's name is a field (`RenameBot`)
+and the model group's picker and effort write `SetBotBinding`; the thread
+models are read-only here, because a label is shared or a bot's own and that
+scope belongs where it can be seen (ADR 0022). Narrow first: every value wraps
+under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
 
@@ -255,8 +261,9 @@ A bot's own conversation (`RowContext::bot`, the chat row's `botId`) is not one
 person talking to one agent, so its transcript is not one column of text: the
 bot's reply is a **speaker card** (`ui/ds/speaker_card.luau`) — left-aligned,
 the conversation's whole measure, a bordered card whose header names the bot
-(its avatar placeholder, its name, and a quiet note about how it came to speak
-here) and whose body holds long-form markdown, code, pictures, the turn's work
+(its avatar placeholder, its name, and — only where it adds what the header
+can't say — a quiet note: the handle a mention answer was named by) and whose
+body holds long-form markdown, code, pictures, the turn's work
 (`ui/ds/activity`) and, inside the same boundary, its one working state (in the
 reply's own foot lane; there is no second floating working line in a bot's
 conversation). Rows say who spoke and which turn they belong to, never from
@@ -264,10 +271,13 @@ their text: `chat.rs`'s `message_in` adds `speaker`
 (`{kind = "bot" | "person" | "system", id?, name?}`) and `publish_messages` adds
 `turn` (the id of the row that opened it — a prompt, a wake, another bot's
 mail) to every row of a bot's conversation, and `ds/transcript` groups and draws
-from those. Mail from another bot is that bot's card (`[message from Pond]` →
-"wrote here", `[reply from Pond]` → "replied here"), an ordinary `user` row
-carrying `speaker.kind = "bot"` and `mail`, so it opens the turn without
-pretending to be the person's bubble. The machinery that wakes the bot
+from those. Mail from another bot is that bot's card (`[message from Pond]`,
+`[reply from Pond]`), an ordinary `user` row carrying `speaker.kind = "bot"`
+and `mail`, so it opens the turn without pretending to be the person's bubble;
+the header's name is all the card says about how it came to speak here. Cards
+keep one rhythm: a card opens a turn 16 under the row before, and a card that
+goes on in a turn already opened keeps a card's smaller gap (8), so two cards
+in one turn never touch ([ADR 0024](docs/adr/0024-cards-keep-a-rhythm-and-mail-cards-no-note.md)). The machinery that wakes the bot
 (`[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]`,
 `[automation: …]`) is neither: a quiet `role = "notice"` seam carrying the
 label's own fields (`notice = {kind, about?, chat?, to?, name?}`), its body left
