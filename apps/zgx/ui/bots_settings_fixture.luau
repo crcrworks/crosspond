@@ -56,8 +56,9 @@ chat_store.catalog:set(({
 	},
 }) :: any)
 
--- The registry: one purpose every bot may name, one of Umi's own, and the
--- shared default an unnamed spawn falls back to (issue #78).
+-- The registry: one purpose every bot may name and one of Umi's own. No
+-- default here: a person sets one through the page's own rows, so the seed for
+-- a page with defaults is a command below (issue #78).
 models.seed({
 	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
 	{ id = "m2", label = "review", bot = "Umi", harness = "pi" },
@@ -73,6 +74,21 @@ ui.command {
 	title = "A shared bot default",
 	run = function()
 		models.bot_default:set({ harness = "claude-code", model = "sonnet-5" })
+	end,
+}
+
+-- The registry with a shared default and one of Umi's own: each row says
+-- which entry answers its bot, and the bot that only inherits does not show the
+-- shared one as its own.
+ui.command {
+	id = "test.bots_settings_defaults",
+	title = "A registry with defaults",
+	run = function()
+		models.seed({
+			{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+			{ id = "m3", label = "default", harness = "claude-code", model = "sonnet-5" },
+			{ id = "m4", label = "default", bot = "Umi", harness = "pi", model = "plan" },
+		})
 	end,
 }
 

@@ -396,6 +396,8 @@ local function default_picker(bot: string?): Node
 		end
 		local chosen = ui.use_state(current())
 		ui.effect(function()
+			-- (Recompute rather than close over `current`: the registry lands
+			-- after the first paint, and the picker must follow it.)
 			if chosen:peek() ~= current() then
 				chosen:set(current())
 			end

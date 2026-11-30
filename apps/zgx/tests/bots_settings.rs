@@ -430,7 +430,104 @@ fn a_refused_bot_default_is_said_and_the_picker_reverts() {
     );
     assert!(
         app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
-        "the picker kept a default nothing stored: {tree}"
+        "the picker kept a default nothing stored: {tree}"    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+/// Issue #78: each default row says which entry answers its bot — Umi's own
+/// wins, the others inherit the shared one — and a bot that only inherits does
+/// not pretend the shared entry is its own to clear.
+#[test]
+fn a_default_row_says_whether_it_is_the_bot_s_own_or_the_shared_one() {
+    let (mut app, _calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_defaults"),
+        "no command test.bots_settings_defaults"
+    );
+    app.frames(20);
+    let tree = app.tree();
+    assert!(
+        tree.contains("This bot's own default"),
+        "Umi's own default is not described: {tree}"
+    );
+    assert!(
+        tree.contains("Inherits the shared default (sonnet-5)"),
+        "the shared default is not inherited in words: {tree}"
+    );
+    assert_eq!(
+        app.find("#settings-bots-default-Umi >> \"Plan\"").is_some(),
+        true,
+        "Umi's own default is not in its picker: {tree}"
+    );
+    assert_eq!(
+        app.find("#settings-bots-default-Ada >> \"Not set\"").is_some(),
+        true,
+        "Ada's picker shows the shared entry as its own: {tree}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #78: "Not set" removes the entry that row owns — the bot's own, with
+/// its scope, and the shared one on the every-bot row with no bot at all. A row
+/// that only inherits has nothing of its own to clear.
+#[test]
+fn a_bot_s_own_default_is_cleared_from_its_row() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_defaults"),
+        "no command test.bots_settings_defaults"
+    );
+    app.frames(20);
+    // Ada inherits the shared default; clearing her row is not clearing it.
+    app.click("#settings-bots-default-Ada");
+    app.frames(20);
+    app.click("role:menuitem \"Not set\"");
+    app.frames(20);
+    assert!(
+        called(&calls, "models.remove").is_empty(),
+        "an inherited default was removed from a bot that has none: {:?}",
+        calls.borrow()
+    );
+
+    app.click("#settings-bots-default-Umi");
+    app.frames(20);
+    app.click("role:menuitem \"Not set\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.remove", 1),
+        "Umi's own default was not cleared: {:?}",
+        calls.borrow()
+    );
+    let removed = called(&calls, "models.remove");
+    assert_eq!(removed[0]["entry"], "m4");
+    assert_eq!(removed[0]["bot"], "Umi");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #78: the every-bot row clears the shared default, and names no bot
+/// doing it (every bot inherits it; none owns it).
+#[test]
+fn the_shared_default_is_cleared_from_the_every_bot_row() {
+    let (mut app, calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_defaults"),
+        "no command test.bots_settings_defaults"
+    );
+    app.frames(20);
+    app.click("#settings-bots-default-thread");
+    app.frames(20);
+    app.click("role:menuitem \"Not set\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.remove", 1),
+        "the shared default was not cleared: {:?}",
+        calls.borrow()
+    );
+    let removed = called(&calls, "models.remove");
+    assert_eq!(removed[0]["entry"], "m3");
+    assert!(
+        removed[0].get("bot").is_none(),
+        "the shared entry must be removed without a bot: {:?}",
+        removed[0]
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

@@ -241,9 +241,11 @@ impl ModelRegistry {
     /// that entry; otherwise the scope's default (the bot's own, then the
     /// shared one); otherwise the bot's own binding when the spawn named
     /// nothing, and the refusal by name when it named something nothing
-    /// answers. A name refused for a reason of its own — another bot's entry,
-    /// or a spelling that fits several — is not papered over by the default:
-    /// those say what to name instead, which a fallback would hide.
+    /// answers — the registry's own words, which name what it does hold, so
+    /// the caller learns what to write instead. A name refused for a reason of
+    /// its own — another bot's entry, or a spelling that fits several — is not
+    /// papered over by the default: those say what to name instead, which a
+    /// fallback would hide.
     pub fn resolve_spawn(
         &self,
         bot_id: &str,
@@ -263,7 +265,7 @@ impl ModelRegistry {
                 entry: Some(entries[index].clone()),
                 requested: None,
             }),
-            Err(Rejection::Unknown(_)) => match self.default_for(bot_id) {
+            Err(Rejection::Unknown(message)) => match self.default_for(bot_id) {
                 // The default answered a label nothing else did: the row says
                 // the name that was asked for, so a person can tell the label
                 // did not resolve.
@@ -271,7 +273,10 @@ impl ModelRegistry {
                     entry: Some(entry),
                     requested: Some(named.to_string()),
                 }),
-                None => Err(Rejection::Unknown(named.to_string()).into_error()),
+                // No default to answer it: the refusal stands as the registry
+                // wrote it (what is registered, or "register one first"), not
+                // as the bare name the spawn happened to use.
+                None => Err(EngineError::Other(message)),
             },
             Err(refusal) => Err(refusal.into_error()),
         }
@@ -555,6 +560,28 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(refused.contains("bo"), "{refused}");
+    }
+
+    #[test]
+    fn without_a_default_an_unanswered_name_is_refused_with_what_is_registered() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ModelRegistry::open(dir.path());
+        registry.upsert(entry("review", None, "mock-1")).unwrap();
+        let refused = registry
+            .resolve_spawn("ada", Some("implementation"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("implementation"), "{refused}");
+        assert!(refused.contains("the ones here are review"), "{refused}");
+
+        // Nothing registered at all: the refusal says how to register one.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty = ModelRegistry::open(empty_dir.path());
+        let refused = empty
+            .resolve_spawn("ada", Some("implementation"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("register one first"), "{refused}");
     }
 
     #[test]
