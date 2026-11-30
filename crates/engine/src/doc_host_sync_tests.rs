@@ -1578,6 +1578,7 @@ impl HostPeer {
     fn say(&self, id: &str, role: zeron_doc::MessageRole, text: &str) {
         self.doc
             .push_message(&zeron_doc::SessionMessageEntry {
+                answers: None,
                 reply_to: None,
                 id: id.into(),
                 role,

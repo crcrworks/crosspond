@@ -4363,13 +4363,13 @@
       "imported_body": "它在“你的”中。"
     }
   },
-  "ds.reply_ref.replying_to": "Replying to {who}",
-  "ds.reply_ref.the_person": "the person",
-  "ds.reply_ref.the_agent": "the agent",
-  "ds.reply_ref.a_notice": "a notice",
-  "ds.reply_ref.its_message": "its message",
-  "ds.reply_ref.answering": "Answering {who}: {excerpt}",
-  "ds.reply_ref.answer_hint": "Reply to this message",
-  "ds.reply_ref.open": "Go to the message this answers",
-  "ds.reply_ref.cancel_reply": "Cancel the reply"
+  "ds.reply_ref.replying_to": "回复 {who}",
+  "ds.reply_ref.the_person": "此人",
+  "ds.reply_ref.the_agent": "智能体",
+  "ds.reply_ref.a_notice": "一条提示",
+  "ds.reply_ref.its_message": "它的消息",
+  "ds.reply_ref.answering": "回复 {who}：{excerpt}",
+  "ds.reply_ref.answer_hint": "回复这条消息",
+  "ds.reply_ref.open": "跳到它所回复的消息",
+  "ds.reply_ref.cancel_reply": "取消回复"
 }

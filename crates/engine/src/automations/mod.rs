@@ -1178,7 +1178,7 @@ impl Supervisor {
                 name: row.name.clone(),
             },
             body: run.reason.clone(),
-        reply_to: None,
+            reply_to: None,
         });
         self.automations.update_run(&run.id, |run| {
             run.status = AutomationRunStatus::Running;
@@ -1292,6 +1292,7 @@ pub fn card_entry(
     device_id: &str,
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
+        answers: None,
         reply_to: None,
         id: entry_id(row, card),
         role: zeron_doc::MessageRole::System,

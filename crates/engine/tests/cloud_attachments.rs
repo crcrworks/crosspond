@@ -773,6 +773,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
     let now = now();
     let doc = zeron_doc::SessionDoc::init(CHAT).unwrap();
     doc.push_message(&zeron_doc::SessionMessageEntry {
+        answers: None,
         reply_to: None,
         id: "m1".into(),
         role: MessageRole::User,
@@ -788,6 +789,7 @@ async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
     })
     .unwrap();
     doc.push_message(&zeron_doc::SessionMessageEntry {
+        answers: None,
         reply_to: None,
         id: "a1".into(),
         role: MessageRole::Assistant,

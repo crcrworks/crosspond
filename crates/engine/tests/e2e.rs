@@ -1262,6 +1262,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
 
         let doc = SessionDoc::init(CHAT).unwrap();
         doc.push_message(&SessionMessageEntry {
+            answers: None,
             reply_to: None,
             id: "m-user".into(),
             role: MessageRole::User,
@@ -1371,6 +1372,7 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
     let doc = SessionDoc::init(CHAT).unwrap();
     for (id, device) in [("local", device_id), ("remote", "other-device")] {
         doc.push_message(&SessionMessageEntry {
+            answers: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,
@@ -1443,6 +1445,7 @@ async fn subagent_done_without_a_live_sink_updates_a_persisted_chip() {
         .unwrap()
         .doc()
         .push_message(&SessionMessageEntry {
+            answers: None,
             reply_to: None,
             id: "old-assistant".into(),
             role: MessageRole::Assistant,
@@ -1756,6 +1759,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
     handle
         .doc()
         .push_message(&SessionMessageEntry {
+            answers: None,
             reply_to: None,
             id: "old-assistant".into(),
             role: MessageRole::Assistant,

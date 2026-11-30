@@ -62,17 +62,28 @@ test("a message that answers one wears its reference, found or not", function()
 	local app = open("s2")
 	app:command("reply_given")
 	app:frames(30)
-	-- The answered reply, above the prompt that answers it.
-	expect(app:count(".message-reply-ref")).to_be(2)
+	-- The answered reply, above the prompt that answers it, the answer that
+	-- turn got (the engine stamps it with the prompt it closed), and the one
+	-- whose target is gone.
+	expect(app:count(".message-reply-ref")).to_be(3)
 	expect(app:has('.message-reply-ref >> ~"Replying to the agent"')).to_be(true)
 	expect(app:has('.message-reply-ref >> ~"“It did: the label parses in one pass now.”"')).to_be(true)
 	-- A target this device never got: the snapshot it was given still reads.
 	expect(app:has('.message-reply-ref >> ~"Replying to Ada"')).to_be(true)
 	expect(app:has('.message-reply-ref >> ~"“the message this device never got”"')).to_be(true)
-	-- Going back to one that is here moves the view without complaint; one
-	-- that isn't stays where it is.
-	app:click('.message-reply-ref >> ~"It did: the label parses in one pass now."')
-	app:frames(30)
+	-- A bot's answer names the user reply it came from: the answer after a
+	-- reply wears that reply as its reference, and not the plain turn before.
+	expect(app:has('.message-reply-ref >> ~"“And the fuzz run?”"')).to_be(true)
+	expect(app:has('.message-reply-ref >> ~"“Morning — did the parser fix land?”"')).to_be(false)
+	-- Going back to one that is here: the answered entry comes back into view
+	-- and is marked a moment (the flash over it), then the mark goes.
+	expect(app:count(".message-flash")).to_be(0)
+	app:click('.message-reply-ref >> ~"“It did: the label parses in one pass now.”"')
+	app:frames(10)
+	expect(app:count(".message-flash")).to_be(1)
+	app:wait('"never shown, only waited past"', { timeout_ms = 1700 })
+	expect(app:count(".message-flash")).to_be(0)
+	-- One that isn't stayed where it is, quietly.
 	app:click('.message-reply-ref >> ~"the message this device never got"')
 	app:frames(30)
 	expect(app:error()).to_be(nil)

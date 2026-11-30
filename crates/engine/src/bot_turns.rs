@@ -121,7 +121,7 @@ impl NewTurn {
             chat_id: chat_id.into(),
             label,
             body: body.into(),
-        reply_to: None,
+            reply_to: None,
         }
     }
 }
@@ -528,7 +528,7 @@ mod tests {
             chat_id: chat.into(),
             label: TurnLabel::Owed,
             body: "the pond is still unfixed".into(),
-        reply_to: None,
+            reply_to: None,
         }
     }
 

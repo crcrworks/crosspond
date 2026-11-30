@@ -1015,7 +1015,7 @@ impl EngineRpc {
             chat_id: chat_id.clone(),
             label,
             body: p.text,
-        reply_to: None,
+            reply_to: None,
         });
         RpcReply::value(&serde_json::json!({ "turnId": turn.id, "chatId": chat_id }))
     }

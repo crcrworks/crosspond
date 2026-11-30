@@ -143,6 +143,7 @@ impl Disk {
     fn user_message(self, id: &str, created_at: i64) -> Self {
         self.doc
             .push_message(&SessionMessageEntry {
+                answers: None,
                 reply_to: None,
                 id: id.into(),
                 role: MessageRole::User,
@@ -163,6 +164,7 @@ impl Disk {
     fn streaming_reply(self, id: &str, created_at: i64) -> Self {
         self.doc
             .push_message(&SessionMessageEntry {
+                answers: None,
                 reply_to: None,
                 id: id.into(),
                 role: MessageRole::Assistant,

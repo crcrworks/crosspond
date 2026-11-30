@@ -152,6 +152,11 @@ export type Message = {
 	-- When it was said, in milliseconds (`at` is the same moment, as a strip
 	-- says it): what a reply's snapshot keeps of when.
 	ms: number?,
+	-- The user message whose turn this answer closed (issue #64): the engine
+	-- stamps every assistant entry it writes with the prompt that caused it, so
+	-- a bot's card can name the reply it came from — even when the reply itself
+	-- answered something further up.
+	answers: string?,
 	-- Mail from another bot: which way it went ("message" | "reply").
 	mail: string?,
 }
@@ -2927,6 +2932,42 @@ local function Transcript(props: Props): Node
 				flash(id)
 			end)
 		end
+		-- The user message this answer came from (issue #64): drawn only where
+		-- that message is itself a reply — an ordinary turn's answer sits right
+		-- under its prompt, and a strip there would only repeat it. One the
+		-- transcript doesn't hold (another device's, a compacted doc) draws
+		-- nothing: there is no snapshot to read it from.
+		local function answered(): Node?
+			local said_id = m.answers
+			if not said_id or m.reply then
+				return nil
+			end
+			local n = messages:len()
+			local found: Message? = nil
+			for i = 1, n do
+				local other = messages:at(i)
+				if other.id == said_id then
+					found = other
+					break
+				end
+			end
+			local said = found
+			if not said or not said.reply then
+				return nil
+			end
+			return ReplyRef.Ref {
+				target = {
+					id = said.id,
+					role = "user",
+					name = if said.speaker and said.speaker.kind == "bot" then said.speaker.name else nil,
+					excerpt = Quote.excerpt(said.copy or said.text or "", 96),
+					createdAt = said.ms,
+				},
+				on_open = function(): ()
+					show_target(said.id)
+				end,
+			}
+		end
 		-- What it answers (issue #64): the reference over its own words.
 		local function reference(): Node?
 			if not m.reply then
@@ -3068,6 +3109,7 @@ local function Transcript(props: Props): Node
 					elseif props.speaker and props.speaker() ~= nil then ui.column {
 						w_full = true,
 						reference(),
+						answered(),
 						SpeakerCard {
 						speaker = props.speaker() :: Speaker,
 						id = m.id,
@@ -3083,6 +3125,7 @@ local function Transcript(props: Props): Node
 					else ui.column {
 						w_full = true,
 						reference(),
+						answered(),
 						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil }),
 					},
 			},
@@ -3094,6 +3137,9 @@ local function Transcript(props: Props): Node
 					return FLASHED:get()[m.id] == true
 				end,
 				ui.div {
+					-- (A class a test can see the moment by: it is over the
+					-- row for `FLASH_MS` and then gone.)
+					class = "message-flash",
 					absolute = true,
 					left = 0,
 					right = 0,

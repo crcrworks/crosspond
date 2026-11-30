@@ -1762,8 +1762,9 @@ do
 		end,
 	}
 	-- `reply_given`: Short chat with messages that answer one (issue #64) —
-	-- a prompt answering the reply above it, and one answering an entry this
-	-- device never got (its snapshot the only thing left to read).
+	-- a prompt answering the reply above it, the answer that turn got (stamped
+	-- with the prompt it answers), and a prompt answering an entry this device
+	-- never got (its snapshot the only thing left to read).
 	ui.command {
 		id = "reply_given",
 		title = "Short chat answers its messages",
@@ -1790,7 +1791,20 @@ do
 					reply = { id = "x2", role = "assistant", excerpt = "It did: the label parses in one pass now.", createdAt = 1700000180000 },
 				},
 				{
+					-- (The answer that turn got: the engine stamps it with the
+					-- prompt it answers, so the card can name the reply.)
 					id = "x4",
+					role = "assistant",
+					text = "It passed: 41 seeds, no crashes.",
+					model = "Opus",
+					at = "9:08 AM",
+					copy = "It passed: 41 seeds, no crashes.",
+					ms = 1700000240000,
+					answers = "x3",
+					blocks = { { id = "x4:t", kind = "text", text = "It passed: 41 seeds, no crashes." } },
+				},
+				{
+					id = "x5",
 					role = "user",
 					text = "About that label —",
 					at = "9:09 AM",

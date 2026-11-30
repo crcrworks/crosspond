@@ -4897,6 +4897,7 @@ impl SubagentSink {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent segment close failed");
         }
         let entry = SessionMessageEntry {
+            answers: None,
             reply_to: None,
             id: new_id(),
             role: MessageRole::User,
@@ -5056,6 +5057,7 @@ fn sync_segment<'a>(
     doc: &'a SessionDoc,
     writer: &mut Option<SegmentWriter<'a>>,
     entry_id: &str,
+    answers: &str,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5065,7 +5067,12 @@ fn sync_segment<'a>(
     }
     let rendered = render_parts(folded);
     if writer.is_none() {
-        *writer = Some(SegmentWriter::begin(doc, entry_id, device_id, started_at)?);
+        let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
+        // The prompt whose turn opened this entry (issue #64): a bot's answer
+        // names the user message it came from, so the transcript can show which
+        // reply it answers.
+        w.set_answers(answers)?;
+        *writer = Some(w);
     }
     if let Some(w) = writer.as_mut() {
         w.sync(&rendered)?;
@@ -5077,6 +5084,7 @@ fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
+    answers: &str,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5086,7 +5094,9 @@ fn finish_segment<'a>(
     match writer {
         Some(w) => w.finish(&rendered, status),
         None if !folded.is_empty() => {
-            SegmentWriter::begin(doc, entry_id, device_id, started_at)?.finish(&rendered, status)
+            let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
+            w.set_answers(answers)?;
+            w.finish(&rendered, status)
         }
         None => Ok(()),
     }
@@ -5457,6 +5467,10 @@ async fn drive_run(
     let mut entry_id = new_id();
     let mut segment_started = now_ms();
     let mut writer: Option<SegmentWriter<'_>> = None;
+    // The user message whose turn these segments answer (issue #64): stamped on
+    // every assistant entry the run writes, so a bot's answer can name the reply
+    // it came from (a steer boundary starts a new entry, still this turn's).
+    let answers = resume_state.user_message_id.clone();
     // A Cloud session machine's own setup (started or woke, cloning,
     // checked out) opens its first answer after it boots, as tool chips
     // under the message that brought it up, updated live while the clone
@@ -5483,6 +5497,7 @@ async fn drive_run(
                 doc_ref,
                 &mut writer,
                 &entry_id,
+                &answers,
                 &device_id,
                 segment_started,
                 &folded,
@@ -5711,6 +5726,7 @@ async fn drive_run(
                     doc_ref,
                     writer.take(),
                     &entry_id,
+                    &answers,
                     &device_id,
                     segment_started,
                     &folded,
@@ -5807,6 +5823,7 @@ async fn drive_run(
                 doc_ref,
                 writer.take(),
                 &entry_id,
+                &answers,
                 &device_id,
                 started_at,
                 &parts,
@@ -6297,7 +6314,8 @@ async fn drive_run(
                     if dirty {
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &device_id, segment_started, &folded,
+                            doc_ref, &mut writer, &entry_id, &answers, &device_id,
+                            segment_started, &folded,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
                         }
@@ -6357,6 +6375,7 @@ async fn drive_run(
                             doc_ref,
                             writer.take(),
                             &entry_id,
+                            &answers,
                             &device_id,
                             segment_started,
                             &folded,
@@ -6928,6 +6947,7 @@ async fn drive_run(
                 doc_ref,
                 writer.take(),
                 &entry_id,
+                &answers,
                 &device_id,
                 segment_started,
                 &folded,
@@ -7067,6 +7087,7 @@ async fn drive_run(
                     doc_ref,
                     writer.take(),
                     &entry_id,
+                    &answers,
                     &device_id,
                     segment_started,
                     &folded,
@@ -7380,6 +7401,7 @@ mod tests {
         .link();
         let previous = format!("Previous {skill}\nSecond line with \\ and \"quotes\"");
         doc.push_message(&zeron_doc::SessionMessageEntry {
+            answers: None,
             reply_to: None,
             id: "u1".into(),
             role: zeron_doc::MessageRole::User,
@@ -7422,6 +7444,7 @@ mod tests {
             ("u3", zeron_doc::MessageRole::User, "future pending request"),
         ] {
             doc.push_message(&zeron_doc::SessionMessageEntry {
+                answers: None,
                 reply_to: None,
                 id: id.into(),
                 role,
@@ -8543,6 +8566,7 @@ mod tests {
     #[test]
     fn answered_in_needs_content_after_the_message() {
         let entry = |id: &str, role: MessageRole, text: &str| SessionMessageEntry {
+            answers: None,
             reply_to: None,
             id: id.into(),
             role,

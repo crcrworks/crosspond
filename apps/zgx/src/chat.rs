@@ -5881,6 +5881,11 @@ pub(crate) fn message_in(
                 // When it was said (a reply's snapshot keeps the moment): the
                 // assistant's own, for a message that answers it.
                 ("ms", Value::Num(entry["createdAt"].as_f64().unwrap_or(0.))),
+                // The user message whose turn this answer closes (issue #64):
+                // the engine stamps every assistant entry it writes with the
+                // prompt that caused it, so a bot's answer can name the reply it
+                // came from even when the card sits far below it.
+                ("answers", json_value(entry["answers"].clone())),
             ];
             if let Some(model) = model {
                 fields.push(("model", Value::from(model)));

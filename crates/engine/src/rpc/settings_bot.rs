@@ -396,7 +396,7 @@ impl EngineRpc {
                  do first.",
                 bot.name.trim()
             ),
-        reply_to: None,
+            reply_to: None,
         });
         Ok(())
     }

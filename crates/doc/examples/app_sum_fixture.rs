@@ -20,6 +20,7 @@ fn tool(id: &str, output: Option<&str>) -> MessagePart {
 fn main() {
     let text = |id: &str, t: &str| MessagePart::Text { id: id.into(), text: t.into() };
     let user = SessionMessageEntry {
+        answers: None,
         reply_to: None,
         id: "u1".into(),
         role: MessageRole::User,
@@ -31,6 +32,7 @@ fn main() {
         duration_ms: None,
     };
     let reply = |parts: Vec<MessagePart>, status: MessageStatus, duration: Option<i64>| SessionMessageEntry {
+        answers: None,
         reply_to: None,
         id: "a1".into(),
         role: MessageRole::Assistant,
