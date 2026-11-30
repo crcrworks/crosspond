@@ -251,8 +251,9 @@ A bot's own conversation (`RowContext::bot`, the chat row's `botId`) is not one
 person talking to one agent, so its transcript is not one column of text: the
 bot's reply is a **speaker card** (`ui/ds/speaker_card.luau`) — left-aligned,
 the conversation's whole measure, a bordered card whose header names the bot
-(its avatar placeholder, its name, and a quiet note about how it came to speak
-here) and whose body holds long-form markdown, code, pictures, the turn's work
+(its avatar placeholder, its name, and — only where it adds what the header
+can't say — a quiet note: the handle a mention answer was named by) and whose
+body holds long-form markdown, code, pictures, the turn's work
 (`ui/ds/activity`) and, inside the same boundary, its one working state (in the
 reply's own foot lane; there is no second floating working line in a bot's
 conversation). Rows say who spoke and which turn they belong to, never from
@@ -260,10 +261,13 @@ their text: `chat.rs`'s `message_in` adds `speaker`
 (`{kind = "bot" | "person" | "system", id?, name?}`) and `publish_messages` adds
 `turn` (the id of the row that opened it — a prompt, a wake, another bot's
 mail) to every row of a bot's conversation, and `ds/transcript` groups and draws
-from those. Mail from another bot is that bot's card (`[message from Pond]` →
-"wrote here", `[reply from Pond]` → "replied here"), an ordinary `user` row
-carrying `speaker.kind = "bot"` and `mail`, so it opens the turn without
-pretending to be the person's bubble. The machinery that wakes the bot
+from those. Mail from another bot is that bot's card (`[message from Pond]`,
+`[reply from Pond]`), an ordinary `user` row carrying `speaker.kind = "bot"`
+and `mail`, so it opens the turn without pretending to be the person's bubble;
+the header's name is all the card says about how it came to speak here. Cards
+keep one rhythm: a card opens a turn 16 under the row before, and a card that
+goes on in a turn already opened keeps a card's smaller gap (8), so two cards
+in one turn never touch ([ADR 0024](docs/adr/0024-cards-keep-a-rhythm-and-mail-cards-no-note.md)). The machinery that wakes the bot
 (`[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]`,
 `[automation: …]`) is neither: a quiet `role = "notice"` seam carrying the
 label's own fields (`notice = {kind, about?, chat?, to?, name?}`), its body left
