@@ -737,6 +737,14 @@ async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
         env.get(zeron_proto::McpServer::BOT_ID_ENV).is_none(),
         "a thread still sends as nobody: {env:?}"
     );
+    // The harness reading the declarations is stamped too: it is what hands a
+    // runtime that drops oversized declarations (Antigravity, issue #107) the
+    // compact form of the same tools.
+    assert_eq!(
+        env.get(zeron_proto::McpServer::HARNESS_ENV).map(String::as_str),
+        Some(zeron_proto::HarnessId::Mock.as_str()),
+        "env: {env:?}"
+    );
 
     // The conversation's own session keeps both markers: the bot's identity and
     // the task marker (it walks a run for the work it does itself).

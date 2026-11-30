@@ -25,6 +25,7 @@ use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Cross
 use crate::Origin;
 
 mod automations;
+mod declarations;
 mod bot_threads;
 mod bots_admin;
 mod commitments;
@@ -206,6 +207,11 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     };
     let mut tools = catalog();
     delegation::adapt(&mut tools, delegation);
+    // A harness that drops a declaration it finds too large (Antigravity,
+    // issue #107) is handed the compact form of the same tools: after the
+    // delegation adaptation, so the declaration it would have dropped is the
+    // one measured.
+    declarations::adapt(&mut tools, origin.harness);
     tools
         .into_iter()
         .filter(|tool| match tool.name {
