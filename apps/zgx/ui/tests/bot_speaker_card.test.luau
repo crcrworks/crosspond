@@ -147,7 +147,8 @@ test("backstage rows keep the cards' rhythm: 16 above a turn's row, 8 inside a t
 	-- a turn), Ada's answer, Pond's reply (opens one), Ada's answer, Umi's
 	-- answer, the wake (opens one), Ada's answer, the failed result (opens
 	-- one), Ada's answer.
-	expect(#all).to_be(11)	local gaps = {}
+	expect(#all).to_be(11)
+	local gaps = {}
 	for i = 2, #all do
 		table.insert(gaps, all[i].y - (all[i - 1].y + all[i - 1].h))
 	end

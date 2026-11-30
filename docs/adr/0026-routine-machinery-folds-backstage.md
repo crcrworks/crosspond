@@ -5,7 +5,7 @@
 - Issue: #57
 - Amends: [ADR 0021](0021-a-bots-conversation-is-speakers-drawn-as-cards.md), [ADR 0024](0024-cards-keep-a-rhythm-and-mail-cards-no-note.md)
 - Superseded in part: decision 4 (mail is backstage) by
-  [ADR 0028](0028-bot-mail-reads-as-a-speaker-card.md) — mail is the sender's
+  [ADR 0029](0029-bot-mail-reads-as-a-speaker-card.md) — mail is the sender's
   speech, drawn as their card on the page (issue #112)
 
 ## Context

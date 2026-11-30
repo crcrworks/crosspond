@@ -1,4 +1,4 @@
-# ADR 0028: A bot's mail reads as a speaker card, and the machinery under it stays off the page
+# ADR 0029: A bot's mail reads as a speaker card, and the machinery under it stays off the page
 
 - Status: Accepted
 - Date: 2026-11-30

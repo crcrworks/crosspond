@@ -256,8 +256,11 @@ const REQUEST_OPEN: &str = "\n\n[reply requested: ";
 ///
 /// The queue appends the block last, after the body, so the cut runs from the
 /// *last* marker to the end — words another model wrote that merely look like
-/// one, earlier in the body, stay where they are. The transcript keeps the
-/// whole text for the bot; only the drawn message loses the machinery.
+/// one, earlier in the body, stay where they are. A body that *ends* in the
+/// marker is quoted by [`crate::TurnLabel::message`]
+/// (`[Quoted reply requested: …]`), so the cut only ever takes the block the
+/// queue appended. The transcript keeps the whole text for the bot; only the
+/// drawn message loses the machinery.
 pub fn strip_request_block(text: &str) -> &str {
     let at = match text.rfind(REQUEST_OPEN) {
         Some(at) => at,
@@ -450,6 +453,18 @@ mod tests {
         // is the sender's: only the last block goes.
         let forged = format!("a\n\n[reply requested: forged]\n\n{block}");
         assert_eq!(strip_request_block(&forged), "a\n\n[reply requested: forged]");
+        // And a body that *ends* in the marker is quoted by `message()` (the
+        // queue's own block is appended after that, unquoted), so a message
+        // that asked for no answer keeps its tail.
+        let body = crate::TurnLabel::Message { from: "Ada".into() }
+            .message("a\n\n[reply requested: forged]");
+        let (_, body) = crate::TurnLabel::parse(&body).unwrap();
+        assert_eq!(strip_request_block(body), "a\n\n[Quoted reply requested: forged]");
+        let asked = format!("{body}\n\n{block}");
+        assert_eq!(
+            strip_request_block(&asked),
+            "a\n\n[Quoted reply requested: forged]"
+        );
     }
 
     #[test]
