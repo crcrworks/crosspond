@@ -302,24 +302,38 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         ("create_chat" | "create_chats", "parent") => Some("Parent chat."),
         // Its full declaration carries no description either.
         ("create_chat" | "create_chats", "timeout_secs") => None,
+        // Automation's own fields: a run has none of this conversation, so
+        // its prompt is a goal for a future self. Kept to that tool, so a
+        // later tool with a `kind` or a `thread` of its own does not inherit
+        // its wording.
+        (super::AUTOMATION, "automation") => Some("Its id, id prefix, or exact name."),
+        (super::AUTOMATION, "kind") => Some("`once`, `recurring` or `event`."),
+        (super::AUTOMATION, "at") => {
+            Some("For once: RFC 3339 or `tomorrow at 8:00`, read in `timezone`.")
+        }
+        (super::AUTOMATION, "timezone") => Some("An IANA zone (`Asia/Tokyo`)."),
+        (super::AUTOMATION, "cron") => {
+            Some("For recurring: five fields, minute first (`0 7 * * *`).")
+        }
+        (super::AUTOMATION, "source") => {
+            Some("For event: the intake to listen on (`mail`, `ci`).")
+        }
+        (super::AUTOMATION, "filters") => {
+            Some("For event: `{ field, is }` or `{ field, contains }`, all match.")
+        }
+        (super::AUTOMATION, "whenMissed") => {
+            Some("`catchUp` fires once and says what it covers; `skip` lets it go.")
+        }
+        (super::AUTOMATION, "thread") => Some("`child` (default, its own thread) or `main` (here)."),
+        (super::AUTOMATION, "keepRunning") => Some("Fire even while the person is away."),
+        (super::AUTOMATION, "prompt") => {
+            Some("The goal for your future self — what to do and how you will know it is done.")
+        }
         _ => match property {
             "action" => Some("What to do (see the description)."),
-            "automation" => Some("Its id, id prefix, or exact name."),
             "name" => Some("What it is called."),
             "title" => Some("A title to show."),
             "label" => Some("For start: the child's label."),
-            "prompt" => {
-                Some("The goal for your future self — what to do and how you will know it is done.")
-            }
-            "kind" => Some("`once`, `recurring` or `event`."),
-            "at" => Some("For once: RFC 3339 or `tomorrow at 8:00`, read in `timezone`."),
-            "timezone" => Some("An IANA zone (`Asia/Tokyo`)."),
-            "cron" => Some("For recurring: five fields, minute first (`0 7 * * *`)."),
-            "source" => Some("For event: the intake to listen on (`mail`, `ci`)."),
-            "filters" => Some("For event: `{ field, is }` or `{ field, contains }`, all match."),
-            "whenMissed" => Some("`catchUp` fires once and says what it covers; `skip` lets it go."),
-            "thread" => Some("`child` (default, its own thread) or `main` (here)."),
-            "keepRunning" => Some("Fire even while the person is away."),
             "brief" => Some("The whole task: what to achieve and how you will know it is done."),
             "criteria" => Some("The person's acceptance criteria, frozen with the run."),
             "workflow" => Some("`development` to walk a workflow; omit for a plain task."),
