@@ -1,13 +1,25 @@
 # Development workflow
 
 A procedure for one task of code work: implement, review, fix, propose the merge.
-The **engine keeps your position**; you keep the judgement. Never hold the stage,
-the fix round or the acceptance criteria in your head over a restart — read them
+The **engine keeps your position**; you keep the work. Never hold the stage, the
+fix round or the acceptance criteria in your head over a restart — read them
 back with `workflow_state` and record every move with `advance`. If a call is
 refused, the refusal names the reason: read it and correct the call, do not work
 around it.
 
 Stages: `implement` → `review` → `fix` (loop) → `merge-proposal` → `done`.
+
+Two stages are **judged**: `review` and `merge-proposal`. Their move needs a
+verdict from a context that did not do the work — a separate chat the engine
+builds for it, read-only, with the frozen criteria and your deliverables in
+hand. That chat records the verdict with `workflow_verdict` and writes nothing
+else. You cannot judge your own stage: the engine refuses a verdict from the
+chat walking the run, and that refusal is the point, not an obstacle.
+
+Each stage declares what it hands over. A stage does not move while one of its
+deliverables is missing: the refusal names the one it is owed, and
+`workflow_state` → `owed` lists them. The deliverables are files under the
+run — write the artifact, not a sentence about it.
 
 The run belongs to the chat that does the work. If a bot handed you this task as
 a thread, the thread is the task: start the run here, and every move below is
@@ -28,28 +40,43 @@ itself — not for a thread's task.
 4. Read the frozen criteria before every judgement below. They are the only
    standard of done you have.
 
-## 2. `implement`
+## 2. `implement` — and hand over `implementation-report`
 
 Do the work in this thread, not in prose: the change, the tests, the
 verification. Work against the criteria, not against a plan you made up.
 
-When — and only when — every criterion is met and you have run the checks the
-repository asks for, `advance` to `review` with `edge: "implement-review"` and a
-`note` that says in one line what you did and what you ran. Do not advance on a
-hope: a review that arrives with the work half done costs a whole round.
+When every criterion is met and you have run the checks the repository asks for,
+record the deliverable with `workflow_artifact`:
 
-## 3. `review`
+- `name: "implementation-report"`;
+- `content`: what changed and where (the files, the branch, the commits), why
+  this approach, what you ran and what it printed, what you left undone and why.
+  Link the diff and the test output instead of pasting them; a report nobody can
+  check is not a report;
+- `summary`: one line.
 
-Review the change the way a careful reviewer would, in this thread:
+Then `advance` to `review` with `edge: "implement-review"` and a `note` that says
+in one line what you did. The move is refused while `implementation-report` is
+missing, so this is not a formality: the next stage reads the artifact, and so
+does the judge.
 
-- every frozen criterion, one at a time: met, or not, and where you can see it;
-- what the change broke or left untested, including the paths nobody named;
-- the diff itself read top to bottom, not the summary of it.
+## 3. `review` — ask for the judgment, do not give it
 
-Then record the verdict. A pass is `advance` to `merge-proposal` with
-`edge: "review-merge"` and a `note` naming what you checked. Anything else is a
-`fix` round: `advance` to `fix` with `edge: "review-fix"` and a `note` that lists
-the findings as concrete, checkable items.
+`review` declares no deliverable of its own and is judged. Your part is to ask
+for the judgment and to act on it:
+
+- `workflow_judgment` builds a chat for this stage alone, hands it the frozen
+  criteria and the artifacts above, and waits for its verdict. The call returns
+  the verdict — `advance`, `loopBack` or `escalate` — with the reason the judge
+  wrote.
+- On `advance`: `advance` to `merge-proposal` with `edge: "review-merge"` and a
+  `note` that carries the judge's reason in one line. The verdict is spent by
+  that move.
+- On `loopBack`: `advance` to `fix` with `edge: "review-fix"` and a `note` that
+  lists the findings as concrete, checkable items — the judge's reason is what
+  the next round is for.
+- On `escalate`: the judgment could not be made here, or the person has to
+  decide. Do not move the run and do not guess: say what needs deciding and ask.
 
 **At most three fix rounds** (`review-fix` traversals). The engine counts them,
 `workflow_state` reports the count and whether the limit is reached, and a fourth
@@ -60,28 +87,61 @@ the third, say plainly what keeps failing and stop guessing — that is a questi
 for the person, not a fourth round. Leave the loop by proposing the merge
 (`review-merge`), or stop and ask.
 
-## 4. `fix`
+## 4. `fix` — and hand over `fix-report`
 
 Change exactly what the findings name, and nothing that they do not. Re-run what
-the repository asks for, then `advance` back to `review` with
-`edge: "fix-review"` and a `note` that says what you changed for which finding.
+the repository asks for, then record the deliverable with `workflow_artifact`:
 
-## 5. `merge-proposal`
+- `name: "fix-report"`;
+- `content`: for each finding, what you changed and where — or why it is not a
+  real finding, with the evidence for that;
+- `summary`: one line.
+
+Then `advance` back to `review` with `edge: "fix-review"`. The move is refused
+while `fix-report` is missing, and the next judgment reads that report against
+the last one: a round that fixes nothing and says so honestly is better than one
+that reports progress it did not make.
+
+## 5. `merge-proposal` — hand over `merge-proposal`, then ask again
 
 Write the proposal the person will actually decide on: what changed, why, what
 was verified (commands and their result), what remains uncertain, and the links
-(a pull request, a branch, a commit). Do not merge anything yourself, and do not
-describe the proposal as already agreed.
+(a pull request, a branch, a commit). Record it with `workflow_artifact`:
+
+- `name: "merge-proposal"`;
+- `content`: the proposal itself;
+- `summary`: one line.
+
+Do not merge anything yourself, and do not describe the proposal as already
+agreed. `merge-proposal` is judged too: `workflow_judgment`, wait for the
+verdict, and on `advance` move to `done` with `edge: "merge-done"`. On `loopBack`,
+the proposal is not ready — fix what the judge names (a `fix` round through
+`review`, with `fix-report` and its own judgment) or, when the person's decision
+is what is missing, `escalate` is the honest verdict and the walk stops there.
 
 ## 6. `done`
 
-`advance` to `done` with `edge: "merge-done"` once the person has merged, or told
-you the work is finished. `done` is terminal: the engine refuses any further
-advance, and the run stays as the record of how the task went.
+`advance` to `done` with `edge: "merge-done"` once the judge has passed the
+proposal *and* the person has merged or told you the work is finished. `done` is
+terminal: the engine refuses any further advance, and the run stays as the record
+of how the task went — every artifact it handed over and every verdict it was
+given.
 
 ## Rules the engine enforces (so you do not have to)
 
 - The stage is one the workflow declares; a run in `done` does not move again.
+- A stage does not move while a deliverable it declares is missing; the refusal
+  names the artifact. A name the stage does not declare is refused by name, so a
+  deliverable cannot be invented halfway through.
+- One deliverable per stage and visit: it is what crossed the boundary, not a
+  scratchpad, and a second round hands over its own report rather than
+  rewriting the first. The content is written under the run, and a reader gets
+  the artifact, not a summary of it.
+- A judged stage does not move without an unconsumed verdict from a context that
+  is not the run's own chat; the verdict is spent by the move it allowed, and an
+  `escalate` verdict stops the walk instead of allowing it. An `escalate` is a
+  question to the person: their own verdict answers it, supersedes it, and is
+  what the next move is made on.
 - Loop counts only go up, and they survive a restart: a fix round is never
   silently reset. A capped edge (`review-fix`, at most three) is refused past its
   cap, so three rounds is the most a run records however long it takes.
@@ -91,3 +151,5 @@ advance, and the run stays as the record of how the task went.
   refused; the app can read every task's stage.
 - A thread gets a task's workflow, not the bot's authority: `create_thread` and
   `message_bot` belong to the bot's own conversation.
+- A judging chat writes nothing but the verdict, and reads only the run it was
+  built for.

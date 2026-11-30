@@ -58,7 +58,7 @@ pub use program_status::*;
 pub use skill::{SharedSkill, MAX_SHARED_SKILL_ID, valid_shared_skill_id};
 pub use sidebar_pins::*;
 pub use task::{Task, TaskStatus, TaskThread};
-pub use workflow::{WorkflowRun, WorkflowStep};
+pub use workflow::{Verdict, WorkflowArtifact, WorkflowJudgment, WorkflowRun, WorkflowStep, WorkflowVerdict};
 pub use workspace::*;
 
 /// Parse "0.2.12" (tolerating a `-suffix`/`+build` tail on the last part)

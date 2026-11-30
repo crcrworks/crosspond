@@ -253,6 +253,22 @@ async fn refused(tools: &Tools, name: &str, args: Value) -> String {
         .expect_err("the write should have been refused")
 }
 
+/// The person's own verdict, recorded through the app's RPC (no agent chat):
+/// the separation the ledger checks is between contexts, and a person is one.
+async fn rig_verdict(rig: &Rig, run: &str, verdict: &str, reason: &str) -> Value {
+    rig.rpc(
+        methods::RECORD_WORKFLOW_VERDICT,
+        json!({
+            "run": run,
+            "verdict": verdict,
+            "reason": reason,
+            "judge": "person",
+        }),
+    )
+    .await
+    .expect("recordWorkflowVerdict")
+}
+
 /// The walk itself: start, freeze, implement, review, two fix rounds, the merge
 /// proposal, done — with a restart in the middle of the second fix round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -326,7 +342,30 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         .await;
         assert!(refusal.contains("read-only"), "{refusal}");
 
-        // implement → review.
+        // implement → review. The stage declares `implementation-report`, and a
+        // move without it is refused by name (issue #87): the report is what the
+        // next stage and the judgment read, not a sentence about it.
+        let refusal = refused(
+            &tools,
+            "advance",
+            json!({ "stage": "review", "edge": "implement-review" }),
+        )
+        .await;
+        assert!(refusal.contains("has not handed over"), "{refusal}");
+        assert!(refusal.contains("implementation-report"), "{refusal}");
+        let handed = call(
+            &tools,
+            "workflow_artifact",
+            json!({
+                "name": "implementation-report",
+                "summary": "the parser and its tests",
+                "content": "crates/engine/src/workflows.rs: the stage is refused by name.\ncargo test: green.",
+            }),
+        )
+        .await;
+        assert_eq!(handed["artifact"]["name"], "implementation-report");
+        assert_eq!(handed["artifact"]["stage"], "implement");
+        assert_eq!(handed["run"]["owed"], json!([]));
         let moved = call(
             &tools,
             "advance",
@@ -340,6 +379,16 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         assert_eq!(moved["run"]["stage"], "review");
         assert_eq!(moved["run"]["loopsView"]["implement-review"]["count"], 1);
 
+        // `review` is judged: its move needs a verdict from a context that did
+        // not do the work. This chat cannot produce one for itself.
+        let refusal = refused(
+            &tools,
+            "advance",
+            json!({ "stage": "fix", "edge": "review-fix" }),
+        )
+        .await;
+        assert!(refusal.contains("needs a judgment verdict"), "{refusal}");
+
         // A stage the workflow does not declare is refused, and a stage it is
         // already in is not a move.
         let refusal = refused(&tools, "advance", json!({ "stage": "shipping" })).await;
@@ -347,9 +396,22 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         let refusal = refused(&tools, "advance", json!({ "stage": "review" })).await;
         assert!(refusal.contains("already in"), "{refusal}");
 
-        // review → fix (round 1), fix → review, review → fix (round 2).
+        // review → fix (round 1), fix → review, review → fix (round 2). The
+        // person's verdict is recorded through the app for each judgment; the
+        // fix stage hands over its own deliverable each round.
+        rig_verdict(&rig, &run_id, "loopBack", "the loop guard is not tested").await;
         call(&tools, "advance", json!({ "stage": "fix", "edge": "review-fix" })).await;
+        call(
+            &tools,
+            "workflow_artifact",
+            json!({
+                "name": "fix-report",
+                "content": "review-fix: added the guard test. review-fix edge counts now.",
+            }),
+        )
+        .await;
         call(&tools, "advance", json!({ "stage": "review", "edge": "fix-review" })).await;
+        rig_verdict(&rig, &run_id, "loopBack", "the same guard is still untested").await;
         let moved = call(
             &tools,
             "advance",
@@ -377,6 +439,25 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
     assert_eq!(run["loopsView"]["review-fix"]["count"], 2, "{run}");
     assert_eq!(run["loopsView"]["implement-review"]["count"], 1, "{run}");
     assert_eq!(run["criteria"].as_array().map(Vec::len), Some(2), "{run}");
+    // The deliverables and the judgments survive the restart too: the second fix
+    // round reads the first round's report and the verdict that sent it there,
+    // from the ledger and from the run's own directory.
+    let artifacts = run["artifacts"].as_array().expect("the artifacts");
+    assert_eq!(artifacts.len(), 2, "implement's and the first fix round's: {run}");
+    assert_eq!(artifacts[0]["name"], "implementation-report");
+    assert_eq!(artifacts[1]["name"], "fix-report");
+    let verdicts = run["verdicts"].as_array().expect("the verdicts");
+    assert_eq!(verdicts.len(), 2, "one per review: {run}");
+    assert!(verdicts.iter().all(|verdict| verdict["verdict"] == "loopBack"), "{run}");
+    let store = rig.store();
+    for artifact in artifacts {
+        let file = artifact["file"].as_str().expect("a file");
+        let content = std::fs::read_to_string(store.artifact_root().join(file))
+            .unwrap_or_else(|error| panic!("{file} did not survive: {error}"));
+        assert!(!content.trim().is_empty(), "{file}");
+    }
+    // Nothing was re-narrated: the second round's report is a different file.
+    assert_ne!(artifacts[0]["file"], artifacts[1]["file"]);
     assert_eq!(rig.store().all().len(), 1, "one run, not a second one");
     assert!(rig.store().path().ends_with("workflows.json"));
 
@@ -389,8 +470,20 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
     .await;
     assert!(refusal.contains("already has a run"), "{refusal}");
 
-    // fix → review → merge-proposal → done.
+    // fix → review → merge-proposal → done. The second fix round hands over its
+    // own report; the review and the proposal are judged, and the person's
+    // verdicts are what let those stages move.
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "fix-report",
+            "content": "the guard test the second review asked for",
+        }),
+    )
+    .await;
     call(&tools, "advance", json!({ "stage": "review", "edge": "fix-review" })).await;
+    rig_verdict(&rig, &run_id, "advance", "the guard test covers the finding").await;
     let moved = call(
         &tools,
         "advance",
@@ -399,6 +492,18 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
     .await;
     assert_eq!(moved["run"]["stage"], "merge-proposal");
     assert_eq!(moved["run"]["finished"], false);
+    assert_eq!(moved["run"]["owed"], json!(["merge-proposal"]));
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "merge-proposal",
+            "summary": "the parser change",
+            "content": "What changed: the stage machine. Verified: cargo test. Open: nothing.",
+        }),
+    )
+    .await;
+    rig_verdict(&rig, &run_id, "advance", "the proposal says what the person decides").await;
     let finished = call(
         &tools,
         "advance",
@@ -441,10 +546,17 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    call(
+    let started = call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["cargo test passes"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the parser change" }),
     )
     .await;
     call(
@@ -454,9 +566,18 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
     )
     .await;
     for _ in 0..3 {
+        // Each review is judged: the person's verdict is what lets the round
+        // land, and each is spent by the move it allowed.
+        rig_verdict(&rig, &run_id, "loopBack", "another round").await;
         // The caller's own spelling: an edge is the edge, whatever case it is
         // written in, so it counts under `review-fix` and the cap watches it.
         call(&tools, "advance", json!({ "stage": "fix", "edge": "Review-Fix" })).await;
+        call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "fix-report", "content": "the finding, fixed" }),
+        )
+        .await;
         call(&tools, "advance", json!({ "stage": "review", "edge": "Fix-Review" })).await;
     }
     let at_cap = call(&tools, "workflow_state", json!({})).await;
@@ -471,7 +592,9 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
     );
 
     // A fourth round is a question for the person, not another iteration —
-    // and another case is the same edge, not a fresh one.
+    // and another case is the same edge, not a fresh one. The verdict comes
+    // first, so what refuses the round is the cap and not the missing judgment.
+    rig_verdict(&rig, &run_id, "loopBack", "a fourth round").await;
     for spelling in ["review-fix", "Review-Fix", "REVIEW-FIX"] {
         let refusal = refused(
             &tools,
@@ -495,7 +618,8 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
         "{unchanged}"
     );
 
-    // The cap ends the loop, not the task: the merge proposal is still a move.
+    // The cap ends the loop, not the task: the merge proposal is still a move,
+    // on the verdict the cap did not spend.
     let moved = call(
         &tools,
         "advance",
@@ -648,9 +772,20 @@ async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
 
     // The thread's own tools walk the task's run, and it is the thread's run.
     let thread_tools = rig.tools_as(&thread, None);
-    for name in ["workflow_state", "advance", "workflow_criteria", "workflow_skill"] {
+    for name in [
+        "workflow_state",
+        "advance",
+        "workflow_criteria",
+        "workflow_skill",
+        "workflow_artifact",
+        "workflow_judgment",
+    ] {
         assert!(thread_tools.has(name), "a thread gets {name}");
     }
+    assert!(
+        !thread_tools.has("workflow_verdict"),
+        "but not the verdict: judging is a context the engine builds, not this chat"
+    );
     assert!(
         !thread_tools.has("create_thread"),
         "and none of the bot's authority"
@@ -663,6 +798,12 @@ async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
     .await;
     assert_eq!(started["run"]["taskId"], format!("chat:{thread}"));
     assert_eq!(started["run"]["chatId"], thread);
+    call(
+        &thread_tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the fix, and the test that proves it" }),
+    )
+    .await;
     let moved = call(
         &thread_tools,
         "advance",
@@ -688,4 +829,167 @@ async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
     // Still in review: the refused moves changed nothing.
     let still = call(&thread_tools, "workflow_state", json!({})).await;
     assert_eq!(still["run"]["stage"], "review");
+}
+
+/// Issue #87's second primitive: a judged stage moves on a verdict from a
+/// context the engine built for it — a separate chat, read-only, with the
+/// frozen criteria and the deliverables — and the chat that did the work is
+/// refused a verdict on its own run by identity, not by instruction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_stage() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the parser rejects an unknown stage", "cargo test passes"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.\ncargo test: green.",
+        }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+
+    // The stage is owed a judgment, and it names what is missing before one can
+    // be asked for — here nothing, because the report is in.
+    let refused_own = refused(
+        &tools,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "looks good to me" }),
+    )
+    .await;
+    assert!(
+        refused_own.contains("cannot judge it"),
+        "the work chat is refused a verdict on its own run: {refused_own}"
+    );
+    assert!(rig.store().get(&run_id).unwrap().verdicts.is_empty());
+
+    // The engine builds the judging context: a chat of its own, a child of the
+    // one that did the work.
+    let begun = rig
+        .rpc(methods::START_WORKFLOW_JUDGMENT, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowJudgment");
+    let judgment = &begun["judgment"];
+    assert_eq!(judgment["stage"], "review");
+    let judge_chat = judgment["chatId"].as_str().expect("a judge chat").to_string();
+    assert_ne!(judge_chat, chat, "a different context, by construction");
+    let row = rig
+        .core
+        .workspace
+        .chat(&judge_chat)
+        .unwrap()
+        .expect("the judging chat exists");
+    assert_eq!(row.parent_chat_id.as_deref(), Some(chat.as_str()));
+    assert!(row.bot_id.is_none(), "no bot, so none of a bot's authority");
+    let config = row.config.clone().expect("a configuration");
+    assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+    assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+
+    // Its session is stamped with the run it judges — and carries no marker
+    // that would offer it the tools of the chat that did the work.
+    rig.wait_for("the judge ran", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("You are the judgment context"))
+    })
+    .await;
+    let (prompt, env) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("You are the judgment context"))
+        .expect("the judge's run");
+    assert_eq!(
+        env.get(zeron_proto::McpServer::WORKFLOW_JUDGE_ENV)
+            .map(String::as_str),
+        Some(run_id.as_str()),
+        "env: {env:?}"
+    );
+    assert!(env.get(zeron_proto::McpServer::BOT_WORKSPACE_ENV).is_none());
+    assert!(prompt.contains("the parser rejects an unknown stage"), "{prompt}");
+    assert!(prompt.contains("implementation-report"), "{prompt}");
+
+    // What the judge is offered: the run's read side, and the verdict.
+    let judge_tools = Tools::new(Arc::new(Crosspond::with_client(
+        zeron_rpc::memory_client(zeron_rpc::agent_service(
+            rig.core.rpc_service(),
+            judge_chat.clone(),
+        )),
+        Origin {
+            chat_id: Some(judge_chat.clone()),
+            device_id: Some(rig.core.device_id.clone()),
+            workflow_judge: Some(run_id.clone()),
+            ..Default::default()
+        },
+    )));
+    for name in ["workflow_state", "workflow_skill", "workflow_verdict"] {
+        assert!(judge_tools.has(name), "a judge gets {name}");
+    }
+    for name in ["advance", "workflow_artifact", "workflow_judgment", "workflow_criteria"] {
+        assert!(!judge_tools.has(name), "a judge writes nothing but the verdict: {name}");
+    }
+
+    // It reads the run it was built for, and reads it as the chat that walks
+    // it — the same position, not another task's.
+    let state = call(&judge_tools, "workflow_state", json!({})).await;
+    assert_eq!(state["run"]["id"], run_id.as_str());
+    assert_eq!(state["run"]["stage"], "review");
+    assert_eq!(state["run"]["contract"]["judged"], true);
+    assert_eq!(state["run"]["owed"], json!([]));
+
+    // The run is not the judge's to move, though.
+    let refusal = refused(&judge_tools, "advance", json!({ "stage": "queue" })).await;
+    assert!(
+        refusal.contains("judging context moves nothing"),
+        "{refusal}"
+    );
+
+    // The verdict: identity, reason, and the deliverable it rested on.
+    let recorded = call(
+        &judge_tools,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "reason": "both frozen criteria hold: the parser test is in and green.",
+            "inputs": ["implementation-report"],
+        }),
+    )
+    .await;
+    let verdict = &recorded["verdict"];
+    assert_eq!(verdict["verdict"], "advance");
+    assert_eq!(verdict["stage"], "review");
+    assert_eq!(verdict["judge"], judge_chat);
+    assert_eq!(verdict["inputs"], json!(["implementation-report"]));
+
+    // And the work chat moves on it, spending it: the step names the verdict.
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "merge-proposal");
+    assert_eq!(
+        moved["run"]["history"]
+            .as_array()
+            .and_then(|steps| steps.last())
+            .and_then(|step| step["verdict"].as_str()),
+        Some(verdict["id"].as_str().expect("the verdict's id"))
+    );
+    // Spent, not reused: the next stage needs its own.
+    assert!(moved["run"]["unspentVerdict"].is_null(), "{moved}");
 }
