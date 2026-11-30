@@ -61,6 +61,14 @@ threads' mode-switch button goes away".
    rather than vanishing), and the **All threads** row with every thread it
    ever started counted, which opens the panel's archive tab.
 
+   *(Amended, issue #84: the row's end is the bot's tools — browser, terminal,
+   files — and nothing else. The provider its turns run on is no longer
+   spelled there: the settings' Model group says it, and a narrow pane's best
+   corner belongs to what the person opens. The parts below read as cards of
+   the settings pages' own kind — an edge, a title (or the row's own line)
+   over a hairline, the content inside it — rather than rows on one plane:
+   **Running**, **Automations** and the **All threads** row each in theirs.)*
+
 4. **The gear swaps the same pane, it does not open another surface.** The
    pane's view is `"ops"` or `"settings"`, kept per conversation outside the
    view (so a reload, a template swapped in, or the panel built again finds it
