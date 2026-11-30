@@ -11,12 +11,17 @@ the shipping app (screenshots in chat, 2026-11-30):
 
 - **Spacing was accidental.** `ds/transcript` gave every row of a turn already
   opened a 0pt top gap, and every row that opened a turn 16pt. For text rows
-  that reads as "one reply goes on" — but a speaker card is a bounded, bordered
-  thing: a `[message from Pond]` card and the answer it brought (same turn)
-  touched, while the answer and the next turn's card stood 16 apart. Adjacent
-  cards looked glued in one place and widely separated in another, with nothing
-  hierarchical about it. The bot-mail row also wrapped its card in a column
-  whose gap left a phantom 8pt under the card even when no waiting line showed.
+  that reads as "one reply goes on"; for a bounded, bordered card it does not,
+  and on `origin/main` the gaps between cards came out as three unrelated
+  numbers. A `[message from Pond]` card stood **8pt** above the answer it
+  brought (same turn) — not by a rule, but because the bot-mail row wrapped its
+  card in a column whose `gap = "$space.2"` still applied: a phantom 8pt under
+  every settled mail card, with no waiting line to fill it. Two cards where
+  neither was mail **touched at 0pt** (in the fixture, Ada's answer and the
+  answer posted back by Umi, one turn): the turn's "this continues" gap meeting
+  a card that is not a paragraph. And a card that opened its turn stood
+  **16pt** down. So cards sat glued in one pair, 8 apart in another and 16 in a
+  third, with nothing hierarchical about it.
 - **The note repeated the header.** Ordinary mail drew `wrote here` /
   `replied here` beside the sender's name. The card's header already says whose
   card it is; the note said nothing the reader didn't have.
@@ -25,9 +30,12 @@ the shipping app (screenshots in chat, 2026-11-30):
 
 1. **One rhythm, card-sized.** A card that goes on in a turn already opened
    keeps `CONTINUATION_GAP` (8) above it; a card that opens a turn keeps
-   `TURN_GAP` (16); rows that are not cards (a reply's continued parts) still go
-   on from each other at 0. So consecutive speaker cards always have a visible,
-   deterministic separation, and the same turn reads as tighter than a new one.
+   `TURN_GAP` (16); rows that are not speaker cards (a reply's continued parts)
+   still go on from each other at 0. So consecutive speaker cards always have a
+   visible, deterministic separation, and the same turn reads as tighter than a
+   new one. A `role = "automation"` row is a card of its own
+   (`ds/automation_card`) and is left as it was — this ADR is about the speech
+   of bots, and no bot conversation is known to carry one.
    The rule lives in `ui/ds/transcript.luau` (`pt()`), and only applies where
    rows carry `turn` — a bot's conversation.
 2. **The card's own row gap is the separation.** The bot-mail row no longer

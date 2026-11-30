@@ -57,7 +57,9 @@ return ui.component(function(props: { m: Message }): Node
 	return SpeakerCard {
 		speaker = bot(),
 		id = props.m.id,
-		note = note,
+		-- Mail's header is its whole attribution, so it passes no note at all
+		-- (a `nil` note keeps the header to avatar and name).
+		note = if props.m.mail ~= nil then nil else note,
 		-- An answer posted back, or a message that came here: either way it is
 		-- a speaker card (its class says so, beside the bot's own).
 		label = function(): Message
