@@ -171,3 +171,90 @@ test("a long pinned excerpt truncates inside the strip, its cancel in reach", fu
 	expect(app:error()).to_be(nil)
 end)
 
+
+-- Where the reference sits (issue #111): inside the person's own bubble, over
+-- the words, so the reference and the answer read as one message box — never
+-- over the row at the transcript's left edge. A bot's card keeps its strip
+-- over the card, and a prompt that answers nothing keeps its bubble as it was.
+
+-- The prompt rows that answer something (x3, x5) carry the strip in their
+-- bubble; the answer a turn got (x4, a bot's card) keeps its own over the
+-- card. (A bubble is found by its class, not an id: the tree prints no line
+-- for a plain box, and an id on it would name it to the reader.)
+--
+-- The strip is stretched between the bubble's inside edges, so the bubble's
+-- box is the strip's, less the bubble's air on each side: 16 beside, 10 above
+-- (ds/user_message's padding), and its words beginning below it.
+test("a prompt that answers one wears its reference inside its own bubble", function()
+	local app = open("s2")
+	app:command("reply_given")
+	app:frames(30)
+	expect(app:count(".message-reply-ref")).to_be(3)
+	expect(app:count(".message-bubble >> .message-reply-ref")).to_be(2)
+	-- (The reader hears the same words as before: the strip keeps its label.)
+	expect(app:has('#x3 >> .message-bubble >> role:button "Answering the agent: It did: the label parses in one pass now."')).to_be(true)
+	local rx, ry, rw, rh = bounds(app, '#x3 >> .message-bubble >> .message-reply-ref')
+	local tx, ty, tw = bounds(app, '#x3 >> .message-bubble >> ~"And the fuzz run?"')
+	-- The words start in the bubble's own air, under the strip and its air:
+	-- the message reads as one box, not a strip beside a card.
+	expect(rx).to_be(tx)
+	expect(ty - (ry + rh)).to_be(6)
+	local px, py, pw = bounds(app, "#x3")
+	expect(ry - py).to_be(10)
+	expect(tx + tw < rx + rw).to_be(true)
+	-- The bubble still stops inside the transcript's four fifths, held by the
+	-- row's right edge — the strip widens it no further.
+	expect(rw + 32 <= pw * 0.8).to_be(true)
+	expect(rx + rw + 16 <= px + pw).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+-- A prompt that answers nothing is what it was: its bubble hugs its words,
+-- with only the bubble's own air above them.
+test("a prompt that answers nothing keeps its bubble as it was", function()
+	local app = open("s2")
+	expect(app:has("#x1 >> .message-bubble >> .message-reply-ref")).to_be(false)
+	local px, py, pw = bounds(app, "#x1")
+	local tx, ty, tw = bounds(app, '#x1 >> .message-bubble >> ~"Hello there"')
+	-- Its bubble hugs its words: 16 either side, 10 over them.
+	expect(ty - py).to_be(10)
+	expect(tx + tw + 16).to_be(px + pw)
+	expect(app:error()).to_be(nil)
+end)
+
+-- Narrow and wide alike: the strip stays attached to the bubble and gives way
+-- to its width — the excerpt truncates inside it rather than running past it
+-- or widening the bubble out of its four fifths.
+test("narrow and wide transcripts keep the reference in the bubble, its excerpt inside", function()
+	for _, w in { 560, 1400 } do
+		local app = mount("chat_fixture.luau")
+		app:resize(w, 700)
+		app:command("go_s2")
+		app:frames(30)
+		app:command("reply_given")
+		app:frames(30)
+		local rx, ry, rw, rh = bounds(app, '#x5 >> .message-bubble >> .message-reply-ref')
+		local ex, _, ew = bounds(app, '#x5 >> .message-bubble >> ~"the message this device never got"')
+		local px, py, pw = bounds(app, "#x5")
+		-- The excerpt inside the strip, the strip inside the bubble (its air
+		-- either side), the bubble inside the row and its four fifths.
+		expect(ex >= rx and ex + ew <= rx + rw).to_be(true)
+		expect(ry - py).to_be(10)
+		expect(rw + 32 <= pw * 0.8).to_be(true)
+		expect(rx >= px + 16 and rx + rw + 16 <= px + pw).to_be(true)
+		expect(app:error()).to_be(nil)
+	end
+end)
+
+-- Taken from inside the bubble, the strip still goes back to what it answers
+-- and marks it a moment.
+test("a click on the reference in a bubble goes back to what it answers", function()
+	local app = open("s2")
+	app:command("reply_given")
+	app:frames(30)
+	expect(app:count(".message-flash")).to_be(0)
+	app:click('#x3 >> .message-bubble >> .message-reply-ref')
+	app:frames(10)
+	expect(app:count(".message-flash")).to_be(1)
+	expect(app:error()).to_be(nil)
+end)

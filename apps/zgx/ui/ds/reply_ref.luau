@@ -10,7 +10,8 @@
 -- ever read back out of the excerpt.
 --
 -- Two shapes, one thing:
---   - a row's reference strip, under the speaker's line and over the words,
+--   - a row's reference strip, under the speaker's line and over the words —
+--     inside the person's own bubble (issue #111), over a bot's card —
 --     quiet enough to sit above a message without competing with it, and
 --     clickable to go back to what it answers;
 --   - the composer's pinned preview: the same who and excerpt over the draft,
@@ -35,6 +36,13 @@ export type Target = {
 	-- `createdAt`), kept for the record, not read out to draw the strip.
 	createdAt: number?,
 }
+
+-- The strip's line, the air it keeps above the bubble's own, and the air
+-- between it and the words it answers with. A person's bubble holds its place
+-- above the text by them (issue #111, ds/user_message).
+M.TOP = 10
+M.LINE = 20
+M.AIR = 6
 
 -- Who a target reads as: the name the row carried (a bot's), else the role
 -- it was in, said plainly — never parsed from the excerpt.
@@ -70,12 +78,18 @@ end
 -- `on_open` takes the reader back to the answered entry (ds/transcript
 -- scrolls to it and marks it a moment); `speaker` says who answers, for the
 -- reader who can't see the shape.
-M.Ref = ui.component(function(props: { target: Target, on_open: (() -> ())? })
+--
+-- `inline`: the strip lies inside a person's own bubble (issue #111), over
+-- the words, stretched between the bubble's inside edges: its place is kept
+-- by the bubble's padding, so the reference and the answer read as one
+-- message box.
+M.Ref = ui.component(function(props: { target: Target, on_open: (() -> ())?, inline: boolean? })
 	local function open()
 		if props.on_open then
 			props.on_open()
 		end
 	end
+	local inline = props.inline == true
 	return ui.button {
 		class = "message-reply-ref",
 		label = locale.s("ds.reply_ref.answering", {
@@ -83,19 +97,30 @@ M.Ref = ui.component(function(props: { target: Target, on_open: (() -> ())? })
 			excerpt = props.target.excerpt or "",
 		}),
 		tooltip = locale.s("ds.reply_ref.open"),
-		h = 20,
+		h = M.LINE,
 		p = 0,
 		-- Its air over the words it stands before: a reference is above a
-		-- message, never a part of it.
-		mb = ui.raw(6, "the reference's air over the words it answers with"),
+		-- message, never a part of it. (Inside the bubble its room is the
+		-- bubble's own padding, above the text.)
+		mb = if inline then nil else ui.raw(M.AIR, "the reference's air over the words it answers with"),
 		gap = ui.raw(8, "the rule's air from who said it"),
 		items = "center",
 		min_w = 0,
-		max_w = 560,
+		max_w = if inline then nil else 560,
+		-- Inside a bubble it lies over the words, stretched to its inside
+		-- edges and out of the flow: the reference never widens the bubble
+		-- past what the words already ask for.
+		absolute = if inline then true else nil,
+		left = if inline then ui.raw(16, "the bubble's inside air, as its padding") else nil,
+		right = if inline then ui.raw(16, "the bubble's inside air, as its padding") else nil,
+		top = if inline then ui.raw(M.TOP, "the bubble's own air, above the words") else nil,
 		rounded = "$radius.sm",
 		bg = "#00000000",
-		hover = { bg = "$zeron.secondary.bg" },
-		active = { bg = "$zeron.secondary.hover" },
+		-- (A bubble is drawn in the secondary wash itself, so the strip under
+		-- the pointer and pressed takes that wash's next step — the secondary
+		-- button's, which is theme's to set.)
+		hover = { bg = if inline then "$zeron.secondary.hover" else "$zeron.secondary.bg" },
+		active = { bg = if inline then "$zeron.secondary.active" else "$zeron.secondary.hover" },
 		focus = control.ring,
 		cursor = "pointer",
 		on_click = open,
@@ -108,6 +133,9 @@ M.Ref = ui.component(function(props: { target: Target, on_open: (() -> ())? })
 			weight = "$font.weight.medium",
 			color = "$text.secondary",
 			truncate = true,
+			-- (Who it answers keeps its words; the excerpt gives way first.)
+			shrink = 0,
+			min_w = 0,
 		},
 		ui.text {
 			function(): string
