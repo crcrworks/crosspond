@@ -22,12 +22,22 @@ local models = require("@account/models")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
 
+-- What a refused write says on screen: the engine's own message (a rejection
+-- is a string, or a table or userdata with the message on it).
+local function said(err: any): string
+	if type(err) == "table" or type(err) == "userdata" then
+		return tostring(err.message or err)
+	end
+	return tostring(err)
+end
+
 local M = {}
 
 M.ID = "bots"
 M.TITLE = "Bots"
 
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
+	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
 	{ key = "default", title = ui.t("settings.bots.default.title"), terms = ui.t("settings.bots.default.terms") },
 	{ key = "thread_models", title = ui.t("settings.bots.thread_models.title"), terms = ui.t("settings.bots.thread_models.terms") },
@@ -158,7 +168,7 @@ local function pick(id: string, value: string)
 	sessions.set_bot_binding({ bot = id, harness = harness, model = model, reasoning = reasoning }):after(function() end, function(err: any)
 		toast.show {
 			title = ui.t("settings.bots.model.failed"):get(),
-			body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+			body = said(err),
 			tone = "danger",
 		}
 	end)
@@ -375,46 +385,55 @@ local function default_picker(bot: string?): Node
 	local function failed(err: any)
 		toast.show {
 			title = ui.t("settings.bots.default.failed"):get(),
-			body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+			body = said(err),
 			tone = "danger",
 		}
 	end
-	local function write(value: string)
-		if value == "" then
-			local entry = mine()
-			-- (Nothing to clear at this scope: the inherited one is not this
-			-- row's to remove.)
-			if entry then
-				models.remove(entry.id, entry.bot):after(function()
-					models.load()
-				end, failed)
-			end
-			return
-		end
-		local m = catalog_model(value)
-		if m == nil then
-			return
-		end
-		models.set({
-			label = models.DEFAULT,
-			bot = scope,
-			harness = m.harness or "",
-			model = declared(m.harness, value),
-		}):after(function()
-			models.load()
-		end, failed)
-	end
 	return ui.component(function(): Node
-		local entry = mine()
-		local current = if entry and entry.model then wired(entry) else ""
-		local chosen = ui.use_state(current)
+		local function current(): string
+			local entry = mine()
+			return if entry and entry.model then wired(entry) else ""
+		end
+		local chosen = ui.use_state(current())
 		ui.effect(function()
-			if chosen:peek() ~= current then
-				chosen:set(current)
+			if chosen:peek() ~= current() then
+				chosen:set(current())
 			end
 		end)
+		-- A refused pick goes back to what is stored, so the picker only ever
+		-- shows a default the engine kept.
+		local function refused(err: any)
+			failed(err)
+			chosen:set(current())
+			models.load()
+		end
+		local function write(value: string)
+			if value == "" then
+				local entry = mine()
+				-- (Nothing to clear at this scope: the inherited one is not this
+				-- row's to remove.)
+				if entry then
+					models.remove(entry.id, entry.bot):after(function()
+						models.load()
+					end, refused)
+				end
+				return
+			end
+			local m = catalog_model(value)
+			if m == nil then
+				return
+			end
+			models.set({
+				label = models.DEFAULT,
+				bot = scope,
+				harness = m.harness or "",
+				model = declared(m.harness, value),
+			}):after(function()
+				models.load()
+			end, refused)
+		end
 		return ui.div {
-			id = if scope then `settings-bots-default-{scope}` else "settings-bots-default-shared",
+			id = if scope then `settings-bots-default-{scope}` else "settings-bots-default-thread",
 			shrink = 0,
 			ds.Select {
 				value = chosen,
@@ -424,6 +443,72 @@ local function default_picker(bot: string?): Node
 				placeholder = ui.t("settings.bots.default.none"),
 				options = function(): { any }
 					local out: { any } = { { value = "", label = ui.t("settings.bots.default.none") } }
+					for _, o in model_options() do
+						table.insert(out, o)
+					end
+					return out
+				end,
+				on_change = write,
+			},
+		}
+	end)({})
+end
+
+-- The device's shared **bot default** (issue #85): the binding a bot whose
+-- own binding pins no model runs in its conversation — above the agent's own
+-- default, under a bot's pinned model. The engine resolves it on every turn,
+-- so a pick here reaches every unpinned bot from its next turn with nothing
+-- written and no restart. `""` (Agent default) clears it, and the agent's own
+-- default decides again.
+local function bot_default_picker(): Node
+	local function current(): string
+		return wired(models.bot_default:get())
+	end
+	return ui.component(function(): Node
+		local chosen = ui.use_state(current())
+		ui.effect(function()
+			local now = current()
+			if now ~= chosen:peek() then
+				chosen:set(now)
+			end
+		end)
+		-- A refused pick is said out loud and the picker goes back to what is
+		-- stored, so it only ever shows a default the engine kept.
+		local function refused(err: any)
+			toast.show {
+				title = ui.t("settings.bots.defaults.bot_failed"):get(),
+				body = said(err),
+				tone = "danger",
+			}
+			chosen:set(current())
+			models.load_default()
+		end
+		local function write(value: string)
+			if value == "" then
+				models.set_bot_default(nil):after(function()
+					models.load_default()
+				end, refused)
+				return
+			end
+			local m = catalog_model(value)
+			if m == nil then
+				return
+			end
+			models.set_bot_default({ harness = m.harness or "", model = declared(m.harness, value) }):after(function()
+				models.load_default()
+			end, refused)
+		end
+		return ui.div {
+			id = "settings-bots-default-bot",
+			shrink = 0,
+			ds.Select {
+				value = chosen,
+				name = ui.t("settings.bots.defaults.bot"),
+				size = "sm",
+				w = 240,
+				placeholder = ui.t("settings.bots.defaults.bot_none"),
+				options = function(): { any }
+					local out: { any } = { { value = "", label = ui.t("settings.bots.defaults.bot_none") } }
 					for _, o in model_options() do
 						table.insert(out, o)
 					end
@@ -468,7 +553,7 @@ local function remove_entry(entry: models.Entry)
 	end, function(err: any)
 		toast.show {
 			title = ui.t("settings.bots.thread_models.failed"):get(),
-			body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+			body = said(err),
 			tone = "danger",
 		}
 	end)
@@ -632,9 +717,36 @@ function M.view(): Node
 			pcall(models.load)
 		end
 	end)
+	-- The shared bot default is its own setting, read once while the page is up
+	-- and again after a pick (issue #85).
+	ui.effect(function()
+		pcall(models.load_default)
+	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
 		description = ui.t("settings.bots.description"),
+		-- The two device-wide defaults, above every per-bot row: the obvious
+		-- place to say what "not pinned" means (issue #85). One card, apart
+		-- from the bots table, because these are not one bot's settings.
+		ds.Settings.Section {
+			title = ui.t("settings.bots.defaults.title"),
+			description = ui.t("settings.bots.defaults.description"),
+			search.anchor(
+				"defaults",
+				ds.Settings.Group {
+					ds.Settings.Row {
+						label = ui.t("settings.bots.defaults.bot"),
+						description = ui.t("settings.bots.defaults.bot_description"),
+						control = bot_default_picker(),
+					},
+					ds.Settings.Row {
+						label = ui.t("settings.bots.defaults.thread"),
+						description = ui.t("settings.bots.defaults.thread_description"),
+						control = default_picker(nil),
+					},
+				}
+			),
+		},
 		ds.Settings.Section {
 			title = ui.t("settings.bots.table.title"),
 			description = ui.t("settings.bots.table.description"),
@@ -667,12 +779,9 @@ function M.view(): Node
 				ui.column {
 					w_full = true,
 					gap = "$space.2",
+					-- (The shared default is the Defaults card's: this section is a
+					-- bot's own override, which wins over it.)
 					ds.Settings.Group {
-						ds.Settings.Row {
-							label = ui.t("settings.bots.default.everyone"),
-							description = ui.t("settings.bots.default.everyone_description"),
-							control = default_picker(nil),
-						},
 						ds.Settings.Each(sessions.bots, default_row, {
 							key = function(bot: sessions.Bot): string
 								return bot.id

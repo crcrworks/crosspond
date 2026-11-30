@@ -63,6 +63,19 @@ models.seed({
 	{ id = "m2", label = "review", bot = "Umi", harness = "pi" },
 })
 
+-- The device's shared bot default (issue #85): nothing set, so the card's bot
+-- picker says Agent default and its thread picker Not set — the empty states.
+models.bot_default:set(nil)
+
+-- The same card with a bot default set: a pick shows what unpinned bots run.
+ui.command {
+	id = "test.bots_settings_bot_default",
+	title = "A shared bot default",
+	run = function()
+		models.bot_default:set({ harness = "claude-code", model = "sonnet-5" })
+	end,
+}
+
 -- The registry with nothing in it: the page still stands the default's section
 -- (a person sets the fallback before they ever name a purpose).
 ui.command {
@@ -73,4 +86,11 @@ ui.command {
 	end,
 }
 
-return page.view()
+-- The page, with the toast stack a refused pick says its reason in (the
+-- window's root holds one; a page alone does not).
+return ui.column {
+	w_full = true,
+	h_full = true,
+	page.view(),
+	ds.toast.Host {},
+}

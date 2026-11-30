@@ -26,6 +26,12 @@ fn ui_dir() -> PathBuf {
 }
 
 fn page() -> (TestApp, Calls) {
+    page_with(false)
+}
+
+/// The page's fixture, with the engine refusing the bot default's writes when
+/// `refuse` says so (the catalog check, from the page's side).
+fn page_with(refuse: bool) -> (TestApp, Calls) {
     let path = ui_dir().join("bots_settings_fixture.luau");
     let calls: Calls = Rc::default();
     let seen = calls.clone();
@@ -36,7 +42,28 @@ fn page() -> (TestApp, Calls) {
             let answer = listed.clone();
             async move { Ok(answer) }
         });
-        for name in ["models.set", "models.remove", "sessions.set_bot_binding", "sessions.rename_bot"] {
+        // The device's shared bot default (issue #85) starts unset: the card
+        // says Agent default, and a write echoes what it stored — or, when it
+        // refuses, says why by name and stores nothing.
+        host.async_action("models.bot_default", |_| async { Ok(Value::Nil) });
+        let seen_default = seen.clone();
+        host.async_action("models.set_bot_default", move |arg: Value| {
+            seen_default
+                .borrow_mut()
+                .push(("models.set_bot_default".to_owned(), arg.to_json()));
+            async move {
+                if refuse {
+                    return Err("the catalog offers no such model".to_owned());
+                }
+                Ok(arg)
+            }
+        });
+        for name in [
+            "models.set",
+            "models.remove",
+            "sessions.set_bot_binding",
+            "sessions.rename_bot",
+        ] {
             let seen = seen.clone();
             host.async_action(name, move |arg: Value| {
                 seen.borrow_mut().push((name.to_owned(), arg.to_json()));
@@ -241,7 +268,7 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
     );
     app.frames(20);
     let tree = app.tree();
-    assert!(tree.contains("Default thread model"), "{tree}");
+    assert!(tree.contains("Thread default per bot"), "{tree}");
     // The purposes are gone (the placeholder of the add form's label field is
     // not one); the default's rows are not.
     assert!(
@@ -249,11 +276,11 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
         "an emptied registry still lists a purpose: {tree}"
     );
     assert!(
-        app.find("#setting-default >> \"Every bot\"").is_some(),
+        app.find("#setting-defaults >> \"Thread default model\"").is_some(),
         "the shared default's row is not here: {tree}"
     );
     for id in [
-        "#settings-bots-default-shared",
+        "#settings-bots-default-thread",
         "#settings-bots-default-Ada",
         "#settings-bots-default-Umi",
         "#settings-bots-default-Kite",
@@ -271,7 +298,7 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
 #[test]
 fn the_default_is_set_for_every_bot_and_for_one_bot() {
     let (mut app, calls) = page();
-    app.click("#settings-bots-default-shared");
+    app.click("#settings-bots-default-thread");
     app.frames(20);
     app.click("role:menuitem \"Sonnet 5\"");
     app.frames(20);
@@ -304,5 +331,106 @@ fn the_default_is_set_for_every_bot_and_for_one_bot() {
     assert_eq!(wrote[1]["botId"], "Umi");
     assert_eq!(wrote[1]["harness"], "pi");
     assert_eq!(wrote[1]["model"], "plan");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #85: the **Defaults** card stands at the top of the page, above every
+/// bot, holding both device-wide defaults — the shared bot default an unpinned
+/// bot runs, and the thread default an unnamed spawn falls back to — each with
+/// its own call, and each showing "nothing set" as the state it is.
+#[test]
+fn the_defaults_card_holds_the_bot_and_the_thread_defaults() {
+    let (mut app, calls) = page();
+    let tree = app.tree();
+    assert!(tree.contains("Defaults"), "{tree}");
+    // The card is above the bots: it is what "not pinned" means, so it is read
+    // before any bot's row.
+    let card = tree.find("Defaults").expect("the card");
+    let table = tree.find("All bots").expect("the bots table");
+    assert!(card < table, "the defaults card is not above the bots: {tree}");
+
+    // Both pickers, in the device's empty state.
+    assert!(
+        app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
+        "the bot default's empty state is not what the agent decides: {tree}"
+    );
+    assert!(
+        app.find("#settings-bots-default-thread >> \"Not set\"").is_some(),
+        "the thread default's empty state is not 'not set': {tree}"
+    );
+
+    // The bot picker writes the shared bot default — its model and agent, and
+    // no reasoning unless one was picked.
+    app.click("#settings-bots-default-bot");
+    app.frames(20);
+    app.click("role:menuitem \"Sonnet 5\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.set_bot_default", 1),
+        "the bot default was not written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_bot_default");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(wrote[0].get("reasoning").is_none(), "{:?}", wrote[0]);
+
+    // A set default is what the card says, so a person can see what unpinned
+    // bots run.
+    assert!(app.host.run_command("test.bots_settings_bot_default"));
+    app.frames(20);
+    assert!(
+        app.find("#settings-bots-default-bot >> \"Sonnet 5\"").is_some(),
+        "the card does not show the bot default: {}",
+        app.tree()
+    );
+
+    // Agent default clears it: no binding, and the agent's own default decides.
+    app.click("#settings-bots-default-bot");
+    app.frames(20);
+    app.click("role:menuitem \"Agent default\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.set_bot_default", 2),
+        "clearing the bot default wrote nothing: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set_bot_default");
+    assert!(
+        wrote[1].get("harness").is_none() && wrote[1].get("model").is_none(),
+        "clearing sends no binding at all: {:?}",
+        wrote[1]
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #85: a pick the engine refuses is said out loud — naming what it
+/// refused — and the card's picker goes back to what is stored, so it never
+/// shows a default nothing kept.
+#[test]
+fn a_refused_bot_default_is_said_and_the_picker_reverts() {
+    let (mut app, calls) = page_with(true);
+    app.click("#settings-bots-default-bot");
+    app.frames(20);
+    app.click("role:menuitem \"Sonnet 5\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.set_bot_default", 1),
+        "the pick was not sent: {:?}",
+        calls.borrow()
+    );
+    let tree = app.tree();
+    assert!(
+        tree.contains("The bot default wasn't changed"),
+        "the refusal is not on screen: {tree}"
+    );
+    assert!(
+        tree.contains("the catalog offers no such model"),
+        "the refusal does not say what the engine said: {tree}"
+    );
+    assert!(
+        app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
+        "the picker kept a default nothing stored: {tree}"
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
