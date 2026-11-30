@@ -1441,6 +1441,9 @@ async fn a_default_answers_unknown_labels_but_not_another_bot_s_entry() {
         .await
         .expect_err("no default is configured, so the label is refused");
     assert!(error.contains("implementation"), "{error}");
+    // The refusal keeps the registry's words: what it does hold, so the caller
+    // learns what to name instead.
+    assert!(error.contains("the ones here are review"), "{error}");
     assert!(rig.threads(&ada).await.is_empty());
 
     rig.register("default", None, Some("mock-1"), Some(ReasoningLevel::Minimal))

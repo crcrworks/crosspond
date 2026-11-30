@@ -37,7 +37,9 @@ What makes it the default is only how a spawn **resolves**:
    one) — the thread runs it, and `BotThread.model_requested` records the label
    that was asked for and answered;
 3. else nothing resolves: an unnamed spawn inherits the bot's binding as before,
-   and a spawn that named an unknown label is **refused by name** as before.
+   and a spawn that named an unknown label is **refused by name** as before —
+   with the registry's own words, which name what is registered (or say to
+   register one first), not the bare label the spawn happened to use.
 
 The order is what keeps the default honest. It never answers a spawn that a
 purpose label legitimately answers, and it never papers over a *refusal* that
@@ -80,3 +82,8 @@ threads run the bot's model).
 - Deleting the default returns the spawns it answered to the old behavior —
   inheritance for unnamed spawns, refusal for unknown labels — without a
   migration.
+- The automation door is not one of the two: an automation's thread is spawned
+  with its bot's binding passed explicitly (`automations::start_child`), so it
+  runs what the bot runs however the default is set. Automations name their own
+  model on purpose today; whether they should take the default is a decision
+  for them, not a silent side effect of this one.

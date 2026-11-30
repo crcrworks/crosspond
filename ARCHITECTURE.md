@@ -313,7 +313,8 @@ issue #33).
 
 ### A thread runs a registered model entry (ADR 0021)
 
-A thread inherits the bot's binding unless the spawn names a **model entry**: a
+A thread runs what the spawn names — a registered **model entry** — or, when it
+names nothing, the bot's `default` entry and then its own binding. An entry is a
 free-form purpose label (`implementation`, `review`, `japanese`) the engine
 never interprets, plus a harness, an optional model and an optional effort.
 Entries live in a device-local registry (`model-registry.json`,
@@ -336,7 +337,8 @@ shared one ([ADR 0021](docs/adr/0021-a-thread-runs-a-registered-model-entry.md))
 catalog checks) that a spawn falls back to. Resolution is a purpose label that
 answers, then the default in this bot's scope (its own first, then the shared
 one), then what was there before — the bot's binding for an unnamed spawn, a
-refusal by name for one that named something nothing answers. A refusal that
+refusal by name for one that named something nothing answers, in the registry's
+own words (what is registered, or how to register one). A refusal that
 says what to name (another bot's entry, an ambiguous prefix) is never papered
 over by the default, and a default whose model left the catalog is refused by
 name rather than skipped. The row records which entry ran (`model_entry_id`)

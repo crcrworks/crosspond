@@ -1760,7 +1760,7 @@
       "default": {
         "title": "Default thread model",
         "terms": "default fallback thread model when no purpose applies",
-        "description": "What a thread runs when it is started without a purpose, or with one nothing answers. A purpose label wins, then this bot's own default, then the shared default, and the bot's own model when neither is set.",
+        "description": "What a thread runs when it is started without a purpose, or with one nothing answers. A purpose label wins, then this bot's own default, then the shared default, and the bot's own model when neither is set — an unknown purpose is refused with what is registered when there is no default.",
         "model": "Default model",
         "none": "Not set",
         "everyone": "Every bot",

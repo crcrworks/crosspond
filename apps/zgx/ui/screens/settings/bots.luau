@@ -409,8 +409,12 @@ local function default_picker(bot: string?): Node
 		local current = if entry and entry.model then wired(entry) else ""
 		local chosen = ui.use_state(current)
 		ui.effect(function()
-			if chosen:peek() ~= current then
-				chosen:set(current)
+			-- (Recompute rather than close over `current`: the registry lands
+			-- after the first paint, and the picker must follow it.)
+			local mine_now = mine()
+			local now = if mine_now and mine_now.model then wired(mine_now) else ""
+			if chosen:peek() ~= now then
+				chosen:set(now)
 			end
 		end)
 		return ui.div {
