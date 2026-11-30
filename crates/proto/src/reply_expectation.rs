@@ -399,8 +399,11 @@ mod tests {
             "{block}"
         );
         assert!(block.contains("Ada is waiting"), "{block}");
+        // The tool arguments are snake_case (the MCP convention), so the
+        // block names them the way the tool call must: a bot that copies the
+        // field it was given sends a call that works.
         assert!(
-            block.contains("expectationId: \"reply-expectation-7\""),
+            block.contains("expectation_id: \"reply-expectation-7\""),
             "{block}"
         );
         assert!(block.contains("decline_reply"), "{block}");
