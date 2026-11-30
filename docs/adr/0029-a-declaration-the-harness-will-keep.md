@@ -45,10 +45,20 @@ compact form, and only that harness.**
   compact description is therefore keyed by delegation where the delegation
   adaptation touched the text, and `mode` / `wake` keep short descriptions of
   their own: a compact text that named `wait` to a shape without it would be a
-  different declaration, not a shorter one. Tests hold that no compact
-  description names a property its own shape does not offer, and that every
-  property the full declaration described is still described (or named by hand
-  in the tool's text).
+  different declaration, not a shorter one. The guard reads the backticked
+  identifiers out of the compact text and holds them against the property
+  names the catalog knows for that tool in *every* shape: one it knows
+  elsewhere but not here is a borrowed field, and the test fails. Comparing a
+  compact declaration to its own full form could not catch that, since
+  compaction neither adds nor removes a property; a negative test hands the
+  default text to a parent's `create_chat` and requires the guard to name
+  `wait`. Tests also hold that every property the full declaration described
+  is still described (or named by hand in the tool's text).
+- The last resort — reached only if words alone ever stop being enough —
+  strips the `description` *keyword* and nothing else. The keys of a schema
+  map are property names, not keywords: a property literally called
+  `description` (`commitment` has one) stays in the call contract while its
+  own prose goes, and a test pins that.
 - The budget is conservative on purpose. 2048 sits below the largest
   declaration Antigravity was seen to *keep* (2340), with ~13% of margin, rather
   than at the boundary it was seen to drop (2783). Nothing in the evidence says
@@ -57,7 +67,8 @@ compact form, and only that harness.**
 - A test holds every declaration Antigravity is offered, over seven origin
   shapes, to the budget, and another holds that compaction by words alone is
   enough (the last-resort form, which drops property descriptions entirely, is
-  never reached with the catalog as it stands).
+  never reached with the catalog as it stands — and strips only descriptions
+  when it is).
 
 ## Alternatives
 

@@ -399,15 +399,38 @@ fn compact_schema(schema: &mut Value, tool: &str) {
     }
 }
 
+/// The schema keywords whose value is a map of *names* to schemas: the keys
+/// there are property names (`description`, `title`, a tool's own field), not
+/// keywords, so stripping a description must not delete one of them.
+const SCHEMA_MAP_KEYWORDS: [&str; 5] = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+];
+
 /// Every `description` in the schema, gone. The last resort when a compacted
 /// declaration is still over budget: the fields, their types, choices and
 /// `required` membership are what a call needs, and the tool's own replies
 /// explain the rest.
+///
+/// Only the `description` *keyword* goes. A property may be called
+/// `description` (`commitment` has one), and that entry is part of the call
+/// contract, not prose: the keys of a schema map are names.
 fn strip_descriptions(schema: &mut Value) {
     match schema {
         Value::Object(map) => {
             map.remove("description");
-            for value in map.values_mut() {
+            for (keyword, value) in map.iter_mut() {
+                if SCHEMA_MAP_KEYWORDS.contains(&keyword.as_str())
+                    && let Value::Object(named) = value
+                {
+                    for definition in named.values_mut() {
+                        strip_descriptions(definition);
+                    }
+                    continue;
+                }
                 strip_descriptions(value);
             }
         }
@@ -527,6 +550,55 @@ mod tests {
         let mut names = Vec::new();
         walk(schema, &mut names);
         names
+    }
+
+    /// Every property name any shape of this tool offers. A compact text that
+    /// names one of these must ship a schema that has it: `wait` belongs to the
+    /// default `create_chat`, not to a delegating parent's, which has `mode`
+    /// and `wake` instead.
+    fn catalog_property_names(tools: &[ToolDef], tool: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for offered in tools.iter().filter(|offered| offered.name == tool) {
+            for name in property_names(&offered.input_schema) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
+    /// The identifiers a text puts in backticks, in order of appearance (an
+    /// enum value, a tool name or a Luau call reads the same way as a field).
+    fn backticked_identifiers(text: &str) -> Vec<&str> {
+        let mut identifiers = Vec::new();
+        let mut rest = text;
+        while let Some(open) = rest.find('`') {
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('`') else { break };
+            let identifier = &after[..close];
+            if !identifier.is_empty() && !identifiers.contains(&identifier) {
+                identifiers.push(identifier);
+            }
+            rest = &after[close + 1..];
+        }
+        identifiers
+    }
+
+    /// The fields a text names that the catalog knows as a property of this
+    /// tool in *some* shape, but that this shape's own schema does not offer.
+    ///
+    /// This is the invariant the compaction has to hold: a compact text may
+    /// only name what the schema shipped with it has. Comparing a declaration
+    /// to its own full form cannot see the mistake (compaction neither adds nor
+    /// removes properties), so the check is against the catalog's other shapes.
+    fn borrowed_property_names(text: &str, own: &[String], elsewhere: &[String]) -> Vec<String> {
+        backticked_identifiers(text)
+            .into_iter()
+            .filter(|name| elsewhere.iter().any(|known| known == name))
+            .filter(|name| !own.iter().any(|here| here == name))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// A delegating parent's `create_chat` is offered `mode` and `wake` where
@@ -718,32 +790,137 @@ mod tests {
     /// offer. `wait` is the case that matters: a delegating parent's
     /// `create_chat` has `mode` and `wake` instead, so the default text (which
     /// names `wait`) must not be the one that ships there.
+    ///
+    /// The names are read out of the text and matched against the properties
+    /// the catalog knows for that tool in any shape — a text may borrow a
+    /// field from a sibling shape only by shipping its schema too. That makes
+    /// the guard able to fail on the mistake it describes; comparing a compact
+    /// declaration to its own full form could not, since compaction keeps every
+    /// property.
     #[test]
     fn a_compact_description_names_only_what_its_schema_offers() {
-        for (shape, compacted) in origins() {
+        let shapes = origins();
+        let mut catalog: Vec<ToolDef> = Vec::new();
+        for (_, origin) in &shapes {
+            let mut full = origin.clone();
+            full.harness = None;
+            catalog.extend(offered(&full));
+        }
+        let mut borrowed: Vec<String> = Vec::new();
+        for (shape, compacted) in &shapes {
             let mut full = compacted.clone();
             full.harness = None;
-            let full = offered(&full);
-            for (before, after) in full.iter().zip(offered(&compacted).iter()) {
+            for (before, after) in offered(&full).iter().zip(offered(compacted).iter()) {
                 if declaration_bytes(before) <= DROPPED_DECLARATION_BUDGET {
                     continue;
                 }
-                let everywhere = property_names(&before.input_schema);
-                let here = property_names(&after.input_schema);
-                let named: Vec<&str> = everywhere
-                    .iter()
-                    .filter(|name| !here.contains(*name))
-                    .filter(|name| after.description.contains(&format!("`{name}`")))
-                    .map(String::as_str)
-                    .collect();
-                assert!(
-                    named.is_empty(),
-                    "{} ({shape}): the compact description names {named:?}, which this shape's \
-                     schema does not offer",
-                    after.name
-                );
+                let own = property_names(&after.input_schema);
+                let known = catalog_property_names(&catalog, after.name);
+                for name in borrowed_property_names(&after.description, &own, &known) {
+                    borrowed.push(format!("{} ({shape}): {name}", after.name));
+                }
             }
         }
+        assert!(
+            borrowed.is_empty(),
+            "these compact descriptions name a property their own schema does not offer: \
+             {borrowed:?}"
+        );
+    }
+
+    /// The guard above is not vacuous: the default `create_chat` text names
+    /// `wait`, and a delegating parent's schema does not offer it. Handing that
+    /// text to that schema is exactly the mistake, and the guard says so.
+    #[test]
+    fn the_property_name_guard_notices_a_text_borrowed_from_another_shape() {
+        let shapes = origins();
+        let mut catalog: Vec<ToolDef> = Vec::new();
+        for (_, origin) in &shapes {
+            let mut full = origin.clone();
+            full.harness = None;
+            catalog.extend(offered(&full));
+        }
+        let mut parent = bot_origin(Some(HarnessId::Antigravity));
+        parent.delegation = Delegation::Parent;
+        let create = offered(&parent)
+            .into_iter()
+            .find(|tool| tool.name == "create_chat")
+            .unwrap();
+        let own = property_names(&create.input_schema);
+        let known = catalog_property_names(&catalog, "create_chat");
+        let default = compact_description("create_chat", Delegation::Child).unwrap();
+        assert!(default.contains("`wait`"));
+        assert!(
+            borrowed_property_names(default, &own, &known) == ["wait".to_owned()],
+            "the guard does not notice a parent's create_chat being told to `wait`"
+        );
+        // The text that actually ships there passes: it names `mode` and `wake`.
+        assert!(borrowed_property_names(&create.description, &own, &known).is_empty());
+    }
+
+    /// Stripping descriptions is a last resort that removes prose only: a
+    /// property literally named `description` is part of the call contract
+    /// (`commitment` has one) and survives, with its own metadata stripped.
+    #[test]
+    fn stripping_descriptions_keeps_a_property_named_description() {
+        let mut schema = json!({
+            "type": "object",
+            "description": "The tool.",
+            "properties": {
+                "description": {"type": "string", "description": "The detail."},
+                "title": {"type": "string", "description": "One line."},
+                "nested": {
+                    "type": "object",
+                    "description": "A group.",
+                    "properties": {
+                        "description": {"type": "string", "description": "Nested detail."}
+                    }
+                },
+                "requests": {
+                    "type": "array",
+                    "description": "One per chat.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "description": {"type": "string", "description": "Item detail."}
+                        }
+                    }
+                }
+            }
+        });
+        strip_descriptions(&mut schema);
+        assert_eq!(
+            schema,
+            json!({
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "title": {"type": "string"},
+                    "nested": {
+                        "type": "object",
+                        "properties": {"description": {"type": "string"}}
+                    },
+                    "requests": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"description": {"type": "string"}}
+                        }
+                    }
+                }
+            })
+        );
+        // The one the issue names, in the shape a run is really handed.
+        let commitment = offered(&bot_origin(Some(HarnessId::Antigravity)))
+            .into_iter()
+            .find(|tool| tool.name == COMMITMENT)
+            .unwrap();
+        let mut stripped = commitment.input_schema.clone();
+        strip_descriptions(&mut stripped);
+        let field = stripped["properties"]["description"]
+            .as_object()
+            .expect("the call contract lost its `description` property");
+        assert!(!field.contains_key("description"), "its metadata was not stripped");
     }
 
     /// A tool that already fits is handed exactly as it is: compaction is a fix
