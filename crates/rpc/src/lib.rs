@@ -424,6 +424,37 @@ pub mod methods {
     /// optionally only the unfinished ones — what a sidepane or a person's audit
     /// reads.
     pub const LIST_WORKFLOW_RUNS: &str = "ListWorkflowRuns";
+    /// `RecordWorkflowArtifact {run? | task?, name, summary?, content}` → the
+    /// run: hand over a stage's declared deliverable (issue #87).
+    ///
+    /// The content is written to the run's own durable directory and the row to
+    /// the ledger, so the next stage and the judging context read the artifact
+    /// itself rather than a summary the producing turn wrote. The name has to be
+    /// one the stage's contract declares (refused by name otherwise), and one
+    /// deliverable per stage and name: the artifact is what crossed the
+    /// boundary, not a scratchpad.
+    pub const RECORD_WORKFLOW_ARTIFACT: &str = "RecordWorkflowArtifact";
+    /// `StartWorkflowJudgment {run? | task?}` → `{judgment, run}`: build the
+    /// separate context that judges the stage the run is in (issue #87).
+    ///
+    /// The engine makes a chat of its own for it — read-only, no bot, marked as
+    /// the judging context — writes the assignment to the ledger and sends it
+    /// the frozen criteria and the deliverables. That construction is the
+    /// separation: the chat doing the work is refused a verdict on its own run,
+    /// and the judge is refused every write but the verdict. Refused by name
+    /// while a declared deliverable is missing, on a stage that declares no
+    /// judgment, and while this stage already has a running judgment.
+    pub const START_WORKFLOW_JUDGMENT: &str = "StartWorkflowJudgment";
+    /// `RecordWorkflowVerdict {verdict, reason, inputs?, run? | task?, judge?}`
+    /// → the run: record a judgment of the stage the run is in (issue #87).
+    ///
+    /// The verdict is `advance`, `loopBack` or `escalate`, with the reason and
+    /// the artifact names it rested on; the ledger keeps it with the identity of
+    /// the context that produced it. A verdict from the run's own chat is
+    /// refused by name — separation is identity, not instruction text — and one
+    /// is spent by the move it allowed. `escalate` is a durable outcome: the
+    /// run does not move on it, and the person decides.
+    pub const RECORD_WORKFLOW_VERDICT: &str = "RecordWorkflowVerdict";
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
     /// project?}` → `{task, thread, run}`: open one unit of work — a durable
     /// container with the thread doing it (issue #47, ADR 0022).
@@ -1307,6 +1338,13 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SET_WORKFLOW_CRITERIA
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
+            // The two primitives of issue #87: a stage's declared deliverable,
+            // and a judgment produced in a context the engine built for it. The
+            // judge chat may send only the verdict; the work chat may record
+            // deliverables and start a judgment, never verdicts of its own.
+            | methods::RECORD_WORKFLOW_ARTIFACT
+            | methods::START_WORKFLOW_JUDGMENT
+            | methods::RECORD_WORKFLOW_VERDICT
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the

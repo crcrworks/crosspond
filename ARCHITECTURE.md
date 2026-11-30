@@ -590,9 +590,9 @@ move.
 
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
   (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, workflow, stage,
-  criteria, criteriaFrozenAt?, loops, history, createdAt, updatedAt`; history is
-  `WorkflowStep` rows (`from, to, edge?, note?, at`), the entry into the first
-  stage included. `crates/engine/src/workflows.rs` keeps them in
+  criteria, criteriaFrozenAt?, loops, history, artifacts, verdicts, judgment?,
+  createdAt, updatedAt`; history is `WorkflowStep` rows (`from, to, edge?,
+  note?, verdict?, at`), the entry into the first stage included. `crates/engine/src/workflows.rs` keeps them in
   `workflows.json` under the profile's store root, beside `commitments.json`,
   written atomically (ADR 0011); a successful write is on disk before the call
   returns, and a failed one is an error, not a silent success. The run's
@@ -609,6 +609,31 @@ move.
   test reads the markdown and fails if a template stage is never named, so the
   bundled skill and the machine cannot drift apart silently. The skill is served
   at runtime by `GetWorkflowSkill`; the engine never parses it.
+- **Each stage declares what it hands over, and which stages are judged.** A
+  `StageContract` (`stage, produces, judged`) is data on the template: `implement`
+  produces `implementation-report`, `fix` produces `fix-report`, `merge-proposal`
+  produces `merge-proposal`, and `review`/`merge-proposal` are judged (ADR 0025).
+  `advance` refuses a move while a declared deliverable is missing — naming the
+  one it is owed — and a judged stage refuses without an unconsumed verdict for
+  that stage. The deliverable is a `WorkflowArtifact` row (`name, stage, visit,
+  summary, file, bytes, author, at`) whose content is written to
+  `<store root>/workflow-artifacts/<run id>/<stage>-v<visit>-<name>.md` before the
+  row is recorded, so the next stage and the judging context read the artifact
+  itself. One deliverable per stage **and visit**: a loop's second round hands
+  over its own report rather than rewriting the first, and `visit` is derived
+  from the history, not counted separately.
+- **A judgment is a separate context, not a second opinion in the same chat.**
+  `WorkflowVerdict` (`id, stage, verdict, reason, inputs, judge, at`) records the
+  outcome (`advance` or `loopBack` allow a move; `escalate` stops the walk), and
+  the step that consumed it names it — so a verdict is spent by the move it
+  allowed. `StartWorkflowJudgment` builds the judging chat itself: a child of the
+  chat that did the work, read-only sandbox, supervised access, no bot, stamped
+  with `ZERON_WORKFLOW_JUDGE=<run id>`. That marker offers the session the read
+  tools and `workflow_verdict` and nothing that writes; the work chat is offered
+  no verdict and is refused one by identity in the ledger. Separation is
+  construction, not instruction text. `escalate` leaves the run where it is and
+  waits for the person, who records their own verdict through the app's
+  connection with `judge: "person"`.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the
@@ -617,23 +642,31 @@ move.
   the run is already in, any move out of a terminal stage, an edge the template
   does not count (an edge is resolved to the workflow's spelling first, so a
   typo is refused and `Review-Fix` cannot invent a second key no limit watches),
-  and a crossing of a capped edge past its limit (`review-fix` stops at three, so
+  a move whose stage is owed a deliverable, a judged stage with no unspent
+  verdict, and a crossing of a capped edge past its limit (`review-fix` stops at
+  three, so
   the cap the skill states is one the ledger keeps rather than advice a restart
   can forget — ADR 0023); it
   increments the named edge monotonically (counts never go down, an unnamed move
-  counts nothing), appends the step, and prunes history to the last 100 steps and
-  finished runs to the last 500. Validation and the move hold the ledger's one
-  lock, so two callers cannot both move the run out of `review`. Whether
-  `implement` is really done is the skill's business, and a bot that lies leaves
-  that in its history.
+  counts nothing), appends the step, and prunes history to the last 100 steps,
+  verdicts to 100, artifacts to 50 (each capped at 64 KiB) and finished runs to
+  the last 500. Validation and the move hold the ledger's one lock, so two
+  callers cannot both move the run out of `review`. Whether `implement` is really
+  done is still the skill's business: the machine can check that a report was
+  handed over and that something other than the worker said "pass", not that the
+  report is honest.
 - **Tools and boundary.** `workflow_state` (read or `action: start`),
-  `advance`, `workflow_criteria` (read or `action: set`) and `workflow_skill`
+  `advance`, `workflow_criteria` (read or `action: set`), `workflow_skill`,
+  `workflow_artifact` and `workflow_judgment`
   are offered where a bot works — its own conversation and the threads it
   started, marked on the session by `ZERON_BOT_WORKSPACE`. That marker is not
   the bot's identity: `ZERON_BOT_ID` still belongs to the conversation alone, so
   a thread gets the task's workflow and none of the bot's authority
-  (`create_thread`, `message_bot`, ADR 0006/0008). The IPC calls resolve the run
-  from the *calling* chat, so a thread cannot read or move its conversation's
+  (`create_thread`, `message_bot`, ADR 0006/0008). A judging session is the
+  mirror image: `ZERON_WORKFLOW_JUDGE` offers `workflow_state`, `workflow_skill`
+  and `workflow_verdict`, and the engine refuses it every other workflow write.
+  The IPC calls resolve the run from the *calling* chat, so a thread cannot read
+  or move its conversation's
   position, or another task's; the app's own connection can name a run and reads
   `ListWorkflowRuns`: the current stage per task, with loop counts and whether it
   finished — a sidepane's read, not a stream.
