@@ -125,6 +125,23 @@ the MCP child when the Pi session shuts down.
 Title runs never carry it. A run with no served port (embedded engine that
 lost the bind) gets no Zeron tools rather than a dead server.
 
+#### A frozen tool list
+
+A harness connects these servers once, when it creates a session, and lists
+their tools then. Antigravity's `session/resume` reattaches a conversation
+without connecting them again — probed against 1.5.20: one `tools/list` at
+`session/new`, none at `session/resume` — so a session started before a tool
+became visible for its chat would never show it. That is how a Settings bot
+saw `automations` without `automation` and reported automation creation as
+unimplemented (issue #99).
+
+The engine therefore records the Crosspond tools it hands a session on
+`SessionStarted.tools` and, before resuming an Antigravity session whose
+recorded surface differs from the one now offered (`zeron_mcp::offered`),
+starts a fresh session with the prior transcript as context: the chat keeps
+its continuity, only the provider session is new. See
+[ADR 0027](adr/0027-a-resumed-session-whose-tool-list-moved-is-replaced.md).
+
 ### Forks and the session card
 
 `ForkSideChat { chatId, sourceChatId, parentChatId? }` copies a chat's

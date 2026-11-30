@@ -3162,6 +3162,21 @@ mod tests {
                         .push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "automations": [] }))
                 }
+                methods::CREATE_AUTOMATION => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "automation-1",
+                        "botId": "ada",
+                        "name": params["name"],
+                        "prompt": params["prompt"],
+                        "trigger": params["trigger"],
+                        "state": "active",
+                        "createdAt": "2026-12-01T07:00:00Z",
+                    }))
+                }
                 methods::LIST_COMMITMENTS => {
                     self.reads
                         .lock()
@@ -3439,6 +3454,53 @@ mod tests {
             !thread.list().iter().any(|def| def.name == AUTOMATION),
             "a thread speaks for nobody, so it creates no automations"
         );
+    }
+
+    /// A bot actually creates one through the tool it is offered (issue #99,
+    /// acceptance 2 and 5): the call reaches the engine as `CreateAutomation`
+    /// with the one-shot trigger the caller meant, and names no bot — the
+    /// engine pins that to the conversation.
+    #[tokio::test]
+    async fn a_bot_creates_a_one_shot_automation() {
+        let world = Arc::new(World::default());
+        let tools = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        let answer = tools
+            .call(
+                AUTOMATION,
+                json!({
+                    "action": "create",
+                    "name": "standup reminder",
+                    "prompt": "Remind the person to post their standup, and say what you did \
+                               yesterday from the day's commits.",
+                    "at": "2026-12-01T09:00:00Z",
+                    "timezone": "Asia/Tokyo",
+                }),
+            )
+            .await
+            .expect("a bot's conversation creates one");
+        assert_eq!(answer["automation"]["name"], "standup reminder");
+        assert!(
+            answer["note"].as_str().unwrap_or_default().contains("Made."),
+            "{answer}"
+        );
+        let writes = world.writes.lock().unwrap();
+        let (_, params) = writes
+            .iter()
+            .find(|(method, _)| method == methods::CREATE_AUTOMATION)
+            .expect("CreateAutomation reached the engine");
+        assert!(params.get("botId").is_none(), "the engine pins the bot: {params}");
+        assert!(params.get("chatId").is_none(), "the engine pins the chat: {params}");
+        assert_eq!(params["trigger"]["kind"], "once");
+        assert_eq!(params["trigger"]["timezone"], "Asia/Tokyo");
     }
 
     #[tokio::test]

@@ -4516,6 +4516,18 @@ impl Inner {
     }
 }
 
+/// Whether a session that was handed `seen` must be replaced because the
+/// tools offered now are not those: the harness would keep serving the list it
+/// connected at session start (issue #99). Order is not a difference — only the
+/// set is, so an unchanged surface never restarts a session.
+fn tools_are_stale(seen: &[String], offered: &[String]) -> bool {
+    let mut seen: Vec<&str> = seen.iter().map(String::as_str).collect();
+    let mut offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+    seen.sort_unstable();
+    offered.sort_unstable();
+    seen != offered
+}
+
 /// Format `entries` within [`HISTORY_REPLAY_CHARS`] (newest messages win) in
 /// front of `prompt`, or `None` if `entries` carry no replayable text/tools.
 fn format_history_prompt(
@@ -5481,7 +5493,7 @@ async fn drive_run(
     if harness_id == HarnessId::Antigravity
         && let Some(resume) = request.resume.as_deref()
         && let Some(seen) = inner.journal_session_tools(&chat_id, resume)
-        && seen != offered_tools
+        && tools_are_stale(&seen, &offered_tools)
     {
         tracing::info!(
             chat = %chat_id,
@@ -7486,6 +7498,29 @@ mod tests {
             since: long_ago,
         });
         assert!(touch_due(&waiting, now));
+    }
+
+    /// A session recorded with a different tool surface is replaced — the one
+    /// tool a bot gains (`automation`, issue #99) is enough — and a mere
+    /// reordering is not a difference.
+    #[test]
+    fn a_session_holding_a_different_tool_list_is_stale() {
+        let offered: Vec<String> = ["automation", "automations", "automation_runs"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(!tools_are_stale(&offered, &offered));
+        let reordered: Vec<String> = ["automation_runs", "automation", "automations"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(!tools_are_stale(&reordered, &offered));
+        let frozen: Vec<String> = ["automations", "automation_runs"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(tools_are_stale(&frozen, &offered), "no `automation`: stale");
+        assert!(tools_are_stale(&offered, &frozen), "the other way too");
     }
 
     #[tokio::test(start_paused = true)]
