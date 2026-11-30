@@ -86,16 +86,17 @@ end
 -- Open a task's detail in the right sidepane, opening it if it was shut. The
 -- view is kept per conversation, and also for the chat it is clicked from: a
 -- thread's lane beside a pane has that pane keyed by its own chat (ADR 0029).
--- A lane tab in front of the pane is left for it — the panel draws a tab over
--- the pane, so a chip clicked in one shows nothing until it stands aside.
+-- Whatever tab is in front of the pane — a lane's, a browser's, a terminal's,
+-- the archive's, a plugin's — is stepped aside for it: the panel draws a tab
+-- over the pane, so a chip clicked with one in front would otherwise set a
+-- view nobody sees. Stepped aside, not closed: the tab keeps its place and its
+-- state, a click away, and the pane is what shows (issue #130).
 local function open_task(chat: string, id: string)
 	local conversation = TasksStore.conversation_of(chat) or chat
 	BotView.show(chat, BotView.task(id))
 	BotView.show(conversation, BotView.task(id))
 	for _, key in { `chat:{chat}`, `chat:{conversation}` } do
-		local active = PanelState.of(key).active
-		local tab = if active then PanelState.find(key, active) else nil
-		if tab ~= nil and (tab.kind == "side_chat" or tab.kind == "subagent") then
+		if PanelState.of(key).active ~= nil then
 			PanelState.activate(key, nil)
 		end
 	end

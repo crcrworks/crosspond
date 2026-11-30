@@ -843,9 +843,11 @@ container of one unit of work, which a sidepane lists per bot (#38).
   under them (a thread no task holds stays a row of the Running card). Only
   `open`/`inProgress`/`waitingUser` are chips; a click on either turns the pane to
   the task's detail — a view of that pane, behind the settings view's back arrow,
-  never a popup — and both read the engine's own rows (`sessions.tasks` over
-  `ListTasks`, re-read when the conversation's threads move), never a store of
-  the app's own.
+  never a popup, with whatever panel tab was in front stepped aside for it (any
+  kind, not only a lane's) — and both read the engine's own rows (`sessions.tasks`
+  over `ListTasks`, re-read when the conversation's stamp moves: its own row,
+  its children, and the last turn its agent finished — a bot's `update_task`
+  lands at a turn's end), never a store of the app's own.
 - **Tools and boundary.** `start_task`, `tasks` and `update_task` are offered
   only in a bot's **own conversation**: the conversation holds the container and
   the thread it starts does the work, so a thread starts no task of its own (the

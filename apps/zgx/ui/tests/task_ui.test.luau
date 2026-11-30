@@ -195,6 +195,48 @@ test("a task moved with nothing else moving leaves its chip at once", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("a turn ending with no row moving reads the conversation's tasks again", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("tasks")
+	app:frames(30)
+	-- (The host counts the store's own read: only the conversation's last
+	-- finished turn moves — no row's second, no thread's — so the read happens
+	-- because the stamp the strip reads at carries that turn, and not at all
+	-- without it.)
+	app:command("count_task_reads")
+	app:command("turn_ends")
+	app:frames(30)
+	expect(app:state("fixture_task_reads")).to_be(1)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a chip clicked with tabs that are not a lane's in front stands them aside too", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 900)
+	app:command("go_z1")
+	app:frames(30)
+	app:command("tasks")
+	app:command("panel_tabs")
+	app:frames(30)
+	-- (The archive's, a terminal's and a browser's: no lane among them, and the
+	-- browser in front of the pane.)
+	local before = panel(app, "chat:z1")
+	local count = #before.tabs
+	expect(count >= 3).to_be(true)
+	expect(before.active).to_be(before.tabs[count].id)
+	app:click('role:button "Open task Draft the migration notes"')
+	app:frames(30)
+	-- (Stepped aside, not closed: every tab is still there, and the pane is
+	-- what shows — the task's detail.)
+	expect(#panel(app, "chat:z1").tabs).to_be(count)
+	expect(panel(app, "chat:z1").active).to_be(nil)
+	expect((app:state("panel_bot_info_view") :: any).z1).to_be("task:tk6")
+	expect(app:error()).to_be(nil)
+end)
+
 test("an open task's chip carries a still glyph, not the working ring", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(1200, 800)

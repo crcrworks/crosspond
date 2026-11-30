@@ -60,10 +60,12 @@ conversation, because the pane is keyed by the chat it is beside.
 **Reads are the engine's, and only on a change.** `sessions.tasks` is one
 `ListTasks` call for a chat (`{ chatId }`, the app's connection naming no bot);
 `ui/account/tasks` keeps the answer per conversation and reads it again when the
-conversation's stamp moves — the same stamp `ListBotThreads` is read at
+conversation's stamp moves — the stamp `ListBotThreads` is read at
 (`account/bot_threads`), so a thread starting, working or settling reads both
-once. There is no timer, no second ledger, and no change to what a task or a
-thread does: the UI draws rows the engine already keeps.
+once, and the conversation's last finished turn with it, so a task a bot moves at
+a turn's end is read again with no row moving (errata, #124). There is no timer,
+no second ledger, and no change to what a task or a thread does: the UI draws
+rows the engine already keeps.
 
 ## Consequences
 
@@ -101,3 +103,20 @@ Three things this ADR said, or left unsaid, that the interface did not do:
   nothing else in the interface need move: the stamp the list is read at now
   carries the conversation's last finished turn as well as its row and its
   children's, so the chips follow a task that ends with no row moving.
+
+## Errata (issue #130)
+
+- **Any tab in front of the pane, not only a lane's.** The step-aside above was
+  scoped to `side_chat`/`subagent` lane tabs, so a chip clicked while a browser's,
+  a terminal's, the archive's or a plugin's tab was in front still set a view
+  behind it and appeared to do nothing. A chip click now stands aside whatever
+  tab is in front (`screens/panel/state`: `activate(key, nil)`, for both keys the
+  view is set on) — one rule for every kind. The tab is stepped aside, not
+  closed: it keeps its place and its state in the strip, a click away, and the
+  pane the task is read in is what shows.
+- **What makes the list read again is the stamp, not the store.** `task_ui`'s
+  regression test for the turn half seeded the store directly, so it passed
+  without the turn in the stamp. A test now moves only the conversation's last
+  finished turn — no row's second, no thread's — and counts the `sessions.tasks`
+  read the store makes: one with the turn in the stamp, none without it. The
+  store's rows to the chips stay a test of their own.

@@ -355,8 +355,10 @@ do
 		end,
 	}
 	-- A task moved with nothing else in the interface moving (issue #124): the
-	-- host's `ListTasks` answer landing in the store, as a bot's `update_task`
-	-- at a turn's end does — no thread's row and no chat's moving.
+	-- rows a `ListTasks` answer leaves, written straight into the store, with no
+	-- thread's row and no chat's moving. (It writes the store, so what makes the
+	-- store *read* again is said by `turn_ends` and `count_task_reads` below,
+	-- issue #130.)
 	ui.command {
 		id = "task_done",
 		title = "the bot marked its task done",
@@ -375,6 +377,59 @@ do
 				table.insert(list, row)
 			end
 			tasks.seed("s2", list)
+		end,
+	}
+	-- A turn ending with nothing else in the interface moving (issue #130): the
+	-- conversation's last finished turn moves, and no row's second, no status and
+	-- no thread's with it — as a bot's `update_task` landing at a turn's end
+	-- leaves the interface (the task it wrote comes back with a `ListTasks`
+	-- answer, not a row change).
+	ui.command {
+		id = "turn_ends",
+		title = "s2's agent finished a turn",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local chats = {}
+			for _, c in now.chats or {} do
+				local row = table.clone(c)
+				if row.id == "s2" then
+					row.turn = "t9"
+				end
+				table.insert(chats, row)
+			end
+			now.chats = chats
+			sessions.now:set(now)
+		end,
+	}
+	-- The host's own `ListTasks`, counted (issue #130): a conversation's tasks are
+	-- read again only because the store's stamp moved, and this says whether the
+	-- read was made at all. (A plain action settles with nil — zgx's `ui.actions`
+	-- — so the store keeps what an empty answer leaves; what the test watches is
+	-- that the host was asked.)
+	local reads = ui.state("fixture_task_reads", 0)
+	ui.command {
+		id = "count_task_reads",
+		title = "the host counts what reads a conversation's tasks",
+		run = function()
+			reads:set(0)
+			ui.actions {
+				["sessions.tasks"] = function(): ()
+					reads:set(reads:peek() + 1)
+				end,
+			}
+		end,
+	}
+	-- The conversation's panel holding tabs that are not a lane's (issue #130):
+	-- the archive's, a terminal's and a browser's, the browser in front. A chip
+	-- clicked with one of them in front has to stand it aside too.
+	ui.command {
+		id = "panel_tabs",
+		title = "z1's panel holds the archive, a terminal and a browser, the browser in front",
+		run = function()
+			local state = require("@app/screens/panel/state")
+			state.open("chat:z1", "bot_threads")
+			state.open("chat:z1", "terminal")
+			state.open("chat:z1", "browser", { url = "https://example.com" })
 		end,
 	}
 	-- Ada's own conversation (z1) with a thread it handed out: the thread's
