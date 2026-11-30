@@ -155,7 +155,12 @@ impl Tools {
         Ok(json!({
             "automations": rows,
             "note": if rows.is_empty() {
-                "No automations yet. Use `automation` with action `create`."
+                // A bot that sees the read tools but not `automation` is
+                // looking at a list its harness froze when the session
+                // started (Antigravity never re-lists MCP tools on resume,
+                // issue #99). The tool exists, so the honest answer is that
+                // the session is stale — not that creation is unimplemented.
+                "No automations yet. Use `automation` with action `create`. If this session's tool list has `automations` but no `automation`, the harness froze that list when the session started: the creating tool exists, so say the session's tools are out of date rather than that automation creation is unavailable."
             } else {
                 "Each row says what fires when (`triggerText`), its state (`status`: active, paused, held while the person is away, or blocked), the slot it waits for (`nextDueAt`) and what its last run came to."
             },

@@ -25,7 +25,7 @@ mod zeron;
 
 pub use http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
 pub use jsonrpc::serve_stdio;
-pub use tools::{ListedTool, ToolDef, Tools};
+pub use tools::{ListedTool, ToolDef, Tools, offered};
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
 pub use zeron::{Delegation, Origin, Crosspond};
 

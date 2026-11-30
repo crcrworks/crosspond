@@ -346,7 +346,7 @@ impl SessionsEngine {
                     .inner
                     .zeron_mcp(chat_id, side_chats_only, harness.wakes_on_background())
                 {
-                    Some((server, grant)) => (Some(server), grant),
+                    Some((server, grant, _tools)) => (Some(server), grant),
                     None => (None, None),
                 };
             request.mcp = mcp.clone();
