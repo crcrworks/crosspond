@@ -88,6 +88,10 @@ export type Session = {
 	tasks: { any }?,
 	-- A line about it (a failed send, a run that stopped), or nil.
 	notice: any?,
+	-- The bot whose own conversation this is (the chat row's `botId`, chat.rs
+	-- `session_value`): nil in the person's own chat. What makes its replies
+	-- speaker cards (issue #55).
+	bot: string?,
 }
 export type Catalog = { state: string, harnesses: { ds.Harness }, models: { ds.Model } }
 export type Request = {

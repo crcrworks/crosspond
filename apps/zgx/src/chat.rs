@@ -3052,6 +3052,9 @@ impl View {
             let mut seen = Subagents::default();
             // The latest prompt and when it was sent (seconds).
             let mut prompt: Option<(String, f64)> = None;
+            // The row that opened the turn it is in (a prompt, a wake): what
+            // groups a bot conversation's rows (issue #55).
+            let mut turn: Option<String> = None;
             for (at, e) in entries.iter_mut().enumerate() {
                 if e.id.is_empty() {
                     list.extend(e.json.as_ref().and_then(|json| {
@@ -3063,6 +3066,7 @@ impl View {
                     && json["role"].as_str() == Some("user")
                 {
                     prompt = Some((e.id.to_string(), json["createdAt"].as_f64().unwrap_or(0.) / 1000.));
+                    turn = Some(e.id.to_string());
                 }
                 let row = match (built.get(&e.id), &e.json) {
                     (Some(row), _) => row.clone(),
@@ -3077,7 +3081,15 @@ impl View {
                     }
                     (None, None) => Built::default(),
                 };
-                list.extend(row.row.map(|shown| from_its_send(shown, &e.id, prompt.as_ref())));
+                let in_bot = context.bot.as_deref().is_some_and(|bot| !bot.is_empty());
+                list.extend(row.row.map(|shown| {
+                    let shown = from_its_send(shown, &e.id, prompt.as_ref());
+                    match (&turn, in_bot) {
+                        (_, false) => shown,
+                        (Some(turn), true) => with_fields(shown, [("turn", Value::from(turn.as_str()))]),
+                        (None, true) => with_fields(shown, [("turn", Value::Nil)]),
+                    }
+                }));
                 seen.add(row.subagents.as_deref());
                 if at < whole_from && e.json.is_some() {
                     settle(e, at, older_todo);
@@ -5644,6 +5656,44 @@ fn wake_row(id: &str) -> Value {
     Value::record([("id", Value::from(id)), ("role", Value::from("wake")), ("text", Value::from(""))])
 }
 
+/// Why a bot's turn started, as a row of its own (`role = "notice"`): the
+/// machinery is neither the person's words nor the bot's speech, so it is a
+/// quiet seam in a bot's conversation (issue #55). The words are the UI's
+/// (`ds/transcript`'s notice), from the label's own fields.
+fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel) -> Value {
+    let mut notice: Vec<(std::rc::Rc<str>, Value)> = vec![("kind".into(), Value::from(""))];
+    match label {
+        zeron_proto::TurnLabel::Result { about } => {
+            notice = vec![("kind".into(), Value::from("result")), ("about".into(), Value::from(about.as_str()))];
+        }
+        zeron_proto::TurnLabel::Mention { chat } => {
+            notice = vec![("kind".into(), Value::from("mention"))];
+            if let Some(chat) = chat {
+                notice.push(("chat".into(), Value::from(chat.as_str())));
+            }
+        }
+        zeron_proto::TurnLabel::Owed => {
+            notice = vec![("kind".into(), Value::from("owed"))];
+        }
+        zeron_proto::TurnLabel::Undelivered { to } => {
+            notice = vec![("kind".into(), Value::from("undelivered")), ("to".into(), Value::from(to.as_str()))];
+        }
+        zeron_proto::TurnLabel::Automation { name } => {
+            notice = vec![("kind".into(), Value::from("automation")), ("name".into(), Value::from(name.as_str()))];
+        }
+        // (Mail is a speaker's own row, never a notice.)
+        zeron_proto::TurnLabel::Message { .. } | zeron_proto::TurnLabel::Reply { .. } => {}
+    }
+    Value::record([
+        ("id", Value::from(id)),
+        ("role", Value::from("notice")),
+        ("text", Value::from("")),
+        ("notice", Value::record(notice)),
+        ("speaker", Value::record([("kind", Value::from("system"))])),
+        ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+    ])
+}
+
 /// An entry as ds/transcript's message; nil for one it doesn't show. `bot` is
 /// the chat row's `botId`: `Some` only in a bot's own conversation.
 pub(crate) fn message(entry: &Json, model: Option<&str>, bot: Option<&str>) -> Option<Value> {
@@ -5693,23 +5743,38 @@ pub(crate) fn message_in(
             // no bot. The same words typed by the person in their own chat are
             // exactly that: their first line is not machinery to hide, and
             // their words are not a bot's.
-            let mut bot_sender = Value::Nil;
+            let in_bot = bot.is_some_and(|bot| !bot.is_empty());
+            let bot_sender = Value::Nil;
+            let mut speaker = if in_bot {
+                Value::record([("kind", Value::from("person"))])
+            } else {
+                Value::Nil
+            };
+            let mut mail: Option<&str> = None;
             let mut text = text;
-            if bot.is_some_and(|bot| !bot.is_empty())
+            if in_bot
                 && let Some((label, body)) = zeron_proto::TurnLabel::parse(&text)
-                && let Some(from) = match &label {
-                    zeron_proto::TurnLabel::Message { from } => Some(from),
-                    zeron_proto::TurnLabel::Reply { from } => Some(from),
-                    _ => None,
-                }
             {
-                bot_sender = Value::record([
-                    // No chat to open: a bot's conversation is not the person's
-                    // to jump to from here (its name is the whole attribution).
-                    ("chat", Value::from("")),
-                    ("title", Value::from(from.as_str())),
-                ]);
-                text = body.to_owned();
+                match &label {
+                    zeron_proto::TurnLabel::Message { from }
+                    | zeron_proto::TurnLabel::Reply { from } => {
+                        // Another bot spoke: its words are its speaker card's
+                        // (issue #55), so the row says who, and which direction.
+                        speaker = Value::record([
+                            ("kind", Value::from("bot")),
+                            ("name", Value::from(from.as_str())),
+                        ]);
+                        mail = Some(match &label {
+                            zeron_proto::TurnLabel::Reply { .. } => "reply",
+                            _ => "message",
+                        });
+                        text = body.to_owned();
+                    }
+                    // Every other label is Crosspond's machinery (a thread's
+                    // result, a mention, a promise, an automation, a message
+                    // that didn't land): a notice row, not speech.
+                    _ => return Some(notice_row(id, entry["createdAt"].as_f64().unwrap_or(0.) / 1000., &label)),
+                }
             }
             let text = text.as_str();
             // A message from another chat: its routing header is the agent's to
@@ -5739,7 +5804,7 @@ pub(crate) fn message_in(
             // Always its time under it, as the shipping app's prompts carry
             // it (the strip shows on hover), and its words to copy.
             let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
-            Some(Value::record([
+            let mut fields = vec![
                 ("id", Value::from(id)),
                 ("role", Value::from("user")),
                 ("text", Value::from(words.as_str())),
@@ -5747,7 +5812,16 @@ pub(crate) fn message_in(
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
-            ]))
+            ];
+            // (Who this row is from, only where a bot's own conversation reads
+            // it: the person, or the bot whose mail woke it. Issue #55.)
+            if in_bot {
+                fields.push(("speaker", speaker));
+                if let Some(mail) = mail {
+                    fields.push(("mail", Value::from(mail)));
+                }
+            }
+            Some(Value::record(fields))
         }
         "assistant" => {
             let streaming = entry["status"].as_str() == Some("streaming");
@@ -5777,6 +5851,15 @@ pub(crate) fn message_in(
             ];
             if let Some(model) = model {
                 fields.push(("model", Value::from(model)));
+            }
+            // In the bot's own conversation, its reply is its speaker's words
+            // (issue #55): the card's header says who, from the row, never from
+            // its text.
+            if let Some(bot) = bot.filter(|bot| !bot.is_empty()) {
+                fields.push(("speaker", Value::record([
+                    ("kind", Value::from("bot")),
+                    ("id", Value::from(bot)),
+                ])));
             }
             // Its time and words to copy once it has settled, as the
             // shipping app's strip under a reply ("No timestamp hover
@@ -8900,11 +8983,13 @@ mod tests {
         assert!(is(m.field("text"), typed));
     }
 
-    /// Mail from another bot: the label is machinery (never shown), the words
-    /// are the sender's, and the sender is named over them. Every other label
-    /// stays as it is — there it is the only thing saying why the bot woke.
+    /// Mail from another bot, in its own conversation: the label is machinery
+    /// (never shown), the words are the sender's — and the row says who spoke
+    /// (issue #55), so the UI draws a speaker card, never the person's bubble.
+    /// Every other label is a machine event: a notice row of its own, with its
+    /// fields, no words to mistake for speech.
     #[test]
-    fn mail_from_another_bot_hides_its_label_and_names_the_sender() {
+    fn mail_from_another_bot_is_a_speakers_row_and_machinery_is_a_notice() {
         // The shape the engine writes: an entry names no bot; the *chat row*
         // says whose conversation it is (`registry.rs`, `botId`).
         let said = |text: &str| json!({ "id": "u", "role": "user",
@@ -8914,31 +8999,43 @@ mod tests {
         let in_persons = |entry: &Json| message(entry, None, None);
         let m = in_bot(&said(&zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the pond test is red")))
             .unwrap();
-        let sender = m.field("sender").unwrap();
-        assert!(is(sender.field("title"), "Ada"), "{sender:?}");
+        assert!(is(m.field("role"), "user"), "{m:?}");
+        assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)));
+        let speaker = m.field("speaker").unwrap();
+        assert!(is(speaker.field("kind"), "bot"), "{speaker:?}");
+        assert!(is(speaker.field("name"), "Ada"), "{speaker:?}");
+        assert!(is(m.field("mail"), "message"), "{m:?}");
         assert!(is(m.field("text"), "the pond test is red"));
         assert!(is(m.field("copy"), "the pond test is red"), "the label is not copied as words");
         let m = in_bot(&said(&zeron_proto::TurnLabel::Reply { from: "Bo".into() }.message("on it"))).unwrap();
-        assert!(is(m.field("sender").and_then(|s| s.field("title")), "Bo"));
+        assert!(is(m.field("speaker").and_then(|s| s.field("name")), "Bo"));
+        assert!(is(m.field("mail"), "reply"));
         assert!(is(m.field("text"), "on it"));
-        // A mention, an owed promise, an undelivered turn: no sender, and the
-        // label stays (it is why the bot woke).
-        for text in [
-            zeron_proto::TurnLabel::Mention { chat: None }.message("look at this"),
-            zeron_proto::TurnLabel::Owed.message("still unfixed"),
-            zeron_proto::TurnLabel::Undelivered { to: "Ada".into() }.message("gone"),
+        // A mention, an owed promise, an undelivered turn, a thread's result, an
+        // automation: a notice, the label's own fields saying why the bot woke
+        // — and none of the words, which were the bot's to read.
+        for (text, kind) in [
+            (zeron_proto::TurnLabel::Mention { chat: None }.message("look at this"), "mention"),
+            (zeron_proto::TurnLabel::Mention { chat: Some("s2".into()) }.message("look at this"), "mention"),
+            (zeron_proto::TurnLabel::Owed.message("still unfixed"), "owed"),
+            (zeron_proto::TurnLabel::Undelivered { to: "Ada".into() }.message("gone"), "undelivered"),
+            (zeron_proto::TurnLabel::Result { about: "the parser".into() }.message("done"), "result"),
+            (zeron_proto::TurnLabel::Automation { name: "the sweep".into() }.message("tick"), "automation"),
         ] {
             let m = in_bot(&said(&text)).unwrap();
-            assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{text}");
-            assert!(is(m.field("text"), &text), "{text}");
+            assert!(is(m.field("role"), "notice"), "{text}: {m:?}");
+            assert!(is(m.field("text"), ""), "{text}: {m:?}");
+            assert!(is(m.field("notice").and_then(|n| n.field("kind")), kind), "{text}: {m:?}");
+            assert!(is(m.field("speaker").and_then(|s| s.field("kind")), "system"), "{m:?}");
         }
         // The person's own words, in their own chat (no `botId` on the row):
         // text that merely starts like mail keeps its first line and is nobody
-        // else's.
+        // else's, and carries no speaker.
         let typed = zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("my own note");
         let m = in_persons(&said(&typed)).unwrap();
         assert!(m.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{m:?}");
         assert!(is(m.field("text"), &typed), "{m:?}");
+        assert!(m.field("speaker").is_none_or(|s| matches!(s, Value::Nil)), "{m:?}");
         // And through the row builder a real view uses: what decides is the
         // *chat row* it is built with (`build_context` reads the row's `botId`),
         // not anything on the entry.
@@ -8946,12 +9043,21 @@ mod tests {
         assert_eq!(bot_of_chat(&json!({ "id": "mine" })), None);
         let mail = zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("the pond test is red");
         let built = built_entry(&said(&mail), "ada-chat", None, None, Some("ada")).unwrap();
-        assert!(is(built.field("sender").and_then(|s| s.field("title")), "Ada"), "{built:?}");
+        assert!(is(built.field("speaker").and_then(|s| s.field("name")), "Ada"), "{built:?}");
         assert!(is(built.field("text"), "the pond test is red"), "{built:?}");
         let not_mail = built_entry(&said(&mail), "mine", None, None, bot_of_chat(&json!({ "id": "mine" })).as_deref())
             .unwrap();
         assert!(not_mail.field("sender").is_none_or(|s| matches!(s, Value::Nil)), "{not_mail:?}");
         assert!(is(not_mail.field("text"), &mail), "{not_mail:?}");
+        // A bot's reply says who spoke, and the person's prompt says so too: a
+        // bot's conversation can group its turns by the row alone.
+        let reply = json!({ "id": "a", "role": "assistant", "createdAt": 0,
+            "parts": [{ "kind": "text", "id": "t", "text": "done" }] });
+        let row = in_bot(&reply).unwrap();
+        assert!(is(row.field("speaker").and_then(|s| s.field("kind")), "bot"));
+        assert!(is(row.field("speaker").and_then(|s| s.field("id")), "ada"));
+        let prompt = in_bot(&said("hello")).unwrap();
+        assert!(is(prompt.field("speaker").and_then(|s| s.field("kind")), "person"));
     }
 
     /// Chats attached travel in a block after the words (carried.luau

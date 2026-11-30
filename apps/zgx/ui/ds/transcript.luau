@@ -46,6 +46,7 @@ local Icon = require("@self/icon")
 local Markdown = require("@self/markdown")
 local UserMessage = require("@self/user_message")
 local BotMessage = require("@self/bot_message")
+local SpeakerCard = require("@self/speaker_card")
 local AutomationCard = require("@self/automation_card")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
@@ -65,6 +66,13 @@ local motion = require("@self/motion")
 local locale = require("@self/locale")
 
 export type Tool = Activity.Tool
+-- Who spoke (issue #55), as a row says it: a bot (its id where the engine has
+-- one, the name a turn's label gave it), the person, or the machinery. Never
+-- read from the words.
+export type Speaker = SpeakerCard.Speaker & { kind: string? }
+-- Why a bot's turn started, where nothing of it is anyone's speech: a machine
+-- event (ds/transcript's notice), never a speaker card.
+export type Notice = { kind: string, about: string?, chat: string?, to: string?, name: string? }
 export type Message = {
 	id: string,
 	-- A person's, a reply, or the seam where the chat moved to another
@@ -76,7 +84,11 @@ export type Message = {
 	-- (the engine's `botReply` seam; ds/bot_message draws it).
 	-- `automation`: an automation's card, said in the conversation it was made
 	-- from (the engine's `automation` seam; ds/automation_card draws it).
-	role: "user" | "assistant" | "switch" | "wake" | "bot" | "automation",
+	-- `notice`: a machine's own event in a bot's conversation (a thread
+	-- finished, a mention, a promise due, an automation firing, mail that
+	-- didn't land): a quiet seam of its own, never a speaker's words (issue
+	-- #55).
+	role: "user" | "assistant" | "switch" | "wake" | "bot" | "automation" | "notice",
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
@@ -121,10 +133,28 @@ export type Message = {
 	to_mark: Mark.Name?,
 	-- A person's that another chat sent: which, and its title when it was sent.
 	sender: { chat: string, title: string }?,
+	-- Who spoke, where the row says so (a bot's own conversation carries it on
+	-- every row, issue #55): `{ kind = "bot" | "person" | "system", id?,
+	-- name?, handle? }`. Attribution is the engine's, never a guess from the
+	-- text.
+	speaker: Speaker?,
+	-- The row that opened its turn (its prompt, or the wake it came from): a
+	-- bot conversation's rows grouped without guessing (issue #55).
+	turn: string?,
+	-- Why a bot's turn started, where none of it is anyone's speech: a machine
+	-- event, drawn as a quiet seam.
+	notice: Notice?,
+	-- Mail from another bot: which way it went ("message" | "reply").
+	mail: string?,
 }
 
 export type Props = {
 	messages: State<{ Message }>,
+	-- The bot whose own conversation this is (the chat row's `botId`, resolved
+	-- to its name and handle), nil in the person's own chat: its replies are
+	-- speaker cards (ds/speaker_card), and the machinery that wakes it is a
+	-- quiet seam rather than something the person said (issue #55).
+	speaker: (() -> Speaker?)?,
 	offset: State<number>?,
 	-- Its name, for a transcript shown beside the chat page's (a side
 	-- chat's): its kept states are its own, and `send` and `latest` reach
@@ -464,6 +494,77 @@ local function seam(m: Message): Node
 			},
 			switch_side(m.to, m.to_mark),
 		},
+	}
+end
+
+-- A machine's own event in a bot's conversation (issue #55): why its turn
+-- started when none of it is the person's or the bot's to say. Never a speaker
+-- card — a thread finishing is not the bot speaking — so it reads as a quiet
+-- seam of its own, its words the label's own fields (never parsed from text).
+local function notice_words(m: Message): string
+	local n = m.notice or { kind = "" }
+	if n.kind == "result" then
+		return locale.s("ds.transcript.notice.result", { about = if (n.about or "") ~= "" then n.about else "a thread" })
+	elseif n.kind == "mention" then
+		return if (n.chat or "") ~= ""
+			then locale.s("ds.transcript.notice.mention", { chat = n.chat })
+			else locale.s("ds.transcript.notice.mentioned")
+	elseif n.kind == "owed" then
+		return locale.s("ds.transcript.notice.owed")
+	elseif n.kind == "undelivered" then
+		return locale.s("ds.transcript.notice.undelivered", { to = if (n.to or "") ~= "" then n.to else "a bot" })
+	elseif n.kind == "automation" then
+		return locale.s("ds.transcript.notice.automation", { name = if (n.name or "") ~= "" then n.name else "an automation" })
+	end
+	return locale.s("ds.transcript.notice.other")
+end
+
+-- The glyph that says which machine event it is, in the seam's quiet ink.
+local function notice_icon(m: Message): string
+	local kind = (m.notice or {}).kind
+	if kind == "result" then
+		return "check-circle"
+	elseif kind == "mention" then
+		return "bot"
+	elseif kind == "owed" then
+		return "clock-circle"
+	elseif kind == "undelivered" then
+		return "danger-triangle"
+	elseif kind == "automation" then
+		return "calendar"
+	end
+	return "bell"
+end
+
+local function notice_row(m: Message): Node
+	return ui.row {
+		role = "group",
+		label = locale.t("ds.transcript.notice.label"),
+		-- What it is, for a plugin's selector (and the message it is in).
+		class = "message message-notice",
+		provide = { message = m.id },
+		w_full = true,
+		items = "center",
+		gap = ui.raw(6, "Crosspond's caption gap"),
+		selectable = false,
+		Icon { name = notice_icon(m), size = 12, color = "$text.tertiary" },
+		ui.text {
+			function(): string
+				return notice_words(m)
+			end,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+		ui.show(function(): boolean
+			return (m.at or "") ~= ""
+		end, ui.text {
+			function(): string
+				return m.at or ""
+			end,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+			opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
+		}),
 	}
 end
 
@@ -1310,7 +1411,10 @@ local function reply(
 	draft: State<Draft>?,
 	hovered: () -> boolean,
 	compact: (() -> boolean)?,
-	view: View?
+	view: View?,
+	-- Drawn inside a speaker card (a bot's own conversation, issue #55): the
+	-- card is the row, so this is only its words and work.
+	card: boolean?
 ): Node
 	local function now(): Message
 		return row:get()
@@ -1327,11 +1431,13 @@ local function reply(
 		return n.text
 	end
 	return ui.column {
-		role = "article",
-		label = locale.t("ds.transcript.reply"),
-		hook = "chat.message.reply",
-		class = "message message-assistant",
-		provide = { message = m.id },
+		-- (In a speaker card the card owns the row: its boundary, its label and
+		-- what lands in it.)
+		role = if card then nil else "article",
+		label = if card then nil else locale.t("ds.transcript.reply"),
+		hook = if card then nil else "chat.message.reply",
+		class = if card then nil else "message message-assistant",
+		provide = if card then nil else { message = m.id },
 		w_full = true,
 		gap = "$space.3",
 		if m.runs ~= nil or (m.blocks ~= nil and m.streaming)
@@ -2640,6 +2746,14 @@ local function Transcript(props: Props): Node
 					return SEAM_GAP
 				end
 			end
+			-- (Rows of one turn (a bot's reply after its notice, or a reply
+			-- continued) go on from each other, not a turn's gap apart.)
+			if m.turn ~= nil and index:get() > 1 then
+				local prev = messages:at(index:get() - 1)
+				if prev and prev.turn == m.turn then
+					return 0
+				end
+			end
 			return TURN_GAP
 		end
 		local function hovered(): boolean
@@ -2721,11 +2835,22 @@ local function Transcript(props: Props): Node
 						end
 					end,
 				if m.role == "switch" then seam(m)
-					elseif m.role == "bot" then BotMessage { m }
-					elseif m.role == "automation" then AutomationCard { m }
+					elseif m.role == "bot" then BotMessage { m = m }
+					elseif m.role == "notice" then notice_row(m)
+					elseif m.role == "automation" then AutomationCard { m = m }
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
 						provide = { message = m.id },
+						waiting_line(state, nil, props.turn_state),
+					}
+					-- (Mail from another bot in its own conversation: the sender
+					-- speaks, as its card's header says — never the person's
+					-- bubble (issue #55).)
+					elseif mine and m.speaker and m.speaker.kind == "bot" then ui.column {
+						w_full = true,
+						gap = "$space.2",
+						BotMessage { m = m },
+						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
 					}
 					elseif mine then ui.column {
@@ -2752,6 +2877,19 @@ local function Transcript(props: Props): Node
 						},
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
+					}
+					-- A bot's own reply (issue #55): its speaker card, with its work
+					-- and its one working state inside the same boundary.
+					elseif props.speaker and props.speaker() ~= nil then SpeakerCard {
+						speaker = props.speaker() :: Speaker,
+						id = m.id,
+						-- (Still a reply to a plugin's selector: the card is what a
+						-- reply is now.)
+						hook = "chat.message.reply",
+						class = "message message-assistant message-bot-speech",
+						body = function(): Node
+							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }, true)
+						end,
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
 			},

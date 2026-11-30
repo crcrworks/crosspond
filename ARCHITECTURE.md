@@ -116,7 +116,7 @@ Send/steer/interrupt/respondInput are durable command entries in the session doc
 A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn is a row in a profile-scoped `bot-turns.json` (`crates/engine/src/bot_turns.rs`), written durably **before** anything acts on it, and drained by one engine task: the oldest turn of each chat, retried with a bounded backoff while that chat is busy (deferred, never dropped), and settled only after `DocHost::deliver_wake` accepted it. Exactly-once comes from the row's id being the doc message id: the row is marked claimed before the hand-over, and at boot a claimed row whose message is in the transcript is settled (its run, if it died, is boot recovery's) while one whose message is not waits again. Turns carry a label — `[message from …]`, `[reply from …]`, `[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]` (`crates/proto/src/bot_turn.rs`) — on the first line of the message, in the transcript and the prompt alike; bodies are quoted against forged labels, and the bot's prompt (assembled by `BotStore`) tells it the label is machinery to be neither quoted nor answered. `WakeBot` writes a turn; `ListBotTurns` shows what is still owed.
 
 ### Bot-to-bot mail
-Loose, natural-language, asynchronous conversation between bots is first-class (ADR 0008). A bot writes with `MessageBot {bot|botId|name, text, reply?, fromChatId?}`, which resolves the recipient (id, unique id prefix, else exact name), refuses by name what cannot land (unknown, archived, an ambiguous name, a conversation archived or hosted elsewhere, a sender that is not a bot's own conversation), and **enqueues a turn** in the recipient's queue rather than delivering it: the sender's call returns at once and never waits. The recipient is woken with `[message from <name>]`; its own answer, sent with `reply: true`, arrives in the sender's conversation as `[reply from <name>]`. A message whose recipient goes away between the send and the delivery comes back as `[undelivered to <name>]` in the sender's conversation, never a silent drop. `ListBots` is the address book an agent reads; both methods are on the agent-scoped allow-list, and the engine signs the message with the calling chat's bot (`ZERON_BOT_ID`, set only for a bot's own conversation, never for a thread it spawned). The app shows a bot's mail as a bubble with the sender named over it, the label itself hidden — only in a chat whose row carries a `botId` (a bot's own conversation; transcript entries never name a bot), never in the person's own text that happens to start alike.
+Loose, natural-language, asynchronous conversation between bots is first-class (ADR 0008). A bot writes with `MessageBot {bot|botId|name, text, reply?, fromChatId?}`, which resolves the recipient (id, unique id prefix, else exact name), refuses by name what cannot land (unknown, archived, an ambiguous name, a conversation archived or hosted elsewhere, a sender that is not a bot's own conversation), and **enqueues a turn** in the recipient's queue rather than delivering it: the sender's call returns at once and never waits. The recipient is woken with `[message from <name>]`; its own answer, sent with `reply: true`, arrives in the sender's conversation as `[reply from <name>]`. A message whose recipient goes away between the send and the delivery comes back as `[undelivered to <name>]` in the sender's conversation, never a silent drop. `ListBots` is the address book an agent reads; both methods are on the agent-scoped allow-list, and the engine signs the message with the calling chat's bot (`ZERON_BOT_ID`, set only for a bot's own conversation, never for a thread it spawned). The app shows a bot's mail as **that bot's speaker card**, the label itself hidden — only in a chat whose row carries a `botId` (a bot's own conversation; transcript entries never name a bot), never in the person's own text that happens to start alike (ADR 0021).
 
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?, project?, model?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
@@ -245,6 +245,31 @@ tool call, shows without reopening the page.
 it with `control.value` into one computed and the rows loop that, never the prop
 itself — the shell hands in a `ui.computed`, a state userdata that a `for … in`
 over errors (issue #17, [ADR 0010](docs/adr/0010-read-a-sidebar-prop-with-control-value.md)).
+
+### A bot's conversation is speakers, drawn as cards (ADR 0021)
+A bot's own conversation (`RowContext::bot`, the chat row's `botId`) is not one
+person talking to one agent, so its transcript is not one column of text: the
+bot's reply is a **speaker card** (`ui/ds/speaker_card.luau`) — left-aligned,
+the conversation's whole measure, a bordered card whose header names the bot
+(its avatar placeholder, its name, and a quiet note about how it came to speak
+here) and whose body holds long-form markdown, code, pictures, the turn's work
+(`ui/ds/activity`) and, inside the same boundary, its one working state (in the
+reply's own foot lane; there is no second floating working line in a bot's
+conversation). Rows say who spoke and which turn they belong to, never from
+their text: `chat.rs`'s `message_in` adds `speaker`
+(`{kind = "bot" | "person" | "system", id?, name?}`) and `publish_messages` adds
+`turn` (the id of the row that opened it — a prompt, a wake, another bot's
+mail) to every row of a bot's conversation, and `ds/transcript` groups and draws
+from those. Mail from another bot is that bot's card (`[message from Pond]` →
+"wrote here", `[reply from Pond]` → "replied here"), an ordinary `user` row
+carrying `speaker.kind = "bot"` and `mail`, so it opens the turn without
+pretending to be the person's bubble. The machinery that wakes the bot
+(`[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]`,
+`[automation: …]`) is neither: a quiet `role = "notice"` seam carrying the
+label's own fields (`notice = {kind, about?, chat?, to?, name?}`), its body left
+to the bot, so a machine event never pretends to be bot speech. The person's own
+chat keeps its transcript unchanged; a bot's mention answer posted back into it
+(`role = "bot"`) is a speaker card there too, since the words are a bot's.
 
 ### A bot's working folder is its home (ADR 0012)
 

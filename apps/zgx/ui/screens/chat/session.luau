@@ -298,6 +298,22 @@ local function Session(id: Id?): Node
 						keep = shared.anchor,
 						-- The session shown: another one swaps its rows.
 						session = shared.shown,
+						-- The bot whose own conversation this is (issue #55):
+						-- its replies are speaker cards, and the machinery that
+						-- wakes it is a seam, not something the person said.
+						speaker = function(): T.Speaker?
+							local s = store.session:get()
+							local id = if s then s.bot else nil
+							if not id or id == "" then
+								return nil
+							end
+							for _, bot in sessions.bots:get() do
+								if bot.id == id then
+									return { kind = "bot", id = bot.id, name = bot.name, handle = bot.handle }
+								end
+							end
+							return { kind = "bot", id = id }
+						end,
 						-- (A chat switched back to: whether it was left at its end.)
 						was_at_end = function(id: string): boolean?
 							return if entering and entering.id == id then entering.at_end else nil
