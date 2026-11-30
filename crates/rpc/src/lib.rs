@@ -458,6 +458,44 @@ pub mod methods {
     /// is spent by the move it allowed. `escalate` is a durable outcome: the
     /// run does not move on it, and the person decides.
     pub const RECORD_WORKFLOW_VERDICT: &str = "RecordWorkflowVerdict";
+    /// `StartWorkflowFanOut {run? | task?, children, join?, quorum?}` →
+    /// `{fanout, run}`: build independent child executions of the stage the run
+    /// is in, and record their identities (issue #89).
+    ///
+    /// Each child is a chat the engine makes here — a child of the chat that did
+    /// the work, read-only unless the caller asked otherwise, no bot, marked
+    /// with `ZERON_WORKFLOW_CHILD=<child id>` — so the tool surface that could
+    /// move or certify the run is absent by construction. A child reports with
+    /// `workflow_child_report` alone. Asking twice for the same stage and visit
+    /// returns the same fan-out and sends only the briefs a crash left unsent,
+    /// so a restart never duplicates a child that already ran.
+    pub const START_WORKFLOW_FAN_OUT: &str = "StartWorkflowFanOut";
+    /// `RecordWorkflowChildOutcome {child?, outcome, reason?, content?}` →
+    /// `{child, run}`: write down what one child ended with (issue #89).
+    ///
+    /// The content is written to the run's own directory and the row to the
+    /// ledger, so the join reads an immutable reference. A child records its
+    /// own; the chat walking the run may record `failed` or `cancelled` for one
+    /// that cannot report, never `succeeded` on its behalf.
+    pub const RECORD_WORKFLOW_CHILD_OUTCOME: &str = "RecordWorkflowChildOutcome";
+    /// `JoinWorkflowFanOut {run? | task?}` → `{fanout, run}`: collect the
+    /// children of the stage the run is in (issue #89).
+    ///
+    /// The join is the machine's, not the prose's: it refuses while a child it
+    /// has not heard from is running (naming it) and while the declared rule —
+    /// `all`, `any` or `quorum` — is unsatisfied (naming the children that
+    /// failed). Children still running under `any`/`quorum` are cancelled with
+    /// the join's reason, so every child ends with an outcome on the record, and
+    /// a stage does not advance on an unjoined fan-out.
+    pub const JOIN_WORKFLOW_FAN_OUT: &str = "JoinWorkflowFanOut";
+    /// `AbandonWorkflowFanOut {run? | task?, reason}` → `{fanout, run}`: give up
+    /// on the children of the stage the run is in, on the record (issue #89).
+    ///
+    /// A child that will never report must not hang the parent, and a join that
+    /// silently timed out would be the silence the ledger exists to prevent: the
+    /// reason is recorded, the running children are cancelled with it, and the
+    /// stage may move on with the abandonment visible.
+    pub const ABANDON_WORKFLOW_FAN_OUT: &str = "AbandonWorkflowFanOut";
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
     /// project?}` → `{task, thread, run}`: open one unit of work — a durable
     /// container with the thread doing it (issue #47, ADR 0022).
@@ -1365,6 +1403,16 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::RECORD_WORKFLOW_ARTIFACT
             | methods::START_WORKFLOW_JUDGMENT
             | methods::RECORD_WORKFLOW_VERDICT
+            // Cross-chat execution (issue #89): a stage fans out into children
+            // the engine builds (read-only by construction where the caller asks
+            // for judgment), each child reports its own outcome, and the parent
+            // joins them on a declared rule. The engine pins a child to its own
+            // row and the work chat to its own run, so neither can speak for
+            // another context.
+            | methods::START_WORKFLOW_FAN_OUT
+            | methods::RECORD_WORKFLOW_CHILD_OUTCOME
+            | methods::JOIN_WORKFLOW_FAN_OUT
+            | methods::ABANDON_WORKFLOW_FAN_OUT
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the
