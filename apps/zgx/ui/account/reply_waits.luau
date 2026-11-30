@@ -99,8 +99,9 @@ function M.follow(chat: string?, stamp: string)
 end
 
 -- The stamp a chat's waits are read at: its own row as the sidebar shows it
--- (a turn moving, mail arriving, a reply landing), and the clock's quarter
--- hour, so a wait that has gone quiet says how long it has been quiet.
+-- (a turn moving, mail arriving, a reply landing). There is no clock term: an
+-- idle chat is not re-read, so a quiet wait shows the age it had when the chat
+-- last moved — the same stillness the transcript beside it has.
 function M.stamp(chat: string?): string
 	if chat == nil then
 		return ""

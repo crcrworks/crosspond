@@ -303,16 +303,16 @@ impl ReplyExpectationStore {
         reply_turn_id: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<CloseOutcome, String> {
-        let Some(row) = self.get(id) else {
-            return Err(format!("no such reply expectation: {id}"));
-        };
-        if !row.is_open() {
-            return Ok(CloseOutcome::AlreadyClosed(row));
-        }
         let note = note
             .map(|note| note.trim().to_string())
             .filter(|note| !note.is_empty());
-        let closed = self.change(id, |row| {
+        // The open check and the write are one step: a reply and a decline
+        // racing on the same wait leave one winner, and the other is told the
+        // row is already closed rather than reporting a close it didn't make.
+        let outcome = self.change(id, |row| {
+            if !row.is_open() {
+                return None;
+            }
             row.status = resolution.status();
             row.closing = Some(ReplyExpectationClosing {
                 resolution,
@@ -320,9 +320,11 @@ impl ReplyExpectationStore {
                 reply_turn_id,
                 at: now,
             });
+            Some(())
         });
-        match (closed, self.get(id)) {
-            (Some(()), Some(row)) => Ok(CloseOutcome::Closed(row)),
+        match (outcome, self.get(id)) {
+            (Some(Some(())), Some(row)) => Ok(CloseOutcome::Closed(row)),
+            (Some(None), Some(row)) => Ok(CloseOutcome::AlreadyClosed(row)),
             _ => Err(format!("no such reply expectation: {id}")),
         }
     }
@@ -355,6 +357,15 @@ impl ReplyExpectationStore {
             row.wake.last_wake_turn_id = Some(turn_id.to_string());
             row.check_at = check_at;
         });
+    }
+
+    /// Move a wait's next look without raising anyone: the watchdog looked and
+    /// could not (the owner is gone, archived, or its conversation is not here
+    /// to queue for). Without this, a due row it cannot raise is re-examined
+    /// every tick for as long as it stays open. Also how a check is made due
+    /// sooner, which is what a test of the overdue path does.
+    pub fn defer_until(&self, id: &str, check_at: DateTime<Utc>) {
+        self.change(id, |row| row.check_at = check_at);
     }
 
     /// Subscribe to the ledger's changes (the watchdog's wake-up).
@@ -475,9 +486,16 @@ impl Supervisor {
             {
                 continue;
             }
+            let recheck = self.expectations.timing().recheck;
+            let next = now + chrono::Duration::from_std(recheck).unwrap_or_default();
             if self.wake(&row, now) {
-                let recheck = self.expectations.timing().recheck;
-                let next = now + chrono::Duration::from_std(recheck).unwrap_or_default();
+                soonest = Some(soonest.map_or(next, |have: DateTime<Utc>| have.min(next)));
+            } else {
+                // Nobody could be raised (the owner is gone, archived, or its
+                // conversation is not here): the wait stays owed, but looking
+                // at it again every tick would only repeat the same miss, and
+                // log it, five seconds at a time.
+                self.expectations.defer_until(&row.id, next);
                 soonest = Some(soonest.map_or(next, |have: DateTime<Utc>| have.min(next)));
             }
         }

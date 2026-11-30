@@ -790,7 +790,7 @@
         "undelivered": "未送达给 {to}",
         "automation": "自动化运行：{name}",
         "other": "一个机器事件",
-        "declined": "{from} declined to answer"
+        "declined": "{from} 拒绝回答"
       }
     },
     "user_message": {

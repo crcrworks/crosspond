@@ -262,7 +262,10 @@ pub fn owed_body(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc
         row.created_at.to_rfc3339(),
         waited
     ));
-    body.push_str(&format!("Wakes so far: {}\n\n", row.wake.count));
+    body.push_str(&format!(
+        "This is wake {} for this wait.\n\n",
+        row.wake.count.saturating_add(1)
+    ));
     body.push_str(
         "It has not answered, and silence is not a decline. Do not wait inside your turn: carry \
          on with your own work. Either it answers later as `[reply from …]`, or you no longer \
@@ -422,6 +425,8 @@ mod tests {
         assert!(body.contains("the parser fix"), "{body}");
         assert!(body.contains("12m ago"), "{body}");
         assert!(body.contains("cancel_reply"), "{body}");
+        // The wake being written is the one after the recorded count.
+        assert!(body.contains("This is wake 2 for this wait"), "{body}");
         assert!(body.contains("Do not wait inside your turn"), "{body}");
     }
 }

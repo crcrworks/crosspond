@@ -2550,8 +2550,6 @@ pub(crate) fn rfc3339(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, (rest % 3600) / 60, rest % 60)
 }
 
-/// An RFC 3339 time as Unix seconds ("2026-10-31T21:27:23.486Z", or with an
-/// offset).
 /// A wait's age in one short word, as the conversation shows it beside the
 /// bot's name (`waiting for Pond's reply · 12m`).
 fn waiting_words(minutes: i64) -> String {
@@ -2564,6 +2562,8 @@ fn waiting_words(minutes: i64) -> String {
     }
 }
 
+/// An RFC 3339 time as Unix seconds ("2026-10-31T21:27:23.486Z", or with an
+/// offset).
 pub(crate) fn unix_seconds(stamp: &str) -> Option<i64> {
     #[cfg(test)]
     lists::work::add(1);

@@ -1188,6 +1188,15 @@ impl EngineRpc {
         } else {
             None
         };
+        // Which wait this answer closes is settled *before* the answer is
+        // queued: naming one that isn't there fails the call with nothing
+        // delivered, rather than an answer the recipient got and the tool
+        // reports failed (a model retries, and the answer arrives twice).
+        let wait = if p.reply {
+            self.reply_wait(p.expectation_id.as_deref(), &sender_chat, &chat_id)?
+        } else {
+            None
+        };
         let subject = p.text.clone();
         let turn = turns.enqueue(crate::bot_turns::NewTurn {
             bot_id: target.id.clone(),
@@ -1236,59 +1245,25 @@ impl EngineRpc {
             }
         }
         // An answer closes the wait it answers, exactly once. A duplicate
-        // delivery of the same answer finds it closed and changes nothing.
+        // delivery of the same answer finds it closed and changes nothing; a
+        // close that fails here leaves the answer delivered and the wait open,
+        // which the sender's surface shows.
         let mut answered = None;
         let mut already_closed = false;
-        if p.reply && let Some(store) = expectations.as_ref() {
-            let wait = match p.expectation_id.as_deref() {
-                Some(id) => match store.get(id).or_else(|| {
-                    store
-                        .all()
-                        .into_iter()
-                        .find(|row| row.id.starts_with(id))
-                }) {
-                    Some(row) => match (row.recipient_chat_id == sender_chat, row.sender_chat_id == chat_id) {
-                        (true, true) => Some(row),
-                        _ => {
-                            return Err(RpcError::Failed(format!(
-                                "reply expectation {} is not a question from that conversation to \
-                                 this one",
-                                row.id
-                            )));
-                        }
-                    },
-                    None => {
-                        return Err(RpcError::Failed(format!(
-                            "no such reply expectation: {id}"
-                        )));
-                    }
-                },
-                // No id named: the one open wait between these two
-                // conversations, when there is exactly one. Two is ambiguous,
-                // and guessing would close the wrong wait.
-                None => {
-                    let open = store.open_for_recipient(&chat_id, &sender_chat);
-                    match open.as_slice() {
-                        [one] => Some(one.clone()),
-                        _ => None,
-                    }
+        if let (Some(store), Some(row)) = (expectations.as_ref(), wait.as_ref()) {
+            match store.close(
+                &row.id,
+                zeron_proto::reply_expectation::ReplyResolution::Answered,
+                None,
+                Some(turn.id.clone()),
+                chrono::Utc::now(),
+            ) {
+                Ok(closed) => {
+                    already_closed = !closed.changed();
+                    answered = Some(closed.row().id.clone());
                 }
-            };
-            if let Some(row) = wait {
-                match store.close(
-                    &row.id,
-                    zeron_proto::reply_expectation::ReplyResolution::Answered,
-                    None,
-                    Some(turn.id.clone()),
-                    chrono::Utc::now(),
-                ) {
-                    Ok(closed) => {
-                        already_closed = !closed.changed();
-                        answered = Some(closed.row().id.clone());
-                    }
-                    Err(error) => tracing::warn!(%error, expectation = %row.id,
-                        "an answer could not close its reply expectation"),
-                }
+                Err(error) => tracing::warn!(%error, expectation = %row.id,
+                    "an answer could not close its reply expectation"),
             }
         }
         RpcReply::value(&serde_json::json!({

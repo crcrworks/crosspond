@@ -75,6 +75,11 @@ Three things follow from the gap:
    every speaker card. It is coordination state, not a working state: there is
    no spinner, because nothing is running. A closed wait leaves the strip; a
    `[declined by …]` turn is a seam of its own in the asking conversation.
+   Deliberately, nothing else is drawn: a **cancelled** wait simply goes (the
+   sender withdrew it, and it owes nobody an explanation), and an **overdue**
+   one has no badge or colour — its age keeps growing, which is the honest
+   reading, and the bot itself is raised with `[owed]`. A person who wants the
+   endings asks the app's list, which keeps closed rows.
 
 7. **Identity and scope mirror mail.** The three calls are on the agent-scoped
    allow-list; an agent is pinned to the bot whose conversation is calling (it
