@@ -1275,6 +1275,27 @@ M.Panel = ui.component(function(props: Props): Node
 		}
 	end
 
+	-- A chat id out of a session as the shell hands one over (an object,
+	-- `{ id, device, ... }`), or as a fixture may (the id itself). Reading
+	-- the session as the id asks the engine for none (issue #109).
+	local function chat_of(v: any): string?
+		if type(v) == "string" then
+			return v
+		elseif type(v) == "table" and type(v.id) == "string" then
+			return v.id
+		end
+		return nil
+	end
+	-- A session's chat id out of a panel key (`chat:<id>`): the same id the
+	-- bot's pane reads, so the archive and the pane cannot pick different
+	-- ones.
+	local function chat_of_key(k: string): string?
+		if string.sub(k, 1, 5) == "chat:" then
+			return string.sub(k, 6)
+		end
+		return nil
+	end
+
 	-- A tab's body: its kind's view, keyed by the tab (a real swap: another
 	-- tab is another view; each keeps its state outside, so coming back
 	-- finds it as it was).
@@ -1284,8 +1305,11 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		if tab.kind == "bot_threads" then
 			-- (Its threads read again as the conversation moves: the reading
-			-- is the store's, and its stamp the chat's own row.)
-			local chat = read(session)
+			-- is the store's, and its stamp the chat's own row. The chat is
+			-- the panel key's, as the bot's pane reads it; a session is only
+			-- the fallback — the shell hands over an object, not an id.)
+			local now = if props.session then read(session) else nil
+			local chat = chat_of_key(k) or chat_of(now)
 			if chat then
 				Threads.follow(chat, Threads.stamp(chat))
 			end
@@ -1407,13 +1431,6 @@ M.Panel = ui.component(function(props: Props): Node
 		return not showing()
 	end
 
-	-- A session's chat id out of a panel key (`chat:<id>`).
-	local function chat_of_key(k: string): string?
-		if string.sub(k, 1, 5) == "chat:" then
-			return string.sub(k, 6)
-		end
-		return nil
-	end
 	-- The bot whose surface `k` shows, if it is one's: its conversation, or a
 	-- thread a bot started (ADR 0016).
 	local function bot_context(k: string?): BotInfo.Context?
