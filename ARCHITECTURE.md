@@ -836,6 +836,16 @@ container of one unit of work, which a sidepane lists per bot (#38).
   research, an investigation, a one-off — with no stages and no frozen goal. An
   unbundled workflow and a workflow task with no criteria are refused by name
   before any thread exists.
+- **Shown where the work is (ADR 0029, #117).** The app draws these rows twice:
+  as chips over the composer's pill — the task first, with its workflow's stage
+  or its status, its open threads beside it — and as a Tasks card at the top of
+  the bot's pane, the active ones newest first with their member threads nested
+  under them (a thread no task holds stays a row of the Running card). Only
+  `open`/`inProgress`/`waitingUser` are chips; a click on either turns the pane to
+  the task's detail — a view of that pane, behind the settings view's back arrow,
+  never a popup — and both read the engine's own rows (`sessions.tasks` over
+  `ListTasks`, re-read when the conversation's threads move), never a store of
+  the app's own.
 - **Tools and boundary.** `start_task`, `tasks` and `update_task` are offered
   only in a bot's **own conversation**: the conversation holds the container and
   the thread it starts does the work, so a thread starts no task of its own (the

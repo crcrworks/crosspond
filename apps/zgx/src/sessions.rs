@@ -42,6 +42,11 @@
 //!                                  (`ListBotThreads`): its strip of running
 //!                                  children, and its archive; read again as
 //!                                  the chat moves (`ui/account/bot_threads`)
+//!   sessions.tasks({ chat })        the units of work the conversation holds
+//!                                  (`ListTasks`): each with its threads, its
+//!                                  status and a workflow task's stage; read
+//!                                  again as the conversation moves
+//!                                  (`ui/account/tasks`)
 //!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
@@ -999,6 +1004,63 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 })
                 .collect();
             Ok(Value::record([("threads", Value::List(threads.into()))]))
+        }
+    });
+    // A bot conversation's tasks (`ListTasks`, ADR 0022): the units of work it
+    // holds, with the threads doing each, the stage a workflow task walks and
+    // whether it is still owed (issue #117). Read on demand (the conversation
+    // shown, its threads moving), never polled: the engine's rows move as the
+    // work does.
+    host.async_action("sessions.tasks", move |args| {
+        async move {
+            let chat = args.field("chat").map(text).unwrap_or_default();
+            if chat.is_empty() {
+                return Ok(Value::record([("tasks", Value::List(Vec::new().into()))]));
+            }
+            let answer = engine::get().call("ListTasks", json!({ "chatId": chat })).await?;
+            let secs = |at: &serde_json::Value| Value::from(at.as_str().and_then(unix_seconds).map_or(0.0, |at| at as f64));
+            let tasks: Vec<Value> = answer["tasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| {
+                    let opt = |key: &str| t[key].as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+                    let threads: Vec<Value> = t["threads"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|row| {
+                            Value::record([
+                                ("id", Value::from(row["threadId"].as_str().unwrap_or_default())),
+                                ("chat", Value::from(row["chatId"].as_str().unwrap_or_default())),
+                                ("added", secs(&row["addedAt"])),
+                            ])
+                        })
+                        .collect();
+                    let criteria: Vec<Value> = t["criteria"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|c| Value::from(c.as_str().unwrap_or_default()))
+                        .collect();
+                    Value::record([
+                        ("id", Value::from(t["taskId"].as_str().unwrap_or_default())),
+                        ("bot", Value::from(t["botId"].as_str().unwrap_or_default())),
+                        ("chat", Value::from(t["parentChatId"].as_str().unwrap_or_default())),
+                        ("title", Value::from(t["title"].as_str().unwrap_or_default())),
+                        ("status", Value::from(t["status"].as_str().unwrap_or_default())),
+                        ("open", Value::from(t["open"].as_bool().unwrap_or(false))),
+                        ("workflow", opt("workflow")),
+                        ("stage", opt("stage")),
+                        ("criteria", Value::List(criteria.into())),
+                        ("threads", Value::List(threads.into())),
+                        ("created", secs(&t["createdAt"])),
+                        ("updated", secs(&t["updatedAt"])),
+                        ("closed", secs(&t["closedAt"])),
+                    ])
+                })
+                .collect();
+            Ok(Value::record([("tasks", Value::List(tasks.into()))]))
         }
     });
     // The reply expectations this conversation is holding (`ListReply

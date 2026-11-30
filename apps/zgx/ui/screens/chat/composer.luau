@@ -53,6 +53,7 @@ local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 -- composer lines up with the conversation over it (its edges on the
 -- column's).
 local Dock = require("@app/screens/chat/dock")
+local TaskStrip = require("@app/screens/chat/task_strip")
 local FOOT = Dock.GAP
 
 -- What a new chat starts with: what was last chosen on the new-chat page
@@ -1543,6 +1544,15 @@ local function Composer(): Node
 				return shared.pill_width_of("jump", shared.at_foot:get()):get()
 			end,
 			on_pill_width = shared.pill_teller("waiting", "window"),
+			-- What the conversation is achieving, over the pill and under the
+			-- folded trays' pill (issue #117): the task first, its threads'
+			-- chips beside it. (It reads the conversation as it draws, so a
+			-- route moved keeps it on the chat shown.)
+			work_strip = TaskStrip.Strip {
+				chat = function(): string?
+					return session_id:get()
+				end,
+			},
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),

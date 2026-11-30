@@ -237,6 +237,79 @@ do
 			})
 		end,
 	}
+	-- s2's tasks (issue #117, ADR 0022): one walking a workflow with two of the
+	-- threads above doing it, one waiting on the person, and one already done
+	-- — which the chips do not carry.
+	ui.command {
+		id = "tasks",
+		title = "s2's tasks: one in a workflow, one waiting, one done",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			tasks.seed("s2", {
+				{
+					id = "tk1",
+					bot = "ada",
+					chat = "s2",
+					title = "Fix the invoice import",
+					status = "inProgress",
+					open = true,
+					workflow = "ship",
+					stage = "implement",
+					criteria = { "Imports the sample file", "Keeps the totals the same" },
+					threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 } },
+					created = at - 3600,
+					updated = at - 30,
+					closed = 0,
+				},
+				{
+					id = "tk2",
+					bot = "ada",
+					chat = "s2",
+					title = "Sweep the flaky tests",
+					status = "waitingUser",
+					open = true,
+					criteria = {},
+					threads = {},
+					created = at - 1800,
+					updated = at - 120,
+					closed = 0,
+				},
+				{
+					id = "tk3",
+					bot = "ada",
+					chat = "s2",
+					title = "Measure the transcript's layout",
+					status = "done",
+					open = false,
+					criteria = {},
+					threads = { { id = "k11", chat = "k11", added = at - 7000 } },
+					created = at - 7200,
+					updated = at - 7000,
+					closed = at - 7000,
+				},
+			})
+			-- (s1's, the long transcript: a chip over a conversation with
+			-- room to scroll, for what shares the composer's top with it.)
+			tasks.seed("s1", {
+				{
+					id = "tk5",
+					bot = "ada",
+					chat = "s1",
+					title = "Fix the invoice import",
+					status = "inProgress",
+					open = true,
+					workflow = "ship",
+					stage = "implement",
+					criteria = {},
+					threads = {},
+					created = at - 3600,
+					updated = at - 30,
+					closed = 0,
+				},
+			})
+		end,
+	}
 	-- Ada's own conversation (z1) with a thread it handed out: the thread's
 	-- child chat, as the engine's spawn leaves it (a child of the
 	-- conversation, `child_kind` "subagent", the bot's id), and its row, so

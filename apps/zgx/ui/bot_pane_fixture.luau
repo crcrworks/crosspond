@@ -12,6 +12,7 @@ ds.setup()
 
 local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
+local tasks = require("@account/tasks")
 local automations = require("@account/automations")
 local models = require("@account/models")
 local chat_store = require("@app/screens/chat/store")
@@ -155,6 +156,41 @@ threads.seed("z1", {
 		created = at - 7200,
 		updated = at - 7000,
 		settled = at - 7000,
+	},
+})
+
+-- Ada's tasks (issue #117, ADR 0022): one walking a workflow, with the two
+-- open threads above doing it, and one already done — the card lists the
+-- first and not the second, and the threads under the first are not loose
+-- rows of the Running card.
+tasks.seed("z1", {
+	{
+		id = "tk1",
+		bot = "Ada",
+		chat = "z1",
+		title = "Fix the invoice import",
+		status = "inProgress",
+		open = true,
+		workflow = "ship",
+		stage = "implement",
+		criteria = { "Imports the sample file", "Keeps the totals the same" },
+		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 } },
+		created = at - 3600,
+		updated = at - 30,
+		closed = 0,
+	},
+	{
+		id = "tk2",
+		bot = "Ada",
+		chat = "z1",
+		title = "Measure the transcript's layout",
+		status = "done",
+		open = false,
+		criteria = {},
+		threads = { { id = "k11", chat = "k11", added = at - 7000 } },
+		created = at - 7200,
+		updated = at - 7000,
+		closed = at - 7000,
 	},
 })
 

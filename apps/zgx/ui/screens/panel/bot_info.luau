@@ -30,8 +30,10 @@ local material = require("@ds/material")
 local PanelHome = require("@ds/panel_home")
 local IconButton = require("@ds/icon_button").IconButton
 local BotThreadsStore = require("@account/bot_threads")
+local TasksStore = require("@account/tasks")
 local AutomationsStore = require("@account/automations")
 local AutomationsSection = require("@app/screens/panel/automations")
+local BotView = require("@app/screens/panel/bot_view")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 local BotModels = require("@account/models")
@@ -62,11 +64,10 @@ local BODY_PAD = "$space.3"
 -- Between a view's cards: air enough that two surfaces never run together.
 local SECTION_GAP = "$space.3"
 
--- The view the pane shows: "ops" (the bot at work) or "settings". Kept
--- outside the view, so a reload, a template swapped in, or the pane built
--- again finds it where it was — per conversation, so two bots remember
--- their own.
-local view = ui.state("panel_bot_info_view", {} :: { [string]: string })
+-- The view the pane shows: "ops" (the bot at work), "settings", or one
+-- task's detail (issue #117). Kept outside the view (`panel/bot_view`), so a
+-- reload, a template swapped in, or the pane built again finds it where it
+-- was — per conversation, so two bots remember their own.
 -- Which settings groups are open, by `chat/group`.
 local open_groups = ui.state("panel_bot_info_groups", {} :: { [string]: boolean })
 
@@ -142,6 +143,57 @@ end
 local function when(t: BotThreadsStore.Thread): string
 	local at = if t.settled > 0 then t.settled else t.updated
 	return status.ago(status.since(at))
+end
+
+-- When something else moved (a task's own stamps, not a thread's), as the
+-- locale says a time; nothing for a stamp the read has not brought.
+local function at_word(at: number): string?
+	if at <= 0 then
+		return nil
+	end
+	return status.ago(status.since(at))
+end
+
+-- A task's state as the pane reads it (issue #117): waiting on the person is
+-- input, work in flight is working, written down and not begun is queued.
+local function task_kind(t: TasksStore.Task): status.Kind
+	if t.status == "waitingUser" then
+		return "input"
+	elseif t.status == "inProgress" then
+		return "working"
+	end
+	return "waiting"
+end
+
+local function task_word(t: TasksStore.Task): string
+	if t.status == "waitingUser" then
+		return locale.s("ds.task_chip.status.waiting_user")
+	elseif t.status == "inProgress" then
+		return locale.s("ds.task_chip.status.in_progress")
+	elseif t.status == "done" then
+		return locale.s("ds.task_chip.status.done")
+	elseif t.status == "cancelled" then
+		return locale.s("ds.task_chip.status.cancelled")
+	end
+	return locale.s("ds.task_chip.status.open")
+end
+
+local function task_tone(t: TasksStore.Task): badge.Tone
+	if t.status == "done" then
+		return "success"
+	elseif t.status == "waitingUser" then
+		return "warning"
+	end
+	return "neutral"
+end
+
+-- Where a task stands, in words: the workflow's stage while it walks one,
+-- else its status.
+local function task_where(t: TasksStore.Task): string
+	if t.stage ~= nil and t.stage ~= "" then
+		return t.stage
+	end
+	return task_word(t)
 end
 
 -- A conversation's state as the pane's badge: the chat row's own reading
@@ -390,7 +442,7 @@ end
 
 -- A quiet line where a section has nothing yet: readable, a step back from
 -- the rows around it (its container keeps it in from the card's edge).
-local function nothing(id: string, words: string): Node
+local function nothing(id: string, words: (string | () -> string)): Node
 	return ui.row {
 		id = id,
 		w_full = true,
@@ -1163,6 +1215,39 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 	}
 end
 
+-- A card's title row: what the part is, and how many it holds.
+local function heading(id: string, words: string, count: (() -> string)?): Node
+	return ui.row {
+		id = id,
+		w_full = true,
+		h = 30,
+		px = CARD_PAD,
+		items = "center",
+		gap = "$space.2",
+		ui.text { words, grow = 1, min_w = 0, truncate = true, text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
+		if count
+			then ui.text { count :: any, text_size = SUB, color = "$text.tertiary", tabular = true }
+			else nil,
+	}
+end
+
+-- The threads doing a task's work, newest first: the store's rows for the
+-- child chats the task holds (a thread the read has not brought yet is the
+-- task's still, just without a row to draw).
+local function threads_of(t: TasksStore.Task): { BotThreadsStore.Thread }
+	local rows = BotThreadsStore.of(t.chat)
+	local out: { BotThreadsStore.Thread } = {}
+	for i = #t.threads, 1, -1 do
+		for _, r in rows do
+			if r.chat == t.threads[i].chat then
+				table.insert(out, r)
+				break
+			end
+		end
+	end
+	return out
+end
+
 export type Props = {
 	chat: () -> string?,
 	-- Whether the pane shows (a closed panel builds nothing that calls).
@@ -1209,15 +1294,54 @@ function M.Pane(props: Props): Node
 	local ctx = ui.computed(function(): Context?
 		return M.context(chat:get())
 	end)
+	-- Its tasks (issue #117, ADR 0022): the units of work the conversation
+	-- holds, read again as its threads move (the same stamp), settled ones
+	-- too — the pane's Tasks section lists the active ones and one task's
+	-- detail reads any.
+	local tasks = ui.computed(function(): { TasksStore.Task }
+		local id = chat:get()
+		if id == nil then
+			return {}
+		end
+		TasksStore.follow(id, TasksStore.stamp(id))
+		return TasksStore.of(id)
+	end)
+	-- The child chats a task holds: their threads are that task's, drawn under
+	-- it, never as loose rows of the Running list beside it.
+	local held = ui.computed(function(): { [string]: boolean }
+		local out: { [string]: boolean } = {}
+		for _, t in tasks:get() do
+			for _, row in t.threads do
+				out[row.chat] = true
+			end
+		end
+		return out
+	end)
 	-- The threads read again as the conversation moves, as the archive
-	-- reads them: the same stamp, so the pane and the archive ask once.
+	-- reads them: the same stamp, so the pane and the archive ask once. A
+	-- thread a task holds is not here: it stands under its task.
 	local listed = ui.computed(function(): { BotThreadsStore.Thread }
 		local id = chat:get()
 		if id then
 			BotThreadsStore.follow(id, BotThreadsStore.stamp(id))
 		end
-		return BotThreadsStore.open_newest_first(id)
+		local mine = held:get()
+		local out: { BotThreadsStore.Thread } = {}
+		for _, t in BotThreadsStore.open_newest_first(id) do
+			if not mine[t.chat] then
+				table.insert(out, t)
+			end
+		end
+		return out
 	end)
+	-- One task's detail in this pane (the composer's chip and the Tasks
+	-- section's rows turn it here).
+	local function open_task(id: string)
+		local c = chat:peek()
+		if c then
+			BotView.show(c, BotView.task(id))
+		end
+	end
 	-- Its automations (issue #31, ADR 0017), read the same way: the pane is
 	-- where they are, so the read is here rather than behind a tab nobody
 	-- could reach.
@@ -1233,15 +1357,10 @@ function M.Pane(props: Props): Node
 		return AutomationsStore.of(c.bot.id)
 	end)
 	local function showing(): string
-		local id = chat:get() or ""
-		return view:get()[id] or "ops"
+		return BotView.of(chat:get())
 	end
 	local function set_view(v: string)
-		local id = chat:peek()
-		if not id then
-			return
-		end
-		view:set_key({ id }, v)
+		BotView.show(chat:peek(), v)
 	end
 	-- This device's models, for the bot's own model picker (the catalog the
 	-- composer reads), and its thread models (the registry Settings → Bots
@@ -1364,7 +1483,7 @@ function M.Pane(props: Props): Node
 							return showing() == "settings"
 						end,
 						on_click = function()
-							set_view(if showing() == "settings" then "ops" else "settings")
+							set_view(if showing() == "settings" then BotView.OPS else BotView.SETTINGS)
 						end,
 					},
 				},
@@ -1414,21 +1533,6 @@ function M.Pane(props: Props): Node
 	-- way into every thread it ever started — a card each, so no two parts of
 	-- it read as one flat list (issue #84).
 	local function ops(): Node
-		-- A card's title row: what the part is, and how many it holds.
-		local function heading(id: string, words: string, count: (() -> string)?): Node
-			return ui.row {
-				id = id,
-				w_full = true,
-				h = 30,
-				px = CARD_PAD,
-				items = "center",
-				gap = "$space.2",
-				ui.text { words, grow = 1, min_w = 0, truncate = true, text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
-				if count
-					then ui.text { count :: any, text_size = SUB, color = "$text.tertiary", tabular = true }
-					else nil,
-			}
-		end
 		local total = ui.computed(function(): number
 			return #BotThreadsStore.all(chat:get())
 		end)
@@ -1439,10 +1543,131 @@ function M.Pane(props: Props): Node
 			local head = listed:get()[1]
 			return head ~= nil and head.id == id
 		end
+		-- The tasks still owed (issue #117): newest first, as the store keeps
+		-- them. Settled ones leave the card, their threads with them.
+		local active = ui.computed(function(): { TasksStore.Task }
+			local out: { TasksStore.Task } = {}
+			for _, t in tasks:get() do
+				if TasksStore.is_open(t) then
+					table.insert(out, t)
+				end
+			end
+			return out
+		end)
+		local function first_task(id: string): boolean
+			local head = active:get()[1]
+			return head ~= nil and head.id == id
+		end
+		-- One task in the card: its state, its title, where it stands and when
+		-- it last moved. A click opens its detail in this pane.
+		local function task_row(t: TasksStore.Task): Node
+			return ui.button {
+				id = `bot-info-task-{t.id}`,
+				class = "bot-info-task-row",
+				w_full = true,
+				h = ROW,
+				px = PAD,
+				py = "$space.1",
+				gap = "$zeron.space.tight",
+				items = "start",
+				bg = "#00000000",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				cursor = "pointer",
+				label = locale.s("ds.task_chip.open", { title = t.title }),
+				on_click = function()
+					open_task(t.id)
+				end,
+				ui.div {
+					y = 2,
+					status.StatusIcon { kind = task_kind(t), size = 14 },
+				},
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$zeron.space.hair",
+					ui.text {
+						t.title,
+						w_full = true,
+						truncate = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					ui.row {
+						w_full = true,
+						gap = "$zeron.space.tight",
+						items = "center",
+						ui.text {
+							task_where(t),
+							truncate = true,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+						ui.show(function(): boolean
+							return at_word(t.updated) ~= nil
+						end, ui.text {
+							function(): string
+								return `· {at_word(t.updated) or ""}`
+							end,
+							shrink = 0,
+							text_size = SUB,
+							color = "$text.tertiary",
+						}),
+					},
+				},
+				badge.Badge { task_word(t), tone = task_tone(t), size = "sm", shape = "pill" },
+			}
+		end
 		return ui.column {
 			id = "panel-bot-info-ops",
 			w_full = true,
 			gap = SECTION_GAP,
+			-- What the bot is achieving, before what it is doing (issue #117):
+			-- its tasks, newest first, each with the threads doing it nested
+			-- under it. A thread no task holds is not here — it is a row of
+			-- the Running card below, where every loose thread stays visible.
+			card("panel-bot-info-tasks-card", {
+				heading("panel-bot-info-tasks", locale.s("panel.bot_info.tasks"), function(): string
+					return tostring(#active:get())
+				end),
+				rule(),
+				ui.show(function(): boolean
+					return #active:get() == 0
+				end, padded(nothing("panel-bot-info-tasks-empty", locale.s("panel.bot_info.tasks_empty")))),
+				ui.each(active, function(t: TasksStore.Task): Node
+					local held = ui.computed(function(): { BotThreadsStore.Thread }
+						return threads_of(t)
+					end)
+					return ui.column {
+						w_full = true,
+						ui.show(function(): boolean
+							return not first_task(t.id)
+						end, function(): Node
+							return rule()
+						end),
+						task_row(t),
+						ui.each(held, function(r: BotThreadsStore.Thread): Node
+							return ui.column {
+								w_full = true,
+								pl = ui.raw(14, "one step in, under its task's glyph"),
+								thread_row(r, props.opening),
+							}
+						end, {
+							key = function(r: BotThreadsStore.Thread): string
+								return r.id
+							end,
+							w_full = true,
+						}),
+					}
+				end, {
+					key = function(t: TasksStore.Task): string
+						return t.id
+					end,
+					w_full = true,
+				}),
+			}),
 			card("panel-bot-info-running-card", {
 				heading("panel-bot-info-running", locale.s("panel.bot_info.running"), function(): string
 					return tostring(#listed:get())
@@ -1450,7 +1675,11 @@ function M.Pane(props: Props): Node
 				rule(),
 				ui.show(function(): boolean
 					return #listed:get() == 0
-				end, padded(nothing("panel-bot-info-running-empty", locale.s("panel.bot_info.running_empty")))),
+				end, padded(nothing("panel-bot-info-running-empty", function(): string
+					-- (Its threads under a task are that task's rows above: what
+					-- is missing here is a thread of its own, not work.)
+					return if #active:get() > 0 then locale.s("panel.bot_info.running_no_loose") else locale.s("panel.bot_info.running_empty")
+				end))),
 				ui.each(listed, function(t: BotThreadsStore.Thread): Node
 					return ui.column {
 						w_full = true,
@@ -1565,7 +1794,7 @@ function M.Pane(props: Props): Node
 					size = "sm",
 					tone = "quiet",
 					on_click = function()
-						set_view("ops")
+						set_view(BotView.OPS)
 					end,
 				},
 				ui.text { locale.t("panel.bot_info.settings"), text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
@@ -1713,6 +1942,149 @@ function M.Pane(props: Props): Node
 		}
 	end
 
+	-- One task's detail (issue #117): what it is, where it stands, what it
+	-- asks for, and the threads doing it. Entered from the composer's chip or
+	-- a row of the Tasks card; left by the same back arrow the settings view
+	-- has, back to the bot at work — never a popup over what it came from.
+	local function task_detail(task_id: string): Node
+		local found = ui.computed(function(): TasksStore.Task?
+			for _, t in tasks:get() do
+				if t.id == task_id then
+					return t
+				end
+			end
+			return nil
+		end)
+		local t = found:get()
+		-- The card it is shown in: a task read again as it moves, or the word
+		-- that it is gone (it closed while the pane showed it).
+		local function card_of(): Node
+			local now = found:get()
+			if now == nil then
+				return card("panel-bot-info-task-card", {
+					padded(nothing("panel-bot-info-task-gone", locale.s("panel.bot_info.task.gone"))),
+				})
+			end
+			local threads = ui.computed(function(): { BotThreadsStore.Thread }
+				return threads_of(now)
+			end)
+			local criteria = now.criteria or {}
+			local rows: { Node } = {}
+			for i, line in criteria do
+				table.insert(rows, ui.row {
+					w_full = true,
+					gap = "$zeron.space.tight",
+					items = "start",
+					py = ui.raw(2, "a line of the list, off the row's own height"),
+					ui.text { `{i}.`, shrink = 0, text_size = SUB, color = "$text.tertiary", tabular = true },
+					ui.text { line, grow = 1, min_w = 0, wrap = true, text_size = SUB, color = "$text.primary" },
+				})
+			end
+			return card("panel-bot-info-task-card", {
+				ui.column {
+					w_full = true,
+					px = CARD_PAD,
+					py = "$space.2",
+					gap = "$space.1",
+					ui.text {
+						now.title,
+						w_full = true,
+						wrap = true,
+						text_size = "$font.size.md",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					ui.row {
+						w_full = true,
+						gap = "$zeron.space.tight",
+						items = "center",
+						badge.Badge { task_word(now), tone = task_tone(now), size = "sm", shape = "pill" },
+						ui.show(function(): boolean
+							return at_word(now.updated) ~= nil
+						end, ui.text {
+							function(): string
+								return at_word(now.updated) or ""
+							end,
+							shrink = 0,
+							text_size = SUB,
+							color = "$text.tertiary",
+						}),
+					},
+				},
+				rule(),
+				ui.show(function(): boolean
+					local n = found:get()
+					return n ~= nil and n.workflow ~= nil and n.workflow ~= ""
+				end, field(locale.s("panel.bot_info.task.workflow"), function(): string
+					local n = found:get()
+					return if n and n.workflow then n.workflow else ""
+				end)),
+				ui.show(function(): boolean
+					local n = found:get()
+					return n ~= nil and n.stage ~= nil and n.stage ~= ""
+				end, field(locale.s("panel.bot_info.task.stage"), function(): string
+					local n = found:get()
+					return if n and n.stage then n.stage else ""
+				end)),
+				field(locale.s("panel.bot_info.task.started"), function(): string
+					local n = found:get()
+					return if n then (at_word(n.created) or "") else ""
+				end),
+				field(locale.s("panel.bot_info.task.moved"), function(): string
+					local n = found:get()
+					return if n then (at_word(n.updated) or "") else ""
+				end),
+				rule(),
+				heading("panel-bot-info-task-criteria", locale.s("panel.bot_info.task.criteria")),
+				ui.show(function(): boolean
+					return #criteria == 0
+				end, padded(nothing("panel-bot-info-task-criteria-empty", locale.s("panel.bot_info.task.criteria_none")))),
+				if #criteria > 0 then ui.column { w_full = true, px = CARD_PAD, pb = "$space.2", table.unpack(rows) } else nil,
+				rule(),
+				heading("panel-bot-info-task-threads", locale.s("panel.bot_info.task.threads"), function(): string
+					return tostring(#threads:get())
+				end),
+				ui.show(function(): boolean
+					return #threads:get() == 0
+				end, padded(nothing("panel-bot-info-task-threads-empty", locale.s("panel.bot_info.task.threads_none")))),
+				ui.each(threads, function(r: BotThreadsStore.Thread): Node
+					return thread_row(r, props.opening)
+				end, {
+					key = function(r: BotThreadsStore.Thread): string
+						return r.id
+					end,
+					w_full = true,
+				}),
+			})
+		end
+		return ui.column {
+			id = "panel-bot-info-task",
+			w_full = true,
+			gap = SECTION_GAP,
+			-- (Back to the bot at work: the same arrow, in the same place, as
+			-- the settings view's.)
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.1",
+				px = PAD,
+				py = "$space.1",
+				IconButton {
+					id = "panel-bot-info-task-back",
+					icon = "alt-arrow-left",
+					label = locale.s("panel.bot_info.task.back"),
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						set_view(BotView.OPS)
+					end,
+				},
+				ui.text { locale.t("panel.bot_info.tasks"), text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
+			},
+			card_of(),
+		}
+	end
+
 	return ui.column {
 		id = "panel-bot-info",
 		w_full = true,
@@ -1732,6 +2104,10 @@ function M.Pane(props: Props): Node
 				px = "$space.1",
 				pb = "$space.3",
 				ui.presence(showing, function(which: string): Node
+					local task_id = BotView.task_id(which)
+					if task_id then
+						return task_detail(task_id)
+					end
 					if which == "settings" then
 						return settings()
 					end
