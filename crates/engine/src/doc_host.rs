@@ -5775,7 +5775,7 @@ impl DocHost {
         request.prompt = prompt;
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
-        let harness = self.harness_for_request(chat_id, &request);
+        let harness = self.harness_for_turn(chat_id, &mut request);
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
         if let Some(cfg) = &item.config
@@ -6504,6 +6504,54 @@ impl DocHost {
         request.harness.unwrap_or_else(|| self.harness_for(chat_id))
     }
 
+    /// The harness a turn runs, after resolving the bot's own conversation to
+    /// what it actually runs (issue #85). Every dispatch site goes through
+    /// this rather than [`Self::harness_for_request`], so the resolved model
+    /// and the harness it belongs to never disagree.
+    pub(crate) fn harness_for_turn(
+        &self,
+        chat_id: &str,
+        request: &mut zeron_proto::RunRequest,
+    ) -> HarnessId {
+        self.apply_bot_model_default(chat_id, request);
+        self.harness_for_request(chat_id, request)
+    }
+
+    /// A bot's own conversation runs its binding — and where the binding pins
+    /// no model, the device's **shared bot default**, and only then the
+    /// harness's own default (issue #85). Resolved at each turn from the bot
+    /// row and the registry, so setting or clearing the default lands on every
+    /// unpinned bot's next turn with no restart and nothing written: a bot
+    /// that pinned a model keeps it, whatever the default says. Threads a bot
+    /// started are not this: they resolve through the registry's purpose
+    /// labels and their own default (ADR 0025).
+    fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
+        let Some(workspace) = self.workspace() else {
+            return;
+        };
+        let Ok(Some(chat)) = workspace.chat(chat_id) else {
+            return;
+        };
+        let Some(bot_id) = chat.bot_id.as_deref() else {
+            return;
+        };
+        let Ok(Some(bot)) = workspace.bot(bot_id) else {
+            return;
+        };
+        // The conversation, not a thread the bot spawned: those inherit or
+        // are pinned from the registry, per spawn.
+        if bot.conversation_chat_id.as_deref() != Some(chat_id) || bot.backend.model.is_some() {
+            return;
+        }
+        let Some(default) = self.model_registry().and_then(|registry| registry.bot_default()) else {
+            return;
+        };
+        let binding = crate::bots::effective_binding(&bot.backend, Some(&default));
+        request.harness = Some(binding.harness);
+        request.model = binding.model;
+        request.reasoning = binding.reasoning;
+    }
+
     /// Drain pending commands (host-only): evaluate → mark processed BEFORE execute →
     /// execute → write the outcome as the sole outcome writer.
     pub async fn drain_commands(&self, handle: &Arc<ChatDocHandle>) {
@@ -6996,7 +7044,7 @@ impl DocHost {
                         fresh_worktree.as_ref(),
                     );
                 }
-                let harness = self.harness_for_request(chat_id, &request);
+                let harness = self.harness_for_turn(chat_id, &mut request);
                 // A row with no config renders no harness glyph (and every
                 // later dispatch falls back to the engine default), so stamp
                 // what this run actually executes with. Claimed rows and
@@ -7182,7 +7230,7 @@ impl DocHost {
                     tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                         "orphaned input resolve failed");
                 }
-                let harness = self.harness_for_request(chat_id, &request);
+                let harness = self.harness_for_turn(chat_id, &mut request);
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, None)
                     .await?;
                 Ok((
@@ -7340,7 +7388,7 @@ impl DocHost {
                 // A reused config must not re-inline the PREVIOUS turn's
                 // images; this prompt's own refs (if any) ride its text.
                 request.attachments = Vec::new();
-                let harness = self.harness_for_request(chat_id, &request);
+                let harness = self.harness_for_turn(chat_id, &mut request);
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
                 handle.queue_paused.store(false, Ordering::Release);

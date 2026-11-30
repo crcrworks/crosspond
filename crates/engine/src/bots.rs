@@ -250,6 +250,20 @@ impl LinkedProject {
     }
 }
 
+/// What a bot's own conversation runs, resolved per turn (issue #85): the
+/// bot's binding when it pins a model, else the device's shared bot default,
+/// else the binding again — the harness's own default decides, as before.
+///
+/// Resolved rather than stored, so setting or clearing the default reaches
+/// every unpinned bot from its next turn without a restart, and a bot that
+/// pinned a model is never touched.
+pub fn effective_binding(binding: &BotBinding, default: Option<&BotBinding>) -> BotBinding {
+    match (binding.model.is_some(), default) {
+        (false, Some(default)) => default.clone(),
+        _ => binding.clone(),
+    }
+}
+
 /// The chat config a bot's conversation runs with: the bot's binding, and no
 /// other pinned choices.
 ///
