@@ -2150,7 +2150,15 @@ impl SessionsEngine {
             return Ok(SteerOutcome::DeferredByUpdate);
         }
         let handle = self.doc_handle(chat_id)?;
-        handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
+        // The row keeps what the steer answers, as a fresh send's does: the
+        // harness got the block above, and `read_chat` exposes the same target
+        // on the row the person sees (issue #123).
+        handle.write_user_message_with_reply(
+            &user_id,
+            prompt,
+            issued_at.min(now_ms()),
+            reply,
+        )?;
         // A routed steer is a turn too. Fired here (not only on the confirmed
         // path) — a reclaim falls back to dispatch, which just re-snapshots.
         if let Some(request) = self.last_request(chat_id) {
@@ -2572,7 +2580,11 @@ impl SessionsEngine {
                 .find(|e| e.role == MessageRole::User)
                 .and_then(|e| {
                     e.parts.iter().find_map(|p| match p {
-                        MessagePart::Text { text, .. } => Some((e.id.clone(), text.clone())),
+                        // The target it answered rides along: the transcript row
+                        // is the only copy that outlived the cut-off run.
+                        MessagePart::Text { text, .. } => {
+                            Some((e.id.clone(), text.clone(), e.reply_to.clone()))
+                        }
                         _ => None,
                     })
                 });
@@ -2601,9 +2613,9 @@ impl SessionsEngine {
                 .inner
                 .journal
                 .resume_attempts(&chat_id, now - RESUME_FRESH_MS);
-            let request = prompt
-                .as_ref()
-                .and_then(|(_, text)| self.revival_request(&chat_id, text));
+            let request = prompt.as_ref().and_then(|(_, text, reply)| {
+                self.revival_request(&chat_id, text, reply.as_ref())
+            });
             if fresh && prompt.is_some() && request.is_none() {
                 tracing::warn!(chat = %chat_id, "auto-resume skipped: no run config");
             }
@@ -2617,7 +2629,7 @@ impl SessionsEngine {
                         && !(crashed && tail.finished)
                         && prompt
                             .as_ref()
-                            .is_some_and(|(_, text)| !native_command(text, *harness_id)) =>
+                            .is_some_and(|(_, text, _)| !native_command(text, *harness_id)) =>
                 {
                     if tail.awaiting_input {
                         Pickup::AwaitingAnswer
@@ -2681,7 +2693,7 @@ impl SessionsEngine {
             );
             recovered += 1;
 
-            let (Pickup::Resume, Some((user_id, prompt_text)), Some((mut request, harness_id))) =
+            let (Pickup::Resume, Some((user_id, prompt_text, _)), Some((mut request, harness_id))) =
                 (pickup, prompt, request)
             else {
                 continue;
@@ -2776,7 +2788,15 @@ impl SessionsEngine {
     }
 
     /// The run configuration a revived turn dispatches with, and its harness.
-    fn revival_request(&self, chat_id: &str, prompt: &str) -> Option<(RunRequest, HarnessId)> {
+    /// `reply_to` is what the revived message answered: the doc entry keeps it
+    /// across the restart, and `drive_run` puts its block ahead of the prompt
+    /// exactly as it does for the run this one replaces (issue #123).
+    fn revival_request(
+        &self,
+        chat_id: &str,
+        prompt: &str,
+        reply_to: Option<&zeron_proto::ReplyTarget>,
+    ) -> Option<(RunRequest, HarnessId)> {
         let host = self.inner.doc_host()?;
         let mut request = self
             .last_request(chat_id)
@@ -2808,6 +2828,10 @@ impl SessionsEngine {
                 })
             })?;
         request.prompt = prompt.to_owned();
+        // Never inherited from `last_request`: that config belongs to whichever
+        // message ran last, and a revived message that answered nothing keeps
+        // no target at all.
+        request.reply_to = reply_to.cloned();
         let harness_id = host.harness_for_turn(chat_id, &mut request);
         Some((request, harness_id))
     }

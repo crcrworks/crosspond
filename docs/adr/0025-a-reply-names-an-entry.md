@@ -98,3 +98,26 @@ Two gaps the first implementation left:
    nothing — structured metadata, additive to the MCP result.
 
 The excerpt stays presentation, as above; the id stays the link.
+
+## Amendment (issue #123): a revived turn and a steered row keep the target
+
+The #110 amendment left two narrower paths without it:
+
+1. **Boot recovery rebuilt the run without the target.** `revival_request`
+   (`engine/src/sessions.rs`) reconstructs a cut-off turn's config from the
+   chat's workspace row (or the journal's cwd), which has no message in hand —
+   so a reply interrupted by an engine restart was revived with
+   `reply_to: None` and the harness answered without the block. The target is
+   not re-derived: it is read from the transcript entry the revival re-dispatches
+   under (`SessionMessageEntry.reply_to`, decision 1/3), the only copy that
+   outlived the run, and set on the revived request. A revived message that
+   answered nothing keeps no target, and never inherits the `last_request`
+   config's earlier one. `drive_run` still renders the block, so a revival
+   delivers it exactly once, like the run it replaces.
+
+2. **A steered row was written without its reference.** `steer_with` hands the
+   harness the block but wrote the visible row with `write_user_message`, so
+   `read_chat` and the transcript drew a steered reply as a row that answers
+   nothing. The row is now written with `write_user_message_with_reply` and the
+   steer's own target, as a fresh send's row is; the doc keeps the words, the
+   block stays the harness's context.

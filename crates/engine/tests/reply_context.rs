@@ -17,6 +17,9 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
+use zeron_doc::{
+    CommandBasedOn, SessionCommandEntry, SessionCommandPayload, SessionCommandStatus,
+};
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
@@ -54,10 +57,13 @@ fn steered() -> AgentEvent {
 /// A persistent agent process: reads steers at step boundaries. With
 /// `die_on_steer` it closes the stream the moment a steer arrives, without
 /// confirming it — the shape of a run that dies with an accepted steer still
-/// in its ledger (an orphan the engine must re-dispatch).
+/// in its ledger (an orphan the engine must re-dispatch). With `park` it
+/// never ends its first turn: the run stays in flight, as a persistent
+/// session parked mid-turn does, so a later send is held instead of steered.
 struct ReplyAgent {
     ledger: Arc<Ledger>,
     die_on_steer: bool,
+    park: bool,
 }
 
 #[async_trait]
@@ -90,6 +96,7 @@ impl Harness for ReplyAgent {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let ledger = self.ledger.clone();
         let die_on_steer = self.die_on_steer;
+        let park = self.park;
         ledger.spawns.fetch_add(1, Ordering::SeqCst);
         ledger.runs.lock().unwrap().push(request.prompt.clone());
         let (tx, rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
@@ -130,6 +137,10 @@ impl Harness for ReplyAgent {
                         }
                     },
                 }
+                if park {
+                    // Mid-turn still: no boundary, no Done.
+                    continue;
+                }
                 if !send(AgentEvent::TextDelta {
                     text: "understood".into(),
                 })
@@ -156,11 +167,22 @@ struct Rig {
 }
 
 fn rig(die_on_steer: bool) -> Rig {
+    rig_with(die_on_steer, false)
+}
+
+/// A rig whose agent stays parked mid-turn, so the chat keeps a turn in
+/// flight for a send that has to be held.
+fn parked_rig() -> Rig {
+    rig_with(false, true)
+}
+
+fn rig_with(die_on_steer: bool, park: bool) -> Rig {
     let ledger = Arc::new(Ledger::default());
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(ReplyAgent {
         ledger: ledger.clone(),
         die_on_steer,
+        park,
     }));
     let dir = tempfile::tempdir().unwrap();
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
@@ -428,5 +450,166 @@ async fn an_orphaned_steer_that_answers_nothing_keeps_no_target() {
         redelivered.ends_with("just a note"),
         "the plain steer is delivered as said: {redelivered:?}"
     );
+    rig.core.sessions.shutdown().await;
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// Queue a Run command straight into the chat's doc, as the client that sent
+/// it earlier would have left it: the host executes it whenever it gets to
+/// it, so the command's own `issued_at` is what says the send predates the
+/// turn now running.
+fn queue_run_at(
+    core: &EngineCore,
+    id: &str,
+    request: RunRequest,
+    message_id: &str,
+    issued_at: i64,
+) {
+    let handle = core.doc_host.open(CHAT).unwrap();
+    let based_on = handle
+        .doc()
+        .read_entries()
+        .unwrap()
+        .last()
+        .map(|m| CommandBasedOn {
+            turn_id: Some(m.id.clone()),
+            frontier: None,
+        });
+    handle
+        .doc()
+        .queue_command(&SessionCommandEntry {
+            id: id.into(),
+            payload: SessionCommandPayload::Run {
+                request,
+                message_id: message_id.into(),
+            },
+            issued_by: "dev-reply-viewer".into(),
+            issued_at,
+            based_on,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+        })
+        .unwrap();
+}
+
+fn command_status(core: &EngineCore, id: &str) -> Option<(SessionCommandStatus, Option<String>)> {
+    core.doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .read_commands()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == id)
+        .map(|c| (c.status, c.resolution))
+}
+
+#[tokio::test]
+async fn a_steered_reply_writes_its_target_on_the_transcript_row() {
+    // A send issued before the running turn started is held for the turn end
+    // (the sender never saw that turn, so it can't be steering into it).
+    // Steering it now hands the harness the block and leaves the same target
+    // on the row the transcript shows (issue #123).
+    let rig = parked_rig();
+    let now = now_ms();
+    queue_run_at(
+        &rig.core,
+        "cmd-open",
+        request("opening"),
+        "m-open",
+        now - 5_000,
+    );
+    wait_for(
+        || read(&rig) == vec!["opening".to_owned()],
+        "the first turn to run",
+    )
+    .await;
+    assert!(
+        rig.core.sessions.turn_in_flight(CHAT),
+        "the parked session keeps its turn in flight"
+    );
+
+    queue_run_at(
+        &rig.core,
+        "cmd-reply",
+        replying("which one?"),
+        "m-reply",
+        now - 4_000,
+    );
+    wait_for(
+        || {
+            command_status(&rig.core, "cmd-reply")
+                .is_some_and(|(status, _)| status != SessionCommandStatus::Pending)
+        },
+        "the reply send to settle",
+    )
+    .await;
+    let (status, resolution) = command_status(&rig.core, "cmd-reply").unwrap();
+    assert_eq!(status, SessionCommandStatus::Applied);
+    assert_eq!(resolution.as_deref(), Some("held until the turn ends"));
+    assert!(
+        !rig
+            .core
+            .doc_host
+            .open(CHAT)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.id == "m-reply"),
+        "not in the transcript until it is delivered"
+    );
+
+    assert!(
+        rig.core
+            .doc_host
+            .steer_queued_now(CHAT, "m-reply")
+            .await
+            .unwrap()
+    );
+    wait_for(
+        || read(&rig).len() == 2,
+        "the steered reply to reach the agent",
+    )
+    .await;
+    assert_eq!(
+        rig.ledger.spawns.load(Ordering::SeqCst),
+        1,
+        "the live runtime took it: no restart"
+    );
+    assert_reply_block_once(&read(&rig)[1], "which one?");
+
+    let entries = rig
+        .core
+        .doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap();
+    let rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.id == "m-reply")
+        .collect();
+    assert_eq!(rows.len(), 1, "one row for the steered reply");
+    assert_eq!(
+        rows[0].reply_to.as_ref().map(|target| target.id.as_str()),
+        Some("a-1"),
+        "the row carries the target the steer answered"
+    );
+    // The doc keeps the words as they were said: the block is the harness's
+    // context, never the transcript's text.
+    match &rows[0].parts[0] {
+        zeron_doc::MessagePart::Text { text, .. } => assert_eq!(text, "which one?"),
+        other => panic!("unexpected part {other:?}"),
+    }
     rig.core.sessions.shutdown().await;
 }
