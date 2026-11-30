@@ -789,7 +789,8 @@
         "owed": "A promise came due",
         "undelivered": "Undelivered to {to}",
         "automation": "Automation ran: {name}",
-        "other": "A machine event"
+        "other": "A machine event",
+        "declined": "{from} declined to answer"
       }
     },
     "user_message": {
