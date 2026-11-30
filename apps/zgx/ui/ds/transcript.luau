@@ -155,6 +155,13 @@ export type Props = {
 	-- speaker cards (ds/speaker_card), and the machinery that wakes it is a
 	-- quiet seam rather than something the person said (issue #55).
 	speaker: (() -> Speaker?)?,
+	-- Whether this is a bot's own conversation (issue #56): a room, not a
+	-- command line. A send there appends where the conversation stands — the
+	-- view keeps following only if it was at the end, a reader up in the
+	-- history is left where they are (`Jump to latest` is the way down) — and
+	-- no glide runs and no runway is held under the prompt. An ordinary chat
+	-- (the person's, or a thread a bot started) keeps the glide as it is.
+	bot_conversation: (() -> boolean)?,
 	offset: State<number>?,
 	-- Its name, for a transcript shown beside the chat page's (a side
 	-- chat's): its kept states are its own, and `send` and `latest` reach
@@ -1591,6 +1598,10 @@ local function Transcript(props: Props): Node
 	-- (Its own kept states, by its name: a side chat's beside the chat
 	-- page's never shares the chat page's glide, runway or hover.)
 	local kept = if props.name then `.{props.name}` else ""
+	-- A bot's own conversation is a room, not a command line (issue #56).
+	local function bot_conversation(): boolean
+		return props.bot_conversation ~= nil and props.bot_conversation()
+	end
 	local function foot(): number
 		return if props.foot then props.foot() else 0
 	end
@@ -1817,6 +1828,18 @@ local function Transcript(props: Props): Node
 	local glide_from: (push: () -> (), from: number, last: Message, r: any, landing: string?) -> ()
 	local function send_here(push: () -> (), landing: string?)
 		waiting = nil
+		-- A bot's conversation appends (issue #56): no glide, no step clear of
+		-- the end, and never a jump from up in the history. At the end the list
+		-- keeps following, the prompt joining its foot as any row does;
+		-- scrolled up, the reader's place stays and `Jump to latest` is the way
+		-- down to what came.
+		if bot_conversation() then
+			push()
+			if at_end:peek() then
+				to_end(list, offset, count:peek())
+			end
+			return
+		end
 		local n = count:peek()
 		local from = offset:peek()
 		local last = if n > 0 then messages:at(n) else nil
@@ -2695,6 +2718,12 @@ local function Transcript(props: Props): Node
 		-- reply holds the view less the prompt's height and the switch seam's
 		-- height, so nothing moves as the reply arrives.
 		local function need(): number
+			-- A bot's conversation holds no runway: its prompt appends where the
+			-- conversation is, and no room is reserved under it for the reply
+			-- (issue #56).
+			if bot_conversation() then
+				return 0
+			end
 			local h = held:get()
 			if h.id == m.id then
 				return h.h
