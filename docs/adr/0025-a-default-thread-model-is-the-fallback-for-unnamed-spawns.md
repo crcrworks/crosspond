@@ -82,8 +82,8 @@ threads run the bot's model).
 - Deleting the default returns the spawns it answered to the old behavior —
   inheritance for unnamed spawns, refusal for unknown labels — without a
   migration.
-- The automation door is not one of the two: an automation's thread is spawned
-  with its bot's binding passed explicitly (`automations::start_child`), so it
-  runs what the bot runs however the default is set. Automations name their own
-  model on purpose today; whether they should take the default is a decision
-  for them, not a silent side effect of this one.
+- The automation door is not one of the two: `automations::start_child` spawns
+  its thread with no model entry (`None`, which means inherit), so it runs its
+  bot's binding however the default is set. Whether an automation's thread
+  should take the default is a decision for that door, not a silent side effect
+  of this one.
