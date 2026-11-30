@@ -26,8 +26,8 @@ use zeron_engine::{
 };
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SessionStatus, SteeringMode,
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, ReplyTarget, RunRequest,
+    SandboxLevel, SessionStatus, SteeringMode,
 };
 use zeron_sync::DocsStore;
 
@@ -368,12 +368,24 @@ fn manufacture_crash(
     partial: Option<&str>,
     events: &[AgentEvent],
 ) {
+    manufacture_crash_with_reply(dir, prompt, partial, events, None)
+}
+
+/// [`manufacture_crash`] for a message that answered another: the target
+/// lives on the user row, as a fresh send wrote it (issue #64).
+fn manufacture_crash_with_reply(
+    dir: &std::path::Path,
+    prompt: &str,
+    partial: Option<&str>,
+    events: &[AgentEvent],
+    reply_to: Option<ReplyTarget>,
+) {
     let now = now_ms();
     let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
     let doc = SessionDoc::init(CHAT).unwrap();
-    let entry = |id: &str, role, text: &str, created_at, status| SessionMessageEntry {
+    let entry = |id: &str, role, text: &str, created_at, status, reply_to| SessionMessageEntry {
         answers: None,
-        reply_to: None,
+        reply_to,
         id: id.into(),
         role,
         parts: vec![MessagePart::Text {
@@ -392,6 +404,7 @@ fn manufacture_crash(
         prompt,
         now - 60_000,
         MessageStatus::Complete,
+        reply_to,
     ))
     .unwrap();
     if let Some(partial) = partial {
@@ -401,6 +414,7 @@ fn manufacture_crash(
             partial,
             now - 30_000,
             MessageStatus::Streaming,
+            None,
         ))
         .unwrap();
     }
@@ -441,6 +455,89 @@ async fn a_crash_before_any_output_resends_the_original_prompt() {
     let revived = requests.lock().unwrap()[0].clone();
     assert_eq!(revived.prompt, "long task");
     assert_eq!(revived.resume.as_deref(), Some("hs-crash"));
+    assert!(
+        revived.reply_to.is_none(),
+        "a revived message that answered nothing keeps no target"
+    );
+    core.shutdown().await;
+}
+
+/// The block a reply hands the harness, once, ahead of the person's words.
+fn assert_reply_block_once(delivered: &str, words: &str) {
+    assert_eq!(
+        delivered.matches("[reply]").count(),
+        1,
+        "one reply block in {delivered:?}"
+    );
+    assert_eq!(
+        delivered.matches("[/reply]").count(),
+        1,
+        "one closed reply block in {delivered:?}"
+    );
+    assert!(
+        delivered.contains("Replying to Ada (message id a-1, assistant)"),
+        "the target is named in {delivered:?}"
+    );
+    assert!(
+        delivered.ends_with(&format!("[/reply]\n---\n\n{words}")),
+        "the block sits ahead of {words:?} in {delivered:?}"
+    );
+}
+
+fn reply_target() -> ReplyTarget {
+    ReplyTarget {
+        id: "a-1".into(),
+        role: "assistant".into(),
+        name: Some("Ada".into()),
+        excerpt: "the parser fix is in".into(),
+        created_at: 1_700_000_000_000,
+    }
+}
+
+/// A reply the kill cut off mid-turn: the transcript row kept what it
+/// answered, and the revived turn answers the same message — with the block
+/// exactly once, as the run it replaces would have (issue #123).
+#[tokio::test]
+async fn a_revived_reply_keeps_its_target_and_gets_the_block_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = data_dir(&tmp);
+    manufacture_crash_with_reply(
+        &dir,
+        "which one?",
+        None,
+        &[session_started("hs-crash")],
+        Some(reply_target()),
+    );
+    let requests: RequestLog = Default::default();
+    let core = assemble(&dir, ScriptedHarness::completing(&requests, "hs-after"));
+    wait_for(
+        || complete_assistant_count(&core) == 1,
+        "the revived turn to complete",
+    )
+    .await;
+    let revived = requests.lock().unwrap()[0].clone();
+    assert_eq!(
+        revived.reply_to.as_ref().map(|target| target.id.as_str()),
+        Some("a-1"),
+        "the revived request answers the message the interrupted one did"
+    );
+    assert_reply_block_once(&revived.prompt, "which one?");
+
+    // The transcript keeps the person's words, once, and the row keeps its
+    // target: the block is context for the harness, never the doc's text.
+    let rows: Vec<SessionMessageEntry> = entries_now(&core)
+        .into_iter()
+        .filter(|entry| entry.id == "msg-user-1")
+        .collect();
+    assert_eq!(rows.len(), 1, "one row for the revived reply");
+    assert_eq!(
+        rows[0].reply_to.as_ref().map(|target| target.id.as_str()),
+        Some("a-1")
+    );
+    match &rows[0].parts[0] {
+        MessagePart::Text { text, .. } => assert_eq!(text, "which one?"),
+        other => panic!("unexpected part {other:?}"),
+    }
     core.shutdown().await;
 }
 
