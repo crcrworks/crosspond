@@ -3669,7 +3669,7 @@ impl Inner {
         chat_id: &str,
         side_chats_only: bool,
         waits: bool,
-    ) -> Option<(zeron_proto::McpServer, Option<zeron_mcp::http::Grant>)> {
+    ) -> Option<(zeron_proto::McpServer, Option<zeron_mcp::http::Grant>, Vec<String>)> {
         let command = crate::managed::mcp_executable()?.to_str()?.to_owned();
         let mut env: std::collections::BTreeMap<String, String> = [
             (zeron_proto::McpServer::CHAT_ID_ENV.to_owned(), chat_id.to_owned()),
@@ -3694,6 +3694,13 @@ impl Inner {
         // session was handed (the stale-session check in `run_once`, issue
         // #99).
         let origin = self.mcp_origin(chat_id, side_chats_only, waits);
+        // What that server will offer this run's agent: returned so the session
+        // record names the surface it was really handed (issue #99), not a set
+        // computed somewhere else.
+        let tools: Vec<String> = zeron_mcp::offered(&origin)
+            .into_iter()
+            .map(|tool| tool.name.to_owned())
+            .collect();
         if let Some(value) = origin.delegation.env_value() {
             env.insert(
                 zeron_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
@@ -3756,6 +3763,7 @@ impl Inner {
                             http: Some(zeron_proto::McpHttp { url, headers }),
                         },
                         Some(grant),
+                        tools,
                     ));
                 }
                 Err(err) => {
@@ -3786,6 +3794,7 @@ impl Inner {
                 http: None,
             },
             None,
+            tools,
         ))
     }
 
@@ -4135,11 +4144,14 @@ impl Inner {
         done_id.map(|id| (id, String::new(), None))
     }
 
-    /// The Crosspond tools the journal recorded when `session_id` started, if
-    /// a session started under a build that records them
-    /// ([`AgentEvent::SessionStarted`]'s `tools`, issue #99). `None` for a
-    /// session from an older build (no names recorded) — a missing record is
-    /// not a stale tool list, so nothing restarts.
+    /// The Crosspond tools the journal recorded for `session_id` — the surface
+    /// it was handed when a run created it ([`AgentEvent::SessionStarted`]'s
+    /// `tools`, issue #99). `None` when no run ever recorded one: a session
+    /// from a build that kept no record, or one a run found already started.
+    ///
+    /// Later `SessionStarted` events for the same id (a resume reports the
+    /// session it reattached with no tools of its own) carry nothing and are
+    /// skipped, so the newest record that says something wins.
     fn journal_session_tools(&self, chat_id: &str, session_id: &str) -> Option<Vec<String>> {
         let events = self.journal.events_rev(chat_id).ok()?;
         for item in events {
@@ -4156,8 +4168,9 @@ impl Inner {
                 ..
             } = event
                 && id == session_id
+                && !tools.is_empty()
             {
-                return (!tools.is_empty()).then_some(tools);
+                return Some(tools);
             }
         }
         None
@@ -4514,6 +4527,24 @@ impl Inner {
             "Your previous session could not be restored, so this turn is continuing in a fresh session. The earlier conversation is below as context; answer the final request as the direct continuation of that conversation. Tool calls listed below ran in the previous session — do not assume their state is still live.",
         )
     }
+}
+
+/// Whether an Antigravity session must be replaced before this run resumes it
+/// (issue #99): the harness reattaches it without connecting the MCP servers
+/// again, so the list it froze at session creation outlives every later turn.
+/// A session with no recorded surface is replaced too — it was started by a
+/// build that kept no record (or by a run that handed it no server), and there
+/// is no way to tell which list it holds.
+fn resume_is_stale(recorded: Option<&[String]>, offered: &[String]) -> bool {
+    recorded.is_none_or(|seen| tools_are_stale(seen, offered))
+}
+
+/// Whether a `SessionStarted` names a session this run created. A resume —
+/// asked for by this run, or the chat's last known session a harness
+/// reattached on its own — names one that existed before the turn, and its
+/// tool list is whatever it froze then, not what is offered now.
+fn session_is_new(asked: Option<&str>, known: Option<&str>, started: &str) -> bool {
+    asked != Some(started) && known != Some(started)
 }
 
 /// Whether a session that was handed `seen` must be replaced because the
@@ -5375,6 +5406,10 @@ async fn drive_run(
             .discard_taken(harness.as_ref(), &chat_id, taken, reason)
             .await;
     }
+    // The Crosspond tools this run's server offers, once it is resolved: what a
+    // session created here is handed, and what a stale one is compared against
+    // (issue #99).
+    let mut offered_tools: Vec<String> = Vec::new();
     if let Some(taken) = warm.as_mut()
         && request.mcp.is_none()
     {
@@ -5393,23 +5428,26 @@ async fn drive_run(
         }
     }
     if request.mcp.is_none()
-        && let Some((server, grant)) =
+        && let Some((server, grant, tools)) =
             inner.zeron_mcp(&chat_id, side_chats_only, harness.wakes_on_background())
     {
         request.mcp = Some(server);
         _mcp_grant = grant;
+        offered_tools = tools;
     }
-    // The Crosspond tools this run's server offers, recorded with the session
-    // it starts: a harness that freezes its MCP list when a session is created
-    // (Antigravity) is then caught holding an older one (issue #99).
-    let offered_tools: Vec<String> = zeron_mcp::offered(&inner.mcp_origin(
-        &chat_id,
-        side_chats_only,
-        harness.wakes_on_background(),
-    ))
-    .into_iter()
-    .map(|tool| tool.name.to_owned())
-    .collect();
+    if offered_tools.is_empty() && request.mcp.is_some() {
+        // A parked server from an earlier turn: it was built from this chat's
+        // own origin (that is why it is parked here), so the surface offered
+        // now is the one it serves.
+        offered_tools = zeron_mcp::offered(&inner.mcp_origin(
+            &chat_id,
+            side_chats_only,
+            harness.wakes_on_background(),
+        ))
+        .into_iter()
+        .map(|tool| tool.name.to_owned())
+        .collect();
+    }
     // A bot's shared skills follow its row (ADR 0023): the attached ones are
     // linked into its home before anything reads that folder, so attaching one
     // takes effect on this turn rather than on a restart.
@@ -5490,22 +5528,35 @@ async fn drive_run(
     // chat, and the agent would report it as not existing. A session whose
     // recorded surface differs is replaced by a fresh one, with the prior
     // transcript carried in as context.
+    // The surface the journal recorded for the session this run would resume,
+    // read once: it judges the resume below and is carried forward onto that
+    // resume's own `SessionStarted`, which reports no tools of its own
+    // (issue #99).
+    let session_record = if harness_id == HarnessId::Antigravity {
+        request
+            .resume
+            .as_deref()
+            .and_then(|resume| inner.journal_session_tools(&chat_id, resume))
+    } else {
+        None
+    };
     if harness_id == HarnessId::Antigravity
+        && request.mcp.is_some()
         && let Some(resume) = request.resume.as_deref()
-        && let Some(seen) = inner.journal_session_tools(&chat_id, resume)
-        && tools_are_stale(&seen, &offered_tools)
+        && resume_is_stale(session_record.as_deref(), &offered_tools)
     {
         tracing::info!(
             chat = %chat_id,
             session = %resume,
             offered = offered_tools.len(),
-            seen = seen.len(),
             "replacing an Antigravity session whose MCP tool list is stale"
         );
         request.resume = None;
         if !carried_history {
             let mut entries = doc.read_entries().unwrap_or_default();
-            entries.retain(|entry| Some(entry.id.as_str()) != Some(resume_state.user_message_id.as_str()));
+            entries.retain(|entry| {
+                Some(entry.id.as_str()) != Some(resume_state.user_message_id.as_str())
+            });
             if let Some(prompt) = format_history_prompt(
                 &entries,
                 &request.prompt,
@@ -5516,6 +5567,16 @@ async fn drive_run(
             }
         }
     }
+    // The session this run asked to continue, and the chat's last known one: a
+    // `SessionStarted` naming neither is one this run created, and only such a
+    // session may be recorded with the surface offered now (issue #99). A
+    // resume names a session that existed before the turn, holding whatever
+    // list the harness froze when it was created — the engine did not see it.
+    let resume_asked = request.resume.clone();
+    let known_session = lock(&inner.harness_sessions)
+        .get(&chat_id)
+        .map(|known| known.session_id.clone())
+        .filter(|id| !id.is_empty());
     // Startup can stop before the SDK saves user text, with no new session
     // ID or receipt. Bridge that unacknowledged tail from our transcript;
     // a fresh session needs all prior user text, not just the latest tail.
@@ -7048,12 +7109,34 @@ async fn drive_run(
         };
         // The Crosspond tools this session was handed, recorded with the
         // session (issue #99): a harness that keeps the list it froze at
-        // session start is compared against it before the next resume.
+        // session start is compared against it before the next resume. Only a
+        // session this run created can be recorded that way — a resume reports
+        // the session it reattached with no tools of its own, and claiming the
+        // current surface for it would hide exactly the staleness the record
+        // exists to catch.
         let mut event = event;
-        if let AgentEvent::SessionStarted { tools, .. } = &mut event
+        if let AgentEvent::SessionStarted {
+            session_id,
+            tools,
+            ..
+        } = &mut event
             && tools.is_empty()
         {
-            *tools = offered_tools.clone();
+            if session_is_new(
+                resume_asked.as_deref(),
+                known_session.as_deref(),
+                session_id,
+            ) {
+                if !offered_tools.is_empty() {
+                    *tools = offered_tools.clone();
+                }
+            } else if let Some(recorded) = &session_record {
+                // A resume: the session holds the list it froze when it was
+                // created, so its record stands — saying nothing here would
+                // let the next turn mistake it for an unrecorded one and
+                // restart the chat on every turn.
+                *tools = recorded.clone();
+            }
         }
 
         // A steer boundary splits the assistant entry exactly where the fold resets.
@@ -7521,6 +7604,52 @@ mod tests {
             .collect();
         assert!(tools_are_stale(&frozen, &offered), "no `automation`: stale");
         assert!(tools_are_stale(&offered, &frozen), "the other way too");
+    }
+
+    /// A session with no truthful record is replaced once — that is the
+    /// reported conversation, started before this build (issue #99) — and the
+    /// fresh session's record then keeps every later turn on it. A session
+    /// recorded with the surface offered now is left alone.
+    #[test]
+    fn an_unrecorded_session_is_replaced_once_and_a_recorded_one_kept() {
+        let offered: Vec<String> = ["automation", "automations", "automation_runs"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            resume_is_stale(None, &offered),
+            "a session with no record holds an unknown list: replaced"
+        );
+        assert!(
+            !resume_is_stale(Some(&offered), &offered),
+            "the replaced session's own record keeps the next resume"
+        );
+        let frozen: Vec<String> = ["automations", "automation_runs"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            resume_is_stale(Some(&frozen), &offered),
+            "a recorded surface that differs is replaced too"
+        );
+    }
+
+    /// Only a session this run created is recorded with the surface offered
+    /// now: a resumed one reports the id it reattached, whether this run asked
+    /// for it or the harness reattached the chat's last known session.
+    #[test]
+    fn a_session_this_run_created_is_the_only_one_recorded() {
+        assert!(!session_is_new(Some("s-1"), Some("s-1"), "s-1"), "resumed");
+        assert!(
+            !session_is_new(None, Some("s-1"), "s-1"),
+            "a warm process reattached the known session"
+        );
+        assert!(session_is_new(Some("s-1"), Some("s-1"), "s-2"), "resume replaced");
+        assert!(session_is_new(None, None, "s-1"), "the chat's first session");
+        assert!(
+            session_is_new(Some("s-1"), Some("s-2"), "s-3"),
+            "neither id: a fresh session"
+        );
     }
 
     #[tokio::test(start_paused = true)]

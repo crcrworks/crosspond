@@ -136,10 +136,13 @@ saw `automations` without `automation` and reported automation creation as
 unimplemented (issue #99).
 
 The engine therefore records the Crosspond tools it hands a session on
-`SessionStarted.tools` and, before resuming an Antigravity session whose
-recorded surface differs from the one now offered (`zeron_mcp::offered`),
-starts a fresh session with the prior transcript as context: the chat keeps
-its continuity, only the provider session is new. See
+`SessionStarted.tools` when the run creates that session (a resume reports the
+one it reattached, and leaves the record alone) and, before resuming an
+Antigravity session whose recorded surface differs from the one now offered
+(`zeron_mcp::offered`) — or that has no record at all, which is every session
+started before this record existed — starts a fresh session with the prior
+transcript as context: the chat keeps its continuity, only the provider session
+is new. See
 [ADR 0027](adr/0027-a-resumed-session-whose-tool-list-moved-is-replaced.md).
 
 ### Forks and the session card

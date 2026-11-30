@@ -35,16 +35,25 @@ replaced by a fresh one.**
 - `zeron_mcp::offered(&Origin)` is the one filter `Tools::list` applies, exported
   so the engine reads the same surface the session will (no second copy to
   drift).
-- When a run starts a session, `AgentEvent::SessionStarted.tools` carries that
-  surface into the journal. A driver that learned the tools from its own MCP
-  connection keeps them — the engine only fills an empty list.
-- Before resuming, a chat's journal is read for the session's recorded tools. If
-  they differ — as a set, so a reordering is not a difference — the resume is
+- The record is written only for a session **the run created** — the
+  `SessionStarted` id is neither the one the run asked to resume nor the chat's
+  last known one — and it names the surface of the server that run was actually
+  handed (`zeron_mcp` returns it). A driver that learned the tools from its own
+  MCP connection keeps them; the engine only fills an empty list. A resume
+  reports the session it reattached with no tools of its own, and leaves the
+  record it found standing.
+- Before resuming, a chat's journal is read for that session's record. If it
+  differs — as a set, so a reordering is not a difference — the resume is
   dropped and the run starts a fresh Antigravity session with the prior
   transcript carried in the prompt, exactly as a lost session already is. The
   chat, its transcript and its person-visible continuity are untouched; only
-  the provider session is new. A session from a build that recorded no tools is
-  not judged, so upgrading does not restart every conversation once.
+  the provider session is new.
+- **A session with no record at all is replaced the same way, once.** That is
+  the conversation the issue reports: started before this build, so nothing in
+  the journal says what it holds, and its list is whatever Antigravity froze.
+  Nothing can compare it, so it cannot be trusted either. The fresh session
+  records its own surface, and every later turn compares equal and resumes
+  normally.
 - The empty-automations note names this state: if the caller's tool list has
   `automations` but no `automation`, the session's tools are out of date, and
   the creating tool exists.
@@ -67,6 +76,10 @@ replaced by a fresh one.**
 
 - A tool that becomes visible for a chat reaches it on the next turn, at the
   cost of one fresh session and one replayed transcript for that chat.
+- After the upgrade, the first turn of every chat whose session predates this
+  record is such a turn. Later turns of a chat that recorded no surface — one
+  whose run handed it no server — are not restarted, because the engine only
+  replaces when it is about to hand a server.
 - Harnesses that do re-list on resume keep their sessions: the check is the
   recorded surface, not the harness's name, and only Antigravity is known to
   freeze it.
