@@ -163,15 +163,6 @@ local function device_name(id: string?): string?
 	return nil
 end
 
--- A harness id as a person reads it: the ACP registry's prefix taken off,
--- its words kept as the engine spells them.
-local function agent_name(harness: string?): string?
-	if harness == nil or harness == "" then
-		return nil
-	end
-	return (string.gsub(harness, "^acp%.", ""))
-end
-
 -- The bot's row as it now reads (`WatchBots` moves it).
 local function live_bot(id: string): sessions.Bot?
 	for _, b in sessions.bots:get() do
@@ -200,14 +191,15 @@ local function declared_id(harness: string?, model: string?): string?
 	return model
 end
 
--- A binding as its picker reads it: "" where it pins no model (the agent's
--- own default is what runs).
-local function wired(binding: sessions.BotBinding?): string
-	if binding == nil or type(binding.model) ~= "string" or binding.model == "" then
+-- Something that pins a model — a bot's binding, or a registry entry — as
+-- its picker reads it: "" where it pins none (the agent's own default is what
+-- runs).
+local function wired(pinned: { harness: string?, model: string?, reasoning: string? }?): string
+	if pinned == nil or type(pinned.model) ~= "string" or pinned.model == "" then
 		return ""
 	end
-	local harness = if type(binding.harness) == "string" then binding.harness else ""
-	local model = declared_id(harness, binding.model) or binding.model
+	local harness = if type(pinned.harness) == "string" then pinned.harness else ""
+	local model = declared_id(harness, pinned.model) or pinned.model
 	return if harness == "" then model else `{harness}/{model}`
 end
 
@@ -384,6 +376,18 @@ local function field(label: string, value: (string | () -> string), sub: (string
 	}
 end
 
+-- A part of a section, named over the rows it holds (the Model section's Bot
+-- and Thread halves, issue #106): quieter than a row's own label, so the row
+-- is what is read first.
+local function part(id: string, words: string): Node
+	return ui.row {
+		id = id,
+		w_full = true,
+		py = "$space.1",
+		ui.text { words, text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
+	}
+end
+
 -- A quiet line where a section has nothing yet: readable, a step back from
 -- the rows around it (its container keeps it in from the card's edge).
 local function nothing(id: string, words: string): Node
@@ -395,10 +399,11 @@ local function nothing(id: string, words: string): Node
 	}
 end
 
--- What the binding keeps of an effort: "" where none is pinned.
-local function effort_of(binding: sessions.BotBinding?): string
-	if binding and type(binding.reasoning) == "string" then
-		return binding.reasoning
+-- What a binding (or a registry entry) keeps of an effort: "" where none is
+-- pinned.
+local function effort_of(pinned: { reasoning: string? }?): string
+	if pinned and type(pinned.reasoning) == "string" then
+		return pinned.reasoning
 	end
 	return ""
 end
@@ -467,59 +472,592 @@ local function name_field(id: string): Node
 	end)({})
 end
 
--- The default thread model and the purpose labels a bot's threads may be
--- started on, read from the registry as it stands: an entry set in Settings →
--- Bots (or by the bot's own `register_model`) shows here without the pane
--- being rebuilt, because each line follows the registry rather than the
--- render that made it.
+-- The model registry, edited where the bot's own settings show it (issue
+-- #106, ADR 0028): this bot's `default` thread model and the purpose-label
+-- presets its threads may be named, each written through the registry's own
+-- calls (`SetModelRegistryEntry` / `DeleteModelRegistryEntry` — the calls
+-- Settings → Bots and a bot's `register_model` make too), so the pane keeps no
+-- arrangement of its own and the two surfaces cannot disagree.
 --
--- The default comes first and says which scope answered (issue #78): this
--- bot's own, or the shared one it inherits — and, with neither set, that its
--- threads run the bot's model. Writing either is Settings → Bots, where both
--- scopes stand side by side (ADR 0022).
-local ThreadModels = ui.component(function(props: { bot: string }): Node
-	local function described(): string
-		local found = BotModels.default_of(props.bot)
-		return if found
-			then BotModels.describe(found.entry)
-			else locale.s("panel.bot_info.threads.default_binding")
+-- Two states say what stands open, by bot id: whether the add form is out
+-- (`adding_preset`) and which entry's label is being renamed
+-- (`renaming_preset`; "" is none).
+local adding_preset = ui.state("panel_bot_info_preset_adding", {} :: { [string]: boolean })
+local renaming_preset = ui.state("panel_bot_info_preset_renaming", {} :: { [string]: string })
+
+-- The registry read again after a write: both surfaces read this one store, so
+-- what one writes the other shows, and a refusal leaves no pick standing that
+-- the engine did not keep.
+local function read_registry()
+	BotModels.load()
+end
+
+-- A refusal's words: the engine's own message (a rejection is a string, or a
+-- table or userdata with the message on it).
+local function failed(err: any): string
+	if type(err) == "table" or type(err) == "userdata" then
+		return tostring((err :: any).message or err)
 	end
-	local function scope(): string
+	return tostring(err)
+end
+
+local function trimmed(text: string): string
+	return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
+end
+
+-- This device's catalog, as the shared picker reads it (`chat.catalog`, the
+-- composer's own).
+local function harnesses(): { ds.Harness }
+	return (chat_store.catalog:get() :: any).harnesses or {}
+end
+
+local function catalog_models(): { ds.Model }
+	return (chat_store.catalog:get() :: any).models or {}
+end
+
+local function catalog_loading(): boolean
+	return chat_store.catalog:get().state ~= "ready"
+end
+
+-- A picker's value as the registry spells one: the catalog's agent for that
+-- model (or the value's own prefix) and the model's declared id.
+local function picked(value: string): { harness: string, model: string? }?
+	local m = catalog_model(value)
+	local harness = if m and m.harness then m.harness else string.match(value, "^([^/]+)/")
+	if harness == nil then
+		return nil
+	end
+	return { harness = harness, model = declared_id(harness, value) }
+end
+
+-- Write one registry entry (`SetModelRegistryEntry`): a purpose label, or the
+-- `default` when the label is that. The engine checks the agent, model and
+-- effort exactly as it checks a bot's binding, and refuses the rest by name.
+-- `revert` puts a picker back on what is stored; `done` gives a form the
+-- refusal's words where it stands (and says nothing aloud when it is there).
+local function write_entry(
+	write: { id: string?, label: string, bot: string?, harness: string, model: string?, reasoning: string? },
+	title: string,
+	revert: (() -> ())?,
+	done: ((error: string?) -> ())?
+)
+	BotModels.set(write):after(function()
+		read_registry()
+		if done then
+			done(nil)
+		end
+	end, function(err: any)
+		read_registry()
+		if revert then
+			revert()
+		end
+		if done then
+			done(failed(err))
+		else
+			toast.show { title = title, body = failed(err), tone = "danger" }
+		end
+	end)
+end
+
+-- An entry as the registry holds it now: a row follows its own entry rather
+-- than the snapshot it was built from (a rename or a retune lands without the
+-- pane being rebuilt).
+local function entry_of(id: string): BotModels.Entry?
+	for _, e in BotModels.now:get().entries do
+		if e.id == id then
+			return e
+		end
+	end
+	return nil
+end
+
+-- This bot's own entry of `label`, if it has one: the one the engine resolves
+-- over a shared entry of the same label.
+local function own_label(bot: string, label: string): BotModels.Entry?
+	local want = string.lower(trimmed(label))
+	for _, e in BotModels.now:get().entries do
+		if e.bot == bot and string.lower(e.label) == want then
+			return e
+		end
+	end
+	return nil
+end
+
+-- Renaming one preset: its label alone. Its model and effort are the row's
+-- picker, and its scope is the registry's — an entry does not move between
+-- shared and a bot's own by being rewritten — so neither is offered here.
+local RenamePreset = ui.component(function(props: { entry: BotModels.Entry, on_done: () -> () }): Node
+	local label = ui.use_state(props.entry.label)
+	local error = ui.use_state("")
+	local busy = ui.use_state(false)
+	local function save()
+		local words = trimmed(label:get())
+		if words == "" or busy:get() then
+			return
+		end
+		busy:set(true)
+		error:set("")
+		write_entry({
+			id = props.entry.id,
+			label = words,
+			bot = props.entry.bot,
+			harness = props.entry.harness,
+			model = props.entry.model,
+			reasoning = props.entry.reasoning,
+		}, locale.s("panel.bot_info.threads.rename_failed", { label = props.entry.label }), nil, function(err: string?)
+			busy:set(false)
+			if err then
+				error:set(err)
+			else
+				props.on_done()
+			end
+		end)
+	end
+	return ui.row {
+		w_full = true,
+		gap = "$space.1",
+		items = "end",
+		ui.div {
+			grow = 1,
+			min_w = 0,
+			ds.TextField {
+				value = label,
+				label = locale.t("panel.bot_info.threads.label"),
+				error = error,
+				size = "sm",
+				on_commit = save,
+			},
+		},
+		ds.Button {
+			id = `panel-bot-info-preset-rename-{props.entry.id}-save`,
+			locale.t("panel.bot_info.threads.save"),
+			tone = "secondary",
+			size = "sm",
+			disabled = function(): boolean
+				return busy:get()
+			end,
+			on_click = save,
+		},
+		ds.IconButton {
+			id = `panel-bot-info-preset-rename-{props.entry.id}-cancel`,
+			icon = "close",
+			label = locale.s("panel.bot_info.threads.cancel"),
+			size = "sm",
+			tone = "quiet",
+			on_click = props.on_done,
+		},
+	}
+end)
+
+-- Adding a preset: its label, the model it means (the shared picker names the
+-- agent and the effort it runs) and whose arrangement it is — this bot's own,
+-- which wins over a shared entry of the same label, or every bot's. The
+-- engine checks the pick, so a model this device does not offer is refused
+-- there by name, never guessed here.
+local AddPreset = ui.component(function(props: { bot: string, name: string, on_done: () -> () }): Node
+	local label = ui.use_state("")
+	local model = ui.use_state("")
+	local effort = ui.use_state(nil :: string?)
+	local scope = ui.use_state("")
+	local error = ui.use_state("")
+	local busy = ui.use_state(false)
+	local function add()
+		local words = trimmed(label:get())
+		local value = model:get()
+		if words == "" or value == "" or busy:get() then
+			return
+		end
+		local m = picked(value)
+		if m == nil then
+			return
+		end
+		busy:set(true)
+		error:set("")
+		write_entry({
+			label = words,
+			bot = if scope:get() ~= "" then props.bot else nil,
+			harness = m.harness,
+			model = m.model,
+			reasoning = effort:get(),
+		}, locale.s("panel.bot_info.threads.add_failed"), nil, function(err: string?)
+			busy:set(false)
+			if err then
+				error:set(err)
+			else
+				props.on_done()
+			end
+		end)
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$space.1",
+		ui.div {
+			w_full = true,
+			ds.TextField {
+				value = label,
+				label = locale.t("panel.bot_info.threads.label"),
+				placeholder = locale.t("panel.bot_info.threads.label_placeholder"),
+				error = error,
+				size = "sm",
+				on_commit = add,
+			},
+		},
+		ui.div {
+			w_full = true,
+			ds.ModelSetting {
+				id = "panel-bot-info-preset-add-model",
+				model = function(): string
+					return model:get()
+				end,
+				effort = function(): string?
+					return effort:get()
+				end,
+				none = locale.t("panel.bot_info.threads.preset_choose"),
+				label = locale.t("panel.bot_info.threads.preset_model"),
+				harnesses = harnesses,
+				models = catalog_models,
+				loading = catalog_loading,
+				panel_width = 280,
+				on_write = function(value: string, level: string?, _revert: () -> ())
+					model:set(value)
+					effort:set(level)
+				end,
+			},
+		},
+		ui.div {
+			id = "panel-bot-info-preset-add-scope",
+			w_full = true,
+			ds.Select {
+				value = scope,
+				name = locale.t("panel.bot_info.threads.scope"),
+				w_full = true,
+				options = function(): { any }
+					return {
+						{ value = props.bot, label = locale.s("panel.bot_info.threads.scope_this_bot", { name = props.name }) },
+						{ value = "", label = locale.s("panel.bot_info.threads.scope_shared") },
+					}
+				end,
+			},
+		},
+		ui.row {
+			w_full = true,
+			gap = "$space.1",
+			justify = "end",
+			ds.IconButton {
+				id = "panel-bot-info-preset-add-cancel",
+				icon = "close",
+				label = locale.s("panel.bot_info.threads.cancel"),
+				size = "sm",
+				tone = "quiet",
+				on_click = props.on_done,
+			},
+			ds.Button {
+				id = "panel-bot-info-preset-add-save",
+				locale.t("panel.bot_info.threads.add_action"),
+				tone = "secondary",
+				size = "sm",
+				disabled = function(): boolean
+					return busy:get() or trimmed(label:get()) == "" or model:get() == ""
+				end,
+				on_click = add,
+			},
+		},
+	}
+end)
+
+-- This bot's own `default` entry — never the shared one, which is Settings →
+-- Bots' to change and which this bot inherits. A pick writes its own entry;
+-- clearing removes that entry, so the shared default (or the bot's model)
+-- answers again: clearing an override never deletes the shared default.
+local function default_picker(bot: string): Node
+	local function own(): BotModels.Entry?
+		local found = BotModels.default_of(bot)
+		if found and found.scope == "bot" then
+			return found.entry
+		end
+		return nil
+	end
+	local title = locale.s("panel.bot_info.threads.default_failed")
+	local function write(value: string, effort: string?, revert: (() -> ())?)
+		local entry = own()
+		if value == "" then
+			if entry then
+				BotModels.remove(entry.id, entry.bot):after(read_registry, function(err: any)
+					toast.show { title = title, body = failed(err), tone = "danger" }
+					read_registry()
+					if revert then
+						revert()
+					end
+				end)
+			end
+			return
+		end
+		local m = picked(value)
+		if m == nil then
+			return
+		end
+		write_entry({ label = BotModels.DEFAULT, bot = bot, harness = m.harness, model = m.model, reasoning = effort }, title, revert)
+	end
+	return ds.ModelSetting {
+		id = "panel-bot-info-thread-default",
+		model = function(): string
+			return wired(own())
+		end,
+		effort = function(): string?
+			local level = effort_of(own())
+			return if level == "" then nil else level
+		end,
+		none = locale.t("panel.bot_info.threads.default_unset"),
+		label = locale.t("panel.bot_info.threads.default"),
+		harnesses = harnesses,
+		models = catalog_models,
+		loading = catalog_loading,
+		panel_width = 280,
+		on_write = write,
+		on_clear = function(revert: (() -> ())?)
+			write("", nil, revert)
+		end,
+	}
+end
+
+-- One preset as the pane lists it: its label, whose it is, the shared picker
+-- that retunes its model and effort, and the ways to rename or delete it. A
+-- shared preset that this bot's own entry of the same label answers is said to
+-- be overridden — the engine resolves the bot's own first, so the row does not
+-- pretend the shared one runs.
+local PresetRow = ui.component(function(props: { bot: string, entry: string }): Node
+	local built = entry_of(props.entry)
+	if built == nil then
+		-- (Gone from the store since the list was built: nothing left to say
+		-- about it; the list follows on the next read.)
+		return ui.column { w_full = true }
+	end
+	local function renaming(): boolean
+		return renaming_preset:get()[props.bot] == props.entry
+	end
+	local title = locale.s("panel.bot_info.threads.preset_failed", { label = built.label })
+	local function write(value: string, effort: string?, revert: (() -> ())?)
+		local e = entry_of(props.entry)
+		if e == nil then
+			return
+		end
+		if value == "" then
+			-- (No model pinned: the agent's own default is what the entry runs.)
+			write_entry({ id = e.id, label = e.label, bot = e.bot, harness = e.harness, model = nil, reasoning = nil }, title, revert)
+			return
+		end
+		local m = picked(value)
+		if m == nil then
+			return
+		end
+		write_entry({ id = e.id, label = e.label, bot = e.bot, harness = m.harness, model = m.model, reasoning = effort }, title, revert)
+	end
+	return ui.column {
+		id = `panel-bot-info-preset-{built.id}`,
+		w_full = true,
+		gap = "$zeron.space.hair",
+		py = ui.raw(4, "a preset's name and picker read as one row"),
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.1",
+			ui.text {
+				function(): string
+					local e = entry_of(props.entry)
+					return if e then e.label else built.label
+				end,
+				grow = 1,
+				min_w = 0,
+				truncate = true,
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+			badge.Badge {
+				if built.bot then locale.s("panel.bot_info.threads.scope_bot") else locale.s("panel.bot_info.threads.scope_shared"),
+				tone = if built.bot then "info" else "neutral",
+				size = "sm",
+			},
+			IconButton {
+				id = `panel-bot-info-preset-rename-{built.id}`,
+				icon = "pen",
+				label = locale.s("panel.bot_info.threads.rename", { label = built.label }),
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					renaming_preset:set_key({ props.bot }, if renaming() then "" else built.id)
+				end,
+			},
+			IconButton {
+				id = `panel-bot-info-preset-delete-{built.id}`,
+				icon = "trash-bin-minimalistic",
+				label = locale.s("panel.bot_info.threads.remove", { label = built.label }),
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					BotModels.remove(built.id, built.bot):after(read_registry, function(err: any)
+						toast.show { title = locale.s("panel.bot_info.threads.remove_failed", { label = built.label }), body = failed(err), tone = "danger" }
+						read_registry()
+					end)
+				end,
+			},
+		},
+		ds.ModelSetting {
+			id = `panel-bot-info-preset-model-{built.id}`,
+			model = function(): string
+				return wired(entry_of(props.entry))
+			end,
+			effort = function(): string?
+				local level = effort_of(entry_of(props.entry))
+				return if level == "" then nil else level
+			end,
+			none = locale.t("panel.bot_info.threads.preset_none"),
+			label = locale.t("panel.bot_info.threads.preset_model"),
+			harnesses = harnesses,
+			models = catalog_models,
+			loading = catalog_loading,
+			panel_width = 280,
+			on_write = write,
+			on_clear = function(revert: (() -> ())?)
+				write("", nil, revert)
+			end,
+		},
+		ui.show(function(): boolean
+			return built.bot == nil and own_label(props.bot, built.label) ~= nil
+		end, function(): Node
+			return ui.text {
+				locale.t("panel.bot_info.threads.overridden"),
+				w_full = true,
+				wrap = true,
+				text_size = SUB,
+				color = "$text.secondary",
+			}
+		end),
+		ui.show(renaming, function(): Node
+			return RenamePreset {
+				entry = entry_of(props.entry) or built,
+				on_done = function()
+					renaming_preset:set_key({ props.bot }, "")
+				end,
+			}
+		end),
+	}
+end)
+
+-- The thread half of the Model section: the default a spawn no purpose answers
+-- falls back to, and the purpose labels a spawn may be named — read and
+-- written here, from the registry as it stands (an entry set in Settings →
+-- Bots, or by the bot's own `register_model`, shows without the pane being
+-- rebuilt, because every row follows the store rather than the render that
+-- made it).
+local ThreadModels = ui.component(function(props: { bot: string }): Node
+	local purposes = ui.computed(function(): { BotModels.Entry }
+		return BotModels.purposes_of_bot(props.bot)
+	end)
+	local function adding(): boolean
+		return adding_preset:get()[props.bot] == true
+	end
+	-- Which scope answers a thread with no purpose: this bot's own default, the
+	-- shared one it inherits, or — with neither — its own model (issue #78).
+	local function note(): string
 		local found = BotModels.default_of(props.bot)
 		if found == nil then
-			return locale.s("panel.bot_info.threads.default_none")
+			return locale.s("panel.bot_info.threads.default_binding")
 		end
 		if found.scope == "bot" then
 			return locale.s("panel.bot_info.threads.default_own")
 		end
-		return locale.s("panel.bot_info.threads.default_shared")
+		return locale.s("panel.bot_info.threads.default_shared", { model = BotModels.describe(found.entry) })
 	end
-	local purposes = ui.computed(function(): { models.Entry }
-		return BotModels.purposes_of_bot(props.bot)
-	end)
 	return ui.column {
 		w_full = true,
-		field(locale.s("panel.bot_info.threads.default"), described, scope),
-		ui.each(purposes, function(e: models.Entry): Node
-			return field(e.label, BotModels.describe(e))
-		end, {
-			key = function(e: models.Entry): string
-				return e.id
-			end,
-		}),
+		gap = "$zeron.space.hair",
 		ui.text {
-			function(): string
-				if #purposes:get() == 0 then
-					return locale.s("panel.bot_info.threads.empty")
-				end
-				return locale.s("panel.bot_info.threads.note")
-			end,
+			locale.t("panel.bot_info.threads.precedence"),
 			w_full = true,
 			wrap = true,
 			py = "$space.1",
 			text_size = SUB,
 			color = "$text.tertiary",
 		},
+		ui.column {
+			w_full = true,
+			gap = "$zeron.space.hair",
+			ui.text {
+				locale.t("panel.bot_info.threads.default"),
+				w_full = true,
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+			default_picker(props.bot),
+			ui.text { note, w_full = true, wrap = true, text_size = SUB, color = "$text.tertiary" },
+		},
+		ui.row {
+			w_full = true,
+			py = "$space.1",
+			ui.text {
+				locale.t("panel.bot_info.threads.presets"),
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+		},
+		ui.show(function(): boolean
+			return #purposes:get() == 0
+		end, nothing("panel-bot-info-threads-empty", locale.s("panel.bot_info.threads.empty"))),
+		ui.each(purposes, function(e: BotModels.Entry): Node
+			return PresetRow { bot = props.bot, entry = e.id }
+		end, {
+			key = function(e: BotModels.Entry): string
+				return e.id
+			end,
+			w_full = true,
+		}),
+		ui.show(function(): boolean
+			return not adding()
+		end, ui.button {
+			id = "panel-bot-info-preset-add",
+			class = "panel-bot-info-add-preset",
+			w_full = true,
+			h = 28,
+			px = "$space.1",
+			gap = "$space.1",
+			items = "center",
+			bg = "#00000000",
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = control.ring,
+			cursor = "pointer",
+			label = locale.s("panel.bot_info.threads.add"),
+			on_click = function()
+				adding_preset:set_key({ props.bot }, true)
+			end,
+			ui.div {
+				w = 12,
+				items = "center",
+				color = "$text.tertiary",
+				Icon { name = "plus", size = 11 },
+			},
+			ui.text {
+				locale.t("panel.bot_info.threads.add"),
+				grow = 1,
+				min_w = 0,
+				truncate = true,
+				text_size = "$font.size.sm",
+				color = "$text.secondary",
+			},
+		}),
+		ui.show(adding, function(): Node
+			local b = live_bot(props.bot)
+			return AddPreset {
+				bot = props.bot,
+				name = if b then b.name else props.bot,
+				on_done = function()
+					adding_preset:set_key({ props.bot }, false)
+				end,
+			}
+		end),
 	}
 end)
 
@@ -1062,23 +1600,45 @@ function M.Pane(props: Props): Node
 					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
 				}
 			end),
+			-- One Model section (issue #106): the model this bot's own
+			-- conversation runs, then the thread models its spawns fall back to and
+			-- may be named — each row a picker with what it configures said over
+			-- it. The picker names the agent itself, so there is no separate
+			-- Agent/harness line to read twice.
 			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
 				local model = if bot and bot.backend then bot.backend.model else nil
 				return model or locale.s("panel.bot_info.model.none")
 			end, function(): Node
+				if bot == nil then
+					return nil
+				end
 				return ui.column {
 					w_full = true,
-					field(locale.s("panel.bot_info.field.agent"), agent_name(harness) or locale.s("panel.bot_info.model.none")),
-					if bot then model_fields(bot.id) else nil,
+					gap = "$zeron.space.hair",
+					part("panel-bot-info-model-part-bot", locale.s("panel.bot_info.model_part.bot")),
+					ui.column {
+						w_full = true,
+						gap = "$zeron.space.hair",
+						ui.text {
+							locale.t("panel.bot_info.model.bot_row"),
+							w_full = true,
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						model_fields(bot.id),
+						ui.text {
+							locale.t("panel.bot_info.model.bot_note"),
+							w_full = true,
+							wrap = true,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+					},
+					rule(),
+					part("panel-bot-info-model-part-thread", locale.s("panel.bot_info.model_part.thread")),
+					ThreadModels { bot = bot.id },
 				}
-			end),
-			-- The purpose labels its threads may be started on (the model
-			-- registry, ADR 0021): read here, edited in Settings → Bots, where
-			-- they are listed across bots.
-			group(id, "threads", locale.s("panel.bot_info.group.threads"), function(): string
-				return tostring(if bot then #BotModels.of_bot(bot.id) else 0)
-			end, function(): Node
-				return if bot then ThreadModels { bot = bot.id } else nil
 			end),
 			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
 				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })
@@ -1160,6 +1720,7 @@ function M.Pane(props: Props): Node
 		min_h = 0,
 		header(),
 		ui.scroll {
+			id = "panel-bot-info-body",
 			w_full = true,
 			grow = 1,
 			min_h = 0,
