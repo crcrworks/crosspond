@@ -247,6 +247,12 @@ fn the_pane_groups_its_parts_into_cards() {
         automations.y >= running.y + running.height,
         "the automations run into the running card: {running:?} / {automations:?}"
     );
+    // With air between them, not merely no overlap: the pane's own
+    // `$space.3` (12) between cards, as the settings pages' stack has.
+    assert!(
+        automations.y - (running.y + running.height) >= 8.,
+        "the cards have no air between them: {running:?} / {automations:?}"
+    );
     assert!(
         archive.y >= automations.y + automations.height,
         "the archive runs into the automations card: {automations:?} / {archive:?}"
@@ -268,6 +274,42 @@ fn the_pane_groups_its_parts_into_cards() {
         app.find("#panel-bot-info-automations-card >> .panel-bot-info-rule").is_some(),
         "a card has no rule under its title: {}",
         app.tree()
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn an_automations_card_holds_its_rows_under_one_rule() {
+    let mut app = pane();
+    // The card with rows in it: the one a bot's pane mostly shows, and the
+    // one its empty state (the other tests, the shots) cannot stand for.
+    assert!(
+        app.host.run_command("test.bot_pane_automation"),
+        "no command test.bot_pane_automation"
+    );
+    app.frames(30);
+    let tree = app.tree();
+    assert!(app.find("#automation-au1").is_some(), "no automation row in {tree}");
+    assert!(
+        app.find("#panel-bot-info-automations-empty").is_none(),
+        "the quiet line stayed beside the row: {tree}"
+    );
+    // The row is in the card, the heading counts it, and the card draws one
+    // hairline — the title's — not the title's and the section's, which would
+    // be a 2 px divider unlike every other card.
+    let card = app.bounds("#panel-bot-info-automations-card");
+    let row = app.bounds("#automation-au1");
+    assert!(
+        row.y >= card.y && row.y + row.height <= card.y + card.height + 1.,
+        "the automation's row stands outside its card: {row:?} in {card:?}"
+    );
+    assert!(
+        app.find("#panel-bot-info-automations >> \"1\"").is_some(),
+        "the heading does not count the automation: {tree}"
+    );
+    assert!(
+        app.find("#panel-bot-info-automations-card >> .panel-bot-info-rule").is_some(),
+        "the card's hairline is not exactly one under its title: {tree}"
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

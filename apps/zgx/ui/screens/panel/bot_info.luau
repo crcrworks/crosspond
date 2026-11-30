@@ -963,7 +963,6 @@ function M.Pane(props: Props): Node
 					return #automations:get() > 0
 				end, ui.column {
 					w_full = true,
-					rule(),
 					AutomationsSection.Automations {
 						bot = function(): string?
 							local c = ctx:peek()

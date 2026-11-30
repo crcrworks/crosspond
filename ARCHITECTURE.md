@@ -198,10 +198,12 @@ has no tab bar while no tab is open on it (ADR 0016, issue #38). Its
 operational view is who the bot is (avatar, name, `bot` badge, `@handle`,
 device, its conversation's state dot), its tools as icons alone (browser,
 terminal, files) at its action row's end, and then the bot at work in cards of
-their own (issue #84) — the settings pages' card worn at the pane's width, each
-with a title and its count over a hairline: **Running** (its open threads,
-newest first — newest *created*, the archive's own order — each with a state
-glyph, when it moved and a badge, a click opening the child's chat),
+their own (issue #84) — the settings pages' card worn at the pane's width:
+**Running** and **Automations** each with a title and its count over a
+hairline, the archive in a card of its own holding its one row: **Running**
+(its open threads, newest first — newest *created*, the archive's own order —
+each with a state glyph, when it moved and a badge, a click opening the child's
+chat),
 **Automations** (a quiet line until the engine has them, issue #31) and the
 **All threads** row with every thread it ever started counted, in a card of its
 own, which opens the archive tab. What its turns run is the model group's to
