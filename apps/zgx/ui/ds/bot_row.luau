@@ -9,6 +9,14 @@
 -- beside its name rather than under it, and its content sits across the
 -- row's middle rather than at its top.
 --
+-- Its name and its handle are one unit (issue #104): the handle sits
+-- directly after the name, with the row's small gap and nothing else, and
+-- only then does the row's free width open toward the trailing indicators
+-- (where it runs, its state, its running threads, its corner). The unit
+-- gives up its width before they do — the name fades as it overflows, then
+-- the handle is clipped rather than laid under them — so nothing trailing
+-- ever moves the handle away from the name or draws over it.
+--
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool? }
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
@@ -126,36 +134,64 @@ function M.BotRow(props: Props): Node
 			w_full = true,
 			items = "center",
 			gap = "$zeron.space.tight",
-			ui.div { grow = 1, min_w = 0, SessionRow.label(name, strong) },
-			if compact
-				then nil
-				-- (Its handle beside its name rather than under it: the
-				-- second line was mostly the name again, lowercased, and
-				-- cost the row a whole line of height.)
-				else FadeText {
-					function(): string
-						return `@{bot().handle}`
-					end,
-					shrink = 1,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-				},
-			-- (Where it runs, when it isn't here: the row says so rather
-			-- than offering a conversation it cannot open.)
-			if compact
-				then nil
-				else ui.show(function(): boolean
-					return bot().here == false
-				end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
-			if compact then nil else state_badge(bot),
-			-- (How many of its conversation's threads run now, where an
-			-- activity row's pill stands: what a bot's row could not say
-			-- while its conversation was the only row carrying it, issue
-			-- #24.)
-			SessionRow.subagents(function(): number
-				return bot().subagents or 0
-			end),
-			corner(bot),
+			-- (Its identity, as one unit: its name and, directly beside it,
+			-- its handle (issue #104). It is what gives way as the row
+			-- narrows — its name fades first, then the handle is clipped at
+			-- this box's edge — and what the trailing indicators never
+			-- touch: the row's free width opens after it, in the spacer
+			-- below, not between the name and the handle.)
+			ui.row {
+				shrink = 1,
+				min_w = 0,
+				overflow = "hidden",
+				items = "center",
+				gap = "$zeron.space.tight",
+				-- (Its name, faded where it is cut: the width it can take is
+				-- what the handle leaves, and no more.)
+				SessionRow.label(name, strong),
+				if compact
+					then nil
+					-- (Its handle beside its name rather than under it: the
+					-- second line was mostly the name again, lowercased, and
+					-- cost the row a whole line of height. It keeps its own
+					-- width: the name is what fades.)
+					else FadeText {
+						function(): string
+							return `@{bot().handle}`
+						end,
+						shrink = 0,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
+			},
+			-- (The row's free width, between the identity and what trails
+			-- it: the state badge and the running threads keep the row's
+			-- far edge, so where they are never moves the handle.)
+			ui.div { grow = 1, min_w = 0 },
+			-- (What trails its identity, held at its own width: the row
+			-- narrows the name and the handle before it takes any of
+			-- these, so none of them is drawn over the words.)
+			ui.row {
+				shrink = 0,
+				items = "center",
+				gap = "$zeron.space.tight",
+				-- (Where it runs, when it isn't here: the row says so rather
+				-- than offering a conversation it cannot open.)
+				if compact
+					then nil
+					else ui.show(function(): boolean
+						return bot().here == false
+					end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
+				if compact then nil else state_badge(bot),
+				-- (How many of its conversation's threads run now, where an
+				-- activity row's pill stands: what a bot's row could not say
+				-- while its conversation was the only row carrying it, issue
+				-- #24.)
+				SessionRow.subagents(function(): number
+					return bot().subagents or 0
+				end),
+				corner(bot),
+			},
 		},
 	}
 	return SessionRow.Frame {

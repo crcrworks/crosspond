@@ -64,6 +64,20 @@ Three questions had no answer in the code:
    Context shows on the surfaces built for it — the composer's ring and its
    card — and nowhere else in a bot's row.)*
 
+   *(Amended, issue #104: the row lays its name and its `@handle` as one
+   unit — the handle a small gap after the name, where the name ends — and
+   only then does the row's free width open toward what trails it: the
+   monitor glyph, the state badge, the running-thread pill and the corner.
+   Before, the name's slot grew to the row's width and pushed the handle out
+   against those indicators, so `• 1` or a badge moved the handle away from
+   the name it belongs to. What trails the row keeps its own width; the
+   identity gives way first, and its rule is explicit: the **name fades** as
+   it overflows (its title, as a session row's does), the **handle keeps
+   its whole text** (`shrink = 0`), and when even that no longer fits beside
+   the trailing indicators the identity's box clips at its edge rather than
+   drawing under them. A compact row is unchanged: its name alone, one
+   line, no handle.)*
+
 2. **A bot's state is its conversation's, from the engine's own reading.**
    The row reads the chat row the sidebar already has (`status`,
    `context_tokens`, `context_window` of the open chat): working, waiting on
