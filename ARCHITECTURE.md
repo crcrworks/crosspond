@@ -726,7 +726,7 @@ move.
   report is honest.
 - **Tools and boundary.** `workflow_state` (read or `action: start`),
   `advance`, `workflow_criteria` (read or `action: set`), `workflow_skill`,
-  `workflow_artifact` and `workflow_judgment`
+  `workflow_artifact`, `workflow_judgment` and `workflow_fanout`
   are offered where a bot works — its own conversation and the threads it
   started, marked on the session by `ZERON_BOT_WORKSPACE`. That marker is not
   the bot's identity: `ZERON_BOT_ID` still belongs to the conversation alone, so
@@ -739,6 +739,58 @@ move.
   position, or another task's; the app's own connection can name a run and reads
   `ListWorkflowRuns`: the current stage per task, with loop counts and whether it
   finished — a sidepane's read, not a stream.
+
+#### One stage, several contexts: fan-out and its join (ADR 0028)
+
+A stage usually runs in one chat, and issue #87 already made *judging* a
+different context. Issue #89 makes that general: a stage may fan out into
+several **independent child executions**, and the machine joins them so that
+"several independent attempts" is a fact of the ledger rather than a claim in
+prose.
+
+- **A fan-out is a row of the run.** `WorkflowFanOut` (`id, stage, visit, join,
+  quorum, children, startedAt, joinedAt?, abandoned?`) sits on
+  `WorkflowRun.fanouts`, and each `WorkflowChild` (`id, slot, label, chatId,
+  readOnly, brief, startedAt, sentAt?, outcome?`) is one chat. One open fan-out
+  per stage visit (`live_fanout()`), at most 8 children, unique labels,
+  `JoinRule::{All, Any, Quorum}`. Every child is built by the engine, not by the
+  parent's prose: a child of the work chat, no bot, read-only by construction
+  unless the caller says `readOnly: false` (and even then it inherits the
+  parent's sandbox, never a wider one), stamped with
+  `ZERON_WORKFLOW_CHILD=<child id>`.
+- **The child's surface is a report, not a lever.** `ZERON_WORKFLOW_CHILD`
+  offers `workflow_state`, `workflow_skill` and `workflow_child_report` —
+  nothing that advances, hands over deliverables, judges or fans out — and the
+  ledger resolves a child's call to its own row, so it cannot report for a
+  sibling. `ChildOutcome::{Succeeded, Failed, Cancelled}` with the reason and
+  the work itself; the content is written to
+  `<store root>/workflow-artifacts/<run id>/<fanout id>-s<slot>-<label>.md`
+  before the row, like an artifact, and one outcome per child is final.
+- **The parent may record a child's failure, never its success.** A session that
+  died is an outcome, not a silence: the chat walking the run records it with
+  `workflow_fanout` `action: record` (the app over the same
+  `RecordWorkflowChildOutcome`), naming the child, `failed`/`cancelled` and what
+  stopped it, and is refused `succeeded` on its behalf.
+- **The join is the machine's.** `JoinWorkflowFanOut` refuses while a child it
+  has not heard from is running (naming it) and while the declared rule is
+  unsatisfied (naming the failures); under `any`/`quorum` it cancels the children
+  still running with the join's reason, so every child ends with an outcome. A
+  stage with a live fan-out refuses `advance`, and the refusal names the labels
+  the join is waiting on. `AbandonWorkflowFanOut` gives up on the record — the
+  reason is kept, the running children are cancelled, and the stage may move
+  with the abandonment visible.
+- **Idempotent start.** Asking again for the same stage and visit returns the
+  same children and sends only the briefs a crash left unsent, so a restart
+  never duplicates a child that already ran; the fan-out count on a run is
+  pruned to the last 20.
+- **Tools and boundary.** `workflow_fanout` (`action: start | join | record |
+  abandon`) is offered where the stage's writes are offered
+  (`ZERON_BOT_WORKSPACE`), and
+  `workflow_child_report` only where `ZERON_WORKFLOW_CHILD` is stamped. The IPC
+  resolves the run from the calling chat: a child reads the run its stage
+  belongs to and moves nothing, a judge still judges, and the parent's `join`
+  is pinned to its own run. `join` waits a bounded 120 s and returns the refusal
+  with `joined: false` rather than hanging the parent's turn.
 
 ### What a bot is doing for you: a task, and it only holds the threads (ADR 0022)
 

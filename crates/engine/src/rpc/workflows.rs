@@ -22,10 +22,12 @@
 
 use chrono::Utc;
 use serde_json::json;
-use zeron_proto::workflow::{Verdict, WorkflowJudgment, WorkflowRun};
+use zeron_proto::workflow::{
+    ChildOutcome, JoinRule, Verdict, WorkflowChild, WorkflowFanOut, WorkflowJudgment, WorkflowRun,
+};
 use zeron_rpc::{RpcError, RpcReply};
 
-use crate::workflows::{self, NewRun, WorkflowStore, WorkflowTemplate};
+use crate::workflows::{self, NewChildSlot, NewRun, WorkflowStore, WorkflowTemplate};
 
 use super::EngineRpc;
 
@@ -57,6 +59,17 @@ impl EngineRpc {
             {
                 return Err(RpcError::Failed(
                     "a judging context starts no run: it judges the one it was built for".into(),
+                ));
+            }
+            if self
+                .doc_host
+                .workflows()
+                .is_some_and(|store| store.child_of_chat(&calling).is_some())
+            {
+                return Err(RpcError::Failed(
+                    "a fan-out child starts no run: it does the one brief it was built for and \
+                     reports it with `workflow_child_report`"
+                        .into(),
                 ));
             }
             p.chat_id = Some(calling);
@@ -538,6 +551,494 @@ impl EngineRpc {
         Ok(())
     }
 
+    /// `StartWorkflowFanOut {run? | task?, children, join?, quorum?}` →
+    /// `{fanout, run}`: build independent child executions of the stage the run
+    /// is in (issue #89).
+    ///
+    /// Every child is a chat of its own, built here rather than by the parent's
+    /// prose: read-only unless the caller says otherwise, no bot, a child of the
+    /// chat that did the work, stamped with `ZERON_WORKFLOW_CHILD=<child id>`.
+    /// That marker offers the session the run's read tools and
+    /// `workflow_child_report`, and none of the tools that move or write — so a
+    /// child cannot certify or move the stage whose work it is doing.
+    ///
+    /// Asking twice for the same stage and visit is not an error: the existing
+    /// fan-out comes back, and only the briefs a crash left unsent go out, so a
+    /// restart never duplicates a child that already ran.
+    pub(super) fn start_workflow_fanout(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ChildParams {
+            label: String,
+            brief: String,
+            #[serde(default)]
+            read_only: Option<bool>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            run: Option<String>,
+            #[serde(default)]
+            task: Option<String>,
+            #[serde(default)]
+            children: Vec<ChildParams>,
+            #[serde(default)]
+            join: Option<String>,
+            #[serde(default)]
+            quorum: Option<u32>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.workflow_store()?;
+        if let Some(calling) = super::bot_threads::calling_chat()
+            && (store.of_judge(&calling).is_some() || store.child_of_chat(&calling).is_some())
+        {
+            return Err(RpcError::Failed(
+                "only the chat walking a run fans it out: a judging context judges, and a child \
+                 does the one brief it was built for"
+                    .into(),
+            ));
+        }
+        let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+        let join = match p.join.as_deref().map(str::trim).filter(|join| !join.is_empty()) {
+            Some(named) => JoinRule::parse(named).ok_or_else(|| {
+                RpcError::BadParams(format!(
+                    "`{named}` is not a join rule: use all, any or quorum"
+                ))
+            })?,
+            None => JoinRule::All,
+        };
+        let quorum = p.quorum.unwrap_or(0);
+        // Asking again for the same stage and visit: the same children, and only
+        // the briefs that never went out are sent (a crash between the row and
+        // the send). Nothing is built twice.
+        if let Some(existing) = run.live_fanout().cloned() {
+            for child in existing.children.iter().filter(|child| child.sent_at.is_none()) {
+                self.send_child_brief(&run, &existing, child)?;
+                store
+                    .mark_child_sent(&run.id, &child.id, Utc::now())
+                    .map_err(RpcError::Failed)?;
+            }
+            let run = store.get(&run.id).unwrap_or(run);
+            return RpcReply::value(&json!({
+                "fanout": fanout_view(&existing),
+                "run": self.workflow_view(&run),
+                "note": "This fan-out is already running: its children are the ones below. Read their outcomes with `workflow_state`, and join them with `workflow_fanout` action `join`.",
+            }));
+        }
+        // Refused before a chat is made, so a refusal leaves no stray context.
+        let template = workflows::template_of(&run);
+        if !template.fans_out(&run.stage) {
+            return Err(RpcError::Failed(format!(
+                "stage `{}` does not fan out: the stages that do are {}",
+                run.stage,
+                template.fanout_stages().join(", ")
+            )));
+        }
+        if p.children.len() < 2 {
+            return Err(RpcError::BadParams(
+                "a fan-out is at least two independent children: pass one `children` entry per \
+                 child, each with its own `label` and `brief`"
+                    .into(),
+            ));
+        }
+        if p.children.len() > 8 {
+            return Err(RpcError::BadParams(format!(
+                "a fan-out has at most 8 children and this one names {}: more is several stages",
+                p.children.len()
+            )));
+        }
+        if join == JoinRule::Quorum && quorum == 0 {
+            return Err(RpcError::BadParams(
+                "a quorum join needs the number of successes it requires (`quorum`)".into(),
+            ));
+        }
+        let mut labels: Vec<&str> = Vec::new();
+        for child in &p.children {
+            let label = child.label.trim();
+            if label.is_empty() {
+                return Err(RpcError::BadParams(
+                    "every child needs a `label`: it is how the join names it".into(),
+                ));
+            }
+            if labels.iter().any(|kept| kept.eq_ignore_ascii_case(label)) {
+                return Err(RpcError::BadParams(format!(
+                    "`{label}` is named twice: every child of a fan-out has its own label"
+                )));
+            }
+            if child.brief.trim().is_empty() {
+                return Err(RpcError::BadParams(format!(
+                    "child `{label}` has no `brief`: what it is to do is what it is built for"
+                )));
+            }
+            labels.push(label);
+        }
+        let parent_chat_id = run.chat_id.clone().ok_or_else(|| {
+            RpcError::Failed(format!(
+                "run {} names no working chat: a fan-out is built beside the chat that did the \
+                 work",
+                run.id
+            ))
+        })?;
+        let parent = self
+            .workspace
+            .chat(&parent_chat_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| {
+                RpcError::Failed(format!("chat {parent_chat_id} is gone: nothing to fan out from"))
+            })?;
+        let inherited = parent.config.clone().unwrap_or(zeron_proto::ChatConfig {
+            harness: zeron_proto::HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            sandbox: zeron_proto::SandboxLevel::ReadOnly,
+            access: zeron_proto::AccessMode::Supervised,
+            plan: false,
+        });
+        let mut slots: Vec<NewChildSlot> = Vec::new();
+        let mut made: Vec<String> = Vec::new();
+        for child in &p.children {
+            // Read-only by default: a child that may edit says so, and even then
+            // it inherits the parent's sandbox rather than a wider one.
+            let read_only = child.read_only.unwrap_or(true);
+            let mut config = inherited.clone();
+            config.sandbox = if read_only {
+                zeron_proto::SandboxLevel::ReadOnly
+            } else {
+                inherited.sandbox
+            };
+            config.access = zeron_proto::AccessMode::Supervised;
+            config.plan = false;
+            let chat_id = crate::new_id();
+            self.workspace
+                .create_chat_hosted(
+                    &chat_id,
+                    parent.space_id.as_deref(),
+                    Some(&parent.device_id),
+                    Some(&parent.device_id),
+                    Some(config),
+                    parent.cwd.clone(),
+                    Some(parent_chat_id.clone()),
+                    Some(zeron_proto::ChildKind::Subagent),
+                )
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            self.workspace
+                .rename_chat(
+                    &chat_id,
+                    &format!("Fan-out · {} · {}", run.stage, child.label.trim()),
+                )
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            made.push(chat_id.clone());
+            slots.push(NewChildSlot {
+                label: child.label.trim().to_string(),
+                chat_id,
+                read_only,
+                brief: child.brief.trim().to_string(),
+            });
+        }
+        let now = Utc::now();
+        let started = match store.begin_fanout(&run.id, slots, join, quorum, now) {
+            Ok(started) => started,
+            Err(error) => {
+                // Nothing was written to the ledger: the chats made for it would
+                // be sessions nobody asked for.
+                for chat in &made {
+                    let _ = self.workspace.delete_chat(chat);
+                }
+                return Err(RpcError::Failed(error));
+            }
+        };
+        let fanout = started
+            .live_fanout()
+            .cloned()
+            .ok_or_else(|| RpcError::Failed("the fan-out was not recorded".into()))?;
+        let mut sent = started;
+        for child in fanout.children.iter() {
+            if let Err(error) = self.send_child_brief(&sent, &fanout, child) {
+                return Err(error);
+            }
+            sent = store
+                .mark_child_sent(&sent.id, &child.id, Utc::now())
+                .map_err(RpcError::Failed)?;
+        }
+        tracing::info!(run = %sent.id, fanout = %fanout.id, stage = %fanout.stage,
+            children = fanout.children.len(), "a workflow stage fanned out");
+        RpcReply::value(&json!({
+            "fanout": fanout_view(&fanout),
+            "run": self.workflow_view(&sent),
+            "note": "The children run in chats of their own, built for this stage: each is read-only unless you asked otherwise, and each reports with `workflow_child_report`. The stage does not move until they are joined with `workflow_fanout` action `join`.",
+        }))
+    }
+
+    /// The brief a fan-out child is sent: its own slot in the fan-out, what it
+    /// is to do, the frozen criteria, and the one call it makes.
+    fn send_child_brief(
+        &self,
+        run: &WorkflowRun,
+        fanout: &WorkflowFanOut,
+        child: &WorkflowChild,
+    ) -> Result<(), RpcError> {
+        let root = self
+            .doc_host
+            .workflows()
+            .map(|store| store.artifact_root())
+            .unwrap_or_default();
+        let mut prompt = String::new();
+        prompt.push_str(&format!(
+            "You are child `{}` (slot {} of {}) of a fan-out in workflow run {} (`{}` workflow), \
+             stage `{}`.\n\n\
+             This chat was built for that one brief and nothing else. You are one of several \
+             independent children: none of the others sees your work, and you do not see theirs. \
+             Do your own:\n\n{}\n\n",
+            child.label,
+            child.slot,
+            fanout.children.len(),
+            run.id,
+            run.workflow,
+            fanout.stage,
+            child.brief
+        ));
+        if child.read_only {
+            prompt.push_str(
+                "This context is read-only by construction: you can read the repository and run \
+                 nothing that changes it. Do not try to edit — the sandbox refuses it.\n\n",
+            );
+        }
+        prompt.push_str("Frozen acceptance criteria (agreed before the work started):\n");
+        if run.criteria.is_empty() {
+            prompt.push_str("- (none were frozen)\n");
+        }
+        for criterion in &run.criteria {
+            prompt.push_str(&format!("- {criterion}\n"));
+        }
+        if run.artifacts.is_empty() {
+            prompt.push_str("\nDeliverables handed over so far: none yet.\n");
+        } else {
+            prompt.push_str("\nDeliverables handed over so far (read the files themselves):\n");
+            for artifact in &run.artifacts {
+                prompt.push_str(&format!(
+                    "- `{}` (stage `{}`): {}\n  file: {}\n",
+                    artifact.name,
+                    artifact.stage,
+                    if artifact.summary.trim().is_empty() {
+                        "no summary"
+                    } else {
+                        artifact.summary.trim()
+                    },
+                    root.join(&artifact.file).display()
+                ));
+            }
+        }
+        prompt.push_str(
+            "\nWhen you are done, call `workflow_child_report` once:\n\
+             - `outcome`: `succeeded` (you produced the work), `failed` (you could not, and the \
+             reason says what you hit) or `cancelled`;\n\
+             - `reason`: what you did or what stopped you, in your words;\n\
+             - `content`: what you produced — the work itself, not a promise to write it. It is \
+             written to the run's own directory and is the reference the join reads.\n\n\
+             You may read the run with `workflow_state` and the procedure with `workflow_skill`. \
+             You cannot move the run, record deliverables, judge it or fan it out: the parent \
+             joins your report with the other children's.",
+        );
+        let Some(request) = self.doc_host.request_from_chat_row(&child.chat_id, &prompt) else {
+            return Err(RpcError::Failed(
+                "the child chat has no run configuration: nothing can be sent to it".into(),
+            ));
+        };
+        self.doc_host
+            .queue_command(
+                &child.chat_id,
+                super::SessionCommandPayload::Run {
+                    request,
+                    message_id: crate::new_id(),
+                },
+            )
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        Ok(())
+    }
+
+    /// `RecordWorkflowChildOutcome {child?, outcome, reason?, content?}` →
+    /// `{child, run}`: what one child of a fan-out ended with (issue #89).
+    ///
+    /// A child records its own, whatever it names. The chat walking the run may
+    /// record `failed` or `cancelled` for a child that cannot report — a dead
+    /// session must end in an explicit outcome, not a parent waiting forever —
+    /// but never `succeeded` on a child's behalf: only the child says what it
+    /// did.
+    pub(super) fn record_workflow_child_outcome(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            run: Option<String>,
+            #[serde(default)]
+            task: Option<String>,
+            #[serde(default)]
+            child: Option<String>,
+            outcome: String,
+            #[serde(default)]
+            reason: Option<String>,
+            #[serde(default)]
+            content: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.workflow_store()?;
+        let outcome = ChildOutcome::parse(&p.outcome).ok_or_else(|| {
+            RpcError::BadParams(format!(
+                "`{}` is not a child outcome: use succeeded, failed or cancelled",
+                p.outcome.trim()
+            ))
+        })?;
+        let calling = super::bot_threads::calling_chat();
+        let (run, named) = match calling.as_deref() {
+            Some(calling) => match store.child_of_chat(calling) {
+                Some((run, child)) => {
+                    // A child reports its own outcome; naming another is refused
+                    // rather than quietly redirected.
+                    if let Some(named) = named(p.child.as_deref())
+                        && !slot_named(&child, named)
+                    {
+                        return Err(RpcError::Failed(format!(
+                            "`{named}` is not this chat: a child reports its own outcome ({})",
+                            child.label
+                        )));
+                    }
+                    (run, child.id)
+                }
+                None => {
+                    let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+                    if outcome == ChildOutcome::Succeeded {
+                        return Err(RpcError::Failed(
+                            "only a child reports its own success: the chat walking the run may \
+                             record that a child failed or was cancelled, and must let the child \
+                             say what it produced"
+                                .into(),
+                        ));
+                    }
+                    let Some(child) = named(p.child.as_deref()) else {
+                        return Err(RpcError::BadParams(
+                            "name the `child` whose outcome this is: its label, its id or its chat"
+                                .into(),
+                        ));
+                    };
+                    (run, child.to_string())
+                }
+            },
+            None => {
+                let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+                let Some(child) = named(p.child.as_deref()) else {
+                    return Err(RpcError::BadParams(
+                        "name the `child` whose outcome this is: its label, its id or its chat"
+                            .into(),
+                    ));
+                };
+                (run, child.to_string())
+            }
+        };
+        let recorded = store
+            .record_child_outcome(
+                &run.id,
+                &named,
+                outcome,
+                p.reason.as_deref(),
+                p.content.as_deref(),
+                calling.as_deref().unwrap_or("person"),
+                Utc::now(),
+            )
+            .map_err(RpcError::Failed)?;
+        let child = recorded
+            .fanouts
+            .iter()
+            .rev()
+            .find_map(|fanout| {
+                fanout
+                    .children
+                    .iter()
+                    .find(|child| slot_named(child, &named))
+            })
+            .cloned();
+        tracing::info!(run = %recorded.id, child = %named, outcome = %outcome.as_str(),
+            "a fan-out child outcome was recorded");
+        RpcReply::value(&json!({
+            "child": child,
+            "run": self.workflow_view(&recorded),
+            "note": "Recorded in the parent's run: the join reads it, and so does a restart. A child that stopped without the work is an outcome, not a silence.",
+        }))
+    }
+
+    /// `JoinWorkflowFanOut {run? | task?}` → `{fanout, run}`: collect the
+    /// children of the stage the run is in (issue #89).
+    pub(super) fn join_workflow_fanout(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            run: Option<String>,
+            #[serde(default)]
+            task: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.workflow_store()?;
+        let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+        let by = super::bot_threads::calling_chat().unwrap_or_else(|| "person".to_string());
+        let joined = store
+            .join_fanout(&run.id, &by, Utc::now())
+            .map_err(RpcError::Failed)?;
+        let fanout = joined
+            .fanouts
+            .iter()
+            .rev()
+            .find(|fanout| fanout.joined_at.is_some())
+            .map(fanout_view);
+        tracing::info!(run = %joined.id, stage = %joined.stage, "a workflow fan-out was joined");
+        RpcReply::value(&json!({
+            "fanout": fanout,
+            "run": self.workflow_view(&joined),
+            "note": "Joined: every child has an outcome in the run now. Hand over what this stage declares, then move it — the stage does not move on an unjoined fan-out.",
+        }))
+    }
+
+    /// `AbandonWorkflowFanOut {run? | task?, reason}` → `{fanout, run}`: give up
+    /// on the children of the stage the run is in, on the record (issue #89).
+    pub(super) fn abandon_workflow_fanout(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            run: Option<String>,
+            #[serde(default)]
+            task: Option<String>,
+            reason: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.workflow_store()?;
+        let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+        let by = super::bot_threads::calling_chat().unwrap_or_else(|| "person".to_string());
+        let abandoned = store
+            .abandon_fanout(&run.id, &p.reason, &by, Utc::now())
+            .map_err(RpcError::Failed)?;
+        let fanout = abandoned.fanouts.iter().rev().find(|fanout| fanout.abandoned.is_some()).map(fanout_view);
+        tracing::info!(run = %abandoned.id, stage = %abandoned.stage, "a workflow fan-out was abandoned");
+        RpcReply::value(&json!({
+            "fanout": fanout,
+            "run": self.workflow_view(&abandoned),
+            "note": "Abandoned on the record: the children still running are cancelled with your reason, and the stage may move on without their work. Say so in the note you advance with — an abandoned fan-out is a decision, not a success.",
+        }))
+    }
+
     /// `ListWorkflowRuns {chatId?, active?}` → `{runs}`.
     pub(super) fn list_workflow_runs(
         &self,
@@ -614,6 +1115,11 @@ impl EngineRpc {
             if let Some(judging) = store.of_judge(&calling) {
                 return Ok(Some(judging));
             }
+            // A fan-out child reads the run its stage belongs to — the parent
+            // whose join its outcome feeds — and nothing else (issue #89).
+            if let Some((run, _)) = store.child_of_chat(&calling) {
+                return Ok(Some(run));
+            }
             let found = match named(run).or_else(|| named(task)) {
                 Some(named) => Some(store.resolve(named).map_err(RpcError::Failed)?),
                 None => store.of_chat(&calling),
@@ -648,6 +1154,13 @@ impl EngineRpc {
                 return Err(RpcError::Failed(
                     "a judging context moves nothing: read the run with `workflow_state` and \
                      record your verdict with `workflow_verdict`"
+                        .into(),
+                ));
+            }
+            if store.child_of_chat(&calling).is_some() {
+                return Err(RpcError::Failed(
+                    "a fan-out child moves nothing: read the run with `workflow_state` and \
+                     record what you produced with `workflow_child_report`"
                         .into(),
                 ));
             }
@@ -744,6 +1257,15 @@ impl EngineRpc {
             "judgmentRunning".into(),
             json!(run.live_judgment().is_some()),
         );
+        // Issue #89: the children this stage fanned out, the rule the join
+        // collects them on, and whether the stage may fan out at all — the same
+        // data `advance` refuses on, so a reader sees the debt rather than
+        // discovering it in a refusal.
+        object.insert(
+            "fanout".into(),
+            run.live_fanout().map(fanout_view).unwrap_or(serde_json::Value::Null),
+        );
+        object.insert("fanoutStages".into(), json!(template.fanout_stages()));
         object.insert(
             "nextStages".into(),
             if template.is_finished(&run.stage) {
@@ -765,4 +1287,42 @@ impl EngineRpc {
 /// A caller-supplied name, trimmed; `None` for an empty one.
 fn named(named: Option<&str>) -> Option<&str> {
     named.map(str::trim).filter(|named| !named.is_empty())
+}
+
+/// Whether a caller's `named` is this child: its id, its chat, or its label.
+fn slot_named(child: &WorkflowChild, named: &str) -> bool {
+    child.id == named || child.chat_id == named || child.label.eq_ignore_ascii_case(named)
+}
+
+/// A fan-out as a caller reads it: the rule it joins on, every child with its
+/// identity and outcome, and what the join is still waiting for (issue #89).
+fn fanout_view(fanout: &WorkflowFanOut) -> serde_json::Value {
+    json!({
+        "id": fanout.id,
+        "stage": fanout.stage,
+        "visit": fanout.visit,
+        "join": fanout.join.as_str(),
+        "quorum": fanout.quorum,
+        "open": fanout.open(),
+        "joinedAt": fanout.joined_at,
+        "abandoned": fanout.abandoned,
+        "satisfied": fanout.satisfied(),
+        "succeeded": fanout.succeeded(),
+        "waitingOn": fanout.running().iter().map(|child| child.label.clone())
+            .collect::<Vec<String>>(),
+        "failed": fanout.failed().iter().map(|child| child.label.clone())
+            .collect::<Vec<String>>(),
+        "children": fanout.children.iter().map(|child| json!({
+            "id": child.id,
+            "slot": child.slot,
+            "label": child.label,
+            "chatId": child.chat_id,
+            "readOnly": child.read_only,
+            "brief": child.brief,
+            "startedAt": child.started_at,
+            "sentAt": child.sent_at,
+            "running": child.running(),
+            "outcome": child.outcome,
+        })).collect::<Vec<serde_json::Value>>(),
+    })
 }
