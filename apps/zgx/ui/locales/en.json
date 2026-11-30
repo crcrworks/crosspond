@@ -3816,17 +3816,16 @@
       "task": {
         "back": "Back to the bot",
         "gone": "This task is no longer here.",
-        "status": "Status",
         "workflow": "Workflow",
         "stage": "Stage",
-        "stage_word": "stage {stage}",
         "started": "Started",
         "moved": "Last activity",
         "criteria": "Acceptance criteria",
         "criteria_none": "None written.",
         "threads": "Threads",
         "threads_none": "No thread yet."
-      }
+      },
+      "running_no_loose": "No thread outside a task."
     }
   },
   "files": {

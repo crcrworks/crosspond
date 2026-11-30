@@ -145,7 +145,8 @@ function M.Strip(props: Props): Node
 			id = `composer-task-{t.id}`,
 			class = "composer-task-chip",
 			h = CHIP_H,
-			shrink = 0,
+			shrink = 1,
+			min_w = 0,
 			px = "$space.2",
 			gap = "$zeron.space.tight",
 			items = "center",
@@ -196,7 +197,8 @@ function M.Strip(props: Props): Node
 			id = `composer-task-thread-{held.chat}`,
 			class = "composer-task-thread-chip",
 			h = CHIP_H,
-			shrink = 0,
+			shrink = 1,
+			min_w = 0,
 			px = "$space.2",
 			gap = "$zeron.space.tight",
 			items = "center",
@@ -225,8 +227,7 @@ function M.Strip(props: Props): Node
 				min_w = 0,
 				truncate = true,
 				text_size = "$font.size.xs",
-				weight = "$font.weight.medium",
-				color = "$text.secondary",
+				color = "$text.tertiary",
 			},
 			ui.show(function(): boolean
 				return row ~= nil and row.status ~= "running"
@@ -262,8 +263,10 @@ function M.Strip(props: Props): Node
 				table.insert(children, thread_chip(t, h))
 			end
 			return ui.row {
+				w_full = true,
 				gap = "$zeron.space.tight",
 				items = "center",
+				flex_wrap = true,
 				table.unpack(children),
 			}
 		end, {

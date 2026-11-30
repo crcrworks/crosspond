@@ -442,7 +442,7 @@ end
 
 -- A quiet line where a section has nothing yet: readable, a step back from
 -- the rows around it (its container keeps it in from the card's edge).
-local function nothing(id: string, words: string): Node
+local function nothing(id: string, words: (string | () -> string)): Node
 	return ui.row {
 		id = id,
 		w_full = true,
@@ -1675,7 +1675,11 @@ function M.Pane(props: Props): Node
 				rule(),
 				ui.show(function(): boolean
 					return #listed:get() == 0
-				end, padded(nothing("panel-bot-info-running-empty", locale.s("panel.bot_info.running_empty")))),
+				end, padded(nothing("panel-bot-info-running-empty", function(): string
+					-- (Its threads under a task are that task's rows above: what
+					-- is missing here is a thread of its own, not work.)
+					return if #active:get() > 0 then locale.s("panel.bot_info.running_no_loose") else locale.s("panel.bot_info.running_empty")
+				end))),
 				ui.each(listed, function(t: BotThreadsStore.Thread): Node
 					return ui.column {
 						w_full = true,
@@ -1996,21 +2000,10 @@ function M.Pane(props: Props): Node
 						items = "center",
 						badge.Badge { task_word(now), tone = task_tone(now), size = "sm", shape = "pill" },
 						ui.show(function(): boolean
-							return now.stage ~= nil and now.stage ~= ""
-						end, ui.text {
-							function(): string
-								local stage = now.stage
-								return if stage then locale.s("panel.bot_info.task.stage_word", { stage = stage }) else ""
-							end,
-							truncate = true,
-							text_size = SUB,
-							color = "$text.tertiary",
-						}),
-						ui.show(function(): boolean
 							return at_word(now.updated) ~= nil
 						end, ui.text {
 							function(): string
-								return `· {at_word(now.updated) or ""}`
+								return at_word(now.updated) or ""
 							end,
 							shrink = 0,
 							text_size = SUB,
@@ -2019,10 +2012,6 @@ function M.Pane(props: Props): Node
 					},
 				},
 				rule(),
-				field(locale.s("panel.bot_info.task.status"), function(): string
-					local n = found:get()
-					return if n then task_word(n) else ""
-				end),
 				ui.show(function(): boolean
 					local n = found:get()
 					return n ~= nil and n.workflow ~= nil and n.workflow ~= ""
