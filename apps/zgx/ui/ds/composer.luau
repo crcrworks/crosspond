@@ -283,6 +283,12 @@ export type Props = {
 	-- The trays' pill's width while it shows (for "Scroll to end" to make
 	-- room in turn).
 	on_pill_width: ((w: number?) -> ())?,
+	-- What the conversation is achieving, over the pill and under the folded
+	-- trays' pill (screens/chat/task_strip): a row of its own, in the frame,
+	-- so it grows the composer rather than floating over what it would hide.
+	-- (Its tasks and threads read themselves; the caller only says which
+	-- conversation.)
+	work_strip: Node?,
 
 	-- What the agent asks: a question (its chosen options kept by the
 	-- caller), or an approval.
@@ -2856,7 +2862,7 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			},
-			ui.column { ref = deck_size, w_full = true, shrink = 0, trays },
+			ui.column { ref = deck_size, w_full = true, shrink = 0, props.work_strip, trays },
 			ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },

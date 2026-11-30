@@ -20,6 +20,7 @@ local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
+local TaskStrip = require("@app/screens/chat/task_strip")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
@@ -534,6 +535,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return Shared.pill_width_of("jump", name):get()
 		end,
 		on_pill_width = Shared.pill_teller("waiting", name),
+		-- What the conversation is achieving, over the pill (issue #117):
+		-- its task first, the threads doing it beside it.
+		work_strip = TaskStrip.Strip {
+			chat = function(): string?
+				return chat
+			end,
+		},
 		cargo = carried,
 		-- (Its chips' × under the pointer, as the chat page's.)
 		on_remove_cargo = remove_carried,

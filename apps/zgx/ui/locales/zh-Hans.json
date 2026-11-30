@@ -1184,6 +1184,19 @@
     },
     "backstage": {
       "waiting": "Waiting for {to}'s reply"
+    },
+    "task_chip": {
+      "strip": "Tasks",
+      "open": "Open task {title}",
+      "open_thread": "Open thread {title}",
+      "a_thread": "A thread",
+      "status": {
+        "open": "Open",
+        "in_progress": "In progress",
+        "waiting_user": "Waiting on you",
+        "done": "Done",
+        "cancelled": "Cancelled"
+      }
     }
   },
   "settings": {
@@ -3797,6 +3810,22 @@
         "label_placeholder": "review",
         "save": "保存",
         "cancel": "取消"
+      },
+      "tasks": "Tasks",
+      "tasks_empty": "No task yet.",
+      "task": {
+        "back": "Back to the bot",
+        "gone": "This task is no longer here.",
+        "status": "Status",
+        "workflow": "Workflow",
+        "stage": "Stage",
+        "stage_word": "stage {stage}",
+        "started": "Started",
+        "moved": "Last activity",
+        "criteria": "Acceptance criteria",
+        "criteria_none": "None written.",
+        "threads": "Threads",
+        "threads_none": "No thread yet."
       }
     }
   },
