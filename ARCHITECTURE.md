@@ -228,7 +228,7 @@ bot makes by calling `configure_bot_model` per bot. The registry itself is
 edited here: a purpose label is added with the model it means and its scope
 (shared, or one bot's own, which wins over a shared label of the same name),
 and deleted from the row that lists it. The **Default thread model** has a
-section of its own above them (issue #78, ADR 0024): one picker for the shared
+section of its own above them (issue #78, ADR 0025): one picker for the shared
 default and one per bot for its own, standing even with no purpose labels at
 all — it is the fallback a person sets first, and what a spawn that names no
 purpose (or one nothing answers) runs. Both surfaces are views of the same
@@ -341,7 +341,7 @@ says what to name (another bot's entry, an ambiguous prefix) is never papered
 over by the default, and a default whose model left the catalog is refused by
 name rather than skipped. The row records which entry ran (`model_entry_id`)
 and, when the default answered, the label that was asked for
-(`model_requested`) ([ADR 0024](docs/adr/0024-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)).
+(`model_requested`) ([ADR 0025](docs/adr/0025-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)).
 
 ### A bot's threads work in a home, or in a linked project (ADR 0013)
 

@@ -1,4 +1,4 @@
-# 0024 — A default thread model answers the spawns no purpose label does
+# 0025 — A default thread model answers the spawns no purpose label does
 
 Date: 2026-11-30
 Status: accepted
