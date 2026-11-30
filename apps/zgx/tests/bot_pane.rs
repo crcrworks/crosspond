@@ -195,9 +195,13 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     assert!(tree.contains("implementation"), "{tree}");
 
     // A pick writes the binding (the one write the composer's picker makes).
-    app.click("#panel-bot-info-model");
+    // (The picker shows Ada's model folded — the chip is the control, the
+    // wrapper it sits in the settings row: a press opens it out.)
+    app.click("#panel-bot-info-model >> role:button");
     app.frames(20);
-    app.click("role:menuitem \"Sonnet 5\"");
+    app.click("#panel-bot-info-model >> .folded");
+    app.frames(20);
+    app.click("#panel-bot-info-model >> role:option ~\"Sonnet 5\"");
     app.frames(20);
     assert!(
         app.wait_until(|_| called(&calls, "sessions.set_bot_binding").len() >= 1),
@@ -457,6 +461,26 @@ fn the_pane_fits_its_least_width() {
             "{group} runs past the pane: {at:?} in {pane:?}"
         );
     }
+
+    // The model picker in that width (issue #97: the composer's own): its chip
+    // stands in the pane, and its panel — the picker's whole self, opened —
+    // stays inside the window rather than running off the pane's edge.
+    let chip = app.bounds("#panel-bot-info-model");
+    eprintln!("#panel-bot-info-model {chip:?}");
+    assert!(
+        chip.x + chip.width <= pane.x + pane.width + 1.,
+        "the model's chip runs past the pane: {chip:?} in {pane:?}"
+    );
+    app.click("#panel-bot-info-model >> role:button");
+    app.frames(30);
+    let panel = app.bounds("#panel-bot-info-model >> role:dialog");
+    eprintln!("model panel {panel:?}");
+    assert!(panel.width > 0. && panel.height > 0., "the picker did not open: {panel:?}");
+    assert!(panel.x >= -1., "the picker runs past the window's left edge: {panel:?}");
+    assert!(
+        panel.x + panel.width <= 301.,
+        "the picker runs past the window's right edge: {panel:?}"
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -492,6 +516,43 @@ fn the_pane_s_default_says_whether_it_is_inherited_or_the_bot_s_own() {
     assert!(
         tree.contains("This bot's own default"),
         "the pane does not say the default is the bot's own: {tree}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #97 (review): the pane's Model section writes a bot binding — a model
+/// and the reasoning it runs — and a model's other options (Devin Fusion's lead
+/// and sidekick) are a chat's own, so they are not offered here either.
+#[test]
+fn the_pane_does_not_offer_a_model_s_own_options() {
+    let mut app = pane();
+    assert!(
+        app.host.run_command("test.bot_pane_fusion"),
+        "no command test.bot_pane_fusion"
+    );
+    app.frames(30);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-model >> \"Fusion\"").is_some(),
+        "the pane does not name the bot's model: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-model >> role:button");
+    app.frames(20);
+    for option in ["Lead", "Sidekick", "Fable 5.1", "SWE-2 High"] {
+        assert!(
+            app.find(&format!("#panel-bot-info-model >> {option:?}")).is_none(),
+            "the model's option {option:?} is offered where a pick cannot be stored: {}",
+            app.tree()
+        );
+    }
+    // (The reasoning it runs is what a binding keeps: the picker opens with
+    // its own panel, and nothing in it offers a pick that goes nowhere.)
+    assert!(
+        app.find("#panel-bot-info-model >> role:dialog").is_some(),
+        "the model picker did not open: {}",
+        app.tree()
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

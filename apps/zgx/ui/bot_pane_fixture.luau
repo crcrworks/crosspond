@@ -46,6 +46,19 @@ chat_store.catalog:set(({
 	models = {
 		{ value = "claude-code/opus-4.5", label = "Opus 4.5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
 		{ value = "claude-code/sonnet-5", label = "Sonnet 5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
+		-- (A model configured in place (Devin Fusion's shape): its lead and
+		-- sidekick are a chat's own options, which a binding has nowhere to
+		-- keep — the pane must not offer them.)
+		{
+			value = "claude-code/fusion",
+			label = "Fusion",
+			harness = "claude-code",
+			efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } },
+			options = {
+				{ id = "lead", label = "Lead", default = "fable", choices = { { id = "fable", label = "Fable 5.1" }, { id = "sol", label = "GPT-6 Sol" } } },
+				{ id = "sidekick", label = "Sidekick", default = "swe-medium", choices = { { id = "swe-medium", label = "SWE-2 Medium" }, { id = "swe-high", label = "SWE-2 High" } } },
+			},
+		},
 	},
 }) :: any)
 models.seed({
@@ -64,6 +77,19 @@ ui.command {
 			{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
 			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
 			{ id = "ma", label = "default", bot = "Ada", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
+		})
+	end,
+}
+
+-- Ada bound to a model that declares options of its own (issue #97): the
+-- pane's Model section holds a model and its reasoning, so the model's own
+-- options are not offered there.
+ui.command {
+	id = "test.bot_pane_fusion",
+	title = "Ada on a model with options",
+	run = function()
+		sessions.now:set_key({ "bots" }, {
+			{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "fusion", reasoning = "high" } },
 		})
 	end,
 }
