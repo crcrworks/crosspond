@@ -341,11 +341,12 @@ impl SessionsEngine {
             // servers, the chat's origin and the host's credentials.
             let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
             let delegation = self.inner.delegation(chat_id);
-            let (mcp, grant) =
-                match self
-                    .inner
-                    .zeron_mcp(chat_id, side_chats_only, harness.wakes_on_background())
-                {
+            let (mcp, grant) = match self.inner.zeron_mcp(
+                chat_id,
+                side_chats_only,
+                harness.wakes_on_background(),
+                harness_id,
+            ) {
                     Some((server, grant, _tools)) => (Some(server), grant),
                     None => (None, None),
                 };

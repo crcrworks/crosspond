@@ -946,6 +946,16 @@ impl McpServer {
     /// ends is the agent done, and the call would only be refused).
     pub const WAITS_ON_BACKGROUND_ENV: &'static str = "ZERON_WAITS_ON_BACKGROUND";
 
+    /// The harness (`HarnessId::as_str`) this run's agent is, on Crosspond's
+    /// own server.
+    ///
+    /// It is how the server knows which runtime reads its tool declarations:
+    /// some harnesses drop an oversized declaration instead of surfacing it
+    /// (Antigravity, issue #107), so the same tools are handed to them in a
+    /// compact form. The engine records the surface it handed from the same
+    /// value (`zeron_mcp::offered`), so the two never disagree.
+    pub const HARNESS_ENV: &'static str = "ZERON_HARNESS";
+
     /// Whether this is Crosspond's server for a chat's run whose agent may say
     /// it waits on background work.
     pub fn waits_on_background(&self) -> bool {

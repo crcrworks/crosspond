@@ -74,6 +74,13 @@ pub struct Origin {
     /// id. `Some` offers the run's read tools and `workflow_child_report`, and
     /// nothing that moves, writes or judges it.
     pub workflow_child: Option<String>,
+    /// The harness this server was injected into (issue #107,
+    /// [`zeron_proto::McpServer::HARNESS_ENV`]): the runtime that reads the
+    /// declarations, not the person's choice of agent. `None` when a human
+    /// runs `zeron mcp` themselves. A harness that drops declarations it finds
+    /// oversized gets them compacted ([`crate::tools::offered`]); every other
+    /// one, and an unknown one, is handed the full text.
+    pub harness: Option<zeron_proto::HarnessId>,
 }
 
 /// How an agent works with others (Settings → General).
@@ -130,6 +137,8 @@ impl Origin {
             bot_workspace: read(zeron_proto::McpServer::BOT_WORKSPACE_ENV).as_deref() == Some("1"),
             workflow_judge: read(zeron_proto::McpServer::WORKFLOW_JUDGE_ENV),
             workflow_child: read(zeron_proto::McpServer::WORKFLOW_CHILD_ENV),
+            harness: read(zeron_proto::McpServer::HARNESS_ENV)
+                .and_then(|slug| zeron_proto::HarnessId::from_slug(&slug)),
         }
     }
 }

@@ -3680,11 +3680,18 @@ impl Inner {
     /// ([`Harness::wakes_on_background`]), so the agent is offered
     /// `wait_on_background`.
     /// The identity a run's injected MCP server speaks for: the chat, its
-    /// device, delegation, and the bot/workspace/judge markers the engine
-    /// stamps (ADR 0006, 0017, 0020, 0023). [`zeron_mcp::offered`] turns the
-    /// same origin into the tool surface the session is handed, which is what
-    /// `run_once` records and compares (issue #99).
-    fn mcp_origin(&self, chat_id: &str, side_chats_only: bool, waits: bool) -> zeron_mcp::Origin {
+    /// device, delegation, the harness reading its declarations, and the
+    /// bot/workspace/judge markers the engine stamps (ADR 0006, 0017, 0020,
+    /// 0023). [`zeron_mcp::offered`] turns the same origin into the tool
+    /// surface the session is handed, which is what `run_once` records and
+    /// compares (issue #99).
+    fn mcp_origin(
+        &self,
+        chat_id: &str,
+        side_chats_only: bool,
+        waits: bool,
+        harness: HarnessId,
+    ) -> zeron_mcp::Origin {
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
@@ -3695,6 +3702,7 @@ impl Inner {
             bot_workspace: self.bot_of_chat(chat_id).is_some(),
             workflow_judge: self.workflow_judged_by(chat_id),
             workflow_child: self.workflow_child_of(chat_id),
+            harness: Some(harness),
         }
     }
 
@@ -3703,6 +3711,7 @@ impl Inner {
         chat_id: &str,
         side_chats_only: bool,
         waits: bool,
+        harness: HarnessId,
     ) -> Option<(zeron_proto::McpServer, Option<zeron_mcp::http::Grant>, Vec<String>)> {
         let command = crate::managed::mcp_executable()?.to_str()?.to_owned();
         let mut env: std::collections::BTreeMap<String, String> = [
@@ -3723,11 +3732,18 @@ impl Inner {
                 "1".to_owned(),
             );
         }
+        // The runtime reading these declarations: a harness that drops one it
+        // finds too large (Antigravity, issue #107) is handed the compact form
+        // of the same tools, and the surface recorded below is that one.
+        env.insert(
+            zeron_proto::McpServer::HARNESS_ENV.to_owned(),
+            harness.as_str().to_owned(),
+        );
         // The identity the injected server speaks for, in one place: the same
         // origin carries the markers below and names the tool surface a
         // session was handed (the stale-session check in `run_once`, issue
         // #99).
-        let origin = self.mcp_origin(chat_id, side_chats_only, waits);
+        let origin = self.mcp_origin(chat_id, side_chats_only, waits, harness);
         // What that server will offer this run's agent: returned so the session
         // record names the surface it was really handed (issue #99), not a set
         // computed somewhere else.
@@ -5472,8 +5488,12 @@ async fn drive_run(
         }
     }
     if request.mcp.is_none()
-        && let Some((server, grant, tools)) =
-            inner.zeron_mcp(&chat_id, side_chats_only, harness.wakes_on_background())
+        && let Some((server, grant, tools)) = inner.zeron_mcp(
+            &chat_id,
+            side_chats_only,
+            harness.wakes_on_background(),
+            harness_id,
+        )
     {
         request.mcp = Some(server);
         _mcp_grant = grant;
@@ -5487,6 +5507,7 @@ async fn drive_run(
             &chat_id,
             side_chats_only,
             harness.wakes_on_background(),
+            harness_id,
         ))
         .into_iter()
         .map(|tool| tool.name.to_owned())
