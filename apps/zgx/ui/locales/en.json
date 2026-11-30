@@ -1754,7 +1754,21 @@
         "failed": "The model wasn't changed"
       },
       "threads": {
-        "none": "No thread models"
+        "none": "No thread models",
+        "by_default": "No purpose labels: its threads start on the default ({model})"
+      },
+      "default": {
+        "title": "Default thread model",
+        "terms": "default fallback thread model when no purpose applies",
+        "description": "What a thread runs when it is started without a purpose, or with one nothing answers. A purpose label wins, then this bot's own default, then the shared default, and the bot's own model when neither is set.",
+        "model": "Default model",
+        "none": "Not set",
+        "everyone": "Every bot",
+        "everyone_description": "The shared default: every bot without a default of its own falls back to it.",
+        "own": "This bot's own default — it wins over the shared one.",
+        "shared": "Inherits the shared default ({model}).",
+        "inherits_binding": "No default anywhere: its threads run its own model.",
+        "failed": "The default wasn't changed"
       },
       "everyone": "Every bot",
       "none": "Nothing here yet.",
@@ -3737,7 +3751,12 @@
         "failed": "The name wasn't changed"
       },
       "threads": {
-        "empty": "No thread models yet: its threads start on the model above.",
+        "default": "Default",
+        "default_none": "No default anywhere",
+        "default_own": "This bot's own default — it wins over the shared one.",
+        "default_shared": "The shared default, inherited: this bot has none of its own.",
+        "default_binding": "No default set: a thread started without a purpose runs this bot's model.",
+        "empty": "No purpose labels yet: a thread started without one runs the default above.",
         "note": "The purpose labels its threads may be named. Edited in Settings → Bots."
       }
     }

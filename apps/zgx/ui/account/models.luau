@@ -5,11 +5,20 @@
 -- means; shared entries (no bot) are every bot's, and a bot's own wins over a
 -- shared one with the same label.
 --
+-- One label is reserved: `default` (issue #78) is the fallback a bot's threads
+-- run when a spawn names no purpose, or names one nothing answers. It is an
+-- entry like the others — the bot's own default wins over the shared one, and
+-- the engine checks what it names — but it is not a purpose, so the pages show
+-- it on its own rather than in the label list.
+--
 --   models.now:get()        { state = "looking" | "ready" | "failed", entries }
 --   models.load()           read them again (the page's first look, and after
 --                           a write)
 --   models.of_bot(bot)      what that bot may start a thread on: shared entries
 --                           and its own, by label
+--   models.purposes_of_bot(bot)  the same, without the default
+--   models.default_of(bot)  the default that answers it: `{ entry, scope }`,
+--                           `scope` being "bot" (its own) or "shared"
 --   models.set(entry)       a promise of the stored entry (the engine checks
 --                           the agent, model and effort, and refuses the rest
 --                           by name)
@@ -36,6 +45,15 @@ export type Entry = {
 export type Now = { state: string, entries: { Entry } }
 
 M.now = ui.shared("models.registry", { state = "looking", entries = {} } :: Now)
+
+-- The reserved label of the fallback entry (issue #78).
+M.DEFAULT = "default"
+
+-- Whether an entry is the scope's default rather than a purpose (the engine
+-- stores it in this one spelling, however it was typed).
+function M.is_default(e: Entry): boolean
+	return string.lower(e.label) == M.DEFAULT
+end
 
 -- The engine's row as this store keeps it (`botId` in, `bot` out).
 local function entry(row: any): Entry
@@ -87,6 +105,50 @@ function M.of_bot(bot: string?): { Entry }
 		end
 	end
 	return out
+end
+
+-- The purpose labels `bot` may start a thread on: every shared entry and its
+-- own, by label (a bot's own wins, as the engine resolves it), without the
+-- default — that has its own row on both pages.
+function M.purposes_of_bot(bot: string?): { Entry }
+	local out: { Entry } = {}
+	for _, e in M.of_bot(bot) do
+		if not M.is_default(e) then
+			table.insert(out, e)
+		end
+	end
+	return out
+end
+
+-- The shared default entry (every bot's, unless the bot has one of its own),
+-- nil when none is set.
+function M.shared_default(): Entry?
+	for _, e in M.now:get().entries do
+		if e.bot == nil and M.is_default(e) then
+			return e
+		end
+	end
+	return nil
+end
+
+-- The default entry `bot`'s threads fall back to: the bot's own first, then the
+-- shared one — the order the engine resolves a spawn in. `scope` says which it
+-- was, so a page can tell an override from an inheritance; nil when the person
+-- set neither, which leaves a thread on the bot's binding.
+function M.default_of(bot: string?): { entry: Entry, scope: string }?
+	if bot == nil or bot == "" then
+		return nil
+	end
+	for _, e in M.now:get().entries do
+		if e.bot == bot and M.is_default(e) then
+			return { entry = e, scope = "bot" }
+		end
+	end
+	local shared = M.shared_default()
+	if shared then
+		return { entry = shared, scope = "shared" }
+	end
+	return nil
 end
 
 -- One entry as a person reads it: its agent and model, and its effort when it

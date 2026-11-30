@@ -56,10 +56,21 @@ chat_store.catalog:set(({
 	},
 }) :: any)
 
--- The registry: one purpose every bot may name, and one of Umi's own.
+-- The registry: one purpose every bot may name, one of Umi's own, and the
+-- shared default an unnamed spawn falls back to (issue #78).
 models.seed({
 	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
 	{ id = "m2", label = "review", bot = "Umi", harness = "pi" },
 })
+
+-- The registry with nothing in it: the page still stands the default's section
+-- (a person sets the fallback before they ever name a purpose).
+ui.command {
+	id = "test.bots_settings_no_entries",
+	title = "An empty registry",
+	run = function()
+		models.seed({})
+	end,
+}
 
 return page.view()

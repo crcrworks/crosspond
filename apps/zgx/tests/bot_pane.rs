@@ -292,3 +292,39 @@ fn the_pane_fits_its_least_width() {
     }
     assert!(app.error().is_none(), "{:?}", app.error());
 }
+
+/// Issue #78: the pane shows the **Default** thread model and says whose it
+/// is — the shared one this bot inherits, or its own, which wins over the
+/// shared one. The purpose labels stay beside it, and the default is not one
+/// of them.
+#[test]
+fn the_pane_s_default_says_whether_it_is_inherited_or_the_bot_s_own() {
+    let mut app = pane();
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    let tree = app.tree();
+    assert!(tree.contains("Thread models"), "{tree}");
+    assert!(tree.contains("Default"), "no Default row: {tree}");
+    // The shared default's model, and the word that it is inherited.
+    assert!(tree.contains("sonnet-5"), "{tree}");
+    assert!(
+        tree.contains("The shared default, inherited"),
+        "the pane does not say the default is inherited: {tree}"
+    );
+    assert!(!tree.contains("implementation · implementation"), "{tree}");
+    assert!(tree.contains("implementation"), "the purposes are still listed: {tree}");
+
+    // The bot's own default, which wins over the shared one.
+    assert!(
+        app.host.run_command("test.bot_pane_default_own"),
+        "no command test.bot_pane_default_own"
+    );
+    app.frames(30);
+    let tree = app.tree();
+    assert!(tree.contains("opus-4.5"), "its own default is not shown: {tree}");
+    assert!(
+        tree.contains("This bot's own default"),
+        "the pane does not say the default is the bot's own: {tree}"
+    );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}

@@ -29,6 +29,7 @@ M.TITLE = "Bots"
 
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
+	{ key = "default", title = ui.t("settings.bots.default.title"), terms = ui.t("settings.bots.default.terms") },
 	{ key = "thread_models", title = ui.t("settings.bots.thread_models.title"), terms = ui.t("settings.bots.thread_models.terms") },
 })
 
@@ -226,16 +227,22 @@ local function model_picker(id: string): Node
 	end)({})
 end
 
--- The purpose labels a bot's threads may be named, as the row says them.
+-- The purpose labels a bot's threads may be named, as the row says them. With
+-- none, the row says what its threads start on instead: the default, when one
+-- is set, else the bot's own model.
 local function thread_models(bot: string): string
 	local labels: { string } = {}
-	for _, e in models.of_bot(bot) do
+	for _, e in models.purposes_of_bot(bot) do
 		table.insert(labels, e.label)
 	end
-	if #labels == 0 then
-		return ui.t("settings.bots.threads.none"):get()
+	if #labels > 0 then
+		return table.concat(labels, " · ")
 	end
-	return table.concat(labels, " · ")
+	local default = models.default_of(bot)
+	if default then
+		return ui.t("settings.bots.threads.by_default", { model = models.describe(default.entry) }):get()
+	end
+	return ui.t("settings.bots.threads.none"):get()
 end
 
 -- A bot's row: the box that selects it for a bulk change, its face, who it is,
@@ -343,6 +350,115 @@ local function trail(): Node
 				end,
 			},
 		},
+	}
+end
+
+-- The default thread model (issue #78): what a bot's threads fall back to
+-- when the spawn names no purpose, or names one nothing answers. One picker
+-- for every bot (the shared default) and one per bot (its own, which wins):
+-- the per-bot picker is empty when the bot has none of its own, and its row
+-- says what it inherits instead, so an override and an inheritance are never
+-- confused. "Not set" deletes that scope's entry and lets the next scope
+-- (or the bot's own model) answer again.
+local function default_picker(bot: string?): Node
+	local scope = if bot and bot ~= "" then bot else nil
+	-- The entry this picker writes and clears: its own for a bot, the shared one
+	-- for the every-bot row. (A bot's picker does not show the shared default it
+	-- inherits — the row's description says that instead.)
+	local function mine(): models.Entry?
+		if scope == nil then
+			return models.shared_default()
+		end
+		local found = models.default_of(scope)
+		return if found and found.scope == "bot" then found.entry else nil
+	end
+	local function failed(err: any)
+		toast.show {
+			title = ui.t("settings.bots.default.failed"):get(),
+			body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+			tone = "danger",
+		}
+	end
+	local function write(value: string)
+		if value == "" then
+			local entry = mine()
+			-- (Nothing to clear at this scope: the inherited one is not this
+			-- row's to remove.)
+			if entry then
+				models.remove(entry.id, entry.bot):after(function()
+					models.load()
+				end, failed)
+			end
+			return
+		end
+		local m = catalog_model(value)
+		if m == nil then
+			return
+		end
+		models.set({
+			label = models.DEFAULT,
+			bot = scope,
+			harness = m.harness or "",
+			model = declared(m.harness, value),
+		}):after(function()
+			models.load()
+		end, failed)
+	end
+	return ui.component(function(): Node
+		local entry = mine()
+		local current = if entry and entry.model then wired(entry) else ""
+		local chosen = ui.use_state(current)
+		ui.effect(function()
+			if chosen:peek() ~= current then
+				chosen:set(current)
+			end
+		end)
+		return ui.div {
+			id = if scope then `settings-bots-default-{scope}` else "settings-bots-default-shared",
+			shrink = 0,
+			ds.Select {
+				value = chosen,
+				name = ui.t("settings.bots.default.model"),
+				size = "sm",
+				w = 240,
+				placeholder = ui.t("settings.bots.default.none"),
+				options = function(): { any }
+					local out: { any } = { { value = "", label = ui.t("settings.bots.default.none") } }
+					for _, o in model_options() do
+						table.insert(out, o)
+					end
+					return out
+				end,
+				on_change = write,
+			},
+		}
+	end)({})
+end
+
+-- What a bot's row says about its default: its own (an override), the shared
+-- one it inherits, or none at all (its own model answers a thread).
+local function default_note(bot: string): string
+	local found = models.default_of(bot)
+	if found == nil then
+		return ui.t("settings.bots.default.inherits_binding"):get()
+	end
+	if found.scope == "bot" then
+		return ui.t("settings.bots.default.own"):get()
+	end
+	return ui.t("settings.bots.default.shared", { model = models.describe(found.entry) }):get()
+end
+
+-- One bot's default row: its picker writes its own entry, and the row says
+-- whether that is what its threads run or the shared default is.
+local function default_row(bot: sessions.Bot, _i: number, now: State<sessions.Bot>): Node
+	return ds.Settings.Row {
+		label = function(): string
+			return now:get().name
+		end,
+		description = function(): string
+			return default_note(bot.id)
+		end,
+		control = default_picker(bot.id),
 	}
 end
 
@@ -486,14 +602,21 @@ local function nothing(): Node
 	return ds.Settings.Row { label = ui.t("settings.bots.none") }
 end
 
--- The registry's entries, as `SetModelRegistryEntry` answered it last (a
--- shared one first, then each bot's own).
+-- The registry's purpose entries, as `SetModelRegistryEntry` answered them
+-- last (a shared one first, then each bot's own). The default has its own
+-- section above, so it is not repeated here.
 local entries = ui.computed(function(): { models.Entry }
-	return models.now:get().entries
+	local out: { models.Entry } = {}
+	for _, e in models.now:get().entries do
+		if not models.is_default(e) then
+			table.insert(out, e)
+		end
+	end
+	return out
 end)
 
 local function no_entries(): boolean
-	return #models.now:get().entries == 0
+	return #entries:get() == 0
 end
 
 function M.view(): Node
@@ -533,6 +656,29 @@ function M.view(): Node
 					ui.show(function(): boolean
 						return #sessions.bots:get() == 0
 					end, ds.Settings.Group { nothing() }),
+				}
+			),
+		},
+		ds.Settings.Section {
+			title = ui.t("settings.bots.default.title"),
+			description = ui.t("settings.bots.default.description"),
+			search.anchor(
+				"default",
+				ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ds.Settings.Group {
+						ds.Settings.Row {
+							label = ui.t("settings.bots.default.everyone"),
+							description = ui.t("settings.bots.default.everyone_description"),
+							control = default_picker(nil),
+						},
+						ds.Settings.Each(sessions.bots, default_row, {
+							key = function(bot: sessions.Bot): string
+								return bot.id
+							end,
+						}),
+					},
 				}
 			),
 		},

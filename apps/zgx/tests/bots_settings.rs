@@ -45,7 +45,9 @@ fn page() -> (TestApp, Calls) {
         }
         host
     });
-    app.ui.scene.borrow_mut().resize(1100., 900.);
+    // (Tall enough for the default's section and the registry's own: the
+    // page is one scroller, and a control under the fold cannot be clicked.)
+    app.ui.scene.borrow_mut().resize(1100., 1500.);
     app.frames(30);
     assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
     (app, calls)
@@ -224,5 +226,83 @@ fn a_purpose_label_is_added_from_the_page() {
     assert_eq!(wrote[0]["botId"], "Kite");
     assert_eq!(wrote[0]["harness"], "claude-code");
     assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #78: the **Default** thread model stands on the page before any
+/// purpose label exists — it is the fallback a person sets first — with a row
+/// for the shared default and one per bot, so both scopes are reachable.
+#[test]
+fn the_default_thread_model_stands_before_any_purpose_label() {
+    let (mut app, _calls) = page();
+    assert!(
+        app.host.run_command("test.bots_settings_no_entries"),
+        "no command test.bots_settings_no_entries"
+    );
+    app.frames(20);
+    let tree = app.tree();
+    assert!(tree.contains("Default thread model"), "{tree}");
+    // The purposes are gone (the placeholder of the add form's label field is
+    // not one); the default's rows are not.
+    assert!(
+        app.find("#setting-thread_models >> \"Nothing here yet.\"").is_some(),
+        "an emptied registry still lists a purpose: {tree}"
+    );
+    assert!(
+        app.find("#setting-default >> \"Every bot\"").is_some(),
+        "the shared default's row is not here: {tree}"
+    );
+    for id in [
+        "#settings-bots-default-shared",
+        "#settings-bots-default-Ada",
+        "#settings-bots-default-Umi",
+        "#settings-bots-default-Kite",
+    ] {
+        assert!(app.find(id).is_some(), "{id} is missing: {tree}");
+    }
+    // Each row says what answers when nothing is set: the bot's own model.
+    assert!(tree.contains("No default anywhere"), "{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #78: the default is configured for every bot at once and for one
+/// bot's own scope — the shared entry has no `botId`, the bot's own does, and
+/// the bot's own wins over the shared one when a spawn resolves.
+#[test]
+fn the_default_is_set_for_every_bot_and_for_one_bot() {
+    let (mut app, calls) = page();
+    app.click("#settings-bots-default-shared");
+    app.frames(20);
+    app.click("role:menuitem \"Sonnet 5\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.set", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set");
+    assert_eq!(wrote[0]["label"], "default");
+    assert_eq!(wrote[0]["harness"], "claude-code");
+    assert_eq!(wrote[0]["model"], "sonnet-5");
+    assert!(
+        wrote[0].get("botId").is_none(),
+        "the shared default has no bot: {:?}",
+        wrote[0]
+    );
+
+    app.click("#settings-bots-default-Umi");
+    app.frames(20);
+    app.click("role:menuitem \"Plan\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "models.set", 2),
+        "Umi's own default was not written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "models.set");
+    assert_eq!(wrote[1]["label"], "default");
+    assert_eq!(wrote[1]["botId"], "Umi");
+    assert_eq!(wrote[1]["harness"], "pi");
+    assert_eq!(wrote[1]["model"], "plan");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
