@@ -705,6 +705,20 @@ final class AppModel {
         }
     }
 
+    /// An automation card's one action (pause / resume), asked of the chat's
+    /// host: the typed ledger RPC, so a card in the transcript can act.
+    func setAutomation(_ id: String, paused: Bool, chatId: String) {
+        guard let client, let device = row(chatId)?.deviceId, !device.isEmpty else { return }
+        Task { @MainActor in
+            do {
+                _ = try await client.setAutomationPaused(deviceId: device, automationId: id, paused: paused)
+            } catch {
+                NSLog("automation \(paused ? "pause" : "resume") failed: \(error)")
+                Self.toast(paused ? "Couldn't pause this automation" : "Couldn't resume this automation")
+            }
+        }
+    }
+
     /// Stop waiting on the background process its agent said it waits on
     /// (asked of the chat's host): its turn then reads as finished.
     func stopWaiting(_ id: String) {

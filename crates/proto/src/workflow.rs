@@ -26,6 +26,189 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// One stage's contract: what it hands over, and whether leaving it needs a
+/// judgment from another context (issue #87). Data on the template, so a bot's
+/// own YAML and the bundled `development` say the same thing the same way
+/// (issue #145).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StageContract {
+    /// The stage it belongs to.
+    pub stage: String,
+    /// Deliverable names the stage must record before it may move on. A name
+    /// the contract does not declare is refused by name, so an artifact the
+    /// next stage is not told about cannot be invented halfway through.
+    pub produces: Vec<String>,
+    /// Whether leaving this stage needs a [`WorkflowVerdict`] from a context
+    /// other than the one that did the work.
+    pub judged: bool,
+    /// Whether this stage may fan out into independent child executions
+    /// (issue #89).
+    pub fanout: bool,
+}
+
+/// One edge of the walk the machine counts. `limit` is the skill's documented
+/// cap for a loop (`review-fix` ×3), and it is a guard rather than a note:
+/// `advance` refuses a crossing that would pass it (ADR 0023). An edge crossed
+/// once — `implement-review`, `merge-done` — is declared with none, because it
+/// is counted and a typo must not be able to invent a key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowLoop {
+    /// `<from>-<to>`, both halves declared stages (`review-fix`).
+    pub edge: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// A workflow template as data: the whole vocabulary the machine interprets —
+/// the stage set, each stage's contract, the counted edges, the entry and the
+/// terminal stage (issues #46, #145).
+///
+/// The bundled `development` is built in code (`crates/engine/src/workflows.rs`)
+/// and a bot's own templates are parsed from `<home>/workflows/*.yaml`; both are
+/// this type, so `advance` validates one shape. A run freezes its copy at birth
+/// ([`WorkflowRun::template`]), which is why this is owned rather than
+/// `&'static`: editing the YAML afterwards does not change a run in flight.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowTemplate {
+    /// The id a caller names (`development`, or a file stem).
+    pub id: String,
+    /// What the workflow is called, in words (`Development`).
+    pub title: String,
+    /// The stage a new run starts in.
+    pub entry: String,
+    /// The stage that ends it: a run there does not move again.
+    pub terminal: String,
+    /// Every stage name the workflow knows.
+    pub stages: Vec<String>,
+    /// The edges the machine counts, with the skill's documented limit.
+    pub loops: Vec<WorkflowLoop>,
+    /// What each stage hands over and whether its completion is judged.
+    pub contracts: Vec<StageContract>,
+}
+
+impl WorkflowTemplate {
+    /// Whether `stage` is one this workflow declares.
+    pub fn knows(&self, stage: &str) -> bool {
+        self.stage_name(stage).is_some()
+    }
+
+    /// The name as the workflow spells it (so a caller's `Merge-Proposal`
+    /// lands on the canonical `merge-proposal`).
+    pub fn stage_name(&self, stage: &str) -> Option<&str> {
+        self.stages
+            .iter()
+            .map(String::as_str)
+            .find(|known| known.eq_ignore_ascii_case(stage.trim()))
+    }
+
+    /// The traversals after which the skill stops looping, when the workflow
+    /// documents one.
+    pub fn loop_limit(&self, edge: &str) -> Option<u32> {
+        self.loops
+            .iter()
+            .find(|looped| looped.edge.eq_ignore_ascii_case(edge.trim()))
+            .and_then(|looped| looped.limit)
+    }
+
+    /// Whether `edge` is one this workflow counts: an `advance` naming anything
+    /// else is refused, so a typo cannot add a key that no limit ever watches.
+    pub fn knows_edge(&self, edge: &str) -> bool {
+        self.edge_name(edge).is_some()
+    }
+
+    /// The edge as the workflow spells it (so a caller's `Review-Fix` counts
+    /// under `review-fix`, the key its limit watches).
+    pub fn edge_name(&self, edge: &str) -> Option<&str> {
+        self.loops
+            .iter()
+            .map(|looped| looped.edge.as_str())
+            .find(|known| known.eq_ignore_ascii_case(edge.trim()))
+    }
+
+    /// The edges this workflow counts, in the order the skill names them.
+    pub fn edges(&self) -> Vec<&str> {
+        self.loops
+            .iter()
+            .map(|looped| looped.edge.as_str())
+            .collect()
+    }
+
+    /// The contract a stage declares, when it declares one.
+    pub fn contract(&self, stage: &str) -> Option<&StageContract> {
+        self.contracts
+            .iter()
+            .find(|contract| contract.stage.eq_ignore_ascii_case(stage.trim()))
+    }
+
+    /// What a stage must hand over before it may move on.
+    pub fn produces(&self, stage: &str) -> &[String] {
+        self.contract(stage)
+            .map(|contract| contract.produces.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The deliverable as this workflow spells it, when `stage` declares it:
+    /// the name an artifact is stored under, whatever case the caller used.
+    pub fn artifact_name(&self, stage: &str, name: &str) -> Option<&str> {
+        self.produces(stage)
+            .iter()
+            .map(String::as_str)
+            .find(|known| known.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Whether leaving this stage needs a judgment from a separate context.
+    pub fn is_judged(&self, stage: &str) -> bool {
+        self.contract(stage).is_some_and(|contract| contract.judged)
+    }
+
+    /// Whether this stage may fan out into independent children (issue #89).
+    pub fn fans_out(&self, stage: &str) -> bool {
+        self.contract(stage).is_some_and(|contract| contract.fanout)
+    }
+
+    /// The stages that do fan out: what a refusal names as the alternative.
+    pub fn fanout_stages(&self) -> Vec<&str> {
+        self.contracts
+            .iter()
+            .filter(|contract| contract.fanout)
+            .map(|contract| contract.stage.as_str())
+            .collect()
+    }
+
+    /// Whether a run in `stage` is finished.
+    pub fn is_finished(&self, stage: &str) -> bool {
+        stage.eq_ignore_ascii_case(self.terminal.trim())
+    }
+
+    /// The template as a caller reads it: what the stages are, and what the
+    /// loops mean (the procedure markdown is a separate document).
+    pub fn view(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "title": self.title,
+            "entry": self.entry,
+            "terminal": self.terminal,
+            "stages": self.stages,
+            "loops": self.loops.iter().map(|looped| serde_json::json!({
+                "edge": looped.edge,
+                "limit": looped.limit,
+            })).collect::<Vec<serde_json::Value>>(),
+            // What each stage hands over and whether it is judged (issue #87):
+            // the same data `advance` enforces, so a caller reads the contract
+            // rather than inferring it from a refusal.
+            "contracts": self.contracts.iter().map(|contract| serde_json::json!({
+                "stage": contract.stage,
+                "produces": contract.produces,
+                "judged": contract.judged,
+                "fanout": contract.fanout,
+            })).collect::<Vec<serde_json::Value>>(),
+        })
+    }
+}
+
 /// One stage transition the run took, kept as the audit trail a person (and a
 /// later sidepane) reads: where it came from, what edge it crossed, and what
 /// the bot said about it.
@@ -519,8 +702,15 @@ pub struct WorkflowRun {
     /// The harness session walking the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
-    /// The bundled workflow's id (`development`).
+    /// The workflow's id (`development`, or a template the bot wrote).
     pub workflow: String,
+    /// The template as it stood when the run started (issue #145): the stages,
+    /// the counted edges, the contracts. It is a copy rather than a lookup, so
+    /// editing the YAML afterwards does not change a run in flight. `None` for a
+    /// row written before templates were data; those read as the bundled
+    /// `development`, which is what they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<WorkflowTemplate>,
     /// Where the run stands now.
     pub stage: String,
     /// The acceptance criteria, frozen when the run started. Never rewritten:
@@ -721,6 +911,7 @@ mod tests {
             verdicts: Vec::new(),
             judgment: None,
             fanouts: Vec::new(),
+            template: None,
             created_at: now,
             updated_at: now,
         }
