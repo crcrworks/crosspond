@@ -179,19 +179,45 @@ final class CoreSessionSource: SessionSource {
 
     /// False when the core refused the message (it stays in the composer).
     @discardableResult
-    func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
+    func send(text: String, images: [StagedImage], mode: DeliveryMode, replyTo: ReplyTarget?) -> Bool {
         do {
             if mode == .interrupt, chrome.running { try handle.interrupt() }
-            _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: mode == .steer ? .steer : .queue))
+            _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: mode == .steer ? .steer : .queue, replyTo: replyTo))
             app?.forgetFreshSideChat(chatId)
             app?.noteDeliveryActivity()
             sendFailure = nil
+            deliverMentions(text)
             return true
         } catch {
             // Kept across refreshes (which rebuild the chrome) until the next send.
             sendFailure = "Couldn't send: \(error)"
             refresh()
             return false
+        }
+    }
+
+    func replyTarget(_ entryId: String) -> ReplyTarget? {
+        handle.replyTarget(entryId: entryId)
+    }
+
+    private static var keyWindow: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+    }
+
+    func deliverMentions(_ text: String) {
+        // The core's parser decides what is a handle (files and code spans are
+        // not), so ask it rather than scanning the text here.
+        guard !handle.botMentions(text: text).isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await handle.mentionBots(text: text)
+                if let miss = result.unresolved.first {
+                    Toast.show(miss.describe, in: Self.keyWindow)
+                }
+            } catch {
+                Toast.show("Couldn't reach the bots: \(error)", in: Self.keyWindow)
+            }
         }
     }
 

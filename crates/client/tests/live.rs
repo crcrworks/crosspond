@@ -769,6 +769,7 @@ async fn host_rpcs_ride_the_device_relay() {
             }],
             worktree: None,
             busy: Default::default(),
+            reply_to: None,
         })
         .unwrap();
     let pending = session.snapshot().pending[0].clone();

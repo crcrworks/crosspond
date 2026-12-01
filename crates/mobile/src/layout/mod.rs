@@ -270,6 +270,12 @@ impl LayoutFrame {
         out
     }
 
+    /// The transcript entry a row belongs to (the id a reply targets).
+    pub fn entry_id(&self, index: u32) -> Option<String> {
+        let row = self.rows.get(index as usize)?;
+        Some(row.core.entry_id.to_string())
+    }
+
     /// Copyable text of the whole message owning `index` (context menus).
     pub fn message_text(&self, index: u32) -> Option<String> {
         let entry = &self.rows.get(index as usize)?.core.entry_id;

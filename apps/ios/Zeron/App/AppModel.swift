@@ -969,7 +969,7 @@ final class AppModel {
             unsentCloudChat = (key, chatId)
         }
         let handle = try client.openSession(chatId: chatId)
-        _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: .queue))
+        _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: .queue, replyTo: nil))
         unsentCloudChat = nil
         noteDeliveryActivity()
         refreshWorkspace()
@@ -1006,7 +1006,7 @@ final class AppModel {
             let worktree = Self.worktreeSpec(draft: draft, project: rawProjects.first { $0.id == draft.projectId })
             let chatId = try client.createSession(newSession: NewSession(target: target, config: config, branch: worktree == nil ? draft.branch : nil, cwd: nil, title: nil))
             let handle = try client.openSession(chatId: chatId)
-            _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: worktree, busy: .queue))
+            _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: worktree, busy: .queue, replyTo: nil))
             noteDeliveryActivity()
             refreshWorkspace()
             return chatId
