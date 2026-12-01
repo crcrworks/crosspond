@@ -96,11 +96,17 @@ Check two things on Android that iOS doesn't have:
 | `RECONNECTING` | Reconnecting… | spinner |
 | `OFFLINE` | Offline — this chat loads when you're back online | warning dot |
 | `HOST_AWAY` | This chat lives on another device — it loads when that device is back online | warning dot |
+| `UNPUBLISHED` | Waiting for the host to share this chat | warning dot |
 
 Use exactly these strings: they're the desktop's. iOS draws them centered where its loader sits
 (`SessionViewController.renderEmptyNotice`), and any of them also ends the loader's wait. On Android,
 put it over `Transcript(...)` in `SessionScreen.kt`. A chat with messages stored here is always `READY`, and it
 never shows these. Don't add a spinner to the warning states: nothing is happening, and that's the point.
+
+`UNPUBLISHED` is the chat that has messages but whose host hasn't published it to this device yet. An
+imported chat keeps its old stored room (or none) until its host opens it — a send, or a session — and
+the host uploads the doc as it does. Until then the room has nothing for this device, so say what is
+being waited for rather than leave the transcript blank. `HOST_AWAY` keeps the host-offline half.
 
 One more line: `Composer.kt` has `val running = c.live.turnRunning`, which decides the stop button. Make it
 `c.live.turnRunning && c.live.canInterrupt`, as iOS's `CoreSessionSource` does. A turn saved mid-stream with no path
@@ -147,7 +153,8 @@ only retired by a save whose export began after it was noted, so a save can't re
 
 Not covered, because nothing was stored here to begin with:
 
-- A chat never opened on this phone. It's `HOST_AWAY` or `OFFLINE`, not empty.
+- A chat never opened on this phone. A relayed one is `HOST_AWAY` or `OFFLINE`; an imported one that
+  its host hasn't published yet is `UNPUBLISHED`. Not empty.
 - Subagent transcripts and terminals, which are live host RPCs and were never local.
 
 Warm rooms make this better than it sounds: the 4 preloaded chats and anything opened recently follow along while

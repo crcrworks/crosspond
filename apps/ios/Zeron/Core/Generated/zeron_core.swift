@@ -20605,6 +20605,11 @@ public enum TranscriptLoad: Equatable, Hashable {
      * online". No spinner: nothing is lost, and nothing's happening here.
      */
     case hostAway
+    /**
+     * "Waiting for the host to share this chat". No spinner: the chat's host
+     * hasn't published it yet, and it does so when it opens the chat.
+     */
+    case unpublished
 
 
 
@@ -20636,6 +20641,8 @@ public struct FfiConverterTypeTranscriptLoad: FfiConverterRustBuffer {
         
         case 5: return .hostAway
         
+        case 6: return .unpublished
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -20662,6 +20669,10 @@ public struct FfiConverterTypeTranscriptLoad: FfiConverterRustBuffer {
         
         case .hostAway:
             writeInt(&buf, Int32(5))
+        
+        
+        case .unpublished:
+            writeInt(&buf, Int32(6))
         
         }
     }

@@ -294,6 +294,9 @@ pub enum TranscriptLoad {
     /// "This chat lives on another device — it loads when that device is back
     /// online". No spinner: nothing is lost, and nothing's happening here.
     HostAway,
+    /// "Waiting for the host to share this chat". No spinner: the chat's host
+    /// hasn't published it yet, and it does so when it opens the chat.
+    Unpublished,
 }
 
 impl From<zc::TranscriptLoad> for TranscriptLoad {
@@ -304,6 +307,7 @@ impl From<zc::TranscriptLoad> for TranscriptLoad {
             zc::TranscriptLoad::Reconnecting => Self::Reconnecting,
             zc::TranscriptLoad::Offline => Self::Offline,
             zc::TranscriptLoad::HostAway => Self::HostAway,
+            zc::TranscriptLoad::Unpublished => Self::Unpublished,
         }
     }
 }

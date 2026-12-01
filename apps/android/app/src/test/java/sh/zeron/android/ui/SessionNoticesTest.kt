@@ -21,6 +21,7 @@ class SessionNoticesTest {
         assertEquals("Reconnecting…", EmptyNotice.of(TranscriptLoad.RECONNECTING)?.text)
         assertEquals("Offline — this chat loads when you're back online", EmptyNotice.of(TranscriptLoad.OFFLINE)?.text)
         assertEquals("This chat lives on another device — it loads when that device is back online", EmptyNotice.of(TranscriptLoad.HOST_AWAY)?.text)
+        assertEquals("Waiting for the host to share this chat", EmptyNotice.of(TranscriptLoad.UNPUBLISHED)?.text)
     }
 
     @Test
@@ -29,6 +30,7 @@ class SessionNoticesTest {
         assertTrue(EmptyNotice.Reconnecting.working)
         assertFalse(EmptyNotice.Offline.working)
         assertFalse(EmptyNotice.HostAway.working)
+        assertFalse(EmptyNotice.Unpublished.working)
     }
 
     private fun banner(
