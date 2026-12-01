@@ -650,7 +650,7 @@ next look, typed `refs` to what it depends on, and how its last wake went.
   The app's own connection reads all of them — the surface a later sidepane will
   show as "who is waiting on what".
 
-### A task's stage: the skill walks, the engine only records (ADR 0021)
+### A task's stage: the skill walks, the engine only records (ADR 0021, ADR 0030)
 
 A bot building something already follows a procedure in prose. Issue #43 sketched
 the heavy form for it — a YAML workflow compiler and a transition graph — which
@@ -662,10 +662,13 @@ and the acceptance criteria it started with. Nothing in the engine decides a
 move.
 
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
-  (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, workflow, stage,
-  criteria, criteriaFrozenAt?, loops, history, artifacts, verdicts, judgment?,
-  createdAt, updatedAt`; history is `WorkflowStep` rows (`from, to, edge?,
-  note?, verdict?, at`), the entry into the first stage included. `crates/engine/src/workflows.rs` keeps them in
+  (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, workflow, template?,
+  stage, criteria, criteriaFrozenAt?, loops, history, artifacts, verdicts,
+  judgment?, createdAt, updatedAt`; history is `WorkflowStep` rows (`from, to,
+  edge?, note?, verdict?, at`), the entry into the first stage included.
+  `template` is the copy the run froze at birth (ADR 0030): every later write
+  validates against it, so editing the YAML does not move a run in flight, and a
+  row without one reads as the bundled `development`. `crates/engine/src/workflows.rs` keeps them in
   `workflows.json` under the profile's store root, beside `commitments.json`,
   written atomically (ADR 0011); a successful write is on disk before the call
   returns, and a failed one is an error, not a silent success. The run's
@@ -674,14 +677,25 @@ move.
   because threads own the work (ADR 0020). One task, and one chat, have one
   unfinished run — a second start is refused by name — and a restart reopens the
   ledger as it was.
-- **The template is data beside the skill.** `development` is entry
-  `implement`, stages `implement, review, fix, merge-proposal, done`, terminal
-  `done`, and the five edges the machine counts — `implement-review`,
+- **The template is data, and a bot can write its own.** The types are
+  `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, StageContract}`:
+  `id, title, entry, terminal, stages, loops, contracts`, where a loop is
+  `edge, limit?` and a contract is `stage, produces, judged, fanout`. The
+  bundled `development` is built in code (`crates/engine/src/workflows.rs`) and
+  is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
+  terminal `done`, with the five counted edges — `implement-review`,
   `review-fix` (capped at 3, and `advance` refuses the fourth crossing — ADR
-  0023), `fix-review`, `review-merge`, `merge-done`. A unit
-  test reads the markdown and fails if a template stage is never named, so the
-  bundled skill and the machine cannot drift apart silently. The skill is served
-  at runtime by `GetWorkflowSkill`; the engine never parses it.
+  0023), `fix-review`, `review-merge`, `merge-done`. A bot's own templates are
+  `<home>/workflows/<id>.yaml`, parsed into the same type, with the procedure as
+  a sibling markdown (`<id>.md`, or the file's `skill:`); `TemplateLibrary`
+  offers the bundled one plus every file that loads, keeps the rest with their
+  reasons, and a bot's file shadows the bundled template of the same id. Loading
+  validates shape only — parseable, spelled as declared, entry and terminal
+  declared, edge halves naming stages, contracts on declared stages — never a
+  graph (ADR 0030). The skill is served at runtime by `GetWorkflowSkill`; the
+  engine never parses the markdown. A unit test reads the bundled markdown and
+  fails if a template stage is never named, so the two cannot drift apart
+  silently.
 - **Each stage declares what it hands over, and which stages are judged.** A
   `StageContract` (`stage, produces, judged`) is data on the template: `implement`
   produces `implementation-report`, `fix` produces `fix-report`, `merge-proposal`
@@ -730,7 +744,9 @@ move.
   report is honest.
 - **Tools and boundary.** `workflow_state` (read or `action: start`),
   `advance`, `workflow_criteria` (read or `action: set`), `workflow_skill`,
-  `workflow_artifact`, `workflow_judgment` and `workflow_fanout`
+  `workflow_templates` (what this bot can choose from, and which of its files
+  did not load — ADR 0030), `workflow_artifact`, `workflow_judgment` and
+  `workflow_fanout`
   are offered where a bot works — its own conversation and the threads it
   started, marked on the session by `ZERON_BOT_WORKSPACE`. That marker is not
   the bot's identity: `ZERON_BOT_ID` still belongs to the conversation alone, so
@@ -834,8 +850,8 @@ container of one unit of work, which a sidepane lists per bot (#38).
   work; the `criteria` are then required and frozen in both rows, so the agreed
   goal cannot get easier halfway through. Without one the task is plain —
   research, an investigation, a one-off — with no stages and no frozen goal. An
-  unbundled workflow and a workflow task with no criteria are refused by name
-  before any thread exists.
+  workflow this bot does not offer and a workflow task with no criteria are
+  refused by name before any thread exists.
 - **Shown where the work is (ADR 0029, #117).** The app draws these rows twice:
   as chips over the composer's pill — the task first, with its workflow's stage
   or its status, its open threads beside it — and as a Tasks card at the top of

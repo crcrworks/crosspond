@@ -399,10 +399,13 @@ pub mod methods {
     /// The run is written at the workflow's entry stage, and the acceptance
     /// criteria it was given are **frozen** with it — a later
     /// [`Self::SET_WORKFLOW_CRITERIA`] is refused, because the goal was agreed
-    /// before the work started. There is no YAML and no transition graph: the
-    /// bot follows the bundled skill and records each move, and the ledger keeps
-    /// the position, the loop counts and the criteria. A task has one unfinished
-    /// run; starting a second is refused by name.
+    /// before the work started. `workflow` is a template id the bot offers —
+    /// the bundled `development`, or its own `<home>/workflows/<id>.yaml` — and
+    /// the template is copied into the run, so editing the file afterwards does
+    /// not change a run in flight (ADR 0030). There is still no transition
+    /// graph: the bot follows the procedure's markdown and records each move,
+    /// and the ledger keeps the position, the loop counts and the criteria. A
+    /// task has one unfinished run; starting a second is refused by name.
     ///
     /// An agent may start a run only for the chat it is running in: the engine
     /// replaces `chatId` with that chat and derives the task id from it unless
@@ -504,7 +507,8 @@ pub mod methods {
     /// chat's. The thread is started through the same machinery `SpawnBotThread`
     /// uses (same limits, same durable send, same `[result for …]` return), and
     /// the task records which piece of work it belongs to. `workflow` attaches a
-    /// bundled template (`development`); with one attached the `criteria` are
+    /// template the bot offers — the bundled `development`, or its own
+    /// `<home>/workflows/<id>.yaml` (ADR 0030); with one attached the `criteria` are
     /// **required** and frozen with the task, and a run is opened at the
     /// workflow's entry stage with this task's id, so the stage and the agreed
     /// goal belong to the same unit of work. Without one the task is plain:
@@ -523,12 +527,24 @@ pub mod methods {
     /// `cancelled` close it: the row keeps every thread it held, and a closed
     /// task does not move again. An agent moves only its own bot's tasks.
     pub const SET_TASK_STATUS: &str = "SetTaskStatus";
-    /// `GetWorkflowSkill {workflow?}` → the template itself — `{id, title,
-    /// entry, terminal, stages, loops, skill}`: a bundled workflow's procedure
-    /// as data, and the stage names it will accept. `development` is the one
-    /// this engine ships (implement → review → fix loop → merge-proposal →
-    /// done).
+    /// `GetWorkflowSkill {workflow?, chatId?}` → the template itself — `{id, title,
+    /// entry, terminal, stages, loops, contracts, skill, skillFile}`: a
+    /// workflow's procedure as data, and the stage names it will accept.
+    /// `development` is the one this engine ships (implement → review → fix
+    /// loop → merge-proposal → done); a bot's own templates live in its home
+    /// (ADR 0030, [`Self::LIST_WORKFLOW_TEMPLATES`]). A template whose
+    /// procedure file is missing is refused by name rather than served empty.
     pub const GET_WORKFLOW_SKILL: &str = "GetWorkflowSkill";
+    /// `ListWorkflowTemplates {chatId?}` → `{templates, rejected}`: what the
+    /// bot behind `chatId` can choose from (issue #145) — the bundled
+    /// `development` plus every `<home>/workflows/*.yaml` that loads — with
+    /// each template's stages, counted edges and contracts, and the files that
+    /// are there but could not be offered, each with its reason.
+    ///
+    /// An agent-visible read: a bot that writes a template reads it back the
+    /// same way a person's sidepane does, and a file that does not load is
+    /// named rather than silently missing.
+    pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -1396,6 +1412,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SET_WORKFLOW_CRITERIA
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
+            | methods::LIST_WORKFLOW_TEMPLATES
             // The two primitives of issue #87: a stage's declared deliverable,
             // and a judgment produced in a context the engine built for it. The
             // judge chat may send only the verdict; the work chat may record

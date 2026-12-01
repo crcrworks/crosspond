@@ -96,6 +96,8 @@ async-trait = "0.1"
 # serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A bot's workflow templates are YAML files in its home (issue #145).
+serde_yaml_ng = "0.10"
 json5 = "0.4"
 # antigravity writes `settings.json` but reads it back with `hjson.load`, so a
 # user's comments and unquoted keys have to survive our read of the same file.

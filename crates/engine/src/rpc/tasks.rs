@@ -38,8 +38,9 @@ impl EngineRpc {
     /// task is work nobody grouped. When `workflow` is named, the run is opened
     /// with the task's id and the criteria are frozen — for the task and for the
     /// run — so the stages and the agreed goal belong to this piece of work from
-    /// its first moment. A workflow this engine does not bundle, and a workflow
-    /// task with no criteria, are refused before any work exists.
+    /// its first moment. A workflow this bot does not offer — its own
+    /// `workflows/*.yaml` or the bundled one (ADR 0030) — and a workflow task
+    /// with no criteria, are refused before any work exists.
     ///
     /// `model` is the same per-thread override `SpawnBotThread` takes (issue
     /// #33): a task's thread is an ordinary thread, so it may run a registry
@@ -98,8 +99,11 @@ impl EngineRpc {
             workflow_run_id: None,
         };
         // Validated before anything is written: no thread is started for a task
-        // the ledger would refuse.
-        let prepared = tasks::prepare(&new).map_err(RpcError::Failed)?;
+        // the ledger would refuse. The templates are this bot's own (issue
+        // #145), so a workflow the bot wrote is as good as the bundled one.
+        let templates =
+            crate::workflows::TemplateLibrary::for_bot_home(&self.bot_store().home(&bot.id));
+        let prepared = tasks::prepare(&new, &templates).map_err(RpcError::Failed)?;
         // The work: an ordinary thread, written down durably, sent by its
         // supervisor. The task adopts it below.
         let thread = self
@@ -115,7 +119,7 @@ impl EngineRpc {
         // The machine layer, when the task walks a workflow: one run, whose task
         // id is this task's.
         let run = match prepared.workflow {
-            Some(workflow) => {
+            Some(ref workflow) => {
                 let workflows = self.doc_host.workflows().ok_or_else(|| {
                     RpcError::Failed("the workflow ledger is not wired here".into())
                 })?;
@@ -124,7 +128,8 @@ impl EngineRpc {
                         NewRun {
                             task_id: task_id.clone(),
                             chat_id: Some(thread.child_chat_id.clone()),
-                            workflow: workflow.to_string(),
+                            workflow: workflow.clone(),
+                            template: prepared.template.clone(),
                             criteria: prepared.criteria.clone(),
                             note: Some(format!("started as task `{}`", prepared.title)),
                         },
@@ -137,7 +142,7 @@ impl EngineRpc {
         };
         // The container: both the thread and (when it walks one) the run.
         new.title = prepared.title;
-        new.workflow = prepared.workflow.map(str::to_string);
+        new.workflow = prepared.workflow;
         new.criteria = prepared.criteria;
         new.parent_turn_id = Some(thread.parent_turn_id.clone());
         new.threads = vec![TaskThread {
@@ -146,7 +151,9 @@ impl EngineRpc {
             added_at: Utc::now(),
         }];
         new.workflow_run_id = run.as_ref().map(|run| run.id.clone());
-        let task = store.create(new, Utc::now()).map_err(RpcError::Failed)?;
+        let task = store
+            .create(new, &templates, Utc::now())
+            .map_err(RpcError::Failed)?;
         tracing::info!(task = %task.task_id, bot = %task.bot_id, thread = %thread.thread_id,
             workflow = task.workflow.as_deref().unwrap_or("none"),
             "a task was started");

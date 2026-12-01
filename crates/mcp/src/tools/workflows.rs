@@ -34,6 +34,9 @@ pub(super) const WORKFLOW_STATE: &str = "workflow_state";
 pub(super) const WORKFLOW_ADVANCE: &str = "advance";
 pub(super) const WORKFLOW_CRITERIA: &str = "workflow_criteria";
 pub(super) const WORKFLOW_SKILL: &str = "workflow_skill";
+/// What this bot can choose from: the bundled template and its own YAML
+/// (issue #145).
+pub(super) const WORKFLOW_TEMPLATES: &str = "workflow_templates";
 /// Hand over a stage's declared deliverable (issue #87).
 pub(super) const WORKFLOW_ARTIFACT: &str = "workflow_artifact";
 /// Ask for a judgment in a chat built for it (issue #87).
@@ -110,6 +113,15 @@ pub(super) struct WorkflowCriteriaArgs {
 pub(super) struct WorkflowSkillArgs {
     /// The workflow to read the procedure of (`development` when omitted).
     workflow: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowTemplatesArgs {
+    /// Which bot's templates to list, when not this chat's bot. The engine
+    /// pins an agent caller to its own chat's bot, so this is for a person's
+    /// client; leaving it out is what an agent does.
+    chat_id: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -337,6 +349,38 @@ impl Tools {
             "workflow": reply,
             "note": "The procedure as bundled data: read it before you start, and follow it stage by stage. Your position lives in the engine (`workflow_state`), never in your memory of this conversation.",
         }))
+    }
+
+    /// What this bot can choose from, and which of its files could not be
+    /// offered (issue #145). Reading is free: a bot that wrote a template reads
+    /// it back the same way it reads the bundled one, and a file that did not
+    /// load is named with its reason instead of silently missing.
+    ///
+    /// Boxed rather than written as an `async fn`, because `Tools::call`'s own
+    /// frame is the widest in this crate (one dispatch over every tool) and a
+    /// debug build materialises each arm's future in it: a workflow walk makes
+    /// many tool calls, and the tests that walk one run out of stack when the
+    /// dispatcher grows. Boxing here keeps this tool's layout out of it.
+    pub(super) fn workflow_templates(
+        &self,
+        args: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<Value>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let args: WorkflowTemplatesArgs = super::parse(args).map_err(anyhow::Error::msg)?;
+            let reply = self
+                .zeron
+                .call(
+                    methods::LIST_WORKFLOW_TEMPLATES,
+                    json!({ "chatId": args.chat_id }),
+                )
+                .await?;
+            Ok(json!({
+                "templates": reply["templates"],
+                "rejected": reply["rejected"],
+                "note": "The workflows this bot can attach to a task: the bundled ones plus every `workflows/<id>.yaml` in its home. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
+            }))
+        })
     }
 
     /// Hand over the deliverable the current stage declares (issue #87).

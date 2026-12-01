@@ -99,6 +99,9 @@ impl Harness for Recorder {
 
 struct Rig {
     core: EngineCore,
+    /// The profile directory this rig assembled: the bots' homes hang under
+    /// `<root>/bots/<id>` (issue #145).
+    root: std::path::PathBuf,
     runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>,
     /// Kept alive for a rig that made its own directory; `None` for one on a
     /// directory the test owns (the same profile booted twice).
@@ -147,9 +150,33 @@ impl Rig {
         }
         Self {
             core,
+            root: path.to_path_buf(),
             runs,
             _dir: None,
         }
+    }
+
+    /// The bot's home: its own folder on this device, where a workflow template
+    /// is a file (`workflows/<id>.yaml`, issue #145).
+    fn home(&self, bot: &str) -> std::path::PathBuf {
+        // `BotStore::new(data_dir)` is `{data_dir}/bots`, and the profile's
+        // device root is the directory this rig assembled on.
+        let home = self.root.join("bots").join(bot);
+        assert!(
+            home.join("BOTS.md").exists(),
+            "the bot's home is not at {}",
+            home.display()
+        );
+        home
+    }
+
+    /// Write one workflow the way a bot would with its own file tools: the
+    /// template and its procedure, side by side.
+    fn write_template(&self, bot: &str, id: &str, yaml: &str, skill: &str) {
+        let dir = self.home(bot).join("workflows");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{id}.yaml")), yaml).unwrap();
+        std::fs::write(dir.join(format!("{id}.md")), skill).unwrap();
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -1357,4 +1384,453 @@ async fn a_fanout_survives_a_restart_without_duplicating_completed_children() {
             .unwrap_or_else(|error| panic!("{path:?} is missing: {error}"));
         assert_eq!(content, child.label.eq("verifier-a").then(|| "no findings").unwrap_or("1400 passed"));
     }
+}
+
+/// A workflow the bot wrote itself (issue #145): a YAML file in its home with
+/// the procedure beside it. It is read as data — the stage set, the contracts,
+/// the counted edges and their limits — and the whole machine (advance, fan-out,
+/// verdict, the loop cap, the terminal stage) runs on it exactly as it runs on
+/// the bundled one.
+const ARENA_YAML: &str = "\
+title: Arena
+entry: draft
+terminal: shipped
+stages:
+  - draft
+  - duel
+  - judge
+  - shipped
+loops:
+  - edge: draft-duel
+  - edge: duel-judge
+  - edge: judge-duel
+    limit: 2
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+  - stage: duel
+    fanout: true
+  - stage: judge
+    judged: true
+  - stage: shipped
+";
+
+const ARENA_SKILL: &str = "# Arena\n\nDraft (`draft`), argue it out (`duel`), have it judged (`judge`), \
+     and ship the winner (`shipped`). Two duels, no more: if the judges still disagree, ask the person.\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_written_yaml_workflow_runs_end_to_end() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
+    let tools = rig.tools(&chat);
+
+    // Listing is how a bot chooses (criterion: the MCP surface offers it). The
+    // bot's own file is offered beside the bundled template, with everything a
+    // choice needs: the stages, the counted edges, the contracts.
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let templates = listed["templates"].as_array().expect("a list");
+    assert_eq!(listed["rejected"], json!([]), "{listed}");
+    let arena = templates
+        .iter()
+        .find(|template| template["id"] == "arena")
+        .unwrap_or_else(|| panic!("the bot's own workflow is offered: {listed}"));
+    assert_eq!(arena["title"], "Arena");
+    assert_eq!(arena["entry"], "draft");
+    assert_eq!(arena["terminal"], "shipped");
+    assert_eq!(
+        arena["stages"],
+        json!(["draft", "duel", "judge", "shipped"])
+    );
+    assert_eq!(arena["skillFile"], "arena.md");
+    assert_eq!(arena["hasSkill"], true);
+    assert_eq!(arena["bundled"], false);
+    let duel_loop = arena["loops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|looped| looped["edge"] == "judge-duel")
+        .expect("the loop the YAML counts");
+    assert_eq!(duel_loop["limit"], 2);
+    assert_eq!(
+        arena["contracts"][0],
+        json!({ "stage": "draft", "produces": ["draft-report"], "judged": false, "fanout": false })
+    );
+    assert!(
+        templates
+            .iter()
+            .any(|template| template["id"] == "development")
+    );
+
+    // The procedure is the sibling markdown: the machine tracks the position
+    // and never grows the prose.
+    let skill = call(&tools, "workflow_skill", json!({ "workflow": "arena" })).await;
+    assert_eq!(skill["workflow"]["id"], "arena");
+    assert_eq!(skill["workflow"]["skill"], ARENA_SKILL);
+
+    // A run on it, at the YAML's entry stage, with the YAML frozen into it.
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "arena",
+            "criteria": ["the strongest draft wins", "the judges agree on the winner"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["workflow"], "arena");
+    assert_eq!(started["run"]["stage"], "draft");
+    assert_eq!(started["run"]["template"]["id"], "arena");
+    assert_eq!(started["run"]["template"]["title"], "Arena");
+    assert_eq!(
+        started["run"]["nextStages"],
+        json!(["duel", "judge", "shipped"])
+    );
+
+    // The `draft` contract's deliverable is owed before the stage moves.
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "duel", "edge": "draft-duel" }),
+    )
+    .await;
+    assert!(refusal.contains("draft-report"), "{refusal}");
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    let duel = call(
+        &tools,
+        "advance",
+        json!({ "stage": "duel", "edge": "draft-duel" }),
+    )
+    .await;
+    assert_eq!(duel["run"]["stage"], "duel");
+    assert_eq!(duel["run"]["loopsView"]["draft-duel"]["count"], 1);
+
+    // `duel` fans out because the YAML says so, not because the engine knows
+    // the word: two independent arguments, joined before the stage moves.
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({
+            "action": "start",
+            "join": "all",
+            "children": [
+                { "label": "draft-a", "brief": "argue for the first draft" },
+                { "label": "draft-b", "brief": "argue for the second" },
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(fanned["fanout"]["stage"], "duel");
+    assert_eq!(fanned["fanout"]["children"].as_array().unwrap().len(), 2);
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "judge", "edge": "duel-judge" }),
+    )
+    .await;
+    assert!(refusal.contains("unjoined fan-out"), "{refusal}");
+    let abandoned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "abandon", "reason": "the drafts settle it; the arena was the point" }),
+    )
+    .await;
+    assert!(abandoned["run"]["fanout"].is_null(), "{abandoned}");
+
+    let judging = call(
+        &tools,
+        "advance",
+        json!({ "stage": "judge", "edge": "duel-judge" }),
+    )
+    .await;
+    assert_eq!(judging["run"]["stage"], "judge");
+
+    // `judge` is judged, so the working chat cannot leave it on its own.
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "duel", "edge": "judge-duel" }),
+    )
+    .await;
+    assert!(refusal.contains("verdict"), "{refusal}");
+
+    // Two loop-backs, which is what the YAML allows.
+    for round in 1..=2 {
+        rig_verdict(
+            &rig,
+            &run_id,
+            "loopBack",
+            &format!("round {round} needs another duel"),
+        )
+        .await;
+        let back = call(
+            &tools,
+            "advance",
+            json!({ "stage": "duel", "edge": "judge-duel" }),
+        )
+        .await;
+        assert_eq!(back["run"]["loopsView"]["judge-duel"]["count"], round);
+        let again = call(
+            &tools,
+            "advance",
+            json!({ "stage": "judge", "edge": "duel-judge" }),
+        )
+        .await;
+        assert_eq!(again["run"]["stage"], "judge");
+    }
+
+    // The third crossing is the file's limit being enforced: refused, and the
+    // verdict that asked for it is not spent by the refusal.
+    rig_verdict(
+        &rig,
+        &run_id,
+        "loopBack",
+        "a third round, which the file forbids",
+    )
+    .await;
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "duel", "edge": "judge-duel" }),
+    )
+    .await;
+    assert!(refusal.contains("at most 2 times"), "{refusal}");
+    assert!(refusal.contains("judge-duel"), "{refusal}");
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert!(state["run"]["unspentVerdict"].is_object(), "{state}");
+
+    // The same verdict carries the run to the terminal stage the YAML names.
+    let shipped = call(&tools, "advance", json!({ "stage": "shipped" })).await;
+    assert_eq!(shipped["run"]["stage"], "shipped");
+    assert_eq!(shipped["run"]["finished"], true);
+    assert_eq!(shipped["run"]["nextStages"], json!([]));
+    let refusal = refused(&tools, "advance", json!({ "stage": "draft" })).await;
+    assert!(refusal.contains("ends it"), "{refusal}");
+}
+
+/// The frozen copy (issue #145, criterion 5): a run was born under a template,
+/// and editing the file afterwards is editing the next run's workflow, never
+/// this one's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yaml_edit_after_birth_does_not_move_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let run_id;
+    {
+        let rig = Rig::at(&path);
+        let chat = rig.chat("ada").await;
+        rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
+        let tools = rig.tools(&chat);
+        let started = call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "workflow": "arena", "criteria": ["the draft stands"] }),
+        )
+        .await;
+        run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+        // The bot rewrites its own file: a new title, no `duel` stage (a new
+        // `knockout` one instead), another loop limit, another procedure.
+        rig.write_template(
+            "ada",
+            "arena",
+            "title: Arena, second cut\nentry: draft\nterminal: shipped\nstages:\n  - draft\n  - knockout\n  - shipped\nloops:\n  - edge: draft-knockout\n    limit: 9\ncontracts:\n  - stage: draft\n    produces:\n      - draft-report\n",
+            "the rewritten procedure",
+        );
+
+        // The list reads the file as it is now: the next run gets the edit.
+        let listed = call(&tools, "workflow_templates", json!({})).await;
+        let arena = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|template| template["id"] == "arena")
+            .expect("still offered");
+        assert_eq!(arena["title"], "Arena, second cut");
+        assert_eq!(arena["stages"], json!(["draft", "knockout", "shipped"]));
+
+        // This run keeps the copy it was born with, all the way down.
+        let state = call(&tools, "workflow_state", json!({})).await;
+        assert_eq!(state["run"]["template"]["title"], "Arena");
+        assert_eq!(
+            state["run"]["template"]["stages"],
+            json!(["draft", "duel", "judge", "shipped"])
+        );
+        assert_eq!(state["run"]["loopsView"]["judge-duel"]["limit"], 2);
+        call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "draft-report", "content": "the draft, in full" }),
+        )
+        .await;
+        // A stage the edit removed is still the run's to walk; one it added is
+        // not: the write validates against the frozen copy.
+        let moved = call(
+            &tools,
+            "advance",
+            json!({ "stage": "duel", "edge": "draft-duel" }),
+        )
+        .await;
+        assert_eq!(moved["run"]["stage"], "duel");
+        let refusal = refused(&tools, "advance", json!({ "stage": "knockout" })).await;
+        assert!(refusal.contains("is not a stage"), "{refusal}");
+        assert!(
+            refusal.contains("duel, judge, shipped"),
+            "the refusal reads the frozen stage set, not the edited file: {refusal}"
+        );
+    }
+
+    // A restart reads the same copy out of the ledger rather than the file.
+    let rig = Rig::at(&path);
+    let stored = rig.store().get(&run_id).expect("the run survived");
+    let template = stored
+        .template
+        .as_ref()
+        .expect("the frozen copy is in the ledger");
+    assert_eq!(template.id, "arena");
+    assert_eq!(template.title, "Arena");
+    assert_eq!(template.stages, vec!["draft", "duel", "judge", "shipped"]);
+    assert_eq!(template.loop_limit("judge-duel"), Some(2));
+}
+
+/// A file that is there and does not load is refused with a named reason and
+/// never offered (issue #145, criterion 1): the engine keeps running, the
+/// bundled default is untouched, and starting the broken one by name says what
+/// is wrong with the file instead of inventing a workflow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_template_is_refused_by_name_and_never_offered() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
+    let dir = rig.home("ada").join("workflows");
+    std::fs::write(dir.join("broken.yaml"), "title: Broken\nstages: [draft\n").unwrap();
+    std::fs::write(
+        dir.join("noentry.yaml"),
+        "stages:\n  - draft\nterminal: draft\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("badedge.yaml"),
+        "entry: a\nterminal: b\nstages:\n  - a\n  - b\nloops:\n  - edge: a-c\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("unknowable.yaml"),
+        "entry: a\nterminal: a\nstages:\n  - a\ncontracts:\n  - stage: a\n    produdes:\n      - report\n",
+    )
+    .unwrap();
+    let tools = rig.tools(&chat);
+
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let offered: Vec<&str> = listed["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|template| template["id"].as_str().unwrap())
+        .collect();
+    assert!(offered.contains(&"development"), "{listed}");
+    assert!(offered.contains(&"arena"), "{listed}");
+    for refused_id in ["broken", "noentry", "badedge", "unknowable"] {
+        assert!(
+            !offered.contains(&refused_id),
+            "`{refused_id}` is not offered: {listed}"
+        );
+    }
+
+    // Each refusal names the file and what is wrong with it.
+    let rejected = listed["rejected"].as_array().expect("the reasons");
+    let reason = |id: &str| {
+        rejected
+            .iter()
+            .find(|rejected| rejected["id"] == id)
+            .unwrap_or_else(|| panic!("`{id}` is in the refused list: {listed}"))["error"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        reason("broken").contains("not valid workflow YAML"),
+        "{listed}"
+    );
+    assert!(reason("noentry").contains("entry"), "{listed}");
+    assert!(reason("badedge").contains("a-c"), "{listed}");
+    assert!(reason("unknowable").contains("produdes"), "{listed}");
+
+    // Starting one by name is refused by name, before anything is written.
+    let refusal = tools
+        .call(
+            "workflow_state",
+            json!({ "action": "start", "workflow": "noentry", "criteria": ["x"] }),
+        )
+        .await
+        .expect_err("a template that did not load cannot be started")
+        .to_string();
+    assert!(refusal.contains("noentry.yaml"), "{refusal}");
+    assert!(refusal.contains("entry"), "{refusal}");
+
+    // None of it touched the bundled default, or the run the chat can start.
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the default still works"] }),
+    )
+    .await;
+    assert_eq!(started["run"]["workflow"], "development");
+    assert_eq!(started["run"]["stage"], "implement");
+}
+
+/// A task attaches a workflow the bot wrote itself (issue #145, criterion 3):
+/// `StartTask` resolves the id against that bot's own templates, freezes the
+/// criteria, and opens the run at the YAML's entry stage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_started_task_attaches_a_template_the_bot_wrote() {
+    let rig = Rig::new();
+    rig.chat("ada").await;
+    rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Settle the arena",
+                "brief": "settle it",
+                "workflow": "arena",
+                "criteria": ["the strongest draft wins"],
+            }),
+        )
+        .await
+        .expect("a task on the bot's own workflow");
+    assert_eq!(started["task"]["workflow"], "arena");
+    assert_eq!(started["run"]["workflow"], "arena");
+    assert_eq!(started["run"]["stage"], "draft");
+    assert_eq!(started["run"]["template"]["title"], "Arena");
+
+    // An id this bot does not offer is refused by name, and the refusal lists
+    // what it does offer — its own file included.
+    let refusal = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Ship it",
+                "brief": "ship it",
+                "workflow": "release-train",
+                "criteria": ["it ships"],
+            }),
+        )
+        .await
+        .expect_err("an unknown workflow is refused before any work exists");
+    assert!(
+        refusal.contains("no such workflow `release-train`"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("arena"), "{refusal}");
 }
