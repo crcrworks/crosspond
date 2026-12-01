@@ -363,7 +363,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func showTask(_ task: TaskSummary) {
         guard let store = botStore else { return }
-        let detail = TaskDetailViewController(task: task, run: store.run(for: task), threads: store.threads(for: task))
+        let detail = BotTaskSheetViewController(task: task, run: store.run(for: task), threads: store.threads(for: task))
         detail.onOpenThread = { [weak self, weak detail] threadChatId in
             detail?.dismiss(animated: true) { self?.openChat(threadChatId) }
         }

@@ -62,7 +62,7 @@ final class BotActivityPreviewController: UIViewController {
     }
 
     private func show(_ task: TaskSummary) {
-        let detail = TaskDetailViewController(task: task, run: Self.run, threads: Self.threads)
+        let detail = BotTaskSheetViewController(task: task, run: Self.run, threads: Self.threads)
         detail.onOpenThread = { [weak detail] _ in detail?.dismiss(animated: true) }
         let nav = UINavigationController(rootViewController: detail)
         nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]

@@ -123,6 +123,9 @@ final class BotActivityStore {
     private var generation = 0
     private var lastRead = Date.distantPast
     private var reading = false
+    /// A forced read asked for while one was in flight (a foreground return
+    /// that must not be lost to the read it landed in the middle of).
+    private var pending = false
 
     init(app: AppModel, bot: BotSummary, chatId: String) {
         self.app = app
@@ -170,7 +173,10 @@ final class BotActivityStore {
     /// frame, so ordinary reads are spaced out; `force` is for arriving and
     /// for returning to the foreground.
     func refresh(force: Bool = false) {
-        guard !reading else { return }
+        guard !reading else {
+            if force { pending = true }
+            return
+        }
         let now = Date()
         guard force || now.timeIntervalSince(lastRead) >= 2 else { return }
         lastRead = now
@@ -197,12 +203,10 @@ final class BotActivityStore {
             }
             self.snapshot.loaded = true
             self.onChange?()
+            if self.pending {
+                self.pending = false
+                self.refresh(force: true)
+            }
         }
-    }
-
-    /// Re-read nothing, but say the rows again: the device's online state can
-    /// change without the ledger moving.
-    func republish() {
-        onChange?()
     }
 }

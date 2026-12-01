@@ -4,7 +4,7 @@ import UIKit
 /// stage it walks with the criteria that stage is judged by, and the child
 /// threads it attached. Read-only — the phone is a viewer; a thread row opens
 /// that thread's transcript.
-final class TaskDetailViewController: UIViewController {
+final class BotTaskSheetViewController: UIViewController {
     /// Open a thread's child chat, by chat id.
     var onOpenThread: ((String) -> Void)?
 
