@@ -470,3 +470,103 @@ fn a_bot_conversation_is_not_a_chat_of_the_activity_list() {
         app.tree()
     );
 }
+
+/// How many nodes of `kind` stand under `root` (a row's corner draws its
+/// state's glyph: a shader while working, an SVG when settled).
+fn count_kind(app: &TestApp, root: zgx::scene::NodeId, kind: fn(&zgx::scene::NodeKind) -> bool) -> usize {
+    let scene = app.ui.scene.borrow();
+    let mut n = 0;
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if kind(scene.kind(id)) {
+            n += 1;
+        }
+        stack.extend(scene.children(id).iter().copied());
+    }
+    n
+}
+
+#[test]
+fn a_bots_corner_glyph_follows_its_state_in_place() {
+    // (Issue #161: the corner read its kind once, as the row was built, so a
+    // bot first seen working wore its ring forever — the badge moved to Done
+    // beside a ring that still turned. The glyph follows the state now.)
+    let mut app = shell_with_bots();
+    let sora = row_of("Sora");
+    let id = app.find(&sora).unwrap_or_else(|| panic!("no row for Sora:\n{}", app.tree()));
+    let svg = |kind: &zgx::scene::NodeKind| matches!(kind, zgx::scene::NodeKind::Svg(_));
+    let working = count_kind(&app, id, svg);
+    assert!(app.host.run_command("fixture.sora_done"), "no command fixture.sora_done");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    assert!(
+        app.find(&format!("{sora} >> \"Done\"")).is_some(),
+        "the badge says done:\n{}",
+        app.tree()
+    );
+    let done = count_kind(&app, id, svg);
+    assert_eq!(
+        done,
+        working + 1,
+        "the corner draws done's glyph, not the ring it was built with ({working} SVGs while working, {done} now):\n{}",
+        app.tree()
+    );
+}
+
+#[test]
+fn a_bot_row_says_how_many_messages_wait_unread() {
+    // (Issue #161: the engine counts a chat's unread messages on its row, so
+    // a bot's row says how many wait, clamped as every count pill clamps.)
+    let mut app = shell_with_bots();
+    let sora = "#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"";
+    assert!(
+        app.find(&format!("{sora} >> \"unread message\"")).is_none(),
+        "nothing waits yet:\n{}",
+        app.tree()
+    );
+    assert!(app.host.run_command("fixture.unread"), "no command fixture.unread");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    assert!(
+        app.find(&format!("{sora} >> \"120 unread messages\"")).is_some(),
+        "the bot's unread count, beside its state:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{sora} >> \"99+\"")).is_some(),
+        "past 99 the pill says 99+, as every count does:\n{}",
+        app.tree()
+    );
+    // (The person's own chat row carries its count too.)
+    assert!(
+        app.find("#shell-sidebar >> role:button \"Fix the build\" >> \"3 unread messages\" >> \"3\"").is_some(),
+        "a chat's unread count:\n{}",
+        app.tree()
+    );
+}
+
+#[test]
+fn a_rows_thread_count_sits_inside_its_ring() {
+    // (Issue #161: the count of running threads is the numeral in the working
+    // ring, not a pill beside a dot — one mark, in the corner's room.)
+    let mut app = shell_with_bot_rows();
+    let row = row_of("Sora");
+    let ring = app.bounds(&format!("{row} >> \"3 subagents running\""));
+    let digit = app.bounds(&format!("{row} >> \"3\""));
+    let ring_mid = ring.x + ring.width / 2.;
+    let digit_mid = digit.x + digit.width / 2.;
+    assert!(
+        (ring_mid - digit_mid).abs() < 1.5,
+        "the numeral is centred in its ring: {digit:?} in {ring:?}\n{}",
+        app.tree()
+    );
+    assert!(
+        digit.x > ring.x && digit.x + digit.width < ring.x + ring.width,
+        "the numeral fits inside the ring: {digit:?} in {ring:?}\n{}",
+        app.tree()
+    );
+    assert!(
+        (ring.width - ring.height).abs() < 0.5,
+        "the ring is a circle: {ring:?}"
+    );
+}

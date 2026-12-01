@@ -54,6 +54,7 @@ fn chat() -> Chat {
         space_id: None,
         last_seen_at: Some(now),
         room_gen: Some(2),
+        unread_count: 0,
         parent_chat_id: None,
         child_kind: None,
         sleep: None,

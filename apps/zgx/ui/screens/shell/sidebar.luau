@@ -490,6 +490,9 @@ local bots = ui.computed(function(): { any }
 				-- count, the one an activity row's pill carries — its
 				-- subagents and its working side chats, issue #24.)
 				row.subagents = (c.running_subagents or 0) + (c.working_side_chats or 0)
+				-- (How many of its messages the person has not read: the
+				-- engine's count on the chat row, issue #161.)
+				row.unread = c.unread or 0
 				break
 			end
 		end
@@ -652,6 +655,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			-- (Its side chats working count as its subagents do, as its
 			-- lanes' badge counts them: screens/chat/lanes.)
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
+			-- (How many of its messages the person has not read: the engine's
+			-- count on the chat row, issue #161.)
+			unread = c.unread or 0,
 		}) :: any)
 	end
 	if #loose.sessions > 0 then
