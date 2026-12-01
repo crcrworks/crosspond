@@ -304,6 +304,10 @@ pub enum TranscriptLoad {
     /// Its room stores nothing and its host is away: "This chat lives on another
     /// device — it loads when that device is back online". Nothing is lost.
     HostAway,
+    /// The chat has messages, but they are on its host and the host hasn't
+    /// published it yet (a chat the host has not opened since it was imported
+    /// keeps its old room): "Waiting for the host to share this chat".
+    Unpublished,
 }
 
 /// What [`transcript_load`] decides from.
@@ -321,9 +325,21 @@ pub(crate) struct LoadInputs {
 }
 
 pub(crate) fn transcript_load(i: LoadInputs) -> TranscriptLoad {
-    // A retired legacy room has nothing to dial: what's here is all there is.
-    if i.has_content || !i.has_messages || i.generation < 2 {
+    // What's here, or a chat that really has nothing in it anywhere, just shows.
+    if i.has_content || !i.has_messages {
         return TranscriptLoad::Ready;
+    }
+    // Only its host can bring this copy the chat's messages. A stored (or
+    // retired legacy) room holds none for it, and the host publishes the chat
+    // when it opens one — a send, or a session — so nothing is syncing
+    // meanwhile: say what's being waited for instead of leaving it blank.
+    fn waiting_on_host(host_online: bool) -> TranscriptLoad {
+        if host_online { TranscriptLoad::Unpublished } else { TranscriptLoad::HostAway }
+    }
+    // A retired legacy room isn't dialed at all: what's here is all there is
+    // until the host publishes the chat from the device that holds it.
+    if i.generation < zeron_proto::relay_gen::STORED_ROOM_GEN {
+        return waiting_on_host(i.host_online);
     }
     if !i.network {
         return TranscriptLoad::Offline;
@@ -331,9 +347,9 @@ pub(crate) fn transcript_load(i: LoadInputs) -> TranscriptLoad {
     if !i.room_answered {
         return if i.waited_too_long { TranscriptLoad::Reconnecting } else { TranscriptLoad::Syncing };
     }
-    // A stored chat's room has told it everything.
+    // A stored room has said everything it has.
     if i.generation < zeron_proto::relay_gen::RELAY_ROOM_GEN {
-        return TranscriptLoad::Ready;
+        return waiting_on_host(i.host_online);
     }
     // A relayed chat's room stores nothing, so only its host can fill this copy.
     if i.host_online && !i.waited_too_long {
@@ -396,8 +412,10 @@ mod load_tests {
 
     #[test]
     fn a_chat_with_no_messages_is_really_empty() {
-        let empty = LoadInputs { has_messages: false, host_online: false, ..relayed() };
-        assert_eq!(transcript_load(empty), TranscriptLoad::Ready);
+        for generation in [1, 2, 3] {
+            let empty = LoadInputs { has_messages: false, host_online: false, generation, ..relayed() };
+            assert_eq!(transcript_load(empty), TranscriptLoad::Ready);
+        }
     }
 
     #[test]
@@ -419,9 +437,15 @@ mod load_tests {
     }
 
     #[test]
-    fn a_stored_chat_believes_its_room() {
-        let stored = LoadInputs { generation: 2, host_online: false, ..relayed() };
-        assert_eq!(transcript_load(stored), TranscriptLoad::Ready);
+    fn a_stored_chat_whose_room_is_empty_waits_for_its_host_to_publish_it() {
+        // An imported chat keeps its old room until the host opens it: the room
+        // has nothing, and until the host publishes the chat a blank screen is
+        // all this device has. Say what it's waiting for.
+        let waiting = LoadInputs { generation: 2, ..relayed() };
+        assert_eq!(transcript_load(waiting), TranscriptLoad::Unpublished);
+        // Nobody can publish it while the host is away.
+        let away = LoadInputs { generation: 2, host_online: false, ..relayed() };
+        assert_eq!(transcript_load(away), TranscriptLoad::HostAway);
     }
 
     #[test]
@@ -433,8 +457,12 @@ mod load_tests {
     }
 
     #[test]
-    fn a_retired_room_has_nothing_to_wait_for() {
-        let i = LoadInputs { generation: 1, network: false, room_answered: false, ..relayed() };
-        assert_eq!(transcript_load(i), TranscriptLoad::Ready);
+    fn a_retired_room_has_nothing_to_dial() {
+        // The old room isn't reached at all, network or not: the host's own copy
+        // is the only source, and it publishes on open.
+        let legacy = LoadInputs { generation: 1, network: false, room_answered: false, ..relayed() };
+        assert_eq!(transcript_load(legacy), TranscriptLoad::Unpublished);
+        let away = LoadInputs { host_online: false, ..legacy };
+        assert_eq!(transcript_load(away), TranscriptLoad::HostAway);
     }
 }
