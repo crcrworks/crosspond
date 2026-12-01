@@ -172,6 +172,10 @@ final class RowView: UIView {
         case .image: "row-image"
         case .working: "row-working"
         case .visual: "row-visual"
+        case .reply: "row-reply"
+        case .botReply: "row-bot-reply"
+        case .automation: "row-automation"
+        case .backstage: "row-backstage"
         }
         element.accessibilityTraits = .staticText
         element.accessibilityFrameInContainerSpace = bounds
