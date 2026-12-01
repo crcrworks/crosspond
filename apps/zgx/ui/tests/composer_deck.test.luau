@@ -1,6 +1,6 @@
 -- The deck, on ui/running_tray_fixture.luau: folded, a pill floating over
--- the composer (each thing waiting its glyph and count); open, the
--- composer's own top, its header tabs (one alone, a title).
+-- the composer (a pill a thing waiting, saying its glyph, its name and its
+-- count); open, the composer's own top, its header tabs (one alone, a title).
 
 local function tasks(n: number): { any }
 	local list = {}
@@ -68,7 +68,7 @@ test("subagents and processes are tabs of their own, one open at a time", functi
 	expect(app:error()).to_be(nil)
 end)
 
-test("the chevrons: the header's folds, the pill's opens the one open last", function()
+test("each pill opens its own; the header's chevron folds the deck", function()
 	local app = mount("running_tray_fixture.luau")
 	app:resize(700, 600)
 	app:frames(10)
@@ -78,14 +78,16 @@ test("the chevrons: the header's folds, the pill's opens the one open last", fun
 	-- Nothing opens itself: the plan arriving is in the pill.
 	expect(app:state("test_running_tray")).to_be(nil)
 	expect(app:has('role:button "Open Todo"')).to_be(true)
+	-- (A pill a thing: a tap on the processes' opens those, as its name says,
+	-- rather than whichever was open last.)
 	app:click('role:button "Open Running"')
 	app:frames(30)
+	expect(app:state("test_running_tray")).to_be("tasks")
+	-- (The header's chevron folds the deck, every tab with it.)
 	app:click('role:button "Fold what\'s waiting"')
 	app:frames(30)
 	expect(app:state("test_running_tray")).to_be(nil)
-	app:click('role:button "Show what\'s waiting"')
-	app:frames(30)
-	expect(app:state("test_running_tray")).to_be("tasks")
+	expect(app:has('role:toolbar "What\'s waiting"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -216,18 +218,21 @@ local function box(app: any, target: string): (number, number, number, number)
 	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
 end
 
-test("the pill's capsules sit the same inset in from all four of its sides", function()
+test("each pill's capsule sits the same inset in from all four of its sides", function()
 	local app = mount("running_tray_fixture.luau")
 	app:resize(700, 600)
 	app:frames(10)
 	app:set_state("test_running_tasks", tasks(2))
+	app:set_state("test_deck_todos", { { id = "t1", text = "port the deck", state = "doing" } })
 	app:frames(30)
-	local px, py, pw, ph = box(app, 'role:toolbar "What\'s waiting"')
-	local cx, cy, _, ch = box(app, 'role:button "Open Running"')
-	local ex, _, ew = box(app, 'role:button "Show what\'s waiting"')
-	local top, bottom = cy - py, (py + ph) - (cy + ch)
-	-- (Its glass's border is laid out inside it: the inset counts it.)
-	expect(top).to_be(bottom)
-	expect(cx - px).to_be(top)
-	expect((px + pw) - (ex + ew)).to_be(top)
+	-- (A glass a pill, its capsule inset alike on all four sides — the border
+	-- laid out inside it, so the inset counts it.)
+	for _, one in { { pill = "#composer-pill-tasks", button = 'role:button "Open Running"' }, { pill = "#composer-pill-todos", button = 'role:button "Open Todo"' } } do
+		local px, py, pw, ph = box(app, one.pill)
+		local cx, cy, cw, ch = box(app, one.button)
+		local top, bottom = cy - py, (py + ph) - (cy + ch)
+		expect(top).to_be(bottom)
+		expect(cx - px).to_be(top)
+		expect((px + pw) - (cx + cw)).to_be(top)
+	end
 end)

@@ -2,11 +2,12 @@
 -- composer's deck, a Tasks card in a bot's pane, and one task's detail there.
 --
 -- The tasks are a tray like the threads that run them, not a row of the
--- composer's own frame: folded, a `Tasks` capsule sits beside `Subagents` in the
--- pill over the composer, saying how many tasks are owed; opened, its rows say
--- what the conversation is achieving first — the task, its workflow's stage when
--- it walks one — and what is doing it under each task, one quiet row per open
--- thread. A finished task is not listed.
+-- composer's own frame: folded, a `Tasks` pill stands of its own beside the
+-- threads' pill in the row over the composer, each saying its glyph, its name
+-- and its count; opened, its rows say what the conversation is achieving
+-- first — the task, its workflow's stage when it walks one — and what is doing
+-- it under each task, one quiet row per open thread. A finished task is not
+-- listed.
 --
 -- The pane's Tasks card lists the active tasks above the running threads, each
 -- task's threads nested under it; a thread no task holds stays a row of the
@@ -33,6 +34,14 @@ local function tasks_open(app: any): boolean
 	return app:state("chat_tray") == "work"
 end
 
+-- A node's box in the window: x, y, w, h (its first line in the tree).
+local function bounds(app: any, sel: string): (number, number, number, number)
+	local line = (app:tree(sel):match("[^\n]+")) or ""
+	local x, y, w, h = line:match(" (%-?[%d%.]+),(%-?[%d%.]+) ([%d%.]+)x([%d%.]+)")
+	expect(x ~= nil).to_be(true)
+	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
+end
+
 test("a conversation's tasks are a Tasks tab beside the threads, over the composer", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(1200, 800)
@@ -41,13 +50,17 @@ test("a conversation's tasks are a Tasks tab beside the threads, over the compos
 	app:command("bot_threads")
 	app:command("tasks")
 	app:frames(30)
-	-- The Tasks capsule is in the folded pill row, beside the threads' own —
-	-- both over the composer.
+	-- The Tasks pill is in the folded row, beside the threads' own — both over
+	-- the composer.
 	expect(app:has('role:button "Open Tasks"')).to_be(true)
 	expect(app:has('role:button "Open Subagents"')).to_be(true)
 	-- Its count is the tasks still owed: three of the four (the done one is
 	-- not active work).
 	expect(app:has('role:button "Open Tasks" >> ~"3"')).to_be(true)
+	-- (Two things waiting, and it still says what it is: its name in the pill,
+	-- not a glyph a tap has to explain.)
+	expect(app:has('#composer-pill-work >> ~"Tasks"')).to_be(true)
+	expect(app:has('#composer-pill-agents >> ~"Subagents"')).to_be(true)
 	-- (The chips' strip inside the composer's frame is gone.)
 	expect(app:has("#composer-tasks")).to_be(false)
 	-- Folded, no task row is on screen: they come with the tray.
@@ -96,10 +109,17 @@ test("the Tasks tab shares the pill row with the threads' own", function()
 	app:command("bot_threads")
 	app:command("tasks")
 	app:frames(30)
-	-- Both layers at once: what is doing the work (the threads' tray) and what
+	-- Both layers at once: what is doing the work (the threads' pill) and what
 	-- the work is for (the tasks').
 	expect(app:has('role:button "Open Subagents"')).to_be(true)
 	expect(app:has('role:button "Open Tasks"')).to_be(true)
+	-- (Each a surface of its own, the work first: Tasks to the left of the
+	-- threads, on one line, a gap between them.)
+	local wx, wy, ww, wh = bounds(app, "#composer-pill-work")
+	local ax, ay, aw, ah = bounds(app, "#composer-pill-agents")
+	expect(math.abs((wy + wh) - (ay + ah)) < 2).to_be(true)
+	expect(wx + ww < ax).to_be(true)
+	expect(ax - (wx + ww) > 4).to_be(true)
 	-- Opened, the tray's rows come and the threads' capsule stays where it was —
 	-- now a tab of the deck beside the open one.
 	app:click('role:button "Open Tasks"')
@@ -115,7 +135,7 @@ test("the Tasks tab shares the pill row with the threads' own", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("scrolled up, Jump to latest joins the Tasks pill and neither goes", function()
+test("scrolled up, Jump to latest stands ahead of the Tasks pill and neither goes", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(1200, 800)
 	app:command("go_s1")
@@ -127,6 +147,13 @@ test("scrolled up, Jump to latest joins the Tasks pill and neither goes", functi
 	app:frames(30)
 	expect(app:has('role:button "Jump to latest"')).to_be(true)
 	expect(app:has('role:button "Open Tasks"')).to_be(true)
+	-- (Two on one line, Jump first and the tasks' pill after it, apart: the two
+	-- glide side by side and neither covers the other.)
+	local jx, jy, jw, jh = bounds(app, 'role:button "Jump to latest"')
+	local tx, ty, tw, th = bounds(app, "#composer-pill-work")
+	expect(math.abs((jy + jh) - (ty + th)) < 2).to_be(true)
+	expect(jx + jw < tx).to_be(true)
+	expect(tx - (jx + jw) > 4).to_be(true)
 	-- (And the tray still opens over it.)
 	app:click('role:button "Open Tasks"')
 	app:frames(30)
@@ -204,6 +231,13 @@ test("the Tasks tray holds at 300 pixels, its rows inside the window", function(
 	app:command("tasks")
 	app:frames(30)
 	expect(app:has('role:button "Open Tasks"')).to_be(true)
+	-- (Folded, both pills say their names and stay inside the window: the
+	-- names are not dropped to make the row fit.)
+	local wx, _, ww = bounds(app, "#composer-pill-work")
+	local ax, _, aw = bounds(app, "#composer-pill-agents")
+	expect(wx >= 0 and wx + ww <= 300).to_be(true)
+	expect(ax >= 0 and ax + aw <= 300).to_be(true)
+	expect(wx + ww <= ax).to_be(true)
 	app:click('role:button "Open Tasks"')
 	app:frames(30)
 	expect(shown(app, "Open task Fix the invoice import")).to_be(true)

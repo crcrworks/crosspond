@@ -351,6 +351,9 @@ type Tab = {
 	present: () -> boolean,
 	-- Its glyph again, for the folded pill (a node lives in one place).
 	pill_glyph: Node,
+	-- Where it reads in the folded pill's row: the tasks a conversation owes
+	-- before the threads that carry them out (the rest keep their order).
+	rank: number?,
 	-- A tab that says something's wrong: its tone (the worst it holds),
 	-- which colours it, in the pill on its tone's wash.
 	tone: (() -> AlertTone)?,
@@ -385,7 +388,8 @@ M.PILL_H, M.PILL_GAP = PILL_H, 6
 
 -- The deck, in two parts. Folded, a pill floating over the conversation
 -- just above the composer (the "Scroll to end" pill's glass and height):
--- each thing waiting its glyph and count, a tap opening it. Open, the
+-- a pill each for what waits, saying its glyph, its name and its count, a
+-- tap opening that one. Open, the
 -- composer's own top: a header of tabs (one alone reads as a title), the
 -- open tab's rows, a rule, then the pill. Returns the top, then the pill.
 local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: number }, narrow: () -> boolean, aside: (() -> number?)?, on_pill_width: ((w: number?) -> ())?): (Node, Node)
@@ -680,35 +684,58 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 		},
 	}
 
-	-- The pill: each thing waiting, its glyph and count (one alone, its name
-	-- too), a tap opening that one; the chevron opens the one open last.
-	-- (Its width, as laid out: how far it moves aside.)
+	-- The pill: one glass per thing waiting — its glyph, its name and its
+	-- count, a tap opening that one — so the tasks a conversation owes and the
+	-- threads running them float as pills of their own, side by side, over the
+	-- composer (issue #162): one row that says what each is without a tap, the
+	-- work before the threads that carry it out. (One capsule of glyphs read as
+	-- shapes only: with two things waiting neither said its name.)
+	-- (Its width, as laid out: how far it moves aside for "Scroll to end".)
 	local pill_w = ui.use_state(0)
 	local function pill(): Node
-		local p = glass.style({
+		local inner = PILL_H - PILL_PAD * 2
+		-- (Read in rank's order, each rank as it was made: the tasks, then the
+		-- threads, then the processes; the alerted and the queued ahead of
+		-- them.)
+		local ordered: { { tab: Tab, at: number } } = {}
+		for i, t in tabs do
+			table.insert(ordered, { tab = t, at = i })
+		end
+		table.sort(ordered, function(a, b): boolean
+			local ra, rb = a.tab.rank or 0, b.tab.rank or 0
+			return if ra ~= rb then ra < rb else a.at < b.at
+		end)
+		local row: { [any]: any } = {
 			h = PILL_H,
-			-- The capsules' inset, the same on all four sides: the glass's 1
-			-- point border is laid out inside the pill, so the padding is the
-			-- inset less it (a side padding alone left the ends a point wider
-			-- than the top and bottom).
-			p = ui.raw(PILL_PAD - 1, "the capsules' inset in the pill, less its border"),
-			gap = "$zeron.space.hair",
-			items = "center",
 			shrink = 0,
-			rounded = ui.raw(PILL_H / 2, "a capsule, as the Scroll to end pill"),
+			-- A pill's width apart: separate pills, not one surface's parts.
+			gap = ui.raw(PILL_PAIR_GAP, "a pill's width apart, as the pair over the transcript"),
+			items = "center",
 			role = "toolbar",
 			label = locale.t("ds.composer_dock.waiting"),
-		}, "menu")
-		p.shadow = "$shadow.md"
-		local inner = PILL_H - PILL_PAD * 2
-		for _, t in tabs do
+		}
+		for _, o in ordered do
+			local t = o.tab
 			local id = t.id
 			local function title_key(): string
 				local k = t.title
 				return if type(k) == "function" then k() else k
 			end
 			local tone = t.tone
-			table.insert(p, ui.show(t.present, ui.button {
+			local glass_pill = glass.style({
+				id = `composer-pill-{id}`,
+				h = PILL_H,
+				-- The capsules' inset, the same on all four sides: the glass's 1
+				-- point border is laid out inside the pill, so the padding is the
+				-- inset less it (a side padding alone left the ends a point wider
+				-- than the top and bottom).
+				p = ui.raw(PILL_PAD - 1, "the capsules' inset in the pill, less its border"),
+				items = "center",
+				shrink = 0,
+				rounded = ui.raw(PILL_H / 2, "a capsule, as the Scroll to end pill"),
+			}, "menu")
+			glass_pill.shadow = "$shadow.md"
+			table.insert(glass_pill, ui.button {
 				relative = true,
 				h = inner,
 				pl = "$space.2",
@@ -745,9 +772,9 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 					}
 					else nil,
 				ui.div { w = 16, h = 16, shrink = 0, items = "center", justify = "center", t.pill_glyph },
-				ui.show(function(): boolean
-					return not many()
-				end, ui.text {
+				-- (Its name, always: two things waiting are two pills saying
+				-- what they are, not a row of shapes a tap has to explain.)
+				ui.text {
 					function(): string
 						return locale.s(title_key())
 					end,
@@ -755,7 +782,7 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 					text_size = "$font.size.sm",
 					weight = "$font.weight.medium",
 					color = "$text.primary",
-				}),
+				},
 				RollText {
 					t.count,
 					shrink = 0,
@@ -768,33 +795,15 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 						end
 						else nil,
 				},
-			}))
+			})
+			table.insert(row, ui.show(t.present, ui.row(glass_pill)))
 		end
-		table.insert(p, ui.button {
-			w = inner,
-			h = inner,
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = ui.raw(inner / 2, "round, as the capsules beside it"),
-			bg = "#00000000",
-			color = "$text.tertiary",
-			cursor = "pointer",
-			hover = { bg = "$hover", color = "$text.primary" },
-			active = { bg = "$pressed", color = "$text.primary" },
-			focus = control.ring,
-			label = locale.t("ds.composer_dock.open_all"),
-			on_click = function()
-				open:set(current())
-			end,
-			Icon { name = "alt-arrow-up", size = 14 },
-		})
-		p.on_resize = function(size: { w: number, h: number })
+		row.on_resize = function(size: { w: number, h: number })
 			if math.abs(pill_w:peek() - size.w) >= 1 then
 				pill_w:set(size.w)
 			end
 		end
-		return ui.row(p)
+		return ui.row(row)
 	end
 	-- Centred over the composer; while another pill floats there ("Scroll
 	-- to end", `aside` its width), the two glide apart into a centred pair,
@@ -2368,6 +2377,8 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 				-- (One of them asking for you: that, until it's answered.)
 				glyph = mark(16, true),
 				pill_glyph = mark(14, false),
+				-- (The processes read after the threads, and both after the work.)
+				rank = if agents then 2 else 3,
 				-- (Nothing running, the tab held open: what finished.)
 				title = function(): string
 					return if #running() > 0 or agents then name_key() else "ds.composer_dock.finished"
@@ -2451,6 +2462,8 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 		end
 		table.insert(tabs, at, {
 			id = "work",
+			-- (Ahead of the threads that run them, in the folded row too.)
+			rank = 1,
 			glyph = Icon { name = "checklist", size = 16 },
 			pill_glyph = Icon { name = "checklist", size = 14 },
 			title = "ds.composer_dock.tasks",

@@ -44,8 +44,9 @@ they belong in the same row.
 **A conversation's tasks are a tab of the composer's deck, and their row is the
 pill over the composer.** `ui/ds/composer_dock` takes a `work` state of
 `{ Work }` (`{ task, kind, where, threads }`, `ui/screens/chat/task_strip`
-publishes it) and draws a **Tasks** tab: `work` in `Tray`, one capsule in the
-folded pill beside the threads' own, its count the tasks still owed, and behind
+publishes it) and draws a **Tasks** tab: `work` in `Tray`, a pill of its own in
+the row over the composer beside the threads' pill, saying its glyph, its name
+and the tasks still owed, and behind
 it one row per task with its state's glyph, its title and where it stands — its
 workflow's stage when it walks one, else its status word — and, under each task,
 one quiet indented row per open thread of it, which opens the child's chat as
@@ -70,8 +71,17 @@ lists what it is for, and a thread under a task is in both.
 
 **`Jump to latest` is still its own pill.** It comes from the transcript, not
 from the composer, and the width coordination that moves the deck's pill aside
-for it is untouched: the Task capsule is one of the tabs that pill is made of,
-so it moves with them and never overlaps the jump.
+for it is untouched: the Tasks pill is one of the row's pills, so it moves with
+them and never overlaps the jump.
+
+**Folded, the row is pills — one surface a thing.** Each thing waiting floats as
+its own glass pill with its glyph, its name and its count, and the name always
+shows, even beside another: the row reads `Tasks` before `Threads`, the work and
+then the threads carrying it out, and a tap opens that one. (One capsule holding
+both glyphs read as shapes only, once two things waited: neither said what it
+was until it was opened. The decision of 2026-12-01 put them apart, by name.)
+The open deck keeps the order it had — `Threads`, then `Tasks`: folded is a list
+of what waits, opened is the conversation's tabs.
 
 **The reads are the ones 0029 chose.** `ui/account/tasks` and
 `ui/account/bot_threads`, read once per change of the conversation's stamp (its
@@ -83,7 +93,8 @@ does.
 
 - The composer's height no longer depends on how many tasks a conversation
   holds: a bot starting a thread moves nothing under the pointer, and at 300
-  pixels the capsule is one count wide, its rows inside the measure when opened.
+  pixels the pills are their names and counts, their rows inside the measure
+  when opened.
 - "What is this for?" and "what is running?" are answered in one row, one click
   apart, at the same depth over the composer.
 - The Tasks tab and the pane's Tasks card show the same rows from the same
@@ -101,3 +112,7 @@ does.
 - The composer's task row is the dock's `work_row` (`#composer-task-<id>`) and a
   thread's the dock's `work_thread_row` (`#composer-task-thread-<chat>`), the ids
   the chips carried, so the tests that read a task's glyph read the row's.
+- The folded row was one glass of capsules in this ADR's first version, the
+  names dropped as soon as two things waited; the decision of 2026-12-01 made it
+  a pill a thing, each saying its name and count (`#composer-pill-<tray>`), and
+  put `Tasks` ahead of `Threads` there. The header's tabs keep their order.

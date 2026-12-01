@@ -135,9 +135,9 @@ local function same_pick(a: { [string]: any }?, b: { [string]: any }?): boolean
 	end
 	return true
 end
--- The tray open behind the composer (its todos, tasks or queue), kept
--- across a reload.
-local TRAY = ui.state("chat_tray", nil :: ("todos" | "tasks" | "queue")?)
+-- The tray open behind the composer (its alerts, todos, the threads, the
+-- tasks or the queue; ds/composer_dock's `Tray`), kept across a reload.
+local TRAY = ui.state("chat_tray", nil :: ("alerts" | "todos" | "agents" | "tasks" | "work" | "queue")?)
 
 local function Composer(): Node
 	-- The session shown, or nil on a new chat.
