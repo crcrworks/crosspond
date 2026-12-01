@@ -169,7 +169,16 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         // The Bots section is the front page's own: above the chats, one row
         // per bot (ADR 0033). Folders and search results list chats only.
         if showsBots, !filtering {
-            sections.insert((id: "bots", header: "Bots", folders: [], sessions: []), at: 0)
+            // A host that stopped answering is said above the rows it draws
+            // (ADR 0035): those rows keep their last words, so the page is
+            // where "the host is gone" is told apart from "nothing is
+            // running".
+            var at = 0
+            if !app.hostReach.isEmpty {
+                sections.insert((id: "host", header: nil, folders: [], sessions: []), at: 0)
+                at = 1
+            }
+            sections.insert((id: "bots", header: "Bots", folders: [], sessions: []), at: at)
         }
         var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
         var nextSessions: [String: SessionRowVM] = [:]
@@ -783,6 +792,11 @@ class SessionsViewController: SessionListController {
     /// phone has no host to make either on).
     override func note(_ id: String) -> (title: String, detail: String)? {
         switch id {
+        case "host" where !app.hostReach.isEmpty:
+            // "CRCR's Mac Studio is offline" / "Showing what it last
+            // reported · last seen 12m ago": the rows under it are the last
+            // ones that host sent, not what is running now (ADR 0035).
+            return (app.hostReach.title, app.hostReach.detail())
         case "bots" where app.bots.isEmpty:
             return ("No bots yet", "Bots made on a host show up here with what they're doing.")
         case "recent" where app.frontPage.sessions.isEmpty:

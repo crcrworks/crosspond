@@ -8,6 +8,9 @@ struct SessionChrome: Equatable {
         case working(since: Date?, word: String)
         case sending
         case offline
+        /// The chat's host stopped answering (its presence went stale):
+        /// nothing on it can act now, and sends wait in the doc.
+        case hostOffline
         case reconnecting(in: Int)
         case notDelivered
         case failed(String)
@@ -37,6 +40,10 @@ struct SessionChrome: Equatable {
 
     var title = ""
     var subtitle = ""
+    /// The host this chat runs on is not answering: said in the header and on
+    /// the pill, and the model chip is withheld (a menu the host would have
+    /// to answer) — ADR 0035.
+    var hostOffline = false
     var running = false
     var canSteer = false
     var placeholder = "Message"
@@ -69,8 +76,16 @@ struct SessionChrome: Equatable {
         var isWorking: Bool { self == .syncing || self == .reconnecting }
     }
 
+    /// The header's second line: where the chat runs, and whether that host
+    /// is answering. A host that cannot be reached is said here, so the
+    /// harness/model chips below it are not read as live (ADR 0035).
+    static func hostSubtitle(project: String, host: String?, offline: Bool) -> String {
+        let where_ = host.map { "\(project) @ \($0)" } ?? project
+        return offline ? "\(where_) · offline" : where_
+    }
+
     static func == (a: SessionChrome, b: SessionChrome) -> Bool {
-        a.title == b.title && a.subtitle == b.subtitle && a.running == b.running && a.canSteer == b.canSteer
+        a.title == b.title && a.subtitle == b.subtitle && a.hostOffline == b.hostOffline && a.running == b.running && a.canSteer == b.canSteer
             && a.placeholder == b.placeholder && a.chips == b.chips && a.banner == b.banner
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.emptyNotice == b.emptyNotice
