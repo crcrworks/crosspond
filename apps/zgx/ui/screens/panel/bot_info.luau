@@ -2037,35 +2037,59 @@ function M.Pane(props: Props): Node
 					},
 				},
 				rule(),
-				ui.show(function(): boolean
-					local n = found:get()
-					return n ~= nil and n.workflow ~= nil and n.workflow ~= ""
-				end, field(locale.s("panel.bot_info.task.workflow"), function(): string
-					local n = found:get()
-					return if n and n.workflow then n.workflow else ""
-				end)),
-				ui.show(function(): boolean
-					local n = found:get()
-					return n ~= nil and n.stage ~= nil and n.stage ~= ""
-				end, field(locale.s("panel.bot_info.task.stage"), function(): string
-					local n = found:get()
-					return if n and n.stage then n.stage else ""
-				end)),
-				field(locale.s("panel.bot_info.task.started"), function(): string
-					local n = found:get()
-					return if n then (at_word(n.created) or "") else ""
-				end),
-				field(locale.s("panel.bot_info.task.moved"), function(): string
-					local n = found:get()
-					return if n then (at_word(n.updated) or "") else ""
-				end),
+				-- (Where it stands, in from the card's edge as its title and its
+				-- headings are: a field's vertical padding is its own, its
+				-- horizontal inset the card's.)
+				ui.column {
+					id = "panel-bot-info-task-meta",
+					w_full = true,
+					px = CARD_PAD,
+					ui.show(function(): boolean
+						local n = found:get()
+						return n ~= nil and n.workflow ~= nil and n.workflow ~= ""
+					end, field(locale.s("panel.bot_info.task.workflow"), function(): string
+						local n = found:get()
+						return if n and n.workflow then n.workflow else ""
+					end)),
+					ui.show(function(): boolean
+						local n = found:get()
+						return n ~= nil and n.stage ~= nil and n.stage ~= ""
+					end, field(locale.s("panel.bot_info.task.stage"), function(): string
+						local n = found:get()
+						return if n and n.stage then n.stage else ""
+					end)),
+					field(locale.s("panel.bot_info.task.started"), function(): string
+						local n = found:get()
+						return if n then (at_word(n.created) or "") else ""
+					end),
+					field(locale.s("panel.bot_info.task.moved"), function(): string
+						local n = found:get()
+						return if n then (at_word(n.updated) or "") else ""
+					end),
+				},
 				rule(),
-				heading("panel-bot-info-task-criteria", locale.s("panel.bot_info.task.criteria")),
+				-- (ADR 0022: a workflowless task freezes no criteria, so with
+				-- none written its section is not there at all — no heading, no
+				-- "None written.", no rule around an empty part. A task walking
+				-- a workflow keeps the section with its empty state: missing
+				-- there is a gap the detail says out loud. Criteria a
+				-- workflowless task carries anyway are still shown.)
 				ui.show(function(): boolean
-					return #criteria == 0
-				end, padded(nothing("panel-bot-info-task-criteria-empty", locale.s("panel.bot_info.task.criteria_none")))),
-				if #criteria > 0 then ui.column { w_full = true, px = CARD_PAD, pb = "$space.2", table.unpack(rows) } else nil,
-				rule(),
+					local n = found:get()
+					if n == nil then
+						return false
+					end
+					return #(n.criteria or {}) > 0 or (n.workflow ~= nil and n.workflow ~= "")
+				end, ui.column {
+					w_full = true,
+					heading("panel-bot-info-task-criteria", locale.s("panel.bot_info.task.criteria")),
+					ui.show(function(): boolean
+						local n = found:get()
+						return n ~= nil and #(n.criteria or {}) == 0
+					end, padded(nothing("panel-bot-info-task-criteria-empty", locale.s("panel.bot_info.task.criteria_none")))),
+					if #criteria > 0 then ui.column { w_full = true, px = CARD_PAD, pb = "$space.2", table.unpack(rows) } else nil,
+					rule(),
+				}),
 				heading("panel-bot-info-task-threads", locale.s("panel.bot_info.task.threads"), function(): string
 					return tostring(#threads:get())
 				end),

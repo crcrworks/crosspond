@@ -254,6 +254,53 @@ tasks.seed("z1", {
 		updated = at - 7000,
 		closed = at - 7000,
 	},
+	-- (Workflowless, and no criteria frozen: ADR 0022 asks none of it, so its
+	-- detail has no Acceptance criteria section at all (issue #163).)
+	{
+		id = "tk3",
+		bot = "Ada",
+		chat = "z1",
+		title = "Sweep the flaky tests",
+		status = "waitingUser",
+		open = true,
+		criteria = {},
+		threads = {},
+		created = at - 1800,
+		updated = at - 120,
+		closed = 0,
+	},
+	-- (Workflowless, yet criteria carried anyway: shown rather than hidden —
+	-- the section is only silent when there is nothing to say.)
+	{
+		id = "tk4",
+		bot = "Ada",
+		chat = "z1",
+		title = "Rename the export flags",
+		status = "open",
+		open = true,
+		criteria = { "The old flag still works", "The help text names the new one" },
+		threads = {},
+		created = at - 1200,
+		updated = at - 900,
+		closed = 0,
+	},
+	-- (Walking a workflow with none written: frozen criteria are required
+	-- there, so the section says the gap out loud.)
+	{
+		id = "tk5",
+		bot = "Ada",
+		chat = "z1",
+		title = "Publish the release notes",
+		status = "inProgress",
+		open = true,
+		workflow = "ship",
+		stage = "review",
+		criteria = {},
+		threads = {},
+		created = at - 600,
+		updated = at - 60,
+		closed = 0,
+	},
 })
 
 -- Ada's automations: none until a test asks for one (the card's state with
