@@ -1782,7 +1782,6 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
                 }],
                 resolved: false,
                 answers: None,
-                speaker_bot_id: None,
             }],
             created_at: 1,
             device_id: core.device_id.clone(),

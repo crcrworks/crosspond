@@ -44,7 +44,7 @@ pub struct Collaboration {
     pub members: Vec<Member>,
     pub status: CollaborationStatus,
     /// The bot whose turn the chat is about to run. Identity follows the bot,
-    /// not the chat (ADR 0034 revises ADR 0008's pinning): the engine reads
+    /// not the chat (ADR 0036 revises ADR 0008's pinning): the engine reads
     /// this to stamp `ZERON_BOT_ID` for a run in this thread. `None` until the
     /// first turn is addressed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

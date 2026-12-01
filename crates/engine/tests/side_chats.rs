@@ -473,7 +473,6 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                     }],
                     resolved: false,
                     answers: None,
-                    speaker_bot_id: None,
                 },
             ],
             ..message("a1", MessageRole::Assistant, "", MessageStatus::Complete)

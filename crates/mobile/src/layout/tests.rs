@@ -1619,6 +1619,7 @@ fn long_error_cards_fold_to_a_few_lines_with_show_details() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            speaker_bot_id: None,
         })
     };
     let stderr: String = (0..40).map(|i| format!("plugin {i}: registered web provider from stderr line")).collect::<Vec<_>>().join("\n");

@@ -4,7 +4,7 @@
   and `[undelivered to …]` labels, and the identity env for a bot's own
   conversation)
 - Date: 2026-11-29
-- Revised by: [0034](0034-a-collaboration-is-a-shared-thread-whose-runs-speak-as-a-member.md)
+- Revised by: [0036](0036-a-collaboration-is-a-shared-thread-whose-runs-speak-as-a-member.md)
   decision 1 — a bot also speaks with its own identity inside a collaboration
   thread, which is nobody's own conversation. Mail itself is unchanged and
   remains the loose, one-shot channel.

@@ -215,7 +215,7 @@ impl CollaborationStore {
 
     /// Whose turn the chat is about to run. Set before a turn is handed over
     /// (and when the person speaks), because the run's identity is read from
-    /// it — identity follows the bot, not the chat (ADR 0034).
+    /// it — identity follows the bot, not the chat (ADR 0036).
     pub fn set_speaker(&self, id: &str, bot_id: &str) -> Option<Collaboration> {
         self.change(id, |row| {
             row.speaker_bot_id = Some(bot_id.to_string());

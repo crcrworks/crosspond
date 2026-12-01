@@ -913,7 +913,7 @@ impl McpServer {
     /// offered the addressing tools (`collaboration_say`, `collaboration_close`,
     /// `collaboration_decline`) and holds the identity of the member whose turn
     /// it is ([`Self::BOT_ID_ENV`]), because identity follows the bot, not the
-    /// chat (ADR 0034, revising ADR 0008's pinning).
+    /// chat (ADR 0036, revising ADR 0008's pinning).
     pub const COLLABORATION_ID_ENV: &'static str = "ZERON_COLLABORATION_ID";
 
     /// Set to `1` for a run whose chat is a collaboration thread (issue #159),

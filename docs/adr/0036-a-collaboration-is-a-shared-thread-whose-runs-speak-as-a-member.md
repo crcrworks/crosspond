@@ -1,4 +1,4 @@
-# ADR 0034 — A bot invites another bot into a collaboration thread, and identity follows the bot
+# ADR 0036 — A bot invites another bot into a collaboration thread, and identity follows the bot
 
 - Status: accepted
 - Date: 2026-12-02
@@ -57,7 +57,16 @@ each run in it speaks as the member whose turn it is.**
    memory) plus the collaboration section (the thread, the host, the members,
    how to address one). The chat's own `bot_id` stays the host, so the app draws
    the thread as the host's child and the existing label/speaker rendering
-   applies. `bot_of_conversation` is unchanged: `message_bot` and
+   applies. That identity is the whole run, not only the prompt: the run's
+   binding (harness, model, effort, model options, sandbox, access) is the
+   speaker's, resolved exactly as its own conversation resolves it — its pinned
+   binding, else the device's shared bot default; the folder the run stands in
+   is the speaker's home (the chat row's project folder is the host's), so its
+   file tools, memory and instructions are its own; and capability — the skills
+   attached to it and its MCP servers — resolves from the speaker too. A guest
+   that ran on the host's harness, model or folder would be the host answering
+   under another name, which is the failure this decision exists to prevent.
+   `bot_of_conversation` is unchanged: `message_bot` and
    `create_thread` still need a bot's *own* conversation. A collaboration run
    is marked `ZERON_COLLABORATION`, and the tools that need a bot's own
    authority (mail, threads, tasks, automations, commitments, the model
@@ -88,8 +97,16 @@ each run in it speaks as the member whose turn it is.**
    from the call: a bot cannot speak with another member's voice, cannot address
    itself, and cannot address a member that declined. There is no broadcast and
    no unaddressed turn, so "two bots talking past each other" has no shape to
-   take. ADR 0027's reply expectation still works *inside* a collaboration when
-   a member needs a durable answer; the ordinary turn is the cheap path.
+   take. ADR 0027's reply expectation still works *inside* a collaboration: the
+   addressed turn takes `expectsReply` and the wait is a row whose two sides
+   are the pair of bots in this same chat; the recipient's run carries
+   `[reply requested: …]` naming `collaboration_say` (`reply: true`,
+   `expectationId`) as its answer, and `reply_expectations`, `decline_reply`
+   and `cancel_reply` are offered in the thread for the same reason. Answering
+   and declining stay in the thread — `message_bot` would write into a member's
+   own conversation, the crossing the thread exists to avoid. Both bots call
+   from one chat, so every check names the *bot* as well as the chat, and the
+   row still closes once.
 
 5. **The person is a participant.** A message the person sends in the shared
    chat is a normal `QueueMessage`: the engine reads the handle they typed
