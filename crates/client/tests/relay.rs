@@ -82,6 +82,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         space_id: Some(SPACE.into()),
         last_seen_at: Some(now),
         room_gen: Some(generation),
+        unread_count: 0,
         parent_chat_id: None,
         child_kind: None,
         sleep: None,

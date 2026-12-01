@@ -20,7 +20,9 @@
 --                                         action under the pointer, ⌘N while
 --                                         ⌘ is held, as wide as the wider
 --   SessionRow.pr_badge(pr)               its pull request
---   SessionRow.subagents(n)               subagents running under it
+--   SessionRow.subagents(n)               threads running under it, in its
+--                                         working ring
+--   SessionRow.unread(n)                  messages it has that you haven't read
 --   SessionRow.on_tree(body, tree, lead)  under a group: a branch off the
 --                                         group's trunk
 --   SessionRow.pager_lead(whole)          "Show N more"'s chevron
@@ -44,6 +46,7 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local AgentMark = require("@self/agent_mark")
 local status = require("@self/status")
+local badge = require("@self/badge")
 local FadeText = require("@self/fade_text")
 local Surface = require("@self/surface")
 local Tile = require("@self/tile")
@@ -74,6 +77,9 @@ export type Session = {
 	device: string?,
 	branch: string?,
 	subagents: number?,
+	-- How many of its messages the person has not read (the engine's count on
+	-- the chat row): the numeral a row says beside its state.
+	unread: number?,
 	pr: { number: number, state: string?, title: string? }?,
 	-- The bot whose thread it is (ADR 0009): its name, in a pill.
 	bot: string?,
@@ -347,36 +353,40 @@ function M.bot_badge(name: () -> string?): Node
 	)
 end
 
--- Subagents running under it (Crosspond's running_pill.rs): its working dot
--- and how many (99+ past that), on a wash of the working hue; none, nothing.
+-- Threads running under it (Crosspond's running_pill.rs): how many, in its
+-- working ring — the ring says the state, the numeral in it the count, so a
+-- row with room for one mark says both (issue #161). Past 99 it says "99+";
+-- none, nothing.
 function M.subagents(n: () -> number): Node
 	return ui.show(
 		function(): boolean
 			return n() > 0
 		end,
-		ui.row {
+		ui.div {
 			shrink = 0,
-			relative = true,
-			h = 16,
-			px = "$space.1",
-			gap = "$space.1",
-			items = "center",
-			rounded = "$radius.full",
 			label = function(): string
 				return locale.s("ds.sidebar.subagents_running", { n = n() })
 			end,
-			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.full", bg = "$zeron.status.working", opacity = 0.1 },
-			status.StatusDot { kind = "working", size = 5 },
-			ui.text {
-				function(): string
-					local c = n()
-					return if c > 99 then "99+" else tostring(c)
-				end,
-				text_size = "$font.size.xs",
-				weight = "$font.weight.medium",
-				color = "$zeron.status.working",
-				tabular = true,
-			},
+			status.RingCount { n = n },
+		}
+	)
+end
+
+-- Messages it has that the person has not read: how many (99+ past that, as
+-- every count pill says it), in an accent pill beside its state. The engine
+-- that hosts the chat counts them, so every device says it (issue #161);
+-- opening the chat anywhere clears it.
+function M.unread(n: () -> number): Node
+	return ui.show(
+		function(): boolean
+			return n() > 0
+		end,
+		ui.div {
+			shrink = 0,
+			label = function(): string
+				return locale.s("ds.sidebar.unread", { n = n() })
+			end,
+			badge.Count { n = n, tone = "accent", solid = true },
 		}
 	)
 end
@@ -920,6 +930,9 @@ function M.Row(props: RowProps): Node
 					items = "center",
 					title,
 				},
+				M.unread(function(): number
+					return cur().unread or 0
+				end),
 				M.subagents(function(): number
 					return cur().subagents or 0
 				end),

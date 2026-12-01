@@ -1362,6 +1362,7 @@ impl WorkspaceHost {
                 // to seed, no migration race to lose. Only pre-existing chats
                 // go through the seed+flip path (the host migration sweep).
                 room_gen: Some(2),
+                unread_count: 0,
                 harness_session_cwd: None,
                 harness_session_harness: None,
                 space_id: space.as_ref().map(|s| s.id.clone()),
@@ -1521,6 +1522,16 @@ impl WorkspaceHost {
         at: chrono::DateTime<Utc>,
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_seen(chat_id, at))?)
+    }
+
+    /// The host engine's unread count for a chat (`Chat::unread_count`): how
+    /// many of its messages the person has not read. Only the engine holding
+    /// the transcript writes it, and reading the chat anywhere clears it
+    /// ([`Self::mark_chat_seen`]).
+    pub fn set_chat_unread(&self, chat_id: &str, count: u32) {
+        if let Err(err) = self.mutate(|doc| doc.set_chat_unread(chat_id, count)) {
+            tracing::warn!(chat = %chat_id, error = %err, "registry unread write failed");
+        }
     }
 
     /// Owner-only git stamp (SpacesSync). Refuses rows owned by another device.

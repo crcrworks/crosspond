@@ -300,6 +300,7 @@ impl WorkspaceDoc {
         set_opt_str(&row, "spaceId", chat.space_id.as_deref())?;
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
         set_opt_ms(&row, "lastSeenAt", chat.last_seen_at)?;
+        row.insert("unreadCount", i64::from(chat.unread_count))?;
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
         set_opt_str(&row, "childKind", chat.child_kind.map(zeron_proto::ChildKind::as_str))?;
         self.doc.commit();
@@ -806,6 +807,11 @@ pub(crate) struct RawChat {
     space_id: Option<String>,
     #[serde(default)]
     last_seen_at: Option<i64>,
+    /// How many of its messages the person has not read (the host engine's
+    /// count: assistant entries after `lastSeenAt`). Absent on rows written
+    /// before it existed, and on every row of a peer that does not know it.
+    #[serde(default)]
+    unread_count: u32,
     #[serde(default)]
     room_gen: Option<u32>,
     #[serde(default)]
@@ -919,6 +925,7 @@ impl From<RawChat> for Chat {
             harness_session_harness: raw.harness_session_harness,
             space_id: raw.space_id,
             last_seen_at: raw.last_seen_at.map(dt),
+            unread_count: raw.unread_count,
             room_gen: raw.room_gen,
             parent_chat_id: raw.parent_chat_id,
             child_kind: raw.child_kind,
@@ -1069,6 +1076,7 @@ mod tests {
             space_id: None,
             last_seen_at: None,
             room_gen: None,
+            unread_count: 0,
             sleep: None,
             bot_id: None,
         }

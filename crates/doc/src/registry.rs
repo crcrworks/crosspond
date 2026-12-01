@@ -1791,6 +1791,7 @@ impl RegistryDoc {
             ("spaceId", opt_str(chat.space_id.as_deref())),
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("lastSeenAt", opt_ms(chat.last_seen_at)),
+            ("unreadCount", json!(chat.unread_count)),
             (
                 "roomGen",
                 chat.room_gen.map(|g| json!(g)).unwrap_or(Value::Null),
@@ -1843,7 +1844,34 @@ impl RegistryDoc {
             KIND_CHATS,
             chat_id,
             OpKind::Update,
-            fields([("lastSeenAt", json!(at.timestamp_millis()))]),
+            // (Reading it clears its unread count everywhere: the count is the
+            // host engine's, and the mark that resets it rides the same write,
+            // so no device keeps a stale numeral.)
+            fields([
+                ("lastSeenAt", json!(at.timestamp_millis())),
+                ("unreadCount", json!(0)),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The host engine's unread count for a chat: how many of its messages the
+    /// person has not read ([`Chat::unread_count`]). Only the engine holding
+    /// the transcript writes it. `false` when no such row, or the stored count
+    /// is already this one.
+    pub fn set_chat_unread(&mut self, chat_id: &str, count: u32) -> Result<bool, DocError> {
+        let Some(row) = self.overlay_row(KIND_CHATS, chat_id) else {
+            return Ok(false);
+        };
+        let current = row.fields.get("unreadCount").and_then(Value::as_u64);
+        if current == Some(u64::from(count)) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("unreadCount", json!(count))]),
         );
         Ok(true)
     }

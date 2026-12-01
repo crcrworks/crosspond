@@ -448,6 +448,7 @@
         "label": "拉取请求 {n}，{state, select, open {打开} merged {已合并} closed {已关闭} other {草稿}}"
       },
       "subagents_running": "{n, plural, other {# 个子智能体运行中}}",
+      "unread": "{n, plural, other {# 条未读消息}}",
       "session_name": "会话名称",
       "archive": "归档",
       "unarchive": "取消归档",

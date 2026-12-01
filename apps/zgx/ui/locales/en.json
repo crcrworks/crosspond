@@ -448,6 +448,7 @@
         "label": "Pull request {n}, {state, select, open {open} merged {merged} closed {closed} other {draft}}"
       },
       "subagents_running": "{n, plural, one {# subagent running} other {# subagents running}}",
+      "unread": "{n, plural, one {# unread message} other {# unread messages}}",
       "session_name": "Session name",
       "archive": "Archive",
       "unarchive": "Unarchive",
