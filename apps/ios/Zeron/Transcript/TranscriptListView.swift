@@ -125,6 +125,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     var onSubagent: ((String, String, Bool) -> Void)?
     /// An agent message's sender caption was tapped (the sending chat's id).
     var onOpenChat: ((String) -> Void)?
+    /// Reply to the message a row belongs to (the entry's id).
+    var onReply: ((String) -> Void)?
     var onDistanceFromBottom: ((CGFloat) -> Void)?
     var imageLoader: ((String, UIImageView) -> Void)?
     /// An attachment's picture, for an image chip opened full size.
@@ -753,6 +755,14 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         let block = model.display.copyText
         return UIContextMenuConfiguration(identifier: NSNumber(value: model.display.key), previewProvider: nil) { _ in
             var actions: [UIMenuElement] = []
+            // A row with words can be answered: the entry id is what the send
+            // attaches as `replyTo` (issue #138).
+            if let entryId = frame.entryId(index: index), self.onReply != nil,
+               !(frame.messageText(index: index) ?? block).isEmpty {
+                actions.append(UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                    self?.onReply?(entryId)
+                })
+            }
             if !block.isEmpty {
                 actions.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = block

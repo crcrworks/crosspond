@@ -160,7 +160,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         }
         composer.mentionSearch = { [weak self] q in
             guard let self, let p = self.project else { return [] }
-            return await self.app.searchFiles(deviceId: p.device, spaceId: p.id, query: q)
+            let files = await self.app.searchFiles(deviceId: p.device, spaceId: p.id, query: q)
+            return files.map { .file($0) }
         }
         composer.onSend = { [weak self] text, images, _ in
             self?.create(text: text, images: images) ?? false ? .sent : .kept

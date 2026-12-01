@@ -24,7 +24,8 @@ use zeron_doc::{
 };
 use zeron_sync::attachment_store::{HeldBody, HeldPayload, HeldSend, HeldUpload};
 use zeron_proto::{
-    ChatIndicator, ContextUsage, RunRequest, SandboxLevel, UserInputAnswer, WorktreeSpec,
+    ChatIndicator, ContextUsage, ReplyTarget, RunRequest, SandboxLevel, UserInputAnswer,
+    WorktreeSpec,
 };
 
 pub use snapshot::{
@@ -86,6 +87,12 @@ pub struct SendRequest {
     /// Host-side isolated worktree for this run (new-session "New worktree").
     pub worktree: Option<WorktreeSpec>,
     pub busy: BusyPolicy,
+    /// The transcript entry this message answers (issue #138): attached to a
+    /// fresh run as `replyTo` (issue #64). A send that would queue or steer
+    /// can't carry it — the host's queue rows and the steer command have no
+    /// such field — so [`SessionHandle::send`] refuses it rather than
+    /// dropping it silently.
+    pub reply_to: Option<ReplyTarget>,
 }
 
 impl SendRequest {
@@ -833,6 +840,19 @@ impl SessionCore {
     }
 }
 
+/// One line of a message, for a reply target's excerpt: the first line with
+/// words, trimmed and capped so the reply block stays a reference rather than
+/// a copy.
+fn reply_excerpt(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    if line.chars().count() <= 180 {
+        return line.to_owned();
+    }
+    let mut out: String = line.chars().take(179).collect();
+    out.push('…');
+    out
+}
+
 fn empty_composer(chat_id: &str) -> ComposerState {
     ComposerState {
         chat_id: chat_id.to_owned(),
@@ -1326,6 +1346,73 @@ impl SessionHandle {
         self.core.snapshot()
     }
 
+    /// The immutable target a reply to `entry_id` sends (issue #138): the
+    /// entry's id, role, speaker (a bot's name, where the row carries one), a
+    /// one-line excerpt and when it was said. `None` for an unknown entry, or
+    /// one with no words to answer.
+    pub fn reply_target(&self, entry_id: &str) -> Option<ReplyTarget> {
+        let snapshot = self.snapshot();
+        let entry = snapshot.entry(entry_id)?;
+        let message = &entry.message;
+        let mut texts: Vec<&str> = Vec::new();
+        let mut bot_name = None;
+        for part in &message.parts {
+            match part {
+                MessagePart::Text { text, .. } => texts.push(text),
+                MessagePart::BotReply { bot_name: name, text, .. } => {
+                    bot_name = Some(name.clone());
+                    texts.push(text);
+                }
+                _ => {}
+            }
+        }
+        let joined = texts.join("\n\n");
+        let words = if message.role == MessageRole::User {
+            attachments::parse_user_message(&joined).text
+        } else {
+            joined
+        };
+        let excerpt = reply_excerpt(&words);
+        if excerpt.is_empty() {
+            return None;
+        }
+        let name = bot_name.or_else(|| {
+            let client = self.core.client().ok()?;
+            let workspace = client.workspace.snapshot();
+            let row = workspace.session(&self.core.chat_id)?;
+            let bot = workspace.bot(row.bot_id.as_deref()?)?;
+            Some(bot.name.clone())
+        });
+        Some(ReplyTarget {
+            id: message.id.clone(),
+            role: match message.role {
+                MessageRole::User => "user",
+                MessageRole::Assistant => "assistant",
+                MessageRole::System => "system",
+            }
+            .to_owned(),
+            name,
+            excerpt,
+            created_at: message.created_at,
+        })
+    }
+
+    /// `MentionBots` for this chat, asked of the device that holds it (issue
+    /// #138): hand a sent message's `@handles` to the bots it names, and
+    /// report the ones that reached nobody.
+    pub async fn mention_bots(&self, text: &str) -> Result<crate::MentionBotsResult> {
+        let inner = self.core.client()?;
+        let device_id = inner
+            .workspace
+            .snapshot()
+            .session(&self.core.chat_id)
+            .map(|row| row.device_id.clone())
+            .ok_or_else(|| ClientError::NotFound(self.core.chat_id.clone()))?;
+        crate::Client { inner }
+            .mention_bots(&device_id, &self.core.chat_id, text, None)
+            .await
+    }
+
     /// Stop showing that the chat's Cloud machine rebuilt its chat store
     /// ([`SessionSnapshot::restored_at_ms`]), for every chat on it, until it
     /// rebuilds again. Kept across launches.
@@ -1432,6 +1519,13 @@ impl SessionHandle {
             .any(|p| p.kind == PendingKind::Run && p.state == SendState::Sending);
         let busy = composer.live.turn_running || starting;
         let caps = &composer.host.capabilities;
+        // A reply rides the run request; a queue row or a steer command has no
+        // field for it. Say so instead of sending an un-replied message.
+        if busy && request.reply_to.is_some() {
+            return Err(ClientError::Unsupported(
+                "a reply can't queue or steer — send it when this turn ends".into(),
+            ));
+        }
         if !request.attachments.is_empty()
             && !composer.host.capabilities.queued_attachments
             && !client.is_demo()
@@ -1502,7 +1596,7 @@ impl SessionHandle {
             } else {
                 let config = chat.config.as_ref();
                 let request = RunRequest {
-                    reply_to: None,
+                    reply_to: request.reply_to.clone(),
                     prompt: content,
                     harness: config.map(|c| c.harness),
                     model: config.and_then(|c| c.model.clone()),
@@ -2222,5 +2316,20 @@ mod setup_placeholder_tests {
         st.commands[0].status = SessionCommandStatus::Rejected;
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Failed);
+    }
+}
+
+#[cfg(test)]
+mod reply_target_tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_excerpt_is_one_trimmed_line() {
+        assert_eq!(reply_excerpt("\n  first line  \nsecond"), "first line");
+        assert_eq!(reply_excerpt(""), "");
+        let long = "x".repeat(400);
+        let excerpt = reply_excerpt(&long);
+        assert_eq!(excerpt.chars().count(), 180);
+        assert!(excerpt.ends_with('…'));
     }
 }

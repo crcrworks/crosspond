@@ -63,8 +63,9 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var onChipTap: ((String, UIView) -> Void)?
     var onHeightChange: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
-    /// `@` file search (nil disables mentions).
-    var mentionSearch: ((String) async -> [FileMatch])?
+    /// `@` completion (nil disables mentions): bots by handle and workspace
+    /// files, merged into one list — bots first.
+    var mentionSearch: ((String) async -> [MentionCandidate])?
 
     // State
     var running = false { didSet { if running != oldValue { refreshAction(animated: true) } } }
@@ -77,6 +78,9 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     /// Stay in the card state even when idle (new-session canvas).
     var chipsAlwaysVisible = false { didSet { updateMode(animated: false) } }
     var images: [StagedImage] = [] { didSet { rebuildThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
+    /// The message this draft answers (issue #138): drawn above the capsule
+    /// and carried on send as `replyTo`.
+    var replyTarget: ReplyTarget? { didSet { setReplyTarget(replyTarget) } }
 
     var text: String {
         get { textView.text }
@@ -89,6 +93,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     let textView = UITextView()
     private let glass = Glass.surface(interactive: false, radius: 25)
+    private let replyStrip = ReplyStrip()
+    private var replyHeight: NSLayoutConstraint!
     private let placeholderLabel = UILabel()
     private let attachButton = UIButton(type: .system)
     private let actionButton = UIButton(type: .system)
@@ -206,8 +212,16 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textHeight = textView.heightAnchor.constraint(equalToConstant: Self.compactHeight)
         thumbsHeight = thumbsScroll.heightAnchor.constraint(equalToConstant: 0)
         toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: 0)
+        replyStrip.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(replyStrip)
+        replyStrip.onClose = { [weak self] in self?.replyTarget = nil }
+        replyHeight = replyStrip.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            glass.topAnchor.constraint(equalTo: topAnchor),
+            replyStrip.topAnchor.constraint(equalTo: topAnchor),
+            replyStrip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            replyStrip.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            replyHeight,
+            glass.topAnchor.constraint(equalTo: replyStrip.bottomAnchor),
             glass.leadingAnchor.constraint(equalTo: leadingAnchor),
             glass.trailingAnchor.constraint(equalTo: trailingAnchor),
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -271,7 +285,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         chipScroll.alpha = 0
         suggestions.isHidden = true
         suggestions.translatesAutoresizingMaskIntoConstraints = false
-        suggestions.onPick = { [weak self] file in self?.insertMention(file) }
+        suggestions.onPick = { [weak self] candidate in self?.insertMention(candidate) }
         refreshAction(animated: false)
     }
 
@@ -348,10 +362,16 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         mentionTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self, let search = self.mentionSearch else { return }
-            let files = await search(q.query)
+            let found = await search(q.query)
             guard !Task.isCancelled, self.mentionQuery?.query == q.query else { return }
-            self.suggestions.show(files)
-            self.setSuggestionsVisible(!files.isEmpty)
+            // File tokens step around the handles on offer, and bot tokens are
+            // never rewritten by `encode` — so the two kinds can't collide.
+            self.mentions.reserve(handles: found.compactMap {
+                if case let .bot(handle, _, _) = $0 { return handle }
+                return nil
+            })
+            self.suggestions.show(found)
+            self.setSuggestionsVisible(!found.isEmpty)
         }
     }
 
@@ -368,16 +388,39 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
     }
 
-    private func insertMention(_ file: FileMatch) {
+    private func insertMention(_ candidate: MentionCandidate) {
         guard let q = mentionQuery else { return }
         UISelectionFeedbackGenerator().selectionChanged()
-        let token = mentions.token(for: file) + " "
+        let name: String
+        switch candidate {
+        case let .bot(handle, _, _): name = mentions.token(for: handle)
+        case let .file(file): name = mentions.token(for: file)
+        }
+        let token = name + " "
         let ns = textView.text as NSString
         textView.text = ns.replacingCharacters(in: q.range, with: token)
         textView.selectedRange = NSRange(location: q.range.location + (token as NSString).length, length: 0)
         mentionQuery = nil
         setSuggestionsVisible(false)
         textChanged()
+    }
+
+    /// Show the reply block above the capsule (or shrink it away), then let the
+    /// screen re-measure the bar.
+    private func setReplyTarget(_ target: ReplyTarget?) {
+        if let target {
+            replyStrip.show(target)
+        } else {
+            replyStrip.clear()
+        }
+        let height = target == nil ? 0 : replyStrip.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height
+        guard replyHeight.constant != height else { return }
+        replyHeight.constant = height
+        onHeightChange?()
+        guard window != nil, !UIAccessibility.isReduceMotionEnabled else { return layoutIfNeeded() }
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.superview?.layoutIfNeeded()
+        }
     }
 
     /// Accent the live `@tokens`; everything else is plain body text.
@@ -661,6 +704,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         // `.replaced` put a draft back: its @file mentions must still resolve.
         guard result == .sent else { return }
         mentions.reset()
+        replyTarget = nil
         textView.text = ""
         images = []
         textChanged()

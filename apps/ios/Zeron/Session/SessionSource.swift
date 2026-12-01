@@ -88,7 +88,12 @@ protocol SessionSource: AnyObject {
     func reattach()
     /// False when the message wasn't taken (it stays in the composer).
     @discardableResult
-    func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
+    func send(text: String, images: [StagedImage], mode: DeliveryMode, replyTo: ReplyTarget?) -> Bool
+    /// The target for replying to a transcript entry (its Reply menu item).
+    func replyTarget(_ entryId: String) -> ReplyTarget?
+    /// Hand a sent message's `@handles` to the bots it names (`MentionBots`);
+    /// no-op when it names none.
+    func deliverMentions(_ text: String)
     func stop()
     func answer(requestId: String, answers: [(questionId: String, labels: [String])])
     func queueAction(_ id: String, _ action: QueueAction)
@@ -161,7 +166,7 @@ final class FixtureSessionSource: SessionSource {
         if chrome != old { onChange?() }
     }
 
-    func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
+    func send(text: String, images: [StagedImage], mode: DeliveryMode, replyTo: ReplyTarget?) -> Bool {
         if chrome.running, mode == .queue {
             update { $0.queue.append(.init(id: UUID().uuidString, text: text, thumbnail: images.first?.thumbnail, gate: nil)) }
             return true
@@ -200,9 +205,13 @@ final class FixtureSessionSource: SessionSource {
         }
         if let next = chrome.queue.first {
             update { $0.queue.removeFirst() }
-            send(text: next.text, images: [], mode: .queue)
+            if next.text.contains("@") { deliverMentions(next.text) }
+            send(text: next.text, images: [], mode: .queue, replyTo: nil)
         }
     }
+
+    func replyTarget(_ entryId: String) -> ReplyTarget? { nil }
+    func deliverMentions(_ text: String) {}
 
     func stop() {
         guard var last = entries.last, last.streaming else { return }

@@ -140,6 +140,7 @@ fn send_image(session: &SessionHandle) {
             }],
             worktree: None,
             busy: Default::default(),
+            reply_to: None,
         })
         .unwrap();
 }
@@ -151,6 +152,7 @@ fn send_text(session: &SessionHandle, text: &str) {
             attachments: Vec::new(),
             worktree: None,
             busy: Default::default(),
+            reply_to: None,
         })
         .unwrap();
 }
