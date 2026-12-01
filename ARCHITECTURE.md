@@ -101,7 +101,7 @@ Two persistent doc kinds. When sync is enabled, session docs ride the `chat2` ro
 
 1. **Session doc** (per chat) — the transcript + durable command queue (`crates/doc`): `meta` map, `messages` list (parts as list-of-maps with **LoroText bodies** — the measured 1.03× oplog shape; never LWW value rewrites), `commands` list with ledger rules 1–3 (append-only per-device entries; host-only outcomes; dedupe/TTL/supersede evaluation). Continuation splitting at 256 KB, render-only tool parts (full inputs stay in the host's local run journal), tail/diff sidecars. Constants: `STREAM_COMMIT_MS=120`, `DO_FLUSH_MS=5s`, compaction at 8 MB, retain 30 d, tail 64.
 
-2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`), the chats index (`id`, `deviceId`, `title`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `lastMessagePreview/At`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
+2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`), the chats index (`id`, `deviceId`, `title`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `unreadCount`, `lastMessagePreview/At`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
 
    Writer discipline: each device writes its own device and session-status rows, rows for chats it hosts, and git stamps for spaces it owns. Creates, renames, archives, and seen marks are LWW sets accepted from any device. `deleteSpace` tombstones the space and every chat/session row in it in one commit. Presence uses ephemeral room frames rather than durable heartbeat writes.
 
@@ -310,18 +310,27 @@ descriptions as functions, and the pane's thread models in a component over
 `models.registry` — a bot made while the app runs, or a label registered by a
 tool call, shows without reopening the page.
 
-**The pane edits its thread models, shared or its own** (issue #106, ADR 0028).
-Its Model group is one section in two parts: **Bot**, the picker that writes
-the bot's binding, then **Thread**, the default and the purpose labels — each
-row a label and the composer's picker, which names the agent, so there is no
-Agent line and no harness row beside it. A pick on the default writes this
-bot's own `default` entry and **Not set** deletes it (the shared default
-inherits again); a pick on a label rewrites that entry in the scope it was made
-in; a label is added with its model and its scope (every bot's, or this bot's
-own) and deleted from its row. The precedence line above them — purpose label,
-this bot's default, the shared default, the bot's model — is the engine's own
-resolution, unchanged. A shared label this bot's own entry of the same name
-answers says it is overridden. Every write is `SetModelRegistryEntry` /
+**The pane edits its thread models, shared or its own** (issue #106, ADR 0028;
+its rows say values, ADR 0034). Its Model group is one section in two parts:
+**Bot**, the picker that writes the bot's binding, then **Thread**, the default
+and the purpose labels — each row a label and the composer's picker, which
+names the agent, so there is no Agent line and no harness row beside it. The
+rows say values, never how a model is resolved (issue #158): the default's
+control says **Not set** while this bot pins no default of its own, and the
+value line under it says what a thread with no purpose runs then — the shared
+default it inherits, or the bot's own model when there is none anywhere — in
+the picker's spelling, wrapping, so a long agent/model id reads whole (the
+chip's label is capped, so the value is not the chip's to say). An entry that
+pins an agent and no model is a value too (`claude-code · Agent default`: that
+agent's own default, a choice, not a gap), never a blank row. A pick on the
+default writes this bot's own `default` entry and clearing it deletes that
+entry (the shared default inherits again); a pick on a label rewrites that entry
+in the scope it was made in; a label is added with its model and its scope
+(every bot's, or this bot's own) and deleted from its row. A shared label this
+bot's own entry of the same name answers carries an **Overridden** badge. The
+engine's resolution — purpose label, this bot's default, the shared default, the
+bot's model — is unchanged; how it works is the docs' to explain, not a row's.
+Every write is `SetModelRegistryEntry` /
 `DeleteModelRegistryEntry` on the same watched registry, so the pane, the Bots
 page and the settings bot cannot disagree, and nothing here is UI-only.
 

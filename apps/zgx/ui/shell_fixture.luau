@@ -620,6 +620,24 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "fixture.unread",
+	title = "Fixture: messages nobody has read",
+	run = function()
+		-- (The engine's count on a chat's row: what its row says unread, issue
+		-- #161. A person's chat and a bot's conversation, so both rows' pills
+		-- are read.)
+		local fixed = find("a1")
+		if fixed then
+			fixed.unread = 3
+		end
+		local sora = find("bot-sora")
+		if sora then
+			sora.unread = 120
+		end
+		publish()
+	end,
+}
+ui.command {
 	id = "fixture.sora_context",
 	title = "Fixture: Sora's conversation reported its context",
 	run = function()

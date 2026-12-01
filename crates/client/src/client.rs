@@ -977,6 +977,7 @@ impl Client {
             space_id,
             last_seen_at: None,
             room_gen: Some(2),
+            unread_count: 0,
             parent_chat_id: None,
             child_kind: None,
             sleep: None,

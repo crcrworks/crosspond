@@ -3,7 +3,8 @@
 -- its threads run. The bots sit at the top of the sidebar, above the
 -- person's sessions (ADR 0009): one row each, drawn as a session's row
 -- is — its avatar placeholder in the leading slot, its name, its corner —
--- with its state badge and the pill of its running threads.
+-- with its state badge, how many of its messages wait unread, and the ring
+-- of its running threads.
 --
 -- One line tall, as an activity row is (issue #22): its `@handle` rides
 -- beside its name rather than under it, and its content sits across the
@@ -20,13 +21,14 @@
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool? }
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
--- subagents? }`. `status` is the conversation's own state as the sidebar
--- already knows it ("working", "waiting", "input", "approval", "failed",
--- "done": the engine's own reading, never a clock of this row's), and
--- `subagents` is how many threads of its conversation run now (its subagents
--- and its working side chats, the count an activity row's pill carries:
--- issue #24). A bot with no conversation, or one on a device that is not
--- here, shows what it knows and nothing more.
+-- unread?, subagents? }`. `status` is the conversation's own state as the
+-- sidebar already knows it ("working", "waiting", "input", "approval",
+-- "failed", "done": the engine's own reading, never a clock of this row's),
+-- `unread` is how many of its conversation's messages the person has not
+-- read, and `subagents` is how many threads of its conversation run now (its
+-- subagents and its working side chats, the count an activity row's ring
+-- carries: issue #24). A bot with no conversation, or one on a device that
+-- is not here, shows what it knows and nothing more.
 
 local Avatar = require("@self/avatar")
 local badge = require("@self/badge")
@@ -46,8 +48,11 @@ export type Bot = {
 	device: string?,
 	here: boolean?,
 	status: status.Kind?,
+	-- (How many of its conversation's messages the person has not read: the
+	-- numeral its row says beside its state.)
+	unread: number?,
 	-- (Its conversation's threads running now: its subagents and its working
-	-- side chats. Its row's pill says so, as an activity row's does.)
+	-- side chats. Its row's ring says so, as an activity row's does.)
 	subagents: number?,
 }
 
@@ -93,14 +98,21 @@ local function state_badge(bot: () -> Bot): Node
 end
 
 -- What stands in its corner: the state's glyph, and nothing while it has
--- no state. Not its context: the ring read as noise in a row already dense
--- with the bot's name, handle, state and running threads (issue #59), so the
--- bot's context shows only where context has a surface of its own.
+-- no state. The glyph follows the state in place (the kind is read when it
+-- is drawn, not fixed as the corner is built: a row built while working
+-- showed the ring forever, issue #161). Not its context: the ring read as
+-- noise in a row already dense with the bot's name, handle, state and
+-- running threads (issue #59), so the bot's context shows only where context
+-- has a surface of its own.
 local function corner(bot: () -> Bot): Node
 	local function corner_build(kind: string): Node
 		if kind == "state" then
-			local now = bot().status or "working"
-			return ui.row { h = SessionRow.SLOT, items = "center", status.StatusIcon { kind = now, size = 14 } }
+			return ui.row { h = SessionRow.SLOT, items = "center", status.StatusIcon {
+				kind = function(): status.Kind
+					return bot().status or "working"
+				end,
+				size = 14,
+			} }
 		end
 		return ui.div { w = 0, h = SessionRow.SLOT }
 	end
@@ -183,8 +195,14 @@ function M.BotRow(props: Props): Node
 						return bot().here == false
 					end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
 				if compact then nil else state_badge(bot),
+				-- (How many of its conversation's messages wait unread: the
+				-- engine counts them for every device, and reading the chat
+				-- anywhere clears them.)
+				SessionRow.unread(function(): number
+					return bot().unread or 0
+				end),
 				-- (How many of its conversation's threads run now, where an
-				-- activity row's pill stands: what a bot's row could not say
+				-- activity row's ring stands: what a bot's row could not say
 				-- while its conversation was the only row carrying it, issue
 				-- #24.)
 				SessionRow.subagents(function(): number

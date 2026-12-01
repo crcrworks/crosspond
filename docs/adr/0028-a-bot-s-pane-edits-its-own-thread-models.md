@@ -4,6 +4,9 @@ Date: 2026-11-30
 Status: accepted
 Amends: [0022](0022-one-bot-s-settings-and-every-bot-s.md)
 
+Amended by: [0034](0034-a-bot-pane-s-model-rows-say-values.md) — the rows say
+  values, not the precedence line this ADR put on each of them (issue #158).
+
 ## Context
 
 ADR 0022 gave the bot's sidepane its settings and kept the model registry's

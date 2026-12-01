@@ -280,6 +280,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         space_id: None,
         last_seen_at: None,
         room_gen: None,
+        unread_count: 0,
         sleep: None,
             bot_id: None,
     }
@@ -787,6 +788,26 @@ fn chat_seen_is_monotonic() {
         Some(ts(5_000))
     );
     assert!(!ws.set_chat_seen("nope", ts(1)).unwrap());
+}
+
+#[test]
+fn a_chats_unread_count_is_the_hosts_and_reading_it_clears_it() {
+    // (Issue #161: the count rides the chat row, so every device's sidebar
+    // says how many messages wait; the mark that says they were read clears
+    // it in the same write, so no device keeps a stale numeral.)
+    let mut ws = RegistryDoc::new("dev-a");
+    ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().unread_count, 0);
+    assert!(ws.set_chat_unread("chat-1", 3).unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().unread_count, 3);
+    // The same count again is no write at all.
+    let before = ws.pending_len();
+    assert!(!ws.set_chat_unread("chat-1", 3).unwrap());
+    assert_eq!(ws.pending_len(), before);
+    // Seen: the count goes with the stamp.
+    assert!(ws.set_chat_seen("chat-1", ts(5_000)).unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().unread_count, 0);
+    assert!(!ws.set_chat_unread("nope", 1).unwrap());
 }
 
 #[test]

@@ -327,3 +327,129 @@ test("an open task's row carries a still glyph, not the working ring", function(
 	expect(app:has("#composer-task-tk1 >> role:img")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+-- (One task's detail in the pane (issue #163): its metadata stands in from the
+-- card's edge as its title and section headings do, and its Acceptance
+-- criteria section is there when it has something to say — criteria written,
+-- or a workflow that requires them.)
+type Box = { x: number, y: number, w: number, h: number }
+
+local function box_of(app: any, scope: string, name: string): Box?
+	for line in app:tree(scope):gmatch("[^\n]+") do
+		if line:find(name, 1, true) then
+			local x, y, w, h = line:match(" (%-?[%d%.]+),(%-?[%d%.]+) ([%d%.]+)x([%d%.]+)")
+			if x then
+				return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+			end
+		end
+	end
+	return nil
+end
+
+local function must(app: any, scope: string, name: string): Box
+	local found = box_of(app, scope, name)
+	if found == nil then
+		error(`{name} isn't in {scope}`)
+	end
+	return found
+end
+
+-- The furthest any line of `scope` reaches to the right, and its count of
+-- nodes of `class` (the card's dividers).
+local function right_edge(app: any, scope: string): number
+	local edge = 0
+	for line in app:tree(scope):gmatch("[^\n]+") do
+		local x, w = line:match(" (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x[%d%.]+")
+		if x then
+			edge = math.max(edge, (tonumber(x) :: number) + (tonumber(w) :: number))
+		end
+	end
+	return edge
+end
+
+test("a task's metadata stands in from the card's edge with its title, and stays inside at 300 pixels", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Fix the invoice import"')
+	app:frames(30)
+	local card = must(app, "#panel-bot-info-task", "#panel-bot-info-task-card")
+	local title = must(app, "#panel-bot-info-task-card", "Fix the invoice import")
+	local heading = must(app, "#panel-bot-info-task-card", "Acceptance criteria")
+	expect(heading.x >= card.x).to_be(true)
+	-- (The metadata block starts where the card's content does, and each of
+	-- its labels and values at the same left edge as the title and the
+	-- heading — not at the card's edge.)
+	local meta = must(app, "#panel-bot-info-task", "#panel-bot-info-task-meta")
+	expect(meta.x < title.x).to_be(true)
+	expect(meta.x >= card.x).to_be(true)
+	for _, name in { "Workflow", "ship", "Stage", "implement", "Started", "Last activity" } do
+		expect(must(app, "#panel-bot-info-task-meta", name).x).to_be(title.x)
+	end
+	-- At the narrow sidepane width the detail keeps to, nothing reaches past
+	-- the window's edge (the metadata's values wrap rather than crossing it).
+	app:resize(300, 900)
+	app:frames(30)
+	local narrow_card = must(app, "#panel-bot-info-task", "#panel-bot-info-task-card")
+	expect((narrow_card.x + narrow_card.w) <= 300).to_be(true)
+	expect(right_edge(app, "#panel-bot-info-task-card") <= 300).to_be(true)
+	local narrow_title = must(app, "#panel-bot-info-task-card", "Fix the invoice import")
+	expect(must(app, "#panel-bot-info-task-meta", "Started").x).to_be(narrow_title.x)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a workflowless task with no criteria has no Acceptance criteria section, and keeps Threads", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Sweep the flaky tests"')
+	app:frames(30)
+	expect(app:has("#panel-bot-info-task")).to_be(true)
+	-- (No heading, no "None written.", no rule standing over nothing.)
+	expect(app:has("#panel-bot-info-task-criteria")).to_be(false)
+	expect(app:has("#panel-bot-info-task-criteria-empty")).to_be(false)
+	expect(app:has('#panel-bot-info-task >> ~"None written."')).to_be(false)
+	expect(app:has("#panel-bot-info-task-threads")).to_be(true)
+	-- (Its heading follows the metadata at one rule's distance: no empty
+	-- part's room stands between them.)
+	local meta = must(app, "#panel-bot-info-task", "#panel-bot-info-task-meta")
+	local threads = must(app, "#panel-bot-info-task", "#panel-bot-info-task-threads")
+	expect((threads.y - (meta.y + meta.h)) <= 2).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("criteria stay visible where a task has them, in a workflow or without one", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	-- (Walking a workflow with two written: the heading and the numbered
+	-- list.)
+	app:click('role:button "Open task Fix the invoice import"')
+	app:frames(30)
+	expect(app:has("#panel-bot-info-task-criteria")).to_be(true)
+	expect(app:has("#panel-bot-info-task-criteria-empty")).to_be(false)
+	expect(app:has('#panel-bot-info-task >> ~"Imports the sample file"')).to_be(true)
+	expect(app:has('#panel-bot-info-task >> ~"Keeps the totals the same"')).to_be(true)
+	app:click('role:button "Back to the bot"')
+	app:frames(30)
+	-- (Workflowless, yet carrying criteria anyway: shown, not hidden.)
+	app:click('role:button "Open task Rename the export flags"')
+	app:frames(30)
+	expect(app:has("#panel-bot-info-task-criteria")).to_be(true)
+	expect(app:has("#panel-bot-info-task-criteria-empty")).to_be(false)
+	expect(app:has('#panel-bot-info-task >> ~"The old flag still works"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a workflow's task with no criteria written keeps the section and its empty state", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Publish the release notes"')
+	app:frames(30)
+	expect(app:has("#panel-bot-info-task-criteria")).to_be(true)
+	expect(app:has("#panel-bot-info-task-criteria-empty")).to_be(true)
+	expect(app:has('#panel-bot-info-task >> ~"None written."')).to_be(true)
+	expect(app:has("#panel-bot-info-task-threads")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

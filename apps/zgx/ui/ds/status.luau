@@ -240,15 +240,19 @@ local function looping(props: ContainerProps, start: (el: Element) -> Animation,
 	return ui.div(props)
 end
 
--- The working ring, `size` points, in `ink` (a token).
-local function ring(ink: string, size: number): Node
+-- The working ring, `size` points, in `ink` (a token), with `inside` drawn
+-- in the middle of it (a count: see `M.RingCount`).
+local function ring(ink: string, size: number | () -> number, inside: Node?): Node
 	return looping({
 		w = size,
 		h = size,
 		shrink = 0,
+		items = "center",
+		justify = "center",
 		bg_shader = RING,
 		-- (A token: its colour follows the theme.)
 		shader_params = { ink, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+		inside,
 	}, function(el)
 		-- A run, then a rest that draws nothing (the loop's pause), and again.
 		return anime.animate(el, {
@@ -266,6 +270,40 @@ end
 -- a button's busy state draws it in the button's own text colour).
 function M.Spinner(props: { size: number?, ink: string? }): Node
 	return ring(props.ink or "$zeron.status.working", props.size or 14)
+end
+
+-- How many threads run under a row, counted inside its working ring: the
+-- ring is the state's glyph, the numeral its count, so a row that has room
+-- for one mark says both (issue #161). Past 99 it says "99+", the clamp the
+-- count pill has always had. The ring grows a step per digit — a two- or
+-- three-character numeral in a 16-point ring would not read at 1×.
+function M.RingCount(props: { n: number | () -> number, size: number? }): Node
+	local given = props.n
+	local base = props.size or 16
+	local function count(): number
+		return if type(given) == "function" then (given :: any)() else (given :: any)
+	end
+	-- (One digit: the row's corner size. Two: a step wider. Three: another.)
+	local function span(): number
+		local n = count()
+		return base + (if n > 99 then 10 elseif n > 9 then 5 else 0)
+	end
+	return ring(
+		"$zeron.status.working",
+		span,
+		ui.text {
+			function(): string
+				local n = count()
+				return if n > 99 then "99+" else tostring(n)
+			end,
+			text_size = function(): number
+				return if count() > 9 then 8 else 9
+			end,
+			weight = "$font.weight.medium",
+			color = "$zeron.status.working",
+			tabular = true,
+		}
+	)
 end
 
 -- A state's glyph, `size` points: working, waiting and connecting their

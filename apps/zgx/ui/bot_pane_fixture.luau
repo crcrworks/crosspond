@@ -110,6 +110,68 @@ ui.command {
 	end,
 }
 
+-- No default anywhere (issue #158): the pane's Default row says the bot's own
+-- model answers, as the value it is.
+ui.command {
+	id = "test.bot_pane_no_default",
+	title = "No default anywhere",
+	run = function()
+		models.seed({})
+	end,
+}
+
+-- The shared default and no purpose labels (issue #158): the empty row stays a
+-- value, not a sentence about what a thread without a purpose runs.
+ui.command {
+	id = "test.bot_pane_no_presets",
+	title = "No purpose labels",
+	run = function()
+		models.seed({
+			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
+		})
+	end,
+}
+
+-- The issue's own long example as the shared default (issue #158): the Default
+-- row has to read `opencode-go/deepseek-v4.1-flash · high` whole, not the chip's
+-- cut-off head.
+ui.command {
+	id = "test.bot_pane_long_default",
+	title = "A long shared default",
+	run = function()
+		models.seed({
+			{ id = "md", label = "default", harness = "opencode-go", model = "deepseek-v4.1-flash", reasoning = "high" },
+		})
+	end,
+}
+
+-- A shared default that pins an agent and no model (issue #158): a real
+-- choice — that agent's own default — and the Default row has to say it as a
+-- value, not render nothing and look like "nothing to answer".
+ui.command {
+	id = "test.bot_pane_harness_default",
+	title = "A shared default with no model",
+	run = function()
+		models.seed({
+			{ id = "md", label = "default", harness = "claude-code" },
+		})
+	end,
+}
+
+-- No default anywhere and no model on the bot either (issue #158): the Default
+-- row's control still says a word of its own (`Not set`) instead of an empty
+-- chip, and no value line claims something answers.
+ui.command {
+	id = "test.bot_pane_no_model",
+	title = "Nothing to answer",
+	run = function()
+		models.seed({})
+		sessions.now:set_key({ "bots" }, {
+			{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1" },
+		})
+	end,
+}
+
 -- Ada's two open threads (the strip's own rows, as the engine lists them).
 --
 -- Created in an order that is not their titles' (bt2 before bt1), so a list
@@ -191,6 +253,53 @@ tasks.seed("z1", {
 		created = at - 7200,
 		updated = at - 7000,
 		closed = at - 7000,
+	},
+	-- (Workflowless, and no criteria frozen: ADR 0022 asks none of it, so its
+	-- detail has no Acceptance criteria section at all (issue #163).)
+	{
+		id = "tk3",
+		bot = "Ada",
+		chat = "z1",
+		title = "Sweep the flaky tests",
+		status = "waitingUser",
+		open = true,
+		criteria = {},
+		threads = {},
+		created = at - 1800,
+		updated = at - 120,
+		closed = 0,
+	},
+	-- (Workflowless, yet criteria carried anyway: shown rather than hidden —
+	-- the section is only silent when there is nothing to say.)
+	{
+		id = "tk4",
+		bot = "Ada",
+		chat = "z1",
+		title = "Rename the export flags",
+		status = "open",
+		open = true,
+		criteria = { "The old flag still works", "The help text names the new one" },
+		threads = {},
+		created = at - 1200,
+		updated = at - 900,
+		closed = 0,
+	},
+	-- (Walking a workflow with none written: frozen criteria are required
+	-- there, so the section says the gap out loud.)
+	{
+		id = "tk5",
+		bot = "Ada",
+		chat = "z1",
+		title = "Publish the release notes",
+		status = "inProgress",
+		open = true,
+		workflow = "ship",
+		stage = "review",
+		criteria = {},
+		threads = {},
+		created = at - 600,
+		updated = at - 60,
+		closed = 0,
 	},
 })
 
