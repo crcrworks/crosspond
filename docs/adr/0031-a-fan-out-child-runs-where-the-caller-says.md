@@ -1,7 +1,7 @@
-# 0030 — A fan-out child runs where the caller says
+# 0031 — A fan-out child runs where the caller says
 
 - Status: accepted
-- Date: 2026-06-11
+- Date: 2026-12-01
 - Issue: #143
 - Builds on: 0028 (one stage, several independent executions)
 

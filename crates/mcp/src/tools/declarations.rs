@@ -234,16 +234,15 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              template themes are read-only: copy one with `create_theme`."
         }
         super::WORKFLOW_FANOUT => {
-            "Fan this stage out into independent children that run in chats of their own, then join \
-             them. `action: start` with two or more `children` (a `label` and a self-contained \
-             `brief` each) builds one chat per child — read-only unless the child says \
-             `readOnly: false` — and sends it that brief; a child's `cwd` is the worktree it \
-             runs in. `join` is `all` (default), `any`, or `quorum` with a number. `action: join` \
-             waits a bounded time and refuses while a child still runs or the rule is \
-             unsatisfied. `action: record` writes down a `child` that cannot report for itself \
-             (`outcome` `failed` or `cancelled`; only the child says it \
+            "Fan this stage out into independent children, then join them. \
+             `action: start` with two or more `children` (a `label` and a `brief` each) builds one \
+             chat per child — read-only unless it says `readOnly: false` — and sends it that \
+             brief; a child's `cwd` is the worktree it runs in. `join` is `all` (default), `any`, \
+             or `quorum` with a number. `action: join` waits a bounded time and refuses while a \
+             child runs or the rule is unmet. `action: record` writes down a `child` that \
+             cannot report for itself (`outcome` `failed` or `cancelled`; only the child says it \
              succeeded). `action: abandon` gives up on the rest, with a `reason`. One fan-out per \
-             stage visit: asking again returns the same children."
+             stage visit: asking again returns them."
         }
         super::mcp_servers::REQUEST_MCP_CHANGE => {
             "Ask to change the person's MCP servers: `add` one (a `preset` by id, a remote server \

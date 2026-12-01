@@ -159,6 +159,24 @@ pub struct WorkflowJudgment {
     pub stage: String,
     /// The judging chat — never the run's own chat.
     pub chat_id: String,
+    /// The model the judging chat was built on (issue #142), when it was routed
+    /// through a registry entry: the entry pins one, so a judge on another
+    /// model than the work is a fact of the ledger rather than a claim in prose.
+    /// `None` with `model_label` set means the entry names a harness and leaves
+    /// the model at that harness's own default — a real choice, not a gap. Both
+    /// `None` means it inherited the parent's configuration, exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The registry entry the judging chat was routed through — the purpose
+    /// label a person wrote — so the row says *why* it ran there. `Some`
+    /// whenever the caller named a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_label: Option<String>,
+    /// The name the caller asked for when the registry's `default` answered it
+    /// instead of an entry of that name — the record a spawn keeps too, so "you
+    /// asked for X and ran the default" is readable rather than inferred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_requested: Option<String>,
     pub started_at: DateTime<Utc>,
     /// When its brief was handed to the durable queue. `None` on a crash
     /// between the row and the send, so a retry sends it once.
@@ -284,6 +302,22 @@ pub struct WorkflowChild {
     pub label: String,
     /// The context that runs it — never the run's own chat.
     pub chat_id: String,
+    /// The model this child was built on (issue #142), when its caller routed
+    /// it through a registry entry: the entry pins one, so the fan-out's
+    /// diversity is readable from the ledger. `None` with `model_label` set means
+    /// the entry names a harness and leaves the model at that harness's own
+    /// default. Both `None` means it inherited the parent's configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The registry entry the child was routed through — the purpose label a
+    /// person wrote — so the row says which role the child ran as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_label: Option<String>,
+    /// The name the caller asked for when the registry's `default` answered it
+    /// instead of an entry of that name: the same record a spawn keeps, so a
+    /// label that did not resolve is visible on the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_requested: Option<String>,
     /// Built read-only: the child can read and report, and cannot edit. This is
     /// the construction, not an instruction it is asked to follow.
     pub read_only: bool,
@@ -773,6 +807,9 @@ mod tests {
             slot,
             label: label.into(),
             chat_id: format!("chat-{label}"),
+            model: None,
+            model_label: None,
+            model_requested: None,
             read_only: true,
             cwd: None,
             brief: "check it".into(),
