@@ -35,6 +35,7 @@ pub mod connectivity;
 mod demo;
 pub mod error;
 pub mod events;
+pub mod host_ledger;
 mod host_stream;
 mod live;
 pub mod provider_login;
@@ -53,6 +54,11 @@ pub use config::{
 };
 pub use connectivity::{Connectivity, ConnectivityState, SendState};
 pub use error::ClientError;
+pub use host_ledger::{
+    AutomationRunSummary, AutomationSummary, BotConversation, BotThreadSummary, BotThreadWorkspaceRow,
+    MentionBotsResult, ReplyExpectationClosingRow, ReplyExpectationSummary, TaskSummary, TaskThreadRow,
+    WorkflowRunSummary,
+};
 pub use events::{ClientEvent, ClientListener};
 pub use provider_login::{LoginProvider, ProviderLoginStart};
 pub use session::{
@@ -64,8 +70,9 @@ pub use session::{
 pub use subagents::{SubagentInfo, SubagentOrigin, SubagentSink, SubagentState, SubagentWatch};
 pub use terminal::{TerminalInfo, TerminalLink, TerminalReplies, TerminalSink, TerminalUpdate};
 pub use workspace::{
-    DeviceView, FrontPage, ProjectRef, ProjectView, PullRequestGroups, SearchField, SearchHit,
-    SectionView, SessionRow, WorkspaceSnapshot, project_color_index, relative_time_label,
+    BotView, DeviceView, FrontPage, ProjectRef, ProjectView, PullRequestGroups, SearchField,
+    SearchHit, SectionView, SessionRow, WorkspaceSnapshot, project_color_index,
+    relative_time_label,
 };
 pub use zeron_term_link::remote::TerminalPath;
 

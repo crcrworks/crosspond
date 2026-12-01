@@ -163,7 +163,7 @@ undelivered message (`[undelivered to …]`) and an overdue wait (the bot's
 leaves; an overdue one only gets older (the bot is raised with `[owed]`).
 
 ### A bot's child threads
-A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?, project?, model?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
+A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, configured from the bot's binding — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?, project?, model?, device?}` writes the row (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the bot's conversation through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. A thread runs where it was placed at birth (ADR 0030, issue #90): `device` names another of the account's computers, and the child chat's row then carries that host, so *that* engine drains the brief and makes the worktree, while the row, the supervision and the result turn stay in the bot's engine. Omitted, the thread is hosted by the bot's own device, as before. A placement is checked when the row is written — the device must be known, not Cloud (deferred), not a phone (no engine runs there) and online within the 70 s window `list_devices` reports — and refused by name otherwise, so a bot learns an unreachable machine now instead of queueing a thread that may start someday. The send is the same durable local write either way (`queue_command`), carried to the host by chat2's rows or the peer escort and deduped there by the client-minted command id, and the supervisor reads the reply only once the child's transcript has caught up: a remote child's turn-ended signal (the registry) and its words (chat2) are different channels, and reading on the first alone reports an empty result. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose conversation is calling, refusing any chat that is not that conversation (a child thread carries the bot's `botId` but is not it, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
 
 ### A bot's memory: `MEMORY.md` is the index, `memory/` is the store
 A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
@@ -500,15 +500,15 @@ named by id, a unique id prefix or its exact name, and what cannot work is
 refused by name: an unknown or archived bot, no such project, one that fits
 several; linking again updates the role in place.
 
-`SpawnBotThread {botId, brief, title?, project?, model?}` takes one of those links (`model` is its model entry, ADR 0021): the
+`SpawnBotThread {botId, brief, title?, project?, model?, device?}` takes one of those links (`model` is its model entry, ADR 0021; `device` its placement, ADR 0030): the
 child chat is created with that project's `spaceId` and folder, so it runs in
 the checkout rather than in the home; with no project it inherits everything its
 parent works in (the parent's `spaceId` and cwd — the home, for a bot's
 conversation), as it always did. A project the bot is not linked to — or
 one whose row is gone — is refused by name with a pointer to `LinkBotProject`,
 never silently replaced by the home, and a project whose folder is on another
-device is refused because a thread runs where the bot (its parent conversation)
-does. The row records where it ran: `BotThread::workspace`
+device than the thread's placement is refused: a thread's checkout is on the
+machine it runs on. The row records where it ran: `BotThread::workspace`
 (`BotThreadWorkspace {spaceId, name, path?}`) is a snapshot — the project may be
 renamed, moved or unlinked, and what the thread did still happened there; its
 `path` is the folder the child chat's row carries (the checkout, from which the
@@ -713,7 +713,13 @@ move.
   no verdict and is refused one by identity in the ledger. Separation is
   construction, not instruction text. `escalate` leaves the run where it is and
   waits for the person, who records their own verdict through the app's
-  connection with `judge: "person"`.
+  connection with `judge: "person"`. The construction is not the model: the
+  judge runs the work chat's configuration unless the caller names a `model` — a
+  registry purpose label or entry id — which is resolved through the same
+  `ModelRegistry::resolve_spawn` a spawn uses, and catalog-checked, before the
+  judging chat exists (issue #142). The `WorkflowJudgment` row keeps what it ran
+  on (`model`, `modelLabel`) and, when the registry's `default` answered a name
+  nothing resolved, the name that was asked for (`modelRequested`).
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the
@@ -762,13 +768,28 @@ prose.
 - **A fan-out is a row of the run.** `WorkflowFanOut` (`id, stage, visit, join,
   quorum, children, startedAt, joinedAt?, abandoned?`) sits on
   `WorkflowRun.fanouts`, and each `WorkflowChild` (`id, slot, label, chatId,
-  readOnly, brief, startedAt, sentAt?, outcome?`) is one chat. One open fan-out
+  model?, modelLabel?, modelRequested?, readOnly, brief, startedAt, sentAt?,
+  outcome?`) is one chat. One open fan-out
   per stage visit (`live_fanout()`), at most 8 children, unique labels,
   `JoinRule::{All, Any, Quorum}`. Every child is built by the engine, not by the
   parent's prose: a child of the work chat, no bot, read-only by construction
   unless the caller says `readOnly: false` (and even then it inherits the
   parent's sandbox, never a wider one), stamped with
   `ZERON_WORKFLOW_CHILD=<child id>`.
+- **A child may be routed by role.** `workflow_fanout` `action: start` takes an
+  optional `model` per child: a registry purpose label or entry id (issue #142),
+  resolved through `ModelRegistry::resolve_spawn` and the same catalog check a
+  spawn makes, before the first child chat is built — so a name with no answer
+  leaves no stray context behind. A named entry supplies the harness, model and
+  effort (model options are cleared, as a spawn starts from none); sandbox,
+  access and plan stay the construction's, so a read-only child on another model
+  is read-only still. Naming nothing inherits the parent's configuration: the
+  registry's `default` is a spawn's fallback, not a stage child's. A name nothing
+  answers is answered by that default when one is set — the row then keeps the
+  entry that ran (`modelLabel`) and the name asked for (`modelRequested`) — and
+  refused by name when there is none. The row is what makes "three candidates"
+  auditable rather than asserted: each child's `model` and `modelLabel` is
+  recorded, and `workflow_state` reports them.
 - **The child's surface is a report, not a lever.** `ZERON_WORKFLOW_CHILD`
   offers `workflow_state`, `workflow_skill` and `workflow_child_report` —
   nothing that advances, hands over deliverables, judges or fans out — and the
@@ -796,7 +817,8 @@ prose.
   with the abandonment visible.
 - **Idempotent start.** Asking again for the same stage and visit returns the
   same children and sends only the briefs a crash left unsent, so a restart
-  never duplicates a child that already ran; the fan-out count on a run is
+  never duplicates a child that already ran; a child already built is not
+  retuned by a `model` a later call names, and the fan-out count on a run is
   pruned to the last 20.
 - **Tools and boundary.** `workflow_fanout` (`action: start | join | record |
   abandon`) is offered where the stage's writes are offered
@@ -1080,6 +1102,7 @@ See [`apps/ios/README.md`](apps/ios/README.md), [`apps/android/README.md`](apps/
 - Both iOS (Swift / UIKit) and Android (Kotlin / Jetpack Compose) link the same UniFFI library (`zeron-mobile` over `zeron-client`).
 - Rust owns sync, incremental session-doc projection, markdown parsing (`zeron-markdown`), analytic text measurement (`zeron-text`), prefix-sum virtualization, display lists, and terminal emulation (`zeron-term` + `zeron-term-link`); native platform code paints, scrolls, and handles gestures.
 - Phones act as peer devices on the mesh: they browse spaces/sessions, stream transcripts, queue runs/steers/answers into the session doc, inspect subagents and side chats, and attach to host terminals.
+- **Bots (ADR 0030):** bots and bot-aware chat rows are registry state (`WorkspaceSnapshot::bots`, `SessionRow::bot_id` / `is_bot_conversation` / `is_bot_child_thread`); a bot's threads, tasks, automations, reply expectations, and workflow runs are device-local host state, read through typed host RPC wrappers (`zeron-client::host_ledger` → `CoreClient::list_tasks` etc.) from the bot's own device, with no realtime ledger stream in the MVP (`bot_ledger_scope` says which device to ask).
 
 ## 6. Engine (`crates/engine`, `crates/harness`, `crates/mcp`)
 

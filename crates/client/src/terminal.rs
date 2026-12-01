@@ -76,6 +76,9 @@ struct ClientRelay(Weak<ClientInner>);
 fn rpc_error(error: ClientError) -> RpcError {
     match error {
         ClientError::HostError(message) => RpcError::Failed(message),
+        // The host read the call and refused it: a failure on this link, not a
+        // broken one (a transport error reads as "retry when it is back").
+        ClientError::InvalidArgument(message) => RpcError::Failed(message),
         ClientError::Unsupported(message) => RpcError::UnknownMethod(message),
         other => RpcError::Transport(other.to_string()),
     }

@@ -11,7 +11,9 @@
 //!
 //! - **A child thread is an ordinary chat.** Its row carries `botId` (identity
 //!   and `MEMORY.md` come from the bot's home — never `BOTS.md`), its
-//!   `parentChatId` is the bot's conversation, and its host is the bot's device.
+//!   `parentChatId` is the bot's conversation, and its host is the bot's device
+//!   unless the spawn placed it on another of the account's computers
+//!   (ADR 0030) — the chat row's `device_id` is the whole answer either way.
 //!   Nothing here is a second execution model: the child runs through the same
 //!   command plane, run journal, worktrees and diffs as any chat.
 //! - **A child is not a delegated task.** Delegation wakes a *chat* with a

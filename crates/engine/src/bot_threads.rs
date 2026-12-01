@@ -2,15 +2,18 @@
 //! until its result has come back to the bot.
 //!
 //! The row is [`zeron_proto::BotThread`]; the child itself is an ordinary chat
-//! on the bot's device, carrying `botId` (identity and `MEMORY.md`) and the
-//! bot's conversation as its parent. This module owns the two things a chat
-//! row cannot say by itself:
+//! on the bot's device — or on another of the account's computers, when the
+//! spawn placed it there (ADR 0030) — carrying `botId` (identity and
+//! `MEMORY.md`) and the bot's conversation as its parent. This module owns the
+//! two things a chat row cannot say by itself:
 //!
 //! - **the send.** A thread row is written *before* its first message goes
 //!   out, and one task — this supervisor — does the sending. A crash in the
 //!   window leaves a row with no message, and the next boot sends it once (the
 //!   child's transcript is the record: the message id is the row's, and
-//!   `dispatch_queued` writes under it).
+//!   `dispatch_queued` writes under it; a child hosted elsewhere also counts
+//!   the command row this device queued for it, since its transcript only
+//!   comes back over chat2).
 //! - **the return.** When the child's turn ends, the result is queued as a
 //!   [`zeron_proto::TurnLabel::Result`] turn in the bot's conversation — the
 //!   same durable queue the rest of the machinery wakes a bot through
@@ -71,6 +74,11 @@ fn claim_is_live(sent_at: Option<chrono::DateTime<Utc>>, now: chrono::DateTime<U
 /// How long a claimed send is given before it is taken as lost: boot recovery
 /// drains a queued message in milliseconds, so this only bounds a crash's row.
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
+/// How long a settle waits for a remote child's transcript to catch up before
+/// it settles on what it has: the rows are a second channel (chat2) and can lag
+/// the turn-ended signal (the registry), but one that never arrives must not
+/// hold the thread open for the life of the engine.
+const SETTLE_CATCH_UP: Duration = Duration::from_secs(120);
 /// Rows kept: a settled thread's result is its chat's, and the chat is the
 /// record. Keeps the file bounded on a bot that delegates all day.
 const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(30);
@@ -295,9 +303,12 @@ impl Supervisor {
         let mut changed = self.threads.inner.changed.subscribe();
         // Sends that found the child busy: tries so far, and when to look again.
         let mut backoff: HashMap<String, (u32, tokio::time::Instant)> = HashMap::new();
+        // Settles held back until a remote child's transcript catches up, and
+        // the deadline each was given.
+        let mut settling: HashMap<String, tokio::time::Instant> = HashMap::new();
         loop {
             changed.borrow_and_update();
-            let next = self.look(&mut backoff).await;
+            let next = self.look(&mut backoff, &mut settling).await;
             let timing = self.threads.timing();
             let wait = next.unwrap_or(timing.tick).min(timing.tick);
             let tick = tokio::time::sleep(wait);
@@ -313,11 +324,13 @@ impl Supervisor {
     async fn look(
         &self,
         backoff: &mut HashMap<String, (u32, tokio::time::Instant)>,
+        settling: &mut HashMap<String, tokio::time::Instant>,
     ) -> Option<Duration> {
         let now = Utc::now();
         let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
         let mut next: Option<Duration> = None;
-        for thread in self.threads.all() {
+        let rows = self.threads.all();
+        for thread in &rows {
             let chat = match self.workspace.chat(&thread.child_chat_id) {
                 Ok(Some(chat)) => chat,
                 Ok(None) | Err(_) => {
@@ -383,13 +396,24 @@ impl Supervisor {
                 continue;
             };
             if status.is_settled() {
-                self.settle(&thread, status);
+                // A child hosted here wrote its turn into this very doc, so the
+                // reply is there as the status says it ended. A child hosted on
+                // another device has two channels to wait on (see
+                // `settle_when_replied`), and the look comes back sooner.
+                let hosted_here = chat.device_id == self.doc_host.device_id();
+                if !self.settle_when_replied(&thread, status, hosted_here, settling) {
+                    let wait = self.threads.timing().retry;
+                    next = Some(next.map_or(wait, |n: Duration| n.min(wait)));
+                }
             } else if status != thread.status {
                 self.threads.update_thread(&thread.thread_id, |thread| {
                     thread.status = status;
                 });
             }
         }
+        // A settle that no longer has a row (pruned, or settled elsewhere) owes
+        // no wait: keep the map to the threads this store still holds.
+        settling.retain(|thread_id, _| rows.iter().any(|row| &row.thread_id == thread_id));
         next
     }
 
@@ -404,19 +428,42 @@ impl Supervisor {
 
     /// Whether the brief has gone out: `sent_at` was written before the
     /// hand-over, so a row carrying it may still be one a crash interrupted.
-    /// The child's transcript decides — the message under the row's id is
-    /// there, or it is sent once more.
+    /// Two durable local records decide it — the child's transcript holds the
+    /// message under the row's id, or this device's doc holds the command that
+    /// carries it — and failing both, the claim is fresh enough that the write
+    /// may still be in flight. The transcript alone is not enough once a thread
+    /// can be hosted elsewhere: its rows come back over chat2, so a brief that
+    /// went out can be missing here for a while.
     fn was_sent(&self, thread: &BotThread) -> bool {
         if thread.sent_at.is_none() {
             return false;
         }
-        if self.in_transcript(thread) {
+        if self.in_transcript(thread) || self.send_queued(thread) {
             return true;
         }
         // Claimed and unconfirmed: boot recovery may still be draining it. A
         // fresh claim (this process's own send, moments ago) waits for that;
         // an old one is a crash's, and is sent again.
         claim_is_live(thread.sent_at, Utc::now())
+    }
+
+    /// Whether the child's doc already carries the thread's brief as a queued
+    /// command: the durable record a send leaves on this device whatever device
+    /// hosts the chat (the command plane's writes are local, and the host's
+    /// execution is gated on the chat row, not on who queued it).
+    fn send_queued(&self, thread: &BotThread) -> bool {
+        use zeron_doc::SessionCommandPayload;
+        self.doc_host
+            .open(&thread.child_chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_commands().ok())
+            .is_some_and(|commands| {
+                commands.iter().any(|command| {
+                    matches!(&command.payload,
+                        SessionCommandPayload::Run { message_id, .. }
+                            if *message_id == thread.message_id)
+                })
+            })
     }
 
     /// Start the child's turn with the brief. A chat with a turn in flight is
@@ -431,12 +478,14 @@ impl Supervisor {
             Ok(None) => return Send::Failed("its chat is gone".into()),
             Err(error) => return Send::Failed(error.to_string()),
         };
-        if chat.device_id != self.doc_host.device_id() {
-            return Send::Failed(format!(
-                "its chat runs on {} — this engine can't start it",
-                chat.device_id
-            ));
-        }
+        // No device check: a chat hosted elsewhere takes the same durable local
+        // write (ADR 0030). `queue_command` puts the command in this doc and
+        // hands it on — chat2's rows to the host's room, or the peer escort when
+        // the rows are dark — and the host's drain is what runs it, gated on the
+        // chat row's device rather than on where the command was written. That
+        // is also the exactly-once story: the client-minted command id is
+        // claimed in the host's processed ledger, so the doc row and the escort
+        // arriving both is one execution.
         let prompt = child_message(thread);
         let Some(mut request) = self.doc_host.request_from_chat_row(&chat.id, &prompt) else {
             return Send::Failed("its chat has no run configuration".into());
@@ -492,6 +541,45 @@ impl Supervisor {
                 .unwrap_or_else(|| "HEAD".to_string()),
             space_id: Some(space.id),
         })
+    }
+
+    /// Settle a child whose turn ended — once its transcript can be read.
+    ///
+    /// A child hosted here writes its turn into this very doc, so the reply is
+    /// there the moment the status says the turn ended. A child hosted on
+    /// another device is not: its turn-ended signal comes from the registry and
+    /// its words come from chat2, two channels with no ordering between them,
+    /// so reading now can find no reply and report an empty result. This waits
+    /// for the chat to catch up (and for the brief to be in the transcript)
+    /// before reading, and gives up after [`SETTLE_CATCH_UP`] so a transcript
+    /// that never arrives cannot hold the thread — and its place in the bot's
+    /// open threads — forever.
+    fn settle_when_replied(
+        &self,
+        thread: &BotThread,
+        status: BotThreadStatus,
+        hosted_here: bool,
+        settling: &mut HashMap<String, tokio::time::Instant>,
+    ) -> bool {
+        if hosted_here
+            || (self.doc_host.chat_caught_up(&thread.child_chat_id) && self.in_transcript(thread))
+        {
+            settling.remove(&thread.thread_id);
+            self.settle(thread, status);
+            return true;
+        }
+        let at = tokio::time::Instant::now();
+        let deadline = *settling
+            .entry(thread.thread_id.clone())
+            .or_insert(at + SETTLE_CATCH_UP);
+        if at < deadline {
+            return false;
+        }
+        settling.remove(&thread.thread_id);
+        tracing::warn!(thread = %thread.thread_id, device = %thread.device_id,
+            "a remote thread's transcript never caught up; settling on what is here");
+        self.settle(thread, status);
+        true
     }
 
     /// A child's turn ended: read what it said, mark the thread, and queue the

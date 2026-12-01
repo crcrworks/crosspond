@@ -1697,6 +1697,24 @@ impl DocHost {
         }
     }
 
+    /// Whether this chat's transcript has caught up with its room: the rows
+    /// the room holds have been applied here, so a reader sees what the host
+    /// wrote. No edge means no rows arrive at all, and nothing is waited for.
+    ///
+    /// A reader of a chat hosted on another device asks this before believing
+    /// a silence: the turn-ended signal (the registry's session row) and the
+    /// words themselves (chat2's rows) are different channels with no ordering
+    /// between them, so "its turn ended" can arrive while the reply has not.
+    pub(crate) fn chat_caught_up(&self, chat_id: &str) -> bool {
+        if self.inner.config.edge.is_none() {
+            return true;
+        }
+        match self.open(chat_id) {
+            Ok(handle) => lock(&handle.chat2).as_ref().is_none_or(|c| c.caught_up()),
+            Err(_) => false,
+        }
+    }
+
     /// A hosted chat has a command no drain has executed yet.
     pub(crate) fn has_waiting_commands(&self) -> bool {
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
