@@ -39,6 +39,13 @@ pub(super) struct CreateThreadArgs {
     /// (issue #33). The engine refuses a name the registry does not hold and a
     /// model this device's harness does not offer — never a substitution.
     model: Option<String>,
+    /// One of the account's other computers (`list_devices`), when the work has
+    /// to run there (issue #90): the thread is hosted by that device, so its
+    /// engine runs the brief and its worktree is made there, while the result
+    /// still comes back to this conversation. Omitted is this device. The
+    /// engine refuses a device that is unknown, Cloud, a phone or offline, by
+    /// name — never a silent wait for it to come back.
+    device: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -96,6 +103,7 @@ impl Tools {
                     "title": args.title,
                     "project": args.project,
                     "model": args.model,
+                    "device": args.device,
                 }),
             )
             .await?;
