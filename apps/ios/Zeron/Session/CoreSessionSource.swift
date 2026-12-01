@@ -97,12 +97,20 @@ final class CoreSessionSource: SessionSource {
         let project = row?.project?.name ?? "No project"
         // A Cloud chat's machine is "Cloud", not its own device name.
         let hostName = row?.isCloud == true ? row?.deviceName : c.host.name
-        next.subtitle = hostName.map { "\(project) @ \($0)" } ?? project
+        // Where it runs, when that host has gone silent (ADR 0035). A Cloud
+        // machine's own wake/start trouble is the Cloud banner's to say, and
+        // this phone having no network is the phone's (below), not a host's.
+        let hostOffline = HostOfflineRig.forced
+            || (row?.isCloud != true && row?.deviceOnline == false && app?.connectivity?.state != .offline)
+        next.subtitle = SessionChrome.hostSubtitle(project: project, host: hostName, offline: hostOffline)
+        next.hostOffline = hostOffline
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
         next.placeholder = "Message \(row?.harnessLabel ?? "the agent")"
         var chips: [ComposerChip] = []
-        if let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
+        // No model chip on a host that cannot answer its picker: the header
+        // says offline instead of advertising a model as if it were live.
+        if !hostOffline, let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
             chips.append(ComposerChip(id: "model", title: model, symbol: nil, icon: BrandMarks.image(for: row?.harness ?? "claude-code", side: 13)))
         }
         if let r = row?.reasoning, !r.isEmpty {
@@ -145,6 +153,10 @@ final class CoreSessionSource: SessionSource {
             next.banner = .sending
         } else if app?.connectivity?.state == .offline {
             next.banner = .offline
+        } else if hostOffline {
+            // The host is away, not the network: what is typed waits in the
+            // doc and lands when it is back.
+            next.banner = .hostOffline
         } else if !c.room.connected, let retry = c.room.retryAtMs {
             next.banner = .reconnecting(in: max(1, Int((retry - Int64(Date().timeIntervalSince1970 * 1000)) / 1000)))
         }

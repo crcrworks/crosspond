@@ -1363,6 +1363,9 @@ final class StatusPill: UIControl {
         case .offline:
             grid.kind = .dot(StatusTone.idle)
             label.text = "Offline — sends are saved"
+        case .hostOffline:
+            grid.kind = .dot(StatusTone.idle)
+            label.text = "Host offline — sends are saved"
         case let .reconnecting(secs):
             grid.kind = .dot(StatusTone.idle)
             label.text = "Reconnecting in \(secs)s"
