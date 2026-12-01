@@ -1279,7 +1279,7 @@ impl EngineRpc {
     /// The bot whose *own* conversation `chat_id` is. A chat the bot spawned
     /// (a worker thread) is not: mail from a worker would arrive signed as the
     /// bot, and its answer would land in a thread the person is not reading.
-    fn bot_of_conversation(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
+    pub(super) fn bot_of_conversation(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
         let bot = self
             .workspace
             .read_bots()
@@ -1520,7 +1520,7 @@ impl EngineRpc {
 
 /// How a bot's own name is spoken of in a label: its name, or its id when it
 /// has none (the same fallback its prompt uses).
-fn display_name(bot: &Bot) -> String {
+pub(super) fn display_name(bot: &Bot) -> String {
     let name = bot.name.trim();
     if name.is_empty() {
         bot.id.clone()

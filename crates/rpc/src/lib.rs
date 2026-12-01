@@ -579,6 +579,37 @@ pub mod methods {
     /// one, a name that fits two bots, a bot whose turns run on another device,
     /// and a sender that is not writing from a bot's own conversation.
     pub const MESSAGE_BOT: &str = "MessageBot";
+    /// `StartCollaboration {title, brief?, members, fromChatId?}` →
+    /// `{id, chatId, collaboration, invited}`: a host bot opens a shared
+    /// transcript — a chat of its own conversation's device and project — and
+    /// invites other bots into it (issue #159).
+    ///
+    /// No member is copied into another's conversation: each invited bot is
+    /// woken in the shared chat by one `[invitation from …]` turn, and the
+    /// person reads the thread as one conversation they are part of.
+    pub const START_COLLABORATION: &str = "StartCollaboration";
+    /// `CollaborationSay {collaborationId?, to, text}` → `{turnId, chatId,
+    /// botId, botTurns, turnBudget}`: one member addresses another inside the
+    /// shared thread (issue #159).
+    ///
+    /// Only the chat that is the collaboration speaks here, and as the member
+    /// whose turn the queue stamped: a call cannot claim another bot's name.
+    /// A turn wakes exactly its addressee, which is why two bots cannot talk
+    /// past each other — an unaddressed turn does not exist.
+    pub const COLLABORATION_SAY: &str = "CollaborationSay";
+    /// `DeclineCollaboration {collaborationId?, reason?}` → `{collaboration,
+    /// hostTold}`: an invited member says it will not join (issue #159), and
+    /// the host reads that as an `[invite declined by …]` turn — silence is
+    /// not a decline.
+    pub const DECLINE_COLLABORATION: &str = "DeclineCollaboration";
+    /// `CloseCollaboration {collaborationId?}` → `{collaboration}`: the host
+    /// ends the shared thread, and its chat is archived so no further turn is
+    /// delivered (issue #159). Membership is kept: a closed thread is history.
+    pub const CLOSE_COLLABORATION: &str = "CloseCollaboration";
+    /// `ListCollaborations {botId?, chatId?, openOnly?}` →
+    /// `{collaborations}`: the shared threads this device knows, newest first
+    /// (issue #159).
+    pub const LIST_COLLABORATIONS: &str = "ListCollaborations";
     /// `ListReplyExpectations {chatId?, includeClosed?, limit?}` →
     /// `{expectations}`: the durable waits a conversation is holding — the
     /// questions it asked other bots and has no answer to yet (issue #79).
@@ -1456,6 +1487,16 @@ pub fn agent_allowed(method: &str) -> bool {
             // message only queues a turn in the recipient's chat.
             | methods::LIST_BOTS
             | methods::MESSAGE_BOT
+            // Collaboration threads (issue #159): a bot opens one from its own
+            // conversation, and speaks or closes it from the shared chat. The
+            // engine pins every call to the calling chat and takes the speaker
+            // from the ledger, so an agent can neither open a thread as another
+            // bot nor speak with another member's voice.
+            | methods::START_COLLABORATION
+            | methods::COLLABORATION_SAY
+            | methods::DECLINE_COLLABORATION
+            | methods::CLOSE_COLLABORATION
+            | methods::LIST_COLLABORATIONS
             // The waits under that mail (issue #79): the asking conversation
             // reads and cancels its own, and the asked one declines. The engine
             // pins every call to the bot whose conversation is calling, so

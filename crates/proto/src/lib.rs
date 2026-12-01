@@ -11,6 +11,7 @@ pub mod bot_mention;
 pub mod bot_thread;
 pub mod bot_turn;
 pub mod chat_mentions;
+pub mod collaboration;
 pub mod commitment;
 pub mod delegation;
 pub mod change_request_assessment;
@@ -46,6 +47,7 @@ pub use automation::{
     MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,
 };
 pub use bot_turn::{TurnLabel, label_discipline, quote_labels};
+pub use collaboration::{Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET};
 pub use cloud::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,

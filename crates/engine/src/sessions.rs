@@ -3716,14 +3716,27 @@ impl Inner {
         waits: bool,
         harness: HarnessId,
     ) -> zeron_mcp::Origin {
+        // A collaboration thread's run speaks for the member whose turn it is
+        // (issue #159): identity follows the bot, not the chat, so the chat's
+        // own `botId` (its host) is not what stamps `ZERON_BOT_ID` here. The
+        // thread grants a voice, not a bot's own authority: the origin carries
+        // the collaboration so the tools that need a bot's own conversation
+        // are not offered.
+        let collaboration = self
+            .doc_host()
+            .and_then(|host| host.collaborations())
+            .and_then(|store| store.by_chat(chat_id))
+            .filter(zeron_proto::Collaboration::is_open);
+        let speaker = collaboration.as_ref().and_then(|row| row.speaker_bot_id.clone());
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
             side_chats_only,
             waits_on_background: waits,
             delegation: self.delegation(chat_id),
-            bot_id: self.bot_of_conversation(chat_id).map(|bot| bot.id),
-            bot_workspace: self.bot_of_chat(chat_id).is_some(),
+            bot_id: speaker.or_else(|| self.bot_of_conversation(chat_id).map(|bot| bot.id)),
+            collaboration: collaboration.as_ref().map(|row| row.id.clone()),
+            bot_workspace: collaboration.is_none() && self.bot_of_chat(chat_id).is_some(),
             workflow_judge: self.workflow_judged_by(chat_id),
             workflow_child: self.workflow_child_of(chat_id),
             harness: Some(harness),
@@ -3790,6 +3803,19 @@ impl Inner {
             env.insert(
                 zeron_proto::McpServer::BOT_ID_ENV.to_owned(),
                 bot.clone(),
+            );
+        }
+        // A collaboration thread marks itself (issue #159): the shared chat's
+        // id, so the session is offered its addressing tools, and `1` so the
+        // tools that are not the thread's are filtered out.
+        if let Some(collaboration) = origin.collaboration.as_deref() {
+            env.insert(
+                zeron_proto::McpServer::COLLABORATION_ID_ENV.to_owned(),
+                collaboration.to_owned(),
+            );
+            env.insert(
+                zeron_proto::McpServer::COLLABORATION_ENV.to_owned(),
+                "1".to_owned(),
             );
         }
         // Where a bot's work happens — its own conversation and the threads it

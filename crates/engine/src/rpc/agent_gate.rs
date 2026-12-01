@@ -92,6 +92,27 @@ impl EngineRpc {
             params["fromChatId"] = json!(chat);
             return Ok(params);
         }
+        // A collaboration thread is entered and spoken in from the chat that is
+        // that thread (issue #159); opening one is a bot's own act, from its own
+        // conversation. Either way the calling chat is what the engine uses —
+        // the server's environment names it, so an agent cannot claim another
+        // chat, and the member whose turn it is comes from the ledger, not from
+        // the call.
+        if matches!(
+            method,
+            methods::START_COLLABORATION
+                | methods::COLLABORATION_SAY
+                | methods::DECLINE_COLLABORATION
+                | methods::CLOSE_COLLABORATION
+        ) {
+            let Some(chat) = chat else {
+                return Err(refused(
+                    "Only an agent running in a crosspond chat opens or speaks in a collaboration",
+                ));
+            };
+            params["fromChatId"] = json!(chat);
+            return Ok(params);
+        }
         // What an agent waits on is its own chat's to say, whatever it sends.
         // So is what it delegated.
         if matches!(

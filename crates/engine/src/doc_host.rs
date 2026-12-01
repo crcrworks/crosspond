@@ -356,6 +356,10 @@ struct DocHostInner {
     /// Bot turns waiting for their chats (engine assembly): the wake RPC puts
     /// one here, and the queue's supervisor delivers it.
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
+    /// Collaboration threads (engine assembly): the shared transcripts bots
+    /// were invited into, read by the run's identity and by addressing
+    /// (issue #159).
+    collaborations: OnceLock<crate::collaborations::CollaborationStore>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
     /// The purpose-labelled models a thread may be started on (engine
     /// assembly): `SetModelRegistryEntry` writes it, `SpawnBotThread` reads it
@@ -1460,6 +1464,7 @@ impl DocHost {
                 uploads: OnceLock::new(),
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
+                collaborations: OnceLock::new(),
                 bot_threads: OnceLock::new(),
                 model_registry: OnceLock::new(),
                 memory_index: OnceLock::new(),
@@ -1840,6 +1845,18 @@ impl DocHost {
         self.inner.bot_turns.get().cloned()
     }
 
+    /// Wire the collaboration ledger (engine assembly): a thread is written
+    /// here when it opens, and its membership is what a run in it reads to know
+    /// whose turn it is (issue #159).
+    pub fn set_collaborations(&self, collaborations: crate::collaborations::CollaborationStore) {
+        let _ = self.inner.collaborations.set(collaborations);
+    }
+
+    /// The collaboration ledger, when this assembly has one.
+    pub fn collaborations(&self) -> Option<crate::collaborations::CollaborationStore> {
+        self.inner.collaborations.get().cloned()
+    }
+
     /// Wire the store of threads bots started (engine assembly): `SpawnBotThread`
     /// writes to it, and its supervisor sends each brief and reports what came
     /// back.
@@ -1958,11 +1975,29 @@ impl DocHost {
         let bots = self.inner.bots.get()?;
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
-        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        // A collaboration thread is a shared transcript, and its runs speak for
+        // the member whose turn it is (issue #159, ADR 0034): identity follows
+        // the bot, not the chat. Until a turn is addressed here there is no
+        // bot run to prompt (a title run, for one).
+        let collaboration = self
+            .inner
+            .collaborations
+            .get()
+            .and_then(|store| store.by_chat(chat_id))
+            .filter(zeron_proto::Collaboration::is_open);
+        let (bot_id, collaboration) = match collaboration {
+            Some(row) => (row.speaker_bot_id.clone()?, Some(row)),
+            None => (chat.bot_id.clone()?, None),
+        };
+        let bot = workspace.bot(&bot_id).ok().flatten()?;
         if bot.is_archived() {
             return None;
         }
-        let main_conversation = bot.conversation_chat_id.as_deref() == Some(chat_id);
+        // Nobody's own conversation: the collaboration section below is what
+        // tells it how to work here, so the main-conversation instructions
+        // (create_thread, mail) stay out.
+        let main_conversation =
+            collaboration.is_none() && bot.conversation_chat_id.as_deref() == Some(chat_id);
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
         // row is gone costs its line, not the prompt.
@@ -2009,7 +2044,13 @@ impl DocHost {
                 "bot home file unreadable; the prompt is missing that section"
             );
         }
-        Some(prompt)
+        Some(match collaboration {
+            Some(row) => format!(
+                "{prompt}\n\n{}",
+                zeron_proto::collaboration::prompt(&row, &bot_id)
+            ),
+            None => prompt,
+        })
     }
 
     pub fn set_project_action_runtime(
