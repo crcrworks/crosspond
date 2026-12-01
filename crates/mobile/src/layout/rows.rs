@@ -128,6 +128,10 @@ pub(crate) struct Chip {
 pub(crate) struct Notice {
     pub text: PText,
     pub action: Option<(&'static str, &'static str)>,
+    /// `Show details` / `Show less`: a long failure (a harness's stderr) folds
+    /// to a few lines and this line opens the rest.
+    pub more: PText,
+    pub expanded: bool,
 }
 
 /// The entry this one answers, as a compact quoted reference: who was
@@ -257,6 +261,10 @@ pub(crate) mod geom {
     pub const NOTICE_PAD: f32 = 12.0;
     pub const NOTICE_BUTTON: f32 = 32.0;
     pub const NOTICE_BUTTON_W: f32 = 80.0;
+    /// A failure card past this many lines folds to `NOTICE_FOLD_SHOW` plus
+    /// its "Show details" line: full stderr must not dominate the transcript.
+    pub const NOTICE_FOLD_LINES: usize = 6;
+    pub const NOTICE_FOLD_SHOW: usize = 4;
     pub const IMAGE: f32 = 260.0;
     pub const WORKING: f32 = 36.0;
     pub const VISUAL_LOADING: f32 = 18.0;
@@ -743,7 +751,8 @@ impl RowBuilder {
                         }
                         MessagePart::Error { id, message } => {
                             let gap = gap_for(&rows, false);
-                            rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message)), gap });
+                            let expanded = self.expanded.contains(&row_key(&format!("{}#{}", entry.id, id)));
+                            rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message, expanded)), gap });
                         }
                         MessagePart::BotReply { id, bot_id, bot_name, handle, text } => {
                             let gap = gap_for(&rows, false);
@@ -1134,11 +1143,19 @@ fn chip_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, icon: &'static str, co
     }
 }
 
-fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str) -> RowCore {
+fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str, expanded: bool) -> RowCore {
     let (size, lh) = TYPE.small;
     let style = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
     let lh = ctx.typo.px(lh);
     let action = zeron_proto::run_errors::provider_problem(message).map(|problem| ("sign-in", problem.action_label()));
+    let more = prepare_plain(
+        ctx,
+        if expanded { "Show less" } else { "Show details" },
+        style,
+        lh,
+        ColorRole::DangerSoft,
+        WhiteSpace::Pre,
+    );
     RowCore {
         key: row_key(&format!("{entry_id}#{part_id}")),
         version: next_version(),
@@ -1147,6 +1164,8 @@ fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str) -> Ro
         content: Content::Notice(Notice {
             text: prepare_plain(ctx, message, style, lh, ColorRole::DangerSoft, WhiteSpace::Normal),
             action,
+            more,
+            expanded,
         }),
         copy_text: message.to_owned(),
     }
@@ -1797,7 +1816,8 @@ pub(crate) fn place_row(
         Content::Notice(n) => {
             // Card: padding, the warning glyph beside the text, and the
             // action button trailing it; text and button centered on each
-            // other.
+            // other. A failure long enough to bury the transcript (a harness's
+            // stderr) folds to a few lines, with "Show details" opening it.
             let pad = px.v(NOTICE_PAD);
             let icon = px.v(16.0);
             let gap = px.v(10.0);
@@ -1805,11 +1825,15 @@ pub(crate) fn place_row(
             let button = n.action.map(|_| (px.v(NOTICE_BUTTON_W), px.v(NOTICE_BUTTON)));
             let trailing = button.map_or(0.0, |(w, _)| w + gap);
             let text_w = (cw - (text_x - x) - pad - trailing).max(px.v(40.0));
-            // Measure first (no output), then paint the card under the text.
-            let th = place_text(&n.text, text_x, top + pad, text_w, None);
-            let body = button.map_or(th, |(_, bh)| th.max(bh));
+            let lines = n.text.p.line_count(text_w);
+            let folds = lines > NOTICE_FOLD_LINES;
+            let shown = if folds && !n.expanded { NOTICE_FOLD_SHOW } else { lines };
+            let th = shown as f32 * n.text.lh;
+            let more_h = if folds { n.more.lh + px.v(4.0) } else { 0.0 };
+            let block = th + more_h;
+            let body = button.map_or(block, |(_, bh)| block.max(bh));
             let h = body + pad * 2.0;
-            let text_y = top + pad + (body - th) / 2.0;
+            let text_y = top + pad + (body - block) / 2.0;
             if let Some(out) = out.as_deref_mut() {
                 out.fill(x, top, cw, h, px.v(14.0), ColorRole::DangerWash);
                 out.widget(
@@ -1817,8 +1841,15 @@ pub(crate) fn place_row(
                     (x + pad, text_y + (n.text.lh - icon) / 2.0, icon, icon),
                     None,
                 );
+                // The tail is clipped and faded like any other folded text.
+                place_text_lines(&n.text, text_x, text_y, text_w, shown, px, out);
+                if folds {
+                    let my = text_y + th + px.v(4.0);
+                    let mw = n.more.p.max_content_width();
+                    place_text(&n.more, text_x, my, mw + 1.0, Some(&mut *out));
+                    out.widget(WidgetKind::Disclosure { expanded: n.expanded }, (text_x, my - px.v(8.0), text_w, n.more.lh + px.v(16.0)), None);
+                }
             }
-            place_text(&n.text, text_x, text_y, text_w, out.as_deref_mut());
             if let (Some((action, label)), Some((bw, bh)), Some(out)) = (n.action, button, out) {
                 out.widget(
                     WidgetKind::Action { action: action.into(), label: label.into() },
@@ -2154,7 +2185,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Tools(t) => super::tools::heap_bytes(t),
         Content::Chip(c) => c.text.p.heap_bytes(),
         Content::Caption { text, .. } => text.p.heap_bytes(),
-        Content::Notice(n) => n.text.p.heap_bytes(),
+        Content::Notice(n) => n.text.p.heap_bytes() + n.more.p.heap_bytes(),
         Content::Reply(r) => r.head.p.heap_bytes() + r.excerpt.p.heap_bytes(),
         Content::BotReply(c) => {
             c.initials.p.heap_bytes()
