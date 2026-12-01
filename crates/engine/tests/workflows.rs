@@ -1573,6 +1573,90 @@ async fn rig_verdict_with_scores(
     .expect("recordWorkflowVerdict with scores")
 }
 
+/// Children that write need separate checkouts (issue #143): a child runs in the
+/// `cwd` the caller names — a worktree it made itself, which the engine honors
+/// and records — and a child that names none keeps the work chat's own, which is
+/// what every child got before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fanout_child_runs_in_the_checkout_the_caller_names() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let parent_cwd = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .expect("the work chat exists")
+        .cwd
+        .expect("a working folder");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the better candidate is chosen on evidence"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(&tools, "workflow_artifact", json!({ "name": "implementation-report", "content": "the diff" })).await;
+    call(&tools, "advance", json!({ "stage": "review", "edge": "implement-review" })).await;
+
+    // Two candidates, each in its own tree, and a verifier that keeps the work
+    // chat's checkout.
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({
+            "action": "start",
+            "children": [
+                {
+                    "label": "candidate-a",
+                    "brief": "implement the change in your own worktree",
+                    "readOnly": false,
+                    "cwd": "/tmp/arena-143/candidate-a",
+                },
+                {
+                    "label": "candidate-b",
+                    "brief": "implement the change in your own worktree",
+                    "readOnly": false,
+                    "cwd": "/tmp/arena-143/candidate-b",
+                },
+                { "label": "verifier", "brief": "read both and say which is safer" },
+            ],
+        }),
+    )
+    .await;
+    let fanout = &fanned["fanout"];
+    assert_eq!(fanout["children"][0]["cwd"], "/tmp/arena-143/candidate-a", "{fanout}");
+    assert_eq!(fanout["children"][1]["cwd"], "/tmp/arena-143/candidate-b", "{fanout}");
+    assert_eq!(
+        fanout["children"][2]["cwd"], parent_cwd.as_str(),
+        "a child that names no cwd runs where the work chat does: {fanout}"
+    );
+
+    // Each child's chat is the checkout its run actually uses.
+    for (child, expected) in fanout["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["/tmp/arena-143/candidate-a", "/tmp/arena-143/candidate-b", parent_cwd.as_str()])
+    {
+        let row = rig
+            .core
+            .workspace
+            .chat(child["chatId"].as_str().unwrap())
+            .unwrap()
+            .expect("the child chat exists");
+        assert_eq!(row.cwd.as_deref(), Some(expected), "{child}");
+    }
+    // And the ledger keeps it: the row says which tree each child ran in, so the
+    // independence is readable after the fact.
+    let recorded = rig.store().get(&run_id).unwrap();
+    let children = &recorded.fanouts.last().expect("a fan-out").children;
+    assert_eq!(children[0].cwd.as_deref(), Some("/tmp/arena-143/candidate-a"));
+    assert_eq!(children[1].cwd.as_deref(), Some("/tmp/arena-143/candidate-b"));
+    assert_eq!(children[2].cwd.as_deref(), Some(parent_cwd.as_str()));
+}
+
 /// Issue #142: a fan-out child may name the model it runs on, resolved through
 /// the same registry a spawn uses, and the ledger records which model each
 /// child ran on — the difference between "three candidates" and "three copies

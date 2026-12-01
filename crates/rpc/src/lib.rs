@@ -477,7 +477,10 @@ pub mod methods {
     /// the work, read-only unless the caller asked otherwise, no bot, marked
     /// with `ZERON_WORKFLOW_CHILD=<child id>` — so the tool surface that could
     /// move or certify the run is absent by construction. A child reports with
-    /// `workflow_child_report` alone. Asking twice for the same stage and visit
+    /// `workflow_child_report` alone. Each child also runs in the checkout its
+    /// `cwd` names, or in the work chat's own when it names none, and the
+    /// ledger records which (issue #143): the engine honors a worktree path, it
+    /// does not make one. Asking twice for the same stage and visit
     /// returns the same fan-out and sends only the briefs a crash left unsent,
     /// so a restart never duplicates a child that already ran.
     pub const START_WORKFLOW_FAN_OUT: &str = "StartWorkflowFanOut";

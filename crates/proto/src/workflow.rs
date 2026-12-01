@@ -396,6 +396,13 @@ pub struct WorkflowChild {
     /// Built read-only: the child can read and report, and cannot edit. This is
     /// the construction, not an instruction it is asked to follow.
     pub read_only: bool,
+    /// The checkout this child ran in (issue #143): a path the caller named —
+    /// usually a worktree it made with `git worktree add`, which is its job and
+    /// not the engine's — or the work chat's own when the caller named none,
+    /// which is what every child got before. Recorded, so "two children wrote
+    /// in parallel" is a fact of the ledger rather than a claim in prose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// What it was told to do, kept so a restart resumes the same brief.
     pub brief: String,
     pub started_at: DateTime<Utc>,
@@ -882,6 +889,7 @@ mod tests {
             model_label: None,
             model_requested: None,
             read_only: true,
+            cwd: None,
             brief: "check it".into(),
             started_at: Utc::now(),
             sent_at: None,
