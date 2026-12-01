@@ -3,8 +3,8 @@
 Date: 2026-12-01
 Status: accepted
 Issue: #142
-Builds on: 0025 (a separated judgment), 0028 (one stage, several independent
-executions), 0025/0026/0028 (the registry a spawn resolves through)
+Builds on: 0025 (a separated judgment), 0026 (the model registry a spawn
+resolves through), 0028 (one stage, several independent executions)
 
 ## Context
 
@@ -26,18 +26,29 @@ construction sites simply did not go through it.
 
 ## Decision
 
-`WorkflowChild` and `WorkflowJudgment` carry an optional `model` — the model id
-the context was built on — and `modelLabel`, the registry entry it came from.
-`StartWorkflowFanOut`'s `children[]` entries and `StartWorkflowJudgment` take an
-optional `model`: a purpose label, or an entry id.
+`WorkflowChild` and `WorkflowJudgment` carry an optional `model` (the model id
+the context was built on), `modelLabel` (the registry entry it came from), and
+`modelRequested` (the name the caller asked for when the registry's `default`
+answered it instead). `StartWorkflowFanOut`'s `children[]` entries and
+`StartWorkflowJudgment` take an optional `model`: a purpose label, or an entry
+id.
 
 **A named model is resolved exactly as a spawn's is.** The engine calls
 `resolve_spawn` for the bot the working chat belongs to (a chat with no bot
 resolves the shared entries only), then the same catalog check a spawn makes, so
-a label resolves, a default answers an unknown label, and a name that fits
-several or belongs to another bot is refused by name — before any chat is
-created. A refused name leaves no context behind: the fan-out resolves every
-child's model first, then builds the chats.
+a label resolves, the registry's `default` answers a label nothing does (a spawn
+has that fallback, and a stage's routing should not quietly differ), and a name
+that fits several or belongs to another bot is refused by name — before any chat
+is created. A refused name leaves no context behind: the fan-out resolves every
+child's model first, then builds the chats. When a default answers, the row
+keeps the name that did not resolve in `modelRequested`, as a spawn does, so a
+typo is a visible fact rather than an inference from a label a person did not
+write.
+
+**Model options do not ride along.** An entry supplies harness, model and
+effort; the parent's `model_options` are cleared, because options are harness-
+and model-scoped and belong to the model that was replaced — the same start a
+spawn makes.
 
 **Naming nothing inherits, exactly as before.** `model: None` is not the
 registry's default: a child or a judge that names no model keeps the parent's
@@ -51,9 +62,9 @@ read-only child on another model is still read-only, and a judge on another
 harness is still a judge.
 
 **The row is the record.** `workflow_state` → `fanout.children[]` reports each
-child's `model` and `modelLabel`, and the judgment row reports the judge's, so
-"independently judged" and "three different candidates" are readable afterwards
-rather than asserted in prose.
+child's `model`, `modelLabel` and `modelRequested`, and the judgment row reports
+the judge's, so "independently judged" and "three different candidates" are
+readable afterwards rather than asserted in prose.
 
 ## Consequences
 
@@ -63,6 +74,10 @@ rather than asserted in prose.
 - Diversity is auditable but not enforced: the engine does not refuse a fan-out
   whose children all name the same model. Whether a stage *needs* distinct models
   is the skill's judgment (ADR 0021), and the ledger lets a reader check it.
+- A name that does not resolve is not a refusal while a `default` entry exists —
+  it runs the default, as a spawn would, and `modelRequested` says what was
+  asked. Refusing a stage child instead would be a different rule from the spawn
+  path and a different row, so it is left out until a stage needs it.
 - The registry is the only way in, so a model that is not registered is refused
   by name rather than passed through as a harness model id — the same closed
   choice set a spawn has.

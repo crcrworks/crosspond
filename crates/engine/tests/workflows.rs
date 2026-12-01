@@ -1573,3 +1573,106 @@ async fn a_judgment_runs_on_the_model_its_caller_names() {
     assert_eq!(judgment.model.as_deref(), Some("mock-2"));
     assert_eq!(judgment.model_label.as_deref(), Some("cross-judge"));
 }
+
+/// Issue #142: a name nothing answers runs the registry's `default` entry when
+/// one is set — the same precedence a spawn follows — and the row keeps both the
+/// entry that ran and the name that was asked for, so a typo is a fact on the
+/// record rather than silently the default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_nothing_answers_runs_the_default_and_keeps_the_name_asked_for() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the candidates differ in approach"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the diff, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+
+    // A fallback the person registered: what a thread started with no purpose
+    // runs, and what answers a purpose nothing else does.
+    rig.rpc(
+        methods::SET_MODEL_REGISTRY_ENTRY,
+        json!({ "entry": { "label": "default", "harness": "mock", "model": "mock-2" } }),
+    )
+    .await
+    .expect("register the default entry");
+
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "candidate-a", "brief": "one approach", "model": "arena-runner-typo" },
+            { "label": "candidate-b", "brief": "another approach" },
+        ]}),
+    )
+    .await;
+    let children = fanned["fanout"]["children"]
+        .as_array()
+        .expect("the children")
+        .clone();
+    assert_eq!(
+        children[0]["model"], "mock-2",
+        "the default answered the name: {children:?}"
+    );
+    assert_eq!(children[0]["modelLabel"], "default");
+    assert_eq!(
+        children[0]["modelRequested"], "arena-runner-typo",
+        "the name that did not resolve is on the row"
+    );
+
+    // The child that named nothing still inherits: a default entry is not a
+    // fan-out child's model unless the caller named something.
+    let parent_model = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .expect("the work chat")
+        .config
+        .clone()
+        .expect("a configuration")
+        .model;
+    let child_config = |child: &Value| {
+        let chat = child["chatId"].as_str().expect("a child chat");
+        rig.core
+            .workspace
+            .chat(chat)
+            .unwrap()
+            .expect("the child chat exists")
+            .config
+            .clone()
+            .expect("a configuration")
+    };
+    assert_eq!(child_config(&children[0]).model.as_deref(), Some("mock-2"));
+    assert_eq!(child_config(&children[1]).model, parent_model);
+    assert!(
+        children[1]["model"].is_null() && children[1]["modelLabel"].is_null(),
+        "a child that names nothing records none: {children:?}"
+    );
+    assert!(children[1]["modelRequested"].is_null());
+
+    let run = rig.store().get(&run_id).unwrap();
+    let fanout = run.live_fanout().expect("the fan-out");
+    assert_eq!(fanout.children[0].model.as_deref(), Some("mock-2"));
+    assert_eq!(fanout.children[0].model_label.as_deref(), Some("default"));
+    assert_eq!(
+        fanout.children[0].model_requested.as_deref(),
+        Some("arena-runner-typo")
+    );
+    assert!(fanout.children[1].model_requested.is_none());
+}

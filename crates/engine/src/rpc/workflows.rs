@@ -340,11 +340,12 @@ impl EngineRpc {
         let named_model = self
             .workflow_model(parent.bot_id.as_deref(), p.model.as_deref())
             .await?;
-        // The same agent and model that did the work, in a chat of its own: what
-        // changes is not the model but the construction — no bot, read-only
-        // sandbox, supervised access, and a session marker that offers the judge
-        // its two tools. The editing ability is gone by configuration, not by
-        // asking the model to refrain.
+        // A chat of its own, built for judging: the construction is what makes
+        // it a judge — no bot, read-only sandbox, supervised access, and a
+        // session marker that offers it the judge's tools. Its agent and model
+        // are this chat's unless the caller routed it to a registry entry. The
+        // editing ability is gone by configuration, not by asking the model to
+        // refrain.
         let mut config = parent.config.clone().unwrap_or(zeron_proto::ChatConfig {
             harness: zeron_proto::HarnessId::Mock,
             model: None,
@@ -385,6 +386,9 @@ impl EngineRpc {
                 .as_ref()
                 .and_then(|model| model.binding.model.clone()),
             named_model.as_ref().map(|model| model.label.clone()),
+            named_model
+                .as_ref()
+                .and_then(|model| model.requested.clone()),
             now,
         ) {
             Ok(assigned) => assigned,
@@ -781,6 +785,9 @@ impl EngineRpc {
                     .as_ref()
                     .and_then(|model| model.binding.model.clone()),
                 model_label: models[index].as_ref().map(|model| model.label.clone()),
+                model_requested: models[index]
+                    .as_ref()
+                    .and_then(|model| model.requested.clone()),
             });
         }
         let now = Utc::now();
@@ -827,6 +834,10 @@ impl EngineRpc {
     /// the field existed — the child or judge keeps the parent's configuration.
     /// The registry's default entry is what an unnamed *spawn* falls back to,
     /// and a stage's children are not spawns of the bot.
+    /// The registry's `default` answers a name nothing else does — the same
+    /// precedence a spawn follows — and the row keeps the name that did not
+    /// resolve (`model_requested`), so a label that was a typo is visible
+    /// afterwards rather than silently the default.
     async fn workflow_model(
         &self,
         bot_id: Option<&str>,
@@ -854,6 +865,7 @@ impl EngineRpc {
         Ok(Some(NamedModel {
             binding: entry.binding(),
             label: entry.label.clone(),
+            requested: resolved.requested,
         }))
     }
 
@@ -1368,18 +1380,24 @@ impl EngineRpc {
 }
 
 /// What a caller named for a child or a judge to run (issue #142): the
-/// registry entry's binding, and the label it was registered under.
+/// registry entry's binding, the label it was registered under, and — when the
+/// registry's default answered a name nothing resolved — the name that was
+/// asked for.
 struct NamedModel {
     binding: zeron_proto::BotBinding,
     label: String,
+    requested: Option<String>,
 }
 
 /// Give a context the binding the caller named, keeping everything else the
-/// construction decided (sandbox, access, plan, model options).
+/// construction decided (sandbox, access, plan). Model options are harness- and
+/// model-scoped, so the parent's do not describe this model: they are cleared,
+/// exactly as a spawn starts from none rather than carrying another's.
 fn apply_model(config: &mut zeron_proto::ChatConfig, model: &NamedModel) {
     config.harness = model.binding.harness;
     config.model = model.binding.model.clone();
     config.reasoning = model.binding.reasoning;
+    config.model_options = Default::default();
 }
 
 /// A caller-supplied name, trimmed; `None` for an empty one.
@@ -1417,6 +1435,7 @@ fn fanout_view(fanout: &WorkflowFanOut) -> serde_json::Value {
             "chatId": child.chat_id,
             "model": child.model,
             "modelLabel": child.model_label,
+            "modelRequested": child.model_requested,
             "readOnly": child.read_only,
             "brief": child.brief,
             "startedAt": child.started_at,

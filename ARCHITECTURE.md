@@ -706,7 +706,13 @@ move.
   no verdict and is refused one by identity in the ledger. Separation is
   construction, not instruction text. `escalate` leaves the run where it is and
   waits for the person, who records their own verdict through the app's
-  connection with `judge: "person"`.
+  connection with `judge: "person"`. The construction is not the model: the
+  judge runs the work chat's configuration unless the caller names a `model` — a
+  registry purpose label or entry id — which is resolved through the same
+  `ModelRegistry::resolve_spawn` a spawn uses, and catalog-checked, before the
+  judging chat exists (issue #142). The `WorkflowJudgment` row keeps what it ran
+  on (`model`, `modelLabel`) and, when the registry's `default` answered a name
+  nothing resolved, the name that was asked for (`modelRequested`).
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the
@@ -755,13 +761,28 @@ prose.
 - **A fan-out is a row of the run.** `WorkflowFanOut` (`id, stage, visit, join,
   quorum, children, startedAt, joinedAt?, abandoned?`) sits on
   `WorkflowRun.fanouts`, and each `WorkflowChild` (`id, slot, label, chatId,
-  readOnly, brief, startedAt, sentAt?, outcome?`) is one chat. One open fan-out
+  model?, modelLabel?, modelRequested?, readOnly, brief, startedAt, sentAt?,
+  outcome?`) is one chat. One open fan-out
   per stage visit (`live_fanout()`), at most 8 children, unique labels,
   `JoinRule::{All, Any, Quorum}`. Every child is built by the engine, not by the
   parent's prose: a child of the work chat, no bot, read-only by construction
   unless the caller says `readOnly: false` (and even then it inherits the
   parent's sandbox, never a wider one), stamped with
   `ZERON_WORKFLOW_CHILD=<child id>`.
+- **A child may be routed by role.** `workflow_fanout` `action: start` takes an
+  optional `model` per child: a registry purpose label or entry id (issue #142),
+  resolved through `ModelRegistry::resolve_spawn` and the same catalog check a
+  spawn makes, before the first child chat is built — so a name with no answer
+  leaves no stray context behind. A named entry supplies the harness, model and
+  effort (model options are cleared, as a spawn starts from none); sandbox,
+  access and plan stay the construction's, so a read-only child on another model
+  is read-only still. Naming nothing inherits the parent's configuration: the
+  registry's `default` is a spawn's fallback, not a stage child's. A name nothing
+  answers is answered by that default when one is set — the row then keeps the
+  entry that ran (`modelLabel`) and the name asked for (`modelRequested`) — and
+  refused by name when there is none. The row is what makes "three candidates"
+  auditable rather than asserted: each child's `model` and `modelLabel` is
+  recorded, and `workflow_state` reports them.
 - **The child's surface is a report, not a lever.** `ZERON_WORKFLOW_CHILD`
   offers `workflow_state`, `workflow_skill` and `workflow_child_report` —
   nothing that advances, hands over deliverables, judges or fans out — and the
@@ -785,7 +806,8 @@ prose.
   with the abandonment visible.
 - **Idempotent start.** Asking again for the same stage and visit returns the
   same children and sends only the briefs a crash left unsent, so a restart
-  never duplicates a child that already ran; the fan-out count on a run is
+  never duplicates a child that already ran; a child already built is not
+  retuned by a `model` a later call names, and the fan-out count on a run is
   pruned to the last 20.
 - **Tools and boundary.** `workflow_fanout` (`action: start | join | record |
   abandon`) is offered where the stage's writes are offered

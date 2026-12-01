@@ -71,7 +71,9 @@ for the judgment and to act on it:
   wrote. Name `model` (a registered purpose label or entry id) to judge on a
   different model than the one that did the work: the ledger records which model
   judged, so "independently reviewed" is checkable afterwards. Omitted, the
-  judge inherits this chat's configuration.
+  judge inherits this chat's configuration; a name nothing answers runs the
+  registry's `default` when one is set (the row keeps the name you asked for),
+  and is refused by name when there is none.
 - On `advance`: `advance` to `merge-proposal` with `edge: "review-merge"` and a
   `note` that carries the judge's reason in one line. The verdict is spent by
   that move.
@@ -104,8 +106,14 @@ to compare, or verification by contexts that wrote none of what they read
 - Each child may name its own `model` (a registered purpose label or entry id),
   so one fan-out is several models rather than several copies of one, and
   `workflow_state` → `fanout` records which model each child ran on. Omitted, a
-  child inherits this chat's configuration. A name nothing answers is refused
-  before any child is built.
+  child inherits this chat's configuration. A name nothing answers is answered
+  by the registry's `default` entry when one is set — the same fallback a thread
+  start has — and the row keeps both the entry that ran (`modelLabel`) and the
+  name you asked for (`modelRequested`), so a typo is visible rather than
+  silently the default. With no default registered the name is refused before
+  any child is built. Asking again for the same stage and visit returns the
+  children already built: a `model` named on a second `start` does not retune a
+  child that is already running.
 - `join` is `all` (default), `any`, or `quorum` with a number. `action: "join"`
   waits a bounded time and then collects them: it refuses while a child is still
   running (naming it) and while the rule is unsatisfied (naming the ones that

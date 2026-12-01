@@ -366,6 +366,10 @@ pub struct NewChildSlot {
     pub model: Option<String>,
     /// The registry entry that model came from (its purpose label).
     pub model_label: Option<String>,
+    /// The name the caller asked for when the registry's `default` answered it
+    /// instead: `None` when the name resolved, so a label that did not is on the
+    /// row rather than inferred.
+    pub model_requested: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -871,6 +875,7 @@ impl WorkflowStore {
         chat_id: &str,
         model: Option<String>,
         model_label: Option<String>,
+        model_requested: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
         let chat_id = chat_id.trim().to_string();
@@ -941,6 +946,7 @@ impl WorkflowStore {
                 chat_id,
                 model,
                 model_label,
+                model_requested,
                 started_at: now,
                 sent_at: None,
             });
@@ -1087,6 +1093,7 @@ impl WorkflowStore {
                         chat_id: child.chat_id.trim().to_string(),
                         model: child.model,
                         model_label: child.model_label,
+                        model_requested: child.model_requested,
                         read_only: child.read_only,
                         brief: child.brief.trim().to_string(),
                         started_at: now,
@@ -1833,7 +1840,7 @@ mod tests {
             return run.clone();
         }
         store
-            .begin_judgment(&run.id, "judge-chat", now)
+            .begin_judgment(&run.id, "judge-chat", None, None, None, now)
             .expect("a judgment is allowed");
         store
             .record_verdict(
@@ -2364,14 +2371,18 @@ mod tests {
         let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
         // `implement` declares no judgment: asking for one is refused by name.
         let refused = store
-            .begin_judgment(&run.id, "judge-chat", now)
+            .begin_judgment(&run.id, "judge-chat", None, None, None, now)
             .unwrap_err();
         assert!(refused.contains("declares no judgment"), "{refused}");
         let run = step(&store, &run, "review", Some("implement-review"), now);
         // The run's own chat is not a judging context.
-        let refused = store.begin_judgment(&run.id, "t1", now).unwrap_err();
+        let refused = store
+            .begin_judgment(&run.id, "t1", None, None, None, now)
+            .unwrap_err();
         assert!(refused.contains("cannot judge it"), "{refused}");
-        let assigned = store.begin_judgment(&run.id, "judge-chat", now).unwrap();
+        let assigned = store
+            .begin_judgment(&run.id, "judge-chat", None, None, None, now)
+            .unwrap();
         let judgment = assigned.judgment.as_ref().expect("assigned");
         assert_eq!(judgment.stage, "review");
         assert_eq!(judgment.chat_id, "judge-chat");
@@ -2380,7 +2391,9 @@ mod tests {
         assert!(store.of_judge("t1").is_none());
         // One stage, one judge: a second assignment while the first runs is a
         // refusal that names the chat already working on it.
-        let refused = store.begin_judgment(&run.id, "another-judge", now).unwrap_err();
+        let refused = store
+            .begin_judgment(&run.id, "another-judge", None, None, None, now)
+            .unwrap_err();
         assert!(refused.contains("already running"), "{refused}");
         let sent = store.mark_judgment_sent(&run.id, now).unwrap();
         assert!(sent.judgment.as_ref().unwrap().sent_at.is_some());
@@ -2395,6 +2408,9 @@ mod tests {
                 chat_id: format!("chat-{label}"),
                 read_only: true,
                 brief: format!("verify it, as {label}"),
+                model: None,
+                model_label: None,
+                model_requested: None,
             })
             .collect()
     }
