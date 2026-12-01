@@ -310,18 +310,27 @@ descriptions as functions, and the pane's thread models in a component over
 `models.registry` — a bot made while the app runs, or a label registered by a
 tool call, shows without reopening the page.
 
-**The pane edits its thread models, shared or its own** (issue #106, ADR 0028).
-Its Model group is one section in two parts: **Bot**, the picker that writes
-the bot's binding, then **Thread**, the default and the purpose labels — each
-row a label and the composer's picker, which names the agent, so there is no
-Agent line and no harness row beside it. A pick on the default writes this
-bot's own `default` entry and **Not set** deletes it (the shared default
-inherits again); a pick on a label rewrites that entry in the scope it was made
-in; a label is added with its model and its scope (every bot's, or this bot's
-own) and deleted from its row. The precedence line above them — purpose label,
-this bot's default, the shared default, the bot's model — is the engine's own
-resolution, unchanged. A shared label this bot's own entry of the same name
-answers says it is overridden. Every write is `SetModelRegistryEntry` /
+**The pane edits its thread models, shared or its own** (issue #106, ADR 0028;
+its rows say values, ADR 0034). Its Model group is one section in two parts:
+**Bot**, the picker that writes the bot's binding, then **Thread**, the default
+and the purpose labels — each row a label and the composer's picker, which
+names the agent, so there is no Agent line and no harness row beside it. The
+rows say values, never how a model is resolved (issue #158): the default's
+control says **Not set** while this bot pins no default of its own, and the
+value line under it says what a thread with no purpose runs then — the shared
+default it inherits, or the bot's own model when there is none anywhere — in
+the picker's spelling, wrapping, so a long agent/model id reads whole (the
+chip's label is capped, so the value is not the chip's to say). An entry that
+pins an agent and no model is a value too (`claude-code · Agent default`: that
+agent's own default, a choice, not a gap), never a blank row. A pick on the
+default writes this bot's own `default` entry and clearing it deletes that
+entry (the shared default inherits again); a pick on a label rewrites that entry
+in the scope it was made in; a label is added with its model and its scope
+(every bot's, or this bot's own) and deleted from its row. A shared label this
+bot's own entry of the same name answers carries an **Overridden** badge. The
+engine's resolution — purpose label, this bot's default, the shared default, the
+bot's model — is unchanged; how it works is the docs' to explain, not a row's.
+Every write is `SetModelRegistryEntry` /
 `DeleteModelRegistryEntry` on the same watched registry, so the pane, the Bots
 page and the settings bot cannot disagree, and nothing here is UI-only.
 

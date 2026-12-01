@@ -3757,8 +3757,7 @@
       "model": {
         "none": "Not pinned",
         "failed": "The model wasn't changed",
-        "bot_row": "Model",
-        "bot_note": "The model this bot's own conversation runs. Its threads are below."
+        "bot_row": "Model"
       },
       "model_part": {
         "bot": "Bot",
@@ -3785,18 +3784,14 @@
       "threads": {
         "default": "Default",
         "default_unset": "Not set",
-        "default_own": "This bot's own default — it wins over the shared one.",
-        "default_shared": "The shared default, inherited: {model}.",
-        "default_binding": "No default set: a thread started without a purpose runs this bot's model.",
         "default_failed": "The default wasn't changed",
-        "precedence": "A thread started with a purpose label runs that preset. Without one it runs this bot's default, then the shared default, then this bot's model. A label nothing answers is still refused.",
         "presets": "Purpose labels",
-        "empty": "No purpose labels yet: a thread started without one runs the default above.",
+        "empty": "None",
         "scope_bot": "This bot",
         "scope_shared": "Every bot",
         "scope_this_bot": "Just {name}",
         "scope": "Who it's for",
-        "overridden": "Overridden here: this bot's own entry of this label is what its threads run.",
+        "overridden": "Overridden",
         "preset_none": "Agent default",
         "preset_model": "Preset model",
         "preset_choose": "Choose a model",

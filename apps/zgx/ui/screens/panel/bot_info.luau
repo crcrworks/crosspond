@@ -461,6 +461,39 @@ local function effort_of(pinned: { reasoning: string? }?): string
 	return ""
 end
 
+-- A model as a row shows it: the picker's spelling and the effort it pins
+-- (`opencode-go/deepseek-v4.1-flash · high`), or a harness with no model — a
+-- real choice, the agent's own default, not a gap — as `claude-code · agent
+-- default` (the words `BotModels.describe` uses). "" where nothing is pinned,
+-- not even a harness. The pane says a model as this value, never as a sentence
+-- about it (issue #158).
+local function model_value(pinned: { harness: string?, model: string?, reasoning: string? }?): string
+	local model = wired(pinned)
+	local level = effort_of(pinned)
+	if model ~= "" then
+		return if level == "" then model else `{model} · {level}`
+	end
+	local harness = if pinned and type(pinned.harness) == "string" then pinned.harness else ""
+	if harness ~= "" then
+		return `{harness} · {locale.t("panel.bot_info.threads.preset_none")}`
+	end
+	return ""
+end
+
+-- What answers a thread with no purpose while this bot pins no default of its
+-- own (issue #158): the shared default it inherits, or — with none anywhere —
+-- the model this bot's conversation runs. "" when nothing does: the row's own
+-- control then says "Not set". A long agent/model id is the row's to wrap, not
+-- the chip's to cut off.
+local function inherited_value(bot: string): string
+	local found = BotModels.default_of(bot)
+	if found then
+		return if found.scope == "shared" then model_value(found.entry) else ""
+	end
+	local b = live_bot(bot)
+	return model_value(if b then b.backend else nil)
+end
+
 -- The bot's name, editable here (`RenameBot`): the field holds what is
 -- being typed, and follows the bot's row whenever it is not being typed in
 -- (a name changed from Settings → Bots, or by the settings bot).
@@ -861,6 +894,8 @@ local function default_picker(bot: string): Node
 			return if level == "" then nil else level
 		end,
 		none = locale.t("panel.bot_info.threads.default_unset"),
+		-- (The one word does double duty: the chip's while nothing is pinned
+		-- here, and the clear action's, `ModelSetting`'s default.)
 		label = locale.t("panel.bot_info.threads.default"),
 		harnesses = harnesses,
 		models = catalog_models,
@@ -978,12 +1013,9 @@ local PresetRow = ui.component(function(props: { bot: string, entry: string }): 
 		ui.show(function(): boolean
 			return built.bot == nil and own_label(props.bot, built.label) ~= nil
 		end, function(): Node
-			return ui.text {
-				locale.t("panel.bot_info.threads.overridden"),
+			return ui.row {
 				w_full = true,
-				wrap = true,
-				text_size = SUB,
-				color = "$text.secondary",
+				badge.Badge { locale.t("panel.bot_info.threads.overridden"), tone = "neutral", size = "sm" },
 			}
 		end),
 		ui.show(renaming, function(): Node
@@ -1007,32 +1039,19 @@ local ThreadModels = ui.component(function(props: { bot: string }): Node
 	local purposes = ui.computed(function(): { BotModels.Entry }
 		return BotModels.purposes_of_bot(props.bot)
 	end)
+	-- What answers while this bot pins no default of its own: the shared default
+	-- it inherits, or its own model when there is none anywhere (issue #158).
+	-- Said as a value of its own, wrapping, so a long agent/model id reads whole
+	-- (the chip cuts a long label off at the row's width).
+	local answers = ui.computed(function(): string
+		return inherited_value(props.bot)
+	end)
 	local function adding(): boolean
 		return adding_preset:get()[props.bot] == true
-	end
-	-- Which scope answers a thread with no purpose: this bot's own default, the
-	-- shared one it inherits, or — with neither — its own model (issue #78).
-	local function note(): string
-		local found = BotModels.default_of(props.bot)
-		if found == nil then
-			return locale.s("panel.bot_info.threads.default_binding")
-		end
-		if found.scope == "bot" then
-			return locale.s("panel.bot_info.threads.default_own")
-		end
-		return locale.s("panel.bot_info.threads.default_shared", { model = BotModels.describe(found.entry) })
 	end
 	return ui.column {
 		w_full = true,
 		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.threads.precedence"),
-			w_full = true,
-			wrap = true,
-			py = "$space.1",
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
 		ui.column {
 			w_full = true,
 			gap = "$zeron.space.hair",
@@ -1044,7 +1063,19 @@ local ThreadModels = ui.component(function(props: { bot: string }): Node
 				color = "$text.secondary",
 			},
 			default_picker(props.bot),
-			ui.text { note, w_full = true, wrap = true, text_size = SUB, color = "$text.tertiary" },
+			ui.show(function(): boolean
+				return answers:get() ~= ""
+			end, ui.text {
+				function(): string
+					return answers:get()
+				end,
+				id = "panel-bot-info-thread-default-answers",
+				w_full = true,
+				wrap = true,
+				py = "$space.1",
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
 		},
 		ui.row {
 			w_full = true,
@@ -1832,8 +1863,9 @@ function M.Pane(props: Props): Node
 			end),
 			-- One Model section (issue #106): the model this bot's own
 			-- conversation runs, then the thread models its spawns fall back to and
-			-- may be named — each row a picker with what it configures said over
-			-- it. The picker names the agent itself, so there is no separate
+			-- may be named — each row a label and its value, with nothing said
+			-- about how a model is resolved (issue #158: the docs' to explain).
+			-- The picker names the agent itself, so there is no separate
 			-- Agent/harness line to read twice.
 			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
 				local model = if bot and bot.backend then bot.backend.model else nil
@@ -1857,13 +1889,6 @@ function M.Pane(props: Props): Node
 							color = "$text.secondary",
 						},
 						model_fields(bot.id),
-						ui.text {
-							locale.t("panel.bot_info.model.bot_note"),
-							w_full = true,
-							wrap = true,
-							text_size = SUB,
-							color = "$text.tertiary",
-						},
 					},
 					rule(),
 					part("panel-bot-info-model-part-thread", locale.s("panel.bot_info.model_part.thread")),
