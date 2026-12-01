@@ -19,10 +19,21 @@
 //!
 //! (The counts are the issue's; measuring the same way here lands within a few
 //! dozen bytes of them, the surface a run is offered differing slightly.)
-//! Nothing in that split says whether the harness counts bytes, characters,
+//!
+//! That budget was not enough. In issue #174 a live Settings bot — after a
+//! session restart, not in a fresh one — was handed every tool by the engine
+//! and its model-facing table still lacked `create_bot`, `automation` and the
+//! rest of the largest declarations: exactly the group that had been sitting
+//! just under 2048 (measured here: `create_bot` 2038, `show_visual` 2038,
+//! `workflow_fanout` 2027, `automation` 2014, `create_theme` 1975). The tool
+//! that cannot create bots is the one a system needs most, so the budget
+//! below was lowered to leave real margin, and the settings bot's own
+//! conversation became one of the shapes the guard measures.
+//!
+//! Nothing in either split says whether the harness counts bytes, characters,
 //! tokens or schema complexity, so the budget below is conservative on
-//! purpose: it sits below the largest declaration that was *kept* (2340
-//! bytes), rather than at the observed boundary.
+//! purpose: it sits well below the smallest declaration that was *dropped*
+//! (2038 bytes, issue #174), rather than near the largest one observed.
 //!
 //! A compacted declaration says the same thing in fewer words: the tool's
 //! description keeps the behaviour a caller must know, and each property keeps
@@ -45,12 +56,21 @@ use crate::zeron::Delegation;
 /// ones: the name, the description, and the serialized input schema, the same
 /// measure the evidence above uses.
 ///
-/// Antigravity kept 2340 bytes and dropped 2783, so 2048 leaves ~13% of margin
-/// under the largest declaration it was seen to keep. It is not a guess at the
-/// harness's real limit (which may not even be bytes): it is the budget we can
-/// defend, and the tests in this module hold every declaration Antigravity is
-/// offered to it.
-pub(super) const DROPPED_DECLARATION_BUDGET: usize = 2048;
+/// 1536 sits a quarter under the *smallest* declaration Antigravity was seen to
+/// drop in the live run of issue #174 (`create_bot`, 2038 bytes) — not at, or
+/// just under, the largest one it was seen to keep (2340 in the issue #107
+/// evidence, which its own budget of 2048 was measured against). That run
+/// shows the earlier reading was too generous by about a third: a declaration
+/// of 2014 bytes (`automation`) went missing, so the harness's real limit is at
+/// most 2038 and quite possibly lower. What it measures — bytes, characters,
+/// tokens, schema complexity — is still unknown, so the margin has to absorb a
+/// measure that is not bytes at all: 1536 is 25% under the lowest size known to
+/// be dropped, and 34% under the size once known to be kept. It is a budget we
+/// can defend, not a guess at the harness's limit, and the tests in this module
+/// hold every declaration Antigravity is offered to it, in every shape a run is
+/// handed — a plain chat, a bot's conversation, and the settings bot's, where
+/// `create_bot` lives.
+pub(super) const DROPPED_DECLARATION_BUDGET: usize = 1536;
 
 /// Does this harness drop a tool declaration it finds too large (issue #107)?
 ///
@@ -119,13 +139,17 @@ fn compact(tool: &ToolDef, delegation: Delegation) -> ToolDef {
 /// except that `mode` and `wake` stand where `wait` did (the full parent text
 /// is `delegation::CREATE_CHAT`), so the words here say that and not `wait`.
 const CREATE_CHAT_PARENT: &str = "A child chat for work you hand off: `prompt` holds the whole \
-     task and it runs in the background, so the result wakes you (`mode`, `wake`). For several at \
-     once use `create_chats`.";
+     task, `kind` subagent (default), side or chat, and it runs in the background, so the result \
+     wakes you (`mode`, `wake`). Also `project`, `device`, `harness`, `model`, `reasoning`, \
+     `sandbox`, `access`, `plan`, `title`, `branch`, `cwd`, `cloud`, `parent`, `timeout_secs`. \
+     For several at once use `create_chats`.";
 
 /// A delegating parent's `create_chats`: one `wake` per request, so the text
 /// has to say what `all` means.
-const CREATE_CHATS_PARENT: &str = "Several children at once: each request takes `create_chat`'s \
-     arguments and its own `prompt`, and `wake: \"all\"` on each wakes you once, when every one has \
+const CREATE_CHATS_PARENT: &str = "Several children at once: `requests` holds one per chat, each \
+     taking `create_chat`'s arguments — `prompt`, `kind`, `project`, `device`, `harness`, `model`, \
+     `reasoning`, `sandbox`, `access`, `plan`, `title`, `branch`, `cwd`, `cloud`, `parent`, \
+     `mode`, `wake`, `timeout_secs` — and `wake: \"all\"` on each wakes you once, when every one has \
      settled. Results keep request order and carry per-request errors.";
 
 /// The compact description of a tool whose full one is over budget. `None`
@@ -145,22 +169,24 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
     }
     Some(match name {
         super::AUTOMATION => {
-            "A standing wiring: when a moment comes (`once`), a schedule comes round \
-             (`recurring`), or something outside happens (`event`), wake yourself with a \
-             `prompt`. A run has none of this conversation, so write the prompt as a goal and \
-             link state. It works in a thread of its own and comes back here as a \
-             `[result for …]` turn. `pause`, `resume` and `delete` act on one by name or id; \
-             `automations` lists what you hold; `automation_runs` shows what one did."
+            "A standing wiring: `kind` is `once` (a moment), `recurring` (a schedule) or `event` \
+             (outside happens), waking you with a `prompt` — a run has none of this conversation, \
+             so write it as a goal and link state. It works in a `thread` of its own (`main`: this \
+             one) and comes back as a `[result for …]` turn. `at` is RFC 3339 in `timezone`; \
+             `cron` is five fields, minute first; `source` is `mail` or `ci`; `filters` are \
+             `{ field, is }` or `{ field, contains }`, all matching; `whenMissed` says what a slot \
+             the engine slept through does (`catchUp` once, `skip` lets it go); `keepRunning` \
+             fires while the person is away. `action` is `create`/`list`/`pause`/`resume`/`delete` \
+             on one `automation` by `name` or id; `automations` lists them; `automation_runs` \
+             shows what one did."
         }
         super::COMMITMENT => {
-            "A durable obligation you still owe, kept in the engine's ledger rather than in prose. \
-             `create` with `title`, optional `description`, `checkAt` (when the watchdog looks \
-             next; an hour from now if omitted) and typed `refs`; `update` moves `checkAt` or says \
-             `waitingUser`; `close` needs a resolution — `done`, `cancelled`, or `superseded` when \
-             another object carries it. When a check comes due, the engine wakes you with an \
-             `[owed]` turn. When the future work has a shape, use that object instead — an \
-             `automation` for a future run, `create_thread` for work to do now, a task, a decision \
-             — and write a commitment only for an obligation nothing else carries."
+            "A durable obligation you still owe, kept in the engine's ledger. \
+             `create` with `title`, optional `description`, `checkAt` (when the watchdog looks; an \
+             hour if omitted) and `refs`; `update` moves `checkAt` or says `waitingUser`; `close` \
+             takes a resolution — `done`, `cancelled`, or `superseded` when another object carries \
+             it. A due check wakes you with an `[owed]` turn. When the work has a shape — an \
+             `automation`, a `create_thread`, a task, a decision — use that instead."
         }
         super::CREATE_THREAD => {
             "Start a thread of your own for work rather than conversation: the default place for \
@@ -185,74 +211,82 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `update_task`."
         }
         "create_chat" => {
-            "Create a child chat to delegate work to. Give the whole task in `prompt`; it returns \
-             as soon as the chat starts unless you ask it to `wait` for the first reply. `kind` \
-             subagent (the default), side, or chat; delegation is one level deep. For several at \
-             once use `create_chats`."
+            "Create a child chat to delegate work to: `prompt` holds the whole task, `kind` is \
+             subagent (default), side or chat, and `wait` blocks for the first reply. Also \
+             `project`, `device`, `harness`, `model`, `reasoning`, `sandbox`, `access`, `plan`, \
+             `title`, `branch`, `cwd`, `cloud`, `parent`, `timeout_secs`. Delegation is one level \
+             deep; for several at once use `create_chats`."
         }
         "create_chats" => {
-            "Create several chats at once: each request takes `create_chat`'s arguments and its own \
-             `prompt`, and they all start together. Results keep request order and carry per-request \
-             errors; successful requests are not rolled back."
+            "Create several chats at once: `requests` holds one per chat, each taking \
+             `create_chat`'s arguments — `prompt`, `kind`, `project`, `device`, `harness`, `model`, \
+             `reasoning`, `sandbox`, `access`, `plan`, `title`, `branch`, `cwd`, `cloud`, `parent`, \
+             `wait`, `timeout_secs` — and they start together. Results keep request order and carry \
+             per-request errors; successful requests are not rolled back."
+        }
+        super::commands::RUN_COMMAND => {
+            "Run a shell command here or on any other online device of the person's \
+             (`list_devices`; a Cloud machine must be awake), like your own shell tool: builds, \
+             tests, git, package managers, scripts, servers. It runs in their shell (PowerShell on \
+             Windows) with the PATH their login shell sets, and no input. The working directory \
+             carries over between commands on a device (`cd` sticks; variables don't); it starts \
+             in `cwd`, or your chat's folder, or home. Returns `output` (stdout and stderr; long \
+             output keeps its start and end), `exitCode` and `timedOut`: what still runs at \
+             `timeout_secs` (default 120, at most 600) is killed with everything it started, and \
+             anything it left running ends with it. For something that keeps running — a dev \
+             server, a watcher, a long build — pass `background: true`: it returns an `id` at once; \
+             read its output with command_output and stop it with stop_command, and it stops when \
+             this chat is archived or deleted. Only a chat with full access may use this."
         }
         super::SHOW_VISUAL => {
             "Show an interactive visual (chart, table, dashboard, diagram, simulation, 3D view) \
-             inline in this chat, above your final text reply; call it before writing that reply. \
-             The reader sees it, so the reply adds only what the visual does not say. For an image \
-             file, use `show_image`.\n\n\
-             `script` is Luau (Lua 5.1 plus `+=`, `continue`, `if` expressions) in a sandbox with no \
-             I/O: build state with `ui.state { … }` and data at the top level, then \
-             `return function() return ui.column { … } end`. Crosspond calls the view again after \
-             every handler, so a handler only assigns to state. Elements: `ui.column`, `ui.row`, \
-             `ui.grid`, `ui.text`, `ui.span`, `ui.stat`, `ui.table`, `ui.chart`, `ui.rule`, \
-             `ui.space`, `ui.link`, `ui.tabs`, `ui.toggle`, `ui.slider`, `ui.button`, `ui.canvas`, \
-             `ui.scene`, `ui.shader`. Nodes are props tables: children are the array part, strings \
-             are text, unknown props are errors. A canvas draws with `g:line`, `g:polyline`, \
-             `g:polygon`, `g:rect`, `g:circle`, `g:arc`, `g:text`; a scene draws with `s:box`, \
-             `s:sphere`, `s:cylinder`, `s:surface`, `s:mesh`, `s:line`, `s:path`, `s:point`, \
-             `s:label`, `s:grid`, `s:axes`, `s:model`; a shader is a Shadertoy-style \
-             `mainImage` with `iResolution`, `iTime`, `iMouse`, `iChannelN` and `inputs`. Colors \
-             are theme tokens (`text`, `muted`, `faint`, `accent`, `on-accent`, `success`, \
-             `warning`, `danger`, `border`, `chart1`–`chart6`), never hex (scene materials \
-             excepted). Layout nodes carry no fill, border, shadow or padding: a visual is part of \
-             the reply, not a card. Hover must not change its height. Crosspond runs the \
-             script first and returns the first error with its line: fix it and call again."
+             inline in this chat, above your final text reply: call it before that reply. For an \
+             image file use `show_image`.\n\n\
+             `script` is Luau in a sandbox with no I/O: state and data at the top level \
+             (`ui.state { … }`), ending with `return function() return ui.column { … } end`. \
+             Crosspond calls the view again after every handler: a handler only assigns to state. \
+             Nodes are props tables (children in the array part); unknown props are errors: `ui.` \
+             column, row, grid, text, span, stat, table, chart, rule, space, link, tabs, toggle, \
+             slider, button, canvas, scene, shader. A canvas draws with `g:` line, polyline, \
+             polygon, rect, circle, arc, text; a scene with `s:` box, sphere, cylinder, surface, \
+             mesh, line, path, point, label, grid, axes, model; a shader is Shadertoy-style \
+             `mainImage` with `iResolution`, `iTime`, `iMouse`, `iChannelN`, `inputs`. Colors are \
+             theme tokens, never hex (scene materials excepted); an unknown one lists them. \
+             Layout nodes carry no fill, border, shadow or padding. Hover must not change its \
+             height. Crosspond returns the first error with its line: fix it and call again."
         }
         super::themes::CREATE_THEME => {
-            "Make a theme of yours on this device: `name` and a `light` and/or `dark` palette, or \
-             `vscode` (a VS Code colour theme's JSON). A palette's colours are \"#rrggbb\": \
-             `background`, `raised`, `text`, `muted`, `faint`, `accent`, `danger`, `warning`, \
-             `success`, and `syntax` — 12 colours in this order: comment, keyword, string, number, \
-             type, function, property, variable, punctuation, tag, attribute, invalid. Optional: \
-             `shell`, `card`, `terminal`, `ansi` (16). Returns its id and `adjusted` (colours the \
-             window shifted to stay readable)."
+            "Make a theme: `name` with a `light` and/or `dark` palette of \"#rrggbb\" \
+             colours, or `vscode` (a VS Code colour theme's JSON). `syntax` is the 12 syntax \
+             colours in this order: comment, keyword, string, number, type, function, property, \
+             variable, punctuation, tag, attribute, invalid. Returns its `id` and `adjusted`."
         }
         super::themes::UPDATE_THEME => {
-            "Change one of your themes (`list_themes`: editable): rename it, give a scheme a new \
-             `light`/`dark` palette, or take a scheme away with null. Its ids stay, so while it is \
-             worn the window restyles at once. Palette keys are `create_theme`'s. Built-in and \
-             template themes are read-only: copy one with `create_theme`."
+            "Change a theme of yours (`list_themes`: editable): its `name`, a `light`/`dark` \
+             palette, or a scheme taken away with null (palette keys are `create_theme`'s). Its \
+             `id` stays, so while it is worn the window restyles at once. Built-in and template \
+             themes are read-only: copy one with `create_theme`."
         }
         super::WORKFLOW_FANOUT => {
-            "Fan this stage out into independent children, then join them. \
-             `action: start` with two or more `children` (a `label` and a `brief` each) builds one \
-             chat per child — read-only unless it says `readOnly: false` — and sends it that \
-             brief; a child's `cwd` is the worktree it runs in. `join` is `all` (default), `any`, \
-             or `quorum` with a number. `action: join` waits a bounded time and refuses while a \
-             child runs or the rule is unmet. `action: record` writes down a `child` that \
-             cannot report for itself (`outcome` `failed` or `cancelled`; only the child says it \
-             succeeded). `action: abandon` gives up on the rest, with a `reason`. One fan-out per \
-             stage visit: asking again returns them."
+            "Fan this stage out into independent children, then join them. `action` is `start`, \
+             `join`, `record` or `abandon`. `start` with two or more `children` (`label`, `brief` \
+             each, and `model`) builds one chat per child — read-only unless `readOnly: false` — \
+             and sends it that brief; `cwd` is the worktree it runs in. `join` is `all` (default), \
+             `any`, or `quorum` (`quorum` says how many). `join` waits a bounded time and refuses \
+             while a child runs or the rule is unmet. `record` writes down a `child` that cannot \
+             report for itself (`outcome` `failed` or `cancelled`; only the child says it \
+             succeeded), and `abandon` gives up on the rest (`reason`). One fan-out per stage \
+             visit."
         }
         super::mcp_servers::REQUEST_MCP_CHANGE => {
             "Ask to change the person's MCP servers: `add` one (a `preset` by id, a remote server \
              by https `url`, or a `command` run on this device), `remove`, `enable` or `disable` \
-             one (by id or agentName, from `list_mcp_servers`). Nothing changes until the person \
-             allows it in Crosspond's window, which shows them what you asked and why: you cannot \
-             allow it for them, and a server that signs in opens its sign-in in their browser once \
-             allowed. A server that takes an API key cannot be asked for (it would carry the key): \
-             ask the person to add it in Settings → MCP. With `wait_secs` it waits for their \
-             answer; otherwise it returns the request's id at once."
+             one (by id or agentName). Nothing changes until the person allows it in Crosspond's \
+             window, which shows what you asked and why: you cannot allow it for them, and a server \
+             that signs in opens its sign-in in their browser. A server that takes an API key \
+             cannot be asked for (it would carry the key): ask the person to add it in Settings → \
+             MCP. With `wait_secs` it waits for their answer, otherwise it returns the \
+             request's `id`."
         }
         _ => return None,
     })
@@ -267,113 +301,101 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
 /// tool's schema under `requests`, and those fields are that tool's.
 fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
     match (tool, property) {
-        (super::SHOW_VISUAL, "script") => Some("The Luau script (see the description)."),
-        (super::SHOW_VISUAL, "assets") => Some("Files the script uses: name -> path."),
-        ("create_chat", "kind") | ("create_chats", "kind") => {
-            Some("subagent (default), side, chat.")
-        }
-        ("create_chat" | "create_chats", "wait") => Some("Wait for the first reply."),
-        (super::COMMITMENT, "checkAt") => Some("When to check next (RFC 3339; an hour by default)."),
-        (super::COMMITMENT, "commitment") => Some("Its id, id prefix, or exact title."),
-        (super::COMMITMENT, "description") => Some("The detail your future self needs."),
-        (super::COMMITMENT, "note") => Some("For close: why, in one line."),
-        (super::COMMITMENT, "refs") => Some("Typed links the engine reads."),
-        (super::COMMITMENT, "resolution") => Some("For close: `done`, `cancelled`, `superseded`."),
-        (super::COMMITMENT, "sourceChatId") => Some("Where it was raised, if not here."),
-        (super::COMMITMENT, "sourceThreadId") => Some("The thread it was raised in."),
-        (super::COMMITMENT, "status") => Some("For update: `inProgress` or `waitingUser`."),
-        (super::COMMITMENT, "title") => Some("For create: what is owed, in one line."),
-        ("create_chat" | "create_chats", "mode") => Some("async (default) or wait (blocks)."),
-        ("create_chat" | "create_chats", "wake") => Some("each (default) or all."),
-        ("create_chat" | "create_chats", "prompt") => Some("The whole task for the child."),
-        ("create_chat" | "create_chats", "project") => Some("A linked project to work in."),
-        ("create_chat" | "create_chats", "device") => Some("Run it on that device."),
-        ("create_chat" | "create_chats", "cloud") => Some("A Cloud machine of its own."),
-        ("create_chat" | "create_chats", "branch") => Some("A branch label."),
-        ("create_chat" | "create_chats", "cwd") => Some("A directory there."),
-        ("create_chat" | "create_chats", "title") => Some("A title to record."),
-        ("create_chat" | "create_chats", "harness") => Some("A harness id."),
-        ("create_chat" | "create_chats", "model") => Some("A purpose label or id."),
-        ("create_chat" | "create_chats", "reasoning") => Some("Low, medium, high, max."),
-        ("create_chat" | "create_chats", "sandbox" | "access") => {
-            Some("No wider than this chat's.")
-        }
-        ("create_chat" | "create_chats", "plan") => Some("Plan before changing."),
-        ("create_chat" | "create_chats", "parent") => Some("Parent chat."),
-        // Its full declaration carries no description either.
-        ("create_chat" | "create_chats", "timeout_secs") => None,
+        // A palette names twenty keys and repeats itself under `light` and
+        // `dark`, so the words for it live in the tool's description — which
+        // names each of these — rather than twice in the schema.
+        (
+            super::themes::CREATE_THEME | super::themes::UPDATE_THEME,
+            "light" | "dark" | "name",
+        ) => None,
+        (super::themes::CREATE_THEME, "vscode") => None,
+        (super::themes::UPDATE_THEME, "id") => None,
+        // The tools the lower budget newly compacts keep the words their own
+        // fields need: these names mean different things elsewhere (`text` is
+        // a colour in a theme palette), so they are not generic.
+        (super::MESSAGE_BOT, "bot" | "botId") => Some("Its id, prefix, or name."),
+        (super::MESSAGE_BOT, "text") => Some("What to say."),
+        (super::MESSAGE_BOT, "reply") => Some("This answers its message."),
+        (super::MESSAGE_BOT, "expects_reply") => Some("This asks for an answer."),
+        (super::MESSAGE_BOT, "expectation_id") => Some("The wait this reply closes."),
+        (super::WORKFLOW_STATE, "note" | "task") => Some("For start."),
+        (super::bots_admin::CREATE_BOT, "purpose") => Some("What the bot looks after."),
+        (super::bots_admin::CREATE_BOT, "projects") => Some("The projects it works in."),
+        (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "bot") => Some("Its id, prefix, or name."),
+        (super::SHOW_VISUAL, "script") => Some("The Luau script."),
+        (super::SHOW_VISUAL, "assets") => Some("Files it uses: name -> path."),
+        // `run_command`'s own command, not an MCP server's (the generic
+        // `command` below is `request_mcp_change`'s).
+        (super::commands::RUN_COMMAND, "command") => Some("The shell command."),
+        (super::commands::RUN_COMMAND, "background") => Some("Keep it running; returns an id."),
+        (super::commands::RUN_COMMAND, "cwd") => None,
+        (super::commands::RUN_COMMAND, "timeout_secs") => Some("Seconds before it is killed."),
+        // Every field is named in the tool's own description: a line of schema
+        // prose costs ~24 bytes in the JSON around it, and this declaration has
+        // none to spare.
+        ("create_chat" | "create_chats", _) => None,
         // Automation's own fields: a run has none of this conversation, so
         // its prompt is a goal for a future self. Kept to that tool, so a
         // later tool with a `kind` or a `thread` of its own does not inherit
         // its wording.
-        (super::AUTOMATION, "automation") => Some("Its id, id prefix, or exact name."),
-        (super::AUTOMATION, "kind") => Some("`once`, `recurring` or `event`."),
-        (super::AUTOMATION, "at") => {
-            Some("For once: RFC 3339 or `tomorrow at 8:00`, read in `timezone`.")
+        // Named in the description instead: a schema line's ~24 bytes of JSON
+        // around it cost more than the words are worth at this budget.
+        (super::AUTOMATION, _) => None,
+        (super::COMMITMENT, "checkAt") => Some("When to check next (RFC 3339)."),
+        (super::COMMITMENT, "commitment") => Some("Its id, prefix, or exact title."),
+        (super::COMMITMENT, "description") => Some("The detail."),
+        (super::COMMITMENT, "note") => Some("Why, in one line."),
+        (super::COMMITMENT, "refs") => Some("Typed links the engine reads."),
+        (super::COMMITMENT, "resolution") => Some("`done`, `cancelled`, `superseded`."),
+        (super::COMMITMENT, "sourceChatId") => Some("Where it was raised."),
+        (super::COMMITMENT, "sourceThreadId") => Some("The thread it was raised in."),
+        (super::COMMITMENT, "status") => Some("`inProgress` or `waitingUser`."),
+        (super::COMMITMENT, "title") => Some("What is owed, in one line."),
+        (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
+        (super::WORKFLOW_FANOUT, _) => None,
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "wait_secs") => {
+            Some("Seconds to wait (default 0).")
         }
-        (super::AUTOMATION, "timezone") => Some("An IANA zone (`Asia/Tokyo`)."),
-        (super::AUTOMATION, "cron") => {
-            Some("For recurring: five fields, minute first (`0 7 * * *`).")
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "preset") => Some("A preset's id."),
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "server") => Some("Its id or agentName."),
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "account") => {
+            Some("An account name (Work, Personal).")
         }
-        (super::AUTOMATION, "source") => {
-            Some("For event: the intake to listen on (`mail`, `ci`).")
-        }
-        (super::AUTOMATION, "filters") => {
-            Some("For event: `{ field, is }` or `{ field, contains }`, all match.")
-        }
-        (super::AUTOMATION, "whenMissed") => {
-            Some("`catchUp` fires once and says what it covers; `skip` lets it go.")
-        }
-        (super::AUTOMATION, "thread") => Some("`child` (default, its own thread) or `main` (here)."),
-        (super::AUTOMATION, "keepRunning") => Some("Fire even while the person is away."),
-        (super::AUTOMATION, "prompt") => {
-            Some("The goal for your future self — what to do and how you will know it is done.")
-        }
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "url") => Some("An https URL."),
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "command") => Some("A stdio server command."),
+        (super::mcp_servers::REQUEST_MCP_CHANGE, "args") => Some("Its arguments."),
         _ => match property {
-            "action" => Some("What to do (see the description)."),
+            "action" => Some("What to do."),
             "name" => Some("What it is called."),
-            "title" => Some("A title to show."),
-            "label" => Some("For start: the child's label."),
-            "brief" => Some("The whole task: what to achieve and how you will know it is done."),
-            "criteria" => Some("The person's acceptance criteria, frozen with the run."),
-            "workflow" => Some("`development` to walk a workflow; omit for a plain task."),
-            "project" => Some("A linked project (id or name): the work happens in its checkout."),
+            "title" => Some("A title."),
+            "label" => Some("A unique label."),
+            "brief" => Some("The whole task."),
+            "criteria" => Some("The person's acceptance criteria."),
+            "workflow" => Some("`development`, or omit for a plain task."),
+            "project" => Some("A linked project."),
             "device" => Some("Run it on that device."),
-            "model" => Some("A registered purpose label or id."),
-            "harness" => Some("A harness id (`list_harnesses`)."),
-            "parent" => Some("Parent chat (id, prefix, or title)."),
-            "reasoning" => Some("Low, medium, high, or max."),
+            "model" => Some("A purpose label or id."),
+            "harness" => Some("A harness id."),
+            "parent" => Some("Parent chat."),
+            "reasoning" => Some("low, medium, high, or max."),
             "sandbox" | "access" => Some("No wider than this chat's."),
-            "plan" => Some("Plan before changing anything."),
-            "cloud" => Some("A Cloud machine of its own."),
-            "timeout_secs" => Some("How long to wait, in seconds."),
-            "requests" => Some("One request per chat, each with this tool's single-chat arguments."),
+            "plan" => Some("Plan before changing."),
+            "cloud" => Some("A Cloud machine."),
+            "timeout_secs" => Some("Seconds to wait."),
+            "requests" => Some("One per chat."),
             "id" => Some("Its id, from the listing tool."),
-            "light" | "dark" => Some("That scheme's palette (see the description)."),
-            "vscode" => Some("Instead of palettes: a VS Code colour theme's JSON."),
-            "children" => Some(
-                "For start: two or more children, each with a unique `label` and a self-contained `brief`.",
-            ),
-            "readOnly" => Some("Default true: a read-only child cannot edit what it checks."),
+            "readOnly" => Some("Default true."),
             // Named in the tool description instead: one sentence covers it.
             "cwd" => None,
-            "join" => Some("For start: `all` (default), `any`, or `quorum` with `quorum`."),
-            "quorum" => Some("For start with `join: quorum`: how many children must succeed."),
-            "child" => Some("For record: the child's label, its id or its chat."),
-            "outcome" => Some("For record: `failed` or `cancelled` (only the child says it succeeded)."),
+            "light" | "dark" => None,
+            "vscode" => None,
             "reason" => Some("Why, in your words."),
-            "preset" => Some("For add: a preset's id (`list_mcp_servers`)."),
-            "url" => Some("For add: a remote MCP server's https URL."),
-            "auth" => Some("For add with url: how it signs in (`oauth`, the default, or `none`)."),
-            "command" => Some("For add: a command that runs a stdio MCP server on this device."),
-            "args" => Some("For add with command: its arguments."),
-            "account" => Some("For add: an account name (Work, Personal)."),
-            "server" => Some("For remove/enable/disable: its id or agentName."),
-            "wait_secs" => Some("Wait up to this long for the person's answer (default 0)."),
             _ => None,
         },
     }
 }
+
 /// Replace every property's description with its short one, or take it away:
 /// the structure (types, enums, defaults, `required`) is left exactly as it is.
 fn compact_schema(schema: &mut Value, tool: &str) {
@@ -468,9 +490,26 @@ mod tests {
     /// Every shape a run can be handed, so a tool added later is measured too.
     fn origins() -> Vec<(&'static str, Origin)> {
         let bot = bot_origin(Some(HarnessId::Antigravity));
+        // The settings bot's own conversation is where `create_bot` and the
+        // other settings-only tools are offered, and the live run in issue
+        // #174 lost `create_bot` from exactly there: a bot with a settings
+        // origin is the shape the size guard has to measure (issue #174).
+        let settings = Origin {
+            bot_id: Some(zeron_proto::SETTINGS_BOT_ID.into()),
+            ..bot.clone()
+        };
         vec![
             ("plain chat", Origin { chat_id: Some("chat-plain".into()), device_id: Some("dev-local".into()), ..bot.clone() }),
             ("bot conversation", bot.clone()),
+            ("settings bot conversation", settings.clone()),
+            ("settings bot thread", Origin { bot_id: None, ..settings.clone() }),
+            (
+                "settings bot thinking",
+                Origin {
+                    delegation: Delegation::Parent,
+                    ..settings.clone()
+                },
+            ),
             ("bot thread", Origin { bot_id: None, ..bot.clone() }),
             ("judge", Origin { workflow_judge: Some("run-1".into()), ..bot.clone() }),
             ("child", Origin { workflow_child: Some("child-1".into()), ..bot.clone() }),
@@ -622,6 +661,56 @@ mod tests {
         assert!(!create.description.contains("`wait`"));
         assert!(create.input_schema["properties"]["mode"].is_object());
         assert!(create.input_schema["properties"]["wait"].is_null());
+    }
+
+    /// The shapes above include the settings bot's own conversation, which is
+    /// where issue #174 lost `create_bot`: the guard only says something about
+    /// that tool if the shape offering it is measured, and it is offered
+    /// nowhere else (`offered`'s filter hands the settings tools to no other
+    /// bot). The test fails rather than passing over a shape that stopped
+    /// offering them.
+    #[test]
+    fn the_settings_bots_own_tools_are_measured() {
+        let settings = origins()
+            .into_iter()
+            .filter(|(_, origin)| origin.bot_id.as_deref() == Some(zeron_proto::SETTINGS_BOT_ID))
+            .map(|(shape, origin)| (shape, offered(&origin)))
+            .collect::<Vec<_>>();
+        assert!(
+            !settings.is_empty(),
+            "no shape in `origins` is the settings bot's own conversation"
+        );
+        for (shape, tools) in settings {
+            for name in [
+                bots_admin::CREATE_BOT,
+                bots_admin::CONFIGURE_BOT_MODEL,
+                bots_admin::CONFIGURE_BOT_CAPABILITIES,
+                bots_admin::DELETE_BOT,
+            ] {
+                let tool = tools
+                    .iter()
+                    .find(|tool| tool.name == name)
+                    .unwrap_or_else(|| panic!("{name} is not offered in a {shape}"));
+                assert!(
+                    declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET,
+                    "{name} is {} bytes in a {shape}",
+                    declaration_bytes(tool)
+                );
+            }
+        }
+        // And no other bot is handed them: a shape that does would be a
+        // settings bot in disguise, and the guard above would be measuring it.
+        for (shape, origin) in origins() {
+            if origin.bot_id.as_deref() == Some(zeron_proto::SETTINGS_BOT_ID) {
+                continue;
+            }
+            assert!(
+                !offered(&origin)
+                    .iter()
+                    .any(|tool| tool.name == bots_admin::CREATE_BOT),
+                "{shape} is offered create_bot"
+            );
+        }
     }
 
     /// The guard for issue #107: no declaration offered to Antigravity may
