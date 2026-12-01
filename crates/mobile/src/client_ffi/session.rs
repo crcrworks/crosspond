@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use zeron_client as zc;
 
-use super::types::{CoreResult, SendState};
+use super::types::{CoreResult, MentionBotsResult, SendState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum BusyPolicy {
@@ -32,6 +32,46 @@ pub struct WorktreeSpec {
     pub space_id: Option<String>,
 }
 
+/// The transcript entry a message answers (issue #64), as the composer holds
+/// it while the reply strip is up (issue #138): the entry's id (the link), its
+/// role, the speaker where one is known, and the words it said.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReplyTarget {
+    pub id: String,
+    /// `user`, `assistant` or `system` — the doc's own spelling.
+    pub role: String,
+    /// The speaker's name, where the row has one (a bot's name).
+    pub name: Option<String>,
+    /// A short, one-line excerpt of what it said.
+    pub excerpt: String,
+    /// When it was said (epoch millis).
+    pub created_at_ms: i64,
+}
+
+impl From<ReplyTarget> for zeron_proto::ReplyTarget {
+    fn from(t: ReplyTarget) -> Self {
+        Self {
+            id: t.id,
+            role: t.role,
+            name: t.name,
+            excerpt: t.excerpt,
+            created_at: t.created_at_ms,
+        }
+    }
+}
+
+impl From<zeron_proto::ReplyTarget> for ReplyTarget {
+    fn from(t: zeron_proto::ReplyTarget) -> Self {
+        Self {
+            id: t.id,
+            role: t.role,
+            name: t.name,
+            excerpt: t.excerpt,
+            created_at_ms: t.created_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SendRequest {
     pub text: String,
@@ -39,6 +79,9 @@ pub struct SendRequest {
     /// Isolated host worktree for this run (new-session "New worktree").
     pub worktree: Option<WorktreeSpec>,
     pub busy: BusyPolicy,
+    /// The entry this message answers: attached to a fresh run as `replyTo`.
+    /// A send that would queue or steer is refused rather than dropping it.
+    pub reply_to: Option<ReplyTarget>,
 }
 
 impl From<SendRequest> for zc::SendRequest {
@@ -63,6 +106,7 @@ impl From<SendRequest> for zc::SendRequest {
                 BusyPolicy::Queue => zc::BusyPolicy::Queue,
                 BusyPolicy::Steer => zc::BusyPolicy::Steer,
             },
+            reply_to: r.reply_to.map(Into::into),
         }
     }
 }
@@ -577,6 +621,34 @@ impl SessionHandle {
     /// Send: a new turn when idle; while working, queue (or steer per `busy`).
     pub fn send(&self, request: SendRequest) -> CoreResult<SendOutcome> {
         Ok(self.inner.send(request.into())?.into())
+    }
+
+    /// The reply target for a transcript entry the person chose Reply on: the
+    /// immutable snapshot a send attaches as `replyTo` (issue #138). `None`
+    /// for an unknown entry, or one with no words to answer.
+    pub fn reply_target(&self, entry_id: String) -> Option<ReplyTarget> {
+        self.inner.reply_target(&entry_id).map(Into::into)
+    }
+
+    /// The `@handles` a message names, read by the engine's own rule
+    /// (`zeron_proto::bot_mention`): file mentions and code spans are not
+    /// handles. Empty when the message names no bot.
+    pub fn bot_mentions(&self, text: String) -> Vec<String> {
+        zeron_proto::bot_mention::mentions_in(&text)
+            .into_iter()
+            .map(|h| h.typed)
+            .collect()
+    }
+
+    /// Hand a sent message's `@handles` to the bots it names (`MentionBots`),
+    /// in this chat, on the device that holds it (issue #138). Called after
+    /// the message send succeeded; handles that reached nobody come back in
+    /// `unresolved` with the host's own words.
+    pub async fn mention_bots(&self, text: String) -> CoreResult<MentionBotsResult> {
+        let inner = self.inner.clone();
+        on_runtime(async move { inner.mention_bots(&text).await })
+            .await
+            .map(Into::into)
     }
 
     pub fn interrupt(&self) -> CoreResult<()> {

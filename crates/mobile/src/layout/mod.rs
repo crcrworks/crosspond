@@ -215,6 +215,13 @@ impl LayoutFrame {
             .copied()
     }
 
+    /// The first row of the entry `entry_id`, when this frame holds it: what a
+    /// reply reference jumps to (its target, which may have been loaded since
+    /// the reply was written).
+    pub fn index_of_entry(&self, entry_id: String) -> Option<u32> {
+        self.rows.iter().position(|r| r.core.entry_id.as_ref() == entry_id).map(|i| i as u32)
+    }
+
     /// Index of the row containing `y` (clamped).
     pub fn index_at(&self, y: f32) -> Option<u32> {
         if self.rows.is_empty() {
@@ -261,6 +268,12 @@ impl LayoutFrame {
             last = Some(&r.core.entry_id);
         }
         out
+    }
+
+    /// The transcript entry a row belongs to (the id a reply targets).
+    pub fn entry_id(&self, index: u32) -> Option<String> {
+        let row = self.rows.get(index as usize)?;
+        Some(row.core.entry_id.to_string())
     }
 
     /// Copyable text of the whole message owning `index` (context menus).
@@ -396,6 +409,9 @@ fn session_input(snap: &zeron_client::SessionSnapshot, client: &crate::client_ff
         working_since_ms: snap.working_since_ms,
         streaming: snap.streaming,
         workspace: Some(client.client().workspace()),
+        // The chat row's bot: `Some` makes this the bot's own conversation,
+        // where turns group by speaker and machinery folds backstage.
+        bot_id: client.client().workspace().session(&snap.chat_id).and_then(|row| row.bot_id.clone()),
     }
 }
 
@@ -412,6 +428,7 @@ impl zeron_client::SubagentSink for SubagentInput {
             working_since_ms: None,
             streaming: live,
             workspace: None,
+            bot_id: None,
         };
         let _ = self.0.lock().unwrap().send(Msg::Input(input));
     }
@@ -600,6 +617,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         working_since_ms: None,
         streaming: working,
         workspace: None,
+        bot_id: None,
     }
 }
 
@@ -741,6 +759,7 @@ impl Worker {
             .is_some_and(|r| match &r.core.content {
                 rows::Content::Tools(t) => t.expanded,
                 rows::Content::User(u) => u.expanded,
+                rows::Content::Backstage(b) => b.expanded,
                 _ => false,
             })
     }

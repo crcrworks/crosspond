@@ -3363,11 +3363,23 @@ public protocol LayoutFrameProtocol: AnyObject, Sendable {
     func display(index: UInt32)  -> RowDisplay?
     
     /**
+     * The transcript entry a row belongs to (the id a reply targets).
+     */
+    func entryId(index: UInt32)  -> String?
+    
+    /**
      * Index of the row containing `y` (clamped).
      */
     func indexAt(y: Float)  -> UInt32?
     
     func indexOf(key: UInt64)  -> UInt32?
+    
+    /**
+     * The first row of the entry `entry_id`, when this frame holds it: what a
+     * reply reference jumps to (its target, which may have been loaded since
+     * the reply was written).
+     */
+    func indexOfEntry(entryId: String)  -> UInt32?
     
     /**
      * Copyable text of the whole message owning `index` (context menus).
@@ -3480,6 +3492,19 @@ open func display(index: UInt32) -> RowDisplay?  {
 }
     
     /**
+     * The transcript entry a row belongs to (the id a reply targets).
+     */
+open func entryId(index: UInt32) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_layoutframe_entry_id(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Index of the row containing `y` (clamped).
      */
 open func indexAt(y: Float) -> UInt32?  {
@@ -3498,6 +3523,21 @@ open func indexOf(key: UInt64) -> UInt32?  {
     uniffi_zeron_mobile_fn_method_layoutframe_index_of(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(key),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The first row of the entry `entry_id`, when this frame holds it: what a
+     * reply reference jumps to (its target, which may have been loaded since
+     * the reply was written).
+     */
+open func indexOfEntry(entryId: String) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_layoutframe_index_of_entry(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(entryId),uniffiCallStatus
     )
 })
 }
@@ -4337,6 +4377,13 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func beginQueuedEdit(id: String, instanceId: String) async  -> QueueEditStart
     
+    /**
+     * The `@handles` a message names, read by the engine's own rule
+     * (`zeron_proto::bot_mention`): file mentions and code spans are not
+     * handles. Empty when the message names no bot.
+     */
+    func botMentions(text: String)  -> [String]
+    
     func chatId()  -> String
     
     func clearQueueError() 
@@ -4370,6 +4417,14 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func markSeen() 
     
     /**
+     * Hand a sent message's `@handles` to the bots it names (`MentionBots`),
+     * in this chat, on the device that holds it (issue #138). Called after
+     * the message send succeeded; handles that reached nobody come back in
+     * `unresolved` with the host's own words.
+     */
+    func mentionBots(text: String) async throws  -> MentionBotsResult
+    
+    /**
      * Plain text of one entry's text parts (copy / share).
      */
     func messageText(entryId: String)  -> String?
@@ -4396,6 +4451,13 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func removeSend(messageId: String) throws  -> Bool
     
     func renewQueuedEdit(lease: QueueEditLease) async  -> Bool
+    
+    /**
+     * The reply target for a transcript entry the person chose Reply on: the
+     * immutable snapshot a send attaches as `replyTo` (issue #138). `None`
+     * for an unknown entry, or one with no words to answer.
+     */
+    func replyTarget(entryId: String)  -> ReplyTarget?
     
     func respondInput(requestId: String, answers: [UserInputAnswer]) throws 
     
@@ -4509,6 +4571,21 @@ open func beginQueuedEdit(id: String, instanceId: String)async  -> QueueEditStar
         )
 }
     
+    /**
+     * The `@handles` a message names, read by the engine's own rule
+     * (`zeron_proto::bot_mention`): file mentions and code spans are not
+     * handles. Empty when the message names no bot.
+     */
+open func botMentions(text: String) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_bot_mentions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
 open func chatId() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -4619,6 +4696,28 @@ open func markSeen()  {try! rustCall() {
 }
     
     /**
+     * Hand a sent message's `@handles` to the bots it names (`MentionBots`),
+     * in this chat, on the device that holds it (issue #138). Called after
+     * the message send succeeded; handles that reached nobody come back in
+     * `unresolved` with the host's own words.
+     */
+open func mentionBots(text: String)async throws  -> MentionBotsResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_mention_bots(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(text)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeMentionBotsResult_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * Plain text of one entry's text parts (copy / share).
      */
 open func messageText(entryId: String) -> String?  {
@@ -4707,6 +4806,21 @@ open func renewQueuedEdit(lease: QueueEditLease)async  -> Bool  {
             errorHandler: nil
             
         )
+}
+    
+    /**
+     * The reply target for a transcript entry the person chose Reply on: the
+     * immutable snapshot a send attaches as `replyTo` (issue #138). `None`
+     * for an unknown entry, or one with no words to answer.
+     */
+open func replyTarget(entryId: String) -> ReplyTarget?  {
+    return try!  FfiConverterOptionTypeReplyTarget.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_reply_target(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(entryId),uniffiCallStatus
+    )
+})
 }
     
 open func respondInput(requestId: String, answers: [UserInputAnswer])throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
@@ -13006,6 +13120,101 @@ public func FfiConverterTypeReplyExpectationSummary_lower(_ value: ReplyExpectat
 }
 
 
+/**
+ * The transcript entry a message answers (issue #64), as the composer holds
+ * it while the reply strip is up (issue #138): the entry's id (the link), its
+ * role, the speaker where one is known, and the words it said.
+ */
+public struct ReplyTarget: Equatable, Hashable {
+    public var id: String
+    /**
+     * `user`, `assistant` or `system` — the doc's own spelling.
+     */
+    public var role: String
+    /**
+     * The speaker's name, where the row has one (a bot's name).
+     */
+    public var name: String?
+    /**
+     * A short, one-line excerpt of what it said.
+     */
+    public var excerpt: String
+    /**
+     * When it was said (epoch millis).
+     */
+    public var createdAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, 
+        /**
+         * `user`, `assistant` or `system` — the doc's own spelling.
+         */role: String, 
+        /**
+         * The speaker's name, where the row has one (a bot's name).
+         */name: String?, 
+        /**
+         * A short, one-line excerpt of what it said.
+         */excerpt: String, 
+        /**
+         * When it was said (epoch millis).
+         */createdAtMs: Int64) {
+        self.id = id
+        self.role = role
+        self.name = name
+        self.excerpt = excerpt
+        self.createdAtMs = createdAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReplyTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReplyTarget: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReplyTarget {
+        return
+            try ReplyTarget(
+                id: FfiConverterString.read(from: &buf), 
+                role: FfiConverterString.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf), 
+                excerpt: FfiConverterString.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReplyTarget, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.role, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterString.write(value.excerpt, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReplyTarget_lift(_ buf: RustBuffer) throws -> ReplyTarget {
+    return try FfiConverterTypeReplyTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReplyTarget_lower(_ value: ReplyTarget) -> RustBuffer {
+    return FfiConverterTypeReplyTarget.lower(value)
+}
+
+
 public struct RepoRef: Equatable, Hashable {
     public var name: String
     /**
@@ -13602,17 +13811,27 @@ public struct SendRequest: Equatable, Hashable {
      */
     public var worktree: WorktreeSpec?
     public var busy: BusyPolicy
+    /**
+     * The entry this message answers: attached to a fresh run as `replyTo`.
+     * A send that would queue or steer is refused rather than dropping it.
+     */
+    public var replyTo: ReplyTarget?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(text: String, attachments: [OutgoingAttachment], 
         /**
          * Isolated host worktree for this run (new-session "New worktree").
-         */worktree: WorktreeSpec?, busy: BusyPolicy) {
+         */worktree: WorktreeSpec?, busy: BusyPolicy, 
+        /**
+         * The entry this message answers: attached to a fresh run as `replyTo`.
+         * A send that would queue or steer is refused rather than dropping it.
+         */replyTo: ReplyTarget?) {
         self.text = text
         self.attachments = attachments
         self.worktree = worktree
         self.busy = busy
+        self.replyTo = replyTo
     }
 
     
@@ -13634,7 +13853,8 @@ public struct FfiConverterTypeSendRequest: FfiConverterRustBuffer {
                 text: FfiConverterString.read(from: &buf), 
                 attachments: FfiConverterSequenceTypeOutgoingAttachment.read(from: &buf), 
                 worktree: FfiConverterOptionTypeWorktreeSpec.read(from: &buf), 
-                busy: FfiConverterTypeBusyPolicy.read(from: &buf)
+                busy: FfiConverterTypeBusyPolicy.read(from: &buf), 
+                replyTo: FfiConverterOptionTypeReplyTarget.read(from: &buf)
         )
     }
 
@@ -13643,6 +13863,7 @@ public struct FfiConverterTypeSendRequest: FfiConverterRustBuffer {
         FfiConverterSequenceTypeOutgoingAttachment.write(value.attachments, into: &buf)
         FfiConverterOptionTypeWorktreeSpec.write(value.worktree, into: &buf)
         FfiConverterTypeBusyPolicy.write(value.busy, into: &buf)
+        FfiConverterOptionTypeReplyTarget.write(value.replyTo, into: &buf)
     }
 }
 
@@ -19231,6 +19452,22 @@ public enum RowKind: Equatable, Hashable {
     case image
     case working
     case visual
+    /**
+     * A quoted reference to the entry this one answers (`replyTo`).
+     */
+    case reply
+    /**
+     * A bot's answer to a mention, as an attributed card.
+     */
+    case botReply
+    /**
+     * An automation's card, said in the conversation it was made from.
+     */
+    case automation
+    /**
+     * A bot conversation's machinery, folded to one openable line.
+     */
+    case backstage
 
 
 
@@ -19267,6 +19504,14 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         case 7: return .working
         
         case 8: return .visual
+        
+        case 9: return .reply
+        
+        case 10: return .botReply
+        
+        case 11: return .automation
+        
+        case 12: return .backstage
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -19306,6 +19551,22 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         
         case .visual:
             writeInt(&buf, Int32(8))
+        
+        
+        case .reply:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .botReply:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .automation:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .backstage:
+            writeInt(&buf, Int32(12))
         
         }
     }
@@ -22139,6 +22400,30 @@ fileprivate struct FfiConverterOptionTypeReplyExpectationClosing: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeReplyTarget: FfiConverterRustBuffer {
+    typealias SwiftType = ReplyTarget?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeReplyTarget.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeReplyTarget.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeRgba: FfiConverterRustBuffer {
     typealias SwiftType = Rgba?
 
@@ -24839,6 +25124,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_begin_queued_edit() != 9014) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_bot_mentions() != 60645) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_chat_id() != 51345) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24866,6 +25154,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_mark_seen() != 7987) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_mention_bots() != 49997) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_message_text() != 60913) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24882,6 +25173,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_renew_queued_edit() != 7655) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_reply_target() != 58016) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_respond_input() != 8132) {
@@ -24926,10 +25220,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_layoutframe_display() != 61509) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_layoutframe_entry_id() != 27508) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_index_at() != 7764) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_index_of() != 52386) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_layoutframe_index_of_entry() != 15551) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_message_text() != 60311) {

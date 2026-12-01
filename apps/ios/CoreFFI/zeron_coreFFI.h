@@ -1068,6 +1068,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_subagents(uint64_t ptr, R
 uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_begin_queued_edit(uint64_t ptr, RustBuffer id, RustBuffer instance_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_BOT_MENTIONS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_BOT_MENTIONS
+RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_bot_mentions(uint64_t ptr, RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_CHAT_ID
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_CHAT_ID
 RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_chat_id(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -1113,6 +1118,11 @@ void uniffi_zeron_mobile_fn_method_sessionhandle_interrupt(uint64_t ptr, RustCal
 void uniffi_zeron_mobile_fn_method_sessionhandle_mark_seen(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_MENTION_BOTS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_MENTION_BOTS
+uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_mention_bots(uint64_t ptr, RustBuffer text
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_MESSAGE_TEXT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_MESSAGE_TEXT
 RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_message_text(uint64_t ptr, RustBuffer entry_id, RustCallStatus *_Nonnull out_status
@@ -1141,6 +1151,11 @@ int8_t uniffi_zeron_mobile_fn_method_sessionhandle_remove_send(uint64_t ptr, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_RENEW_QUEUED_EDIT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_RENEW_QUEUED_EDIT
 uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_renew_queued_edit(uint64_t ptr, RustBuffer lease
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_REPLY_TARGET
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_REPLY_TARGET
+RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_reply_target(uint64_t ptr, RustBuffer entry_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_RESPOND_INPUT
@@ -1263,6 +1278,11 @@ uint64_t uniffi_zeron_mobile_fn_method_layoutframe_build_micros(uint64_t ptr, Ru
 RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_display(uint64_t ptr, uint32_t index, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_ENTRY_ID
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_ENTRY_ID
+RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_entry_id(uint64_t ptr, uint32_t index, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_INDEX_AT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_INDEX_AT
 RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_index_at(uint64_t ptr, float y, RustCallStatus *_Nonnull out_status
@@ -1271,6 +1291,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_index_at(uint64_t ptr, floa
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_INDEX_OF
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_INDEX_OF
 RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_index_of(uint64_t ptr, uint64_t key, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_INDEX_OF_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_INDEX_OF_ENTRY
+RustBuffer uniffi_zeron_mobile_fn_method_layoutframe_index_of_entry(uint64_t ptr, RustBuffer entry_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_LAYOUTFRAME_MESSAGE_TEXT
@@ -2999,6 +3024,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_begin_queued_edit(voi
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_BOT_MENTIONS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_BOT_MENTIONS
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_bot_mentions(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_CHAT_ID
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_CHAT_ID
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_chat_id(void
@@ -3053,6 +3084,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_mark_seen(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_MENTION_BOTS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_MENTION_BOTS
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_mention_bots(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_MESSAGE_TEXT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_MESSAGE_TEXT
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_message_text(void
@@ -3086,6 +3123,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_remove_send(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_RENEW_QUEUED_EDIT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_RENEW_QUEUED_EDIT
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_renew_queued_edit(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_REPLY_TARGET
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_REPLY_TARGET
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_reply_target(void
     
 );
 #endif
@@ -3173,6 +3216,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_display(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_ENTRY_ID
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_ENTRY_ID
+uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_entry_id(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_INDEX_AT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_INDEX_AT
 uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_index_at(void
@@ -3182,6 +3231,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_index_at(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_INDEX_OF
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_INDEX_OF
 uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_index_of(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_INDEX_OF_ENTRY
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_LAYOUTFRAME_INDEX_OF_ENTRY
+uint16_t uniffi_zeron_mobile_checksum_method_layoutframe_index_of_entry(void
     
 );
 #endif

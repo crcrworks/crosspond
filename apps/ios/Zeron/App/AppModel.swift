@@ -845,6 +845,20 @@ final class AppModel {
         }
     }
 
+    /// An automation card's one action (pause / resume), asked of the chat's
+    /// host: the typed ledger RPC, so a card in the transcript can act.
+    func setAutomation(_ id: String, paused: Bool, chatId: String) {
+        guard let client, let device = row(chatId)?.deviceId, !device.isEmpty else { return }
+        Task { @MainActor in
+            do {
+                _ = try await client.setAutomationPaused(deviceId: device, automationId: id, paused: paused)
+            } catch {
+                NSLog("automation \(paused ? "pause" : "resume") failed: \(error)")
+                Self.toast(paused ? "Couldn't pause this automation" : "Couldn't resume this automation")
+            }
+        }
+    }
+
     /// Stop waiting on the background process its agent said it waits on
     /// (asked of the chat's host): its turn then reads as finished.
     func stopWaiting(_ id: String) {
@@ -1095,7 +1109,7 @@ final class AppModel {
             unsentCloudChat = (key, chatId)
         }
         let handle = try client.openSession(chatId: chatId)
-        _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: .queue))
+        _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: .queue, replyTo: nil))
         unsentCloudChat = nil
         noteDeliveryActivity()
         refreshWorkspace()
@@ -1132,7 +1146,7 @@ final class AppModel {
             let worktree = Self.worktreeSpec(draft: draft, project: rawProjects.first { $0.id == draft.projectId })
             let chatId = try client.createSession(newSession: NewSession(target: target, config: config, branch: worktree == nil ? draft.branch : nil, cwd: nil, title: nil))
             let handle = try client.openSession(chatId: chatId)
-            _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: worktree, busy: .queue))
+            _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: worktree, busy: .queue, replyTo: nil))
             noteDeliveryActivity()
             refreshWorkspace()
             return chatId

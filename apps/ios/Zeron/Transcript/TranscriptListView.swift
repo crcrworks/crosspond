@@ -125,6 +125,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     var onSubagent: ((String, String, Bool) -> Void)?
     /// An agent message's sender caption was tapped (the sending chat's id).
     var onOpenChat: ((String) -> Void)?
+    /// Reply to the message a row belongs to (the entry's id).
+    var onReply: ((String) -> Void)?
+    /// An automation card's action (`pause` / `resume`) was tapped, for that
+    /// automation: the host performs it over the typed ledger RPC.
+    var onAutomation: ((String, String) -> Void)?
     var onDistanceFromBottom: ((CGFloat) -> Void)?
     var imageLoader: ((String, UIImageView) -> Void)?
     /// An attachment's picture, for an image chip opened full size.
@@ -373,6 +378,21 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     /// Stop following the tail (programmatic scrolling, benchmarks).
     func releaseFollow() { setFollowing(false) }
+
+    /// Bring the entry `id` into view (a reply reference's target). Leaving
+    /// the tail stops following; the newest entry is the tail.
+    func revealEntry(_ id: String) {
+        guard let frame = current, let index = frame.indexOfEntry(entryId: id), let p = frame.placement(index: index) else {
+            UIAccessibility.post(notification: .announcement, argument: "That message is no longer in this transcript")
+            return
+        }
+        let last = frame.placement(index: max(0, frame.rowCount() - 1))?.key
+        setFollowing(last == p.key)
+        stopSpring()
+        let rect = CGRect(x: 0, y: CGFloat(p.y), width: contentSize.width, height: CGFloat(p.height))
+        scrollRectToVisible(rect.insetBy(dx: 0, dy: -24), animated: true)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
 
     /// Jump (or glide) to the newest content and resume following.
     func scrollToBottom(animated: Bool) {
@@ -707,6 +727,23 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             }
             return
         }
+        // A reply reference jumps to the entry it answers, when the frame has
+        // it (the quote reads either way).
+        if url.scheme == "zeron-entry" {
+            guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "id" })?.value
+            else { return }
+            revealEntry(id)
+            return
+        }
+        // An automation card's action goes to the host that holds it.
+        if url.scheme == "zeron-automation" {
+            guard let act = url.host, let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "id" })?.value
+            else { return }
+            onAutomation?(act, id)
+            return
+        }
         // A sender caption opens the chat that sent the message.
         if url.scheme == "zeron-chat" {
             guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
@@ -753,6 +790,14 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         let block = model.display.copyText
         return UIContextMenuConfiguration(identifier: NSNumber(value: model.display.key), previewProvider: nil) { _ in
             var actions: [UIMenuElement] = []
+            // A row with words can be answered: the entry id is what the send
+            // attaches as `replyTo` (issue #138).
+            if let entryId = frame.entryId(index: index), self.onReply != nil,
+               !(frame.messageText(index: index) ?? block).isEmpty {
+                actions.append(UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                    self?.onReply?(entryId)
+                })
+            }
             if !block.isEmpty {
                 actions.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = block

@@ -104,6 +104,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             self.presentCompanion(SubagentViewController(app: self.app, parentId: self.chatId, docId: doc, title: title, running: running))
         }
+        // An automation card's Pause / Resume: the host's ledger, not this phone.
+        list.onAutomation = { [weak self] act, id in
+            guard let self else { return }
+            self.app.setAutomation(id, paused: act == "pause", chatId: self.chatId)
+        }
         list.onOpenChat = { [weak self] id in
             guard let self, id != self.chatId else { return }
             // On the phone the sender's chat pushes over this one, so Back
@@ -148,13 +153,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             // desktop runway; a message queued behind a live turn keeps the
             // live turn's runway and just follows.
             let queued = self.shown.running && mode == .queue
+            // A reply rides a fresh run: while the agent works the host has
+            // nowhere to put it (the client refuses it), so say so and keep
+            // the draft instead of sending an un-replied message.
+            if self.composer.replyTarget != nil, self.shown.running {
+                Toast.show("A reply sends when this turn ends", in: self.view.window)
+                return .kept
+            }
             // Out of credits, a Cloud send can't wake its machine: say so
             // (with a way to add some) instead of a send that never lands.
             if self.cloudOutOfCredits {
                 self.creditsNotice.nudge()
                 return .kept
             }
-            guard self.source.send(text: text, images: images, mode: mode) else { return .kept }
+            guard self.source.send(text: text, images: images, mode: mode, replyTo: self.composer.replyTarget) else { return .kept }
             // Sending puts the keyboard away (the composer rests as the capsule).
             DispatchQueue.main.async { self.composer.resignFirstResponder() }
             if queued { self.list.expectQueuedTurn() } else { self.list.beginOwnTurn() }
@@ -162,7 +174,30 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         composer.onStop = { [weak self] in self?.source.stop() }
         composer.text = Drafts.load(chatId)
-        composer.mentionSearch = { [weak self] q in await self?.source.searchFiles(q) ?? [] }
+        composer.mentionSearch = { [weak self] q in
+            guard let self else { return [] }
+            // Bots first (by handle), then workspace files: one list, two
+            // headings — the core's handle rule decides who a bot token is.
+            // Archived bots are left out: the engine never resolves a mention
+            // of one (`zeron_proto::bot_mention::resolve`), so offering it
+            // would be a list of things that do not work (desktop does the
+            // same, `apps/zgx/src/sessions.rs`).
+            var bots: [(String, MentionCandidate)] = []
+            for bot in self.app.client?.bots() ?? [] where !bot.archived {
+                let handle = bot.handle
+                if !q.isEmpty, !handle.localizedCaseInsensitiveContains(q), !bot.name.localizedCaseInsensitiveContains(q) { continue }
+                let device = self.app.deviceName(bot.deviceId)
+                let detail = device.isEmpty ? bot.name : "\(bot.name) · \(device)"
+                bots.append((handle, .bot(handle: handle, name: bot.name, detail: detail)))
+            }
+            let files = await self.source.searchFiles(q)
+            return bots.sorted { $0.0 < $1.0 }.map(\.1) + files.map { .file($0) }
+        }
+        list.onReply = { [weak self] entryId in
+            guard let self, let target = self.source.replyTarget(entryId) else { return }
+            self.composer.replyTarget = target
+            self.composer.becomeFirstResponder()
+        }
         composer.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         questions.onSubmit = { [weak self] answers in
             guard let self, let id = self.shown.questions?.requestId else { return }
@@ -568,7 +603,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         // Rigs driving a real stack from outside: `-send-on-open <text>` sends once.
         if !Self.debugSendDone, !isCompanion, let i = args.firstIndex(of: "-send-on-open"), i + 1 < args.count {
             Self.debugSendDone = true
-            _ = source.send(text: args[i + 1], images: [], mode: .queue)
+            _ = source.send(text: args[i + 1], images: [], mode: .queue, replyTo: nil)
         }
         #endif
         showTranscriptIfReady()
@@ -718,6 +753,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func beginEdit(_ id: String) {
         guard !editPending else { return }
         editPending = true
+        // A reply staged for a new message has nothing to do with a queued
+        // one being edited; it would ride the wrong text.
+        composer.replyTarget = nil
         let switching = editingQueueId != nil
         if switching {
             // Row A goes back and the user's own draft returns right away, so

@@ -704,7 +704,7 @@ fn bench_layout_passes() {
             continuation_of: None,
             duration_ms: None,
         }));
-        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None };
+        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None, bot_id: None };
         let t = Instant::now();
         w.pass();
         total += t.elapsed();
@@ -1587,4 +1587,316 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
             assert!(button.x > text_right, "row {i}: button at {} beside text ending {text_right}", button.x);
         }
     }
+}
+
+// ---- issue #136: bot-era rows ------------------------------------------------
+
+fn bot_workspace() -> Arc<zeron_client::workspace::WorkspaceSnapshot> {
+    bot_workspace_with_handle("hermes")
+}
+
+fn bot_workspace_with_handle(handle: &str) -> Arc<zeron_client::workspace::WorkspaceSnapshot> {
+    let bot = zeron_client::workspace::BotView {
+        id: "bot1".into(),
+        name: "Hermes".into(),
+        handle: handle.into(),
+        device_id: "dev".into(),
+        home: Some("/home/hermes".into()),
+        conversation_chat_id: Some("chat-hermes".into()),
+        harness: "claude-code".into(),
+        model: None,
+        reasoning: None,
+        archived: false,
+        created_at_ms: 0,
+        updated_at_ms: None,
+    };
+    Arc::new(zeron_client::workspace::WorkspaceSnapshot::for_tests_with_bots(vec![bot]))
+}
+
+fn bot_input(entries: Vec<Arc<zeron_doc::schema::SessionMessageEntry>>) -> TranscriptInput {
+    TranscriptInput {
+        entries,
+        workspace: Some(bot_workspace()),
+        bot_id: Some("bot1".into()),
+        ..Default::default()
+    }
+}
+
+fn entry(id: &str, role: MessageRole, parts: Vec<MessagePart>, reply_to: Option<zeron_proto::ReplyTarget>) -> Arc<zeron_doc::schema::SessionMessageEntry> {
+    Arc::new(zeron_doc::schema::SessionMessageEntry {
+        answers: None,
+        reply_to,
+        id: id.into(),
+        role,
+        parts,
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    })
+}
+
+fn text(id: &str, body: &str) -> MessagePart {
+    MessagePart::Text { id: id.into(), text: body.into() }
+}
+
+fn reply_to(id: &str, role: &str, name: Option<&str>, excerpt: &str) -> zeron_proto::ReplyTarget {
+    zeron_proto::ReplyTarget { id: id.into(), role: role.into(), name: name.map(str::to_owned), excerpt: excerpt.into(), created_at: 0 }
+}
+
+/// A person's message that answers another: the quote rides above the bubble,
+/// and tapping it jumps to the entry it names.
+#[test]
+fn a_reply_quotes_the_entry_it_answers() {
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![
+            entry("u1", MessageRole::User, vec![text("t0", "How does the fold work?")], None),
+            entry("a1", MessageRole::Assistant, vec![text("t0", "It keeps the first row.")], Some(reply_to("u1", "user", None, "How does the fold work?"))),
+        ],
+        ..Default::default()
+    };
+    let frame = w.pass();
+    assert_eq!(frame.row_count(), 3);
+    assert_eq!(frame.placement(0).unwrap().kind, RowKind::User);
+    assert_eq!(frame.placement(1).unwrap().kind, RowKind::Reply);
+    let d = frame.display(1).unwrap();
+    assert!(d.text.contains("Replying to you"), "{}", d.text);
+    assert!(d.text.contains("How does the fold work?"), "{}", d.text);
+    assert!(!d.links.is_empty(), "both lines of the quote open the target");
+    assert!(d.links.iter().all(|l| l.url == "zeron-entry://jump?id=u1"), "{:?}", d.links);
+    // The jump resolves through the frame, and the quote is above the answer.
+    assert_eq!(frame.index_of_entry("u1".into()), Some(0));
+    assert_eq!(frame.placement(2).unwrap().kind, RowKind::Markdown);
+}
+
+/// A target that is no longer loaded still reads (the snapshot carries it),
+/// but it is not a link: there is nothing to jump to.
+#[test]
+fn a_reply_keeps_its_quote_when_the_target_is_gone() {
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![entry("a1", MessageRole::Assistant, vec![text("t0", "Agreed.")], Some(reply_to("gone", "assistant", Some("Ada"), "the words that left the window")))],
+        ..Default::default()
+    };
+    let frame = w.pass();
+    assert_eq!(frame.placement(0).unwrap().kind, RowKind::Reply);
+    let d = frame.display(0).unwrap();
+    assert!(d.text.contains("Replying to Ada"), "{}", d.text);
+    assert!(d.text.contains("the words that left the window"), "{}", d.text);
+    assert!(d.links.is_empty(), "no jump without a target: {:?}", d.links);
+    assert_eq!(frame.index_of_entry("gone".into()), None);
+}
+
+/// A bot's conversation folds another bot's mail to one backstage line, and
+/// what was said sits under it when the reader opens it.
+#[test]
+fn a_bot_conversation_folds_mail_backstage() {
+    let mut w = worker(390.0);
+    w.input = bot_input(vec![entry("u1", MessageRole::User, vec![text("t0", "[message from Ada]\n\ncan you check the parser?")], None)]);
+    let frame = w.pass();
+    assert_eq!(frame.row_count(), 1);
+    assert_eq!(frame.placement(0).unwrap().kind, RowKind::Backstage);
+    let d = frame.display(0).unwrap();
+    assert!(d.text.contains("Mail from Ada"), "{}", d.text);
+    assert!(!d.text.contains("can you check the parser?"), "folded: {}", d.text);
+    // The chevron is the disclosure, as for a tool group.
+    assert!(d.widgets.iter().any(|w| matches!(w.kind, display::WidgetKind::Chevron { expanded: false })));
+    let key = frame.placement(0).unwrap().key;
+    w.builder.expanded.insert(key);
+    w.builder.invalidate(key);
+    let frame = w.pass();
+    let d = frame.display(0).unwrap();
+    assert!(d.widgets.iter().any(|w| matches!(w.kind, display::WidgetKind::Chevron { expanded: true })));
+    assert!(d.text.contains("can you check the parser?"), "opened: {}", d.text);
+}
+
+/// Speakers group: a bot's name rides over the first turn of its run only.
+#[test]
+fn a_bot_conversation_names_a_speaker_run_once() {
+    let mut w = worker(390.0);
+    w.input = bot_input(vec![
+        entry("u1", MessageRole::User, vec![text("t0", "morning")], None),
+        entry("a1", MessageRole::Assistant, vec![text("t0", "First answer.")], None),
+        entry("a2", MessageRole::Assistant, vec![text("t0", "Second answer.")], None),
+    ]);
+    let frame = w.pass();
+    let speakers: Vec<u32> = (0..frame.row_count())
+        .filter(|i| frame.display(*i).unwrap().copy_text.starts_with("Hermes"))
+        .collect();
+    assert_eq!(speakers.len(), 1, "one speaker line for the run");
+    assert_eq!(frame.placement(speakers[0]).unwrap().kind, RowKind::Chip);
+    let d = frame.display(speakers[0]).unwrap();
+    assert!(d.text.contains("Hermes") && d.text.contains("@hermes"), "{}", d.text);
+    assert!(d.runs.first().unwrap().x < 40.0, "the speaker line is not a bubble");
+}
+
+/// A wake that asks the person (or reports a failure) starts open: nothing
+/// that needs them hides in a folded row.
+#[test]
+fn a_wake_that_needs_the_person_starts_open() {
+    use zeron_proto::delegation::{DelegatedStatus, WakeItem, WakeKind, WakeNotice};
+    let task = |status| WakeItem {
+        task_id: "t1".into(),
+        chat_id: "c1".into(),
+        device_id: "dev".into(),
+        title: "Audit the parser".into(),
+        harness: zeron_proto::HarnessId::ClaudeCode,
+        status,
+    };
+    for (kind, status, open) in [(WakeKind::Question, DelegatedStatus::AwaitingInput, 1), (WakeKind::Results, DelegatedStatus::Failed, 0)] {
+        let notice = WakeNotice { kind, tasks: vec![task(status)], open };
+        let body = "which of the two lane files should win?";
+        let text = zeron_proto::delegation::wake_message(&notice, body);
+        let mut w = worker(390.0);
+        w.input = bot_input(vec![entry("u1", MessageRole::User, vec![MessagePart::Text { id: "t0".into(), text }], None)]);
+        let frame = w.pass();
+        assert_eq!(frame.placement(0).unwrap().kind, RowKind::Backstage);
+        let d = frame.display(0).unwrap();
+        assert!(d.text.contains("Audit the parser"), "{}", d.text);
+        assert!(d.text.contains(body), "open by default: {}", d.text);
+        assert!(d.runs.iter().any(|r| r.color == display::ColorRole::DangerSoft || r.color == display::ColorRole::Warning), "the state is marked");
+    }
+}
+
+/// The person's own words in a bot's conversation stay their bubble.
+#[test]
+fn a_bot_conversation_keeps_the_persons_words_in_a_bubble() {
+    let mut w = worker(390.0);
+    w.input = bot_input(vec![entry("u1", MessageRole::User, vec![text("t0", "ship it")], None)]);
+    let frame = w.pass();
+    assert_eq!(frame.placement(0).unwrap().kind, RowKind::User);
+    assert_eq!(frame.display(0).unwrap().text, "ship it");
+}
+
+fn bot_reply_part(id: &str, body: &str) -> MessagePart {
+    MessagePart::BotReply { id: id.into(), bot_id: "bot1".into(), bot_name: "Hermes".into(), handle: "hermes".into(), text: body.into() }
+}
+
+/// A bot's answer to a mention is an attributed card in the chat that named
+/// it, and it opens the bot's own conversation.
+#[test]
+fn a_bot_reply_is_an_attributed_card() {
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![entry("a1", MessageRole::Assistant, vec![bot_reply_part("b0", "@you the fold keeps the first row, so the rail does not remount.")], None)],
+        workspace: Some(bot_workspace()),
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let ix = (0..frame.row_count()).find(|i| frame.placement(*i).unwrap().kind == RowKind::BotReply).expect("a card");
+    let d = frame.display(ix).unwrap();
+    assert!(d.text.contains("BOT REPLY"), "{}", d.text);
+    assert!(d.text.contains("Hermes") && d.text.contains("@hermes"), "{}", d.text);
+    assert!(d.text.contains("@you the fold keeps the first row"), "{}", d.text);
+    assert!(d.links.iter().any(|l| l.url == "zeron-chat://open?id=chat-hermes"), "{:?}", d.links);
+    // The card is drawn: an agent wash, its hairline, and the accent bar.
+    assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::AgentCard));
+    assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::Accent && b.w <= 3.0));
+}
+
+fn automation_part(id: &str, card: &str) -> MessagePart {
+    MessagePart::Automation {
+        id: id.into(),
+        automation_id: "auto1".into(),
+        bot_id: "bot1".into(),
+        name: "Morning brief".into(),
+        trigger: "every day at 07:00 (Asia/Tokyo)".into(),
+        card: card.into(),
+    }
+}
+
+/// An automation says what fires it and how it stands, and offers the one
+/// action the typed ledger still allows.
+#[test]
+fn an_automation_card_offers_the_action_it_allows() {
+    for (card, state, action) in [("automation", "Automation", "zeron-automation://pause?id=auto1"), ("paused", "Paused", "zeron-automation://resume?id=auto1")] {
+        let mut w = worker(390.0);
+        w.input = TranscriptInput {
+            entries: vec![entry("a1", MessageRole::Assistant, vec![automation_part("m0", card)], None)],
+            workspace: Some(bot_workspace()),
+            ..Default::default()
+        };
+        let frame = w.pass();
+        let ix = (0..frame.row_count()).find(|i| frame.placement(*i).unwrap().kind == RowKind::Automation).expect("a card");
+        let d = frame.display(ix).unwrap();
+        assert!(d.text.contains("Morning brief"), "{}", d.text);
+        assert!(d.text.contains("every day at 07:00 (Asia/Tokyo)"), "{}", d.text);
+        assert!(d.text.contains(state), "{card}: {}", d.text);
+        assert!(d.text.contains("by Hermes"), "{card}: {}", d.text);
+        assert!(d.links.iter().any(|l| l.url == action), "{card}: {:?}", d.links);
+        // The trigger wraps rather than runs off the card.
+        for run in &d.runs {
+            assert!(run.x >= 0.0 && run.x + run.width <= 390.0, "{card}: {run:?}");
+        }
+    }
+    // A deleted automation reads as gone and offers nothing to press.
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![entry("a1", MessageRole::Assistant, vec![automation_part("m0", "deleted")], None)],
+        workspace: Some(bot_workspace()),
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let ix = (0..frame.row_count()).find(|i| frame.placement(*i).unwrap().kind == RowKind::Automation).expect("a card");
+    let d = frame.display(ix).unwrap();
+    assert!(d.text.contains("Deleted"), "{}", d.text);
+    assert!(d.links.is_empty(), "{:?}", d.links);
+}
+
+/// A long handle in the footer is clamped, and clamping it must not take the
+/// card's own link with it: the tracer beside it already sits on the row.
+#[test]
+fn a_long_handle_keeps_the_bot_conversations_link() {
+    let handle = "hermes-the-fleet-overseer-of-every-bot-on-every-host";
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![entry("a1", MessageRole::Assistant, vec![bot_reply_part("b0", "the fold keeps the first row")], None)],
+        workspace: Some(bot_workspace_with_handle(handle)),
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let ix = (0..frame.row_count()).find(|i| frame.placement(*i).unwrap().kind == RowKind::BotReply).expect("a card");
+    let d = frame.display(ix).unwrap();
+    assert!(d.text.contains("Open Hermes"), "{}", d.text);
+    assert!(
+        d.links.iter().any(|l| l.url == "zeron-chat://open?id=chat-hermes"),
+        "the clamed footer dropped the card's link: {:?}",
+        d.links
+    );
+}
+
+/// A workspace (and a chat row's bot id) can arrive after the transcript:
+/// the rows must be built again, not reused from when the chat was a person's.
+#[test]
+fn a_bot_conversation_arriving_late_folds_its_mail() {
+    let mail = entry("u1", MessageRole::User, vec![text("t0", "[message from Ada]\n\ncan you check the parser?")], None);
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![mail.clone()], workspace: None, bot_id: None, ..Default::default() };
+    let before = w.pass();
+    assert_eq!(before.placement(0).unwrap().kind, RowKind::User, "no bot yet: the person's mail reads as their words");
+    w.input = TranscriptInput { entries: vec![mail], workspace: Some(bot_workspace()), bot_id: Some("bot1".into()), ..Default::default() };
+    let after = w.pass();
+    assert_eq!(after.placement(0).unwrap().kind, RowKind::Backstage, "the bot's conversation folds the same words");
+}
+
+/// A quote links once its target is loaded, even if the target arrives after
+/// the entry that answers it.
+#[test]
+fn a_reply_links_when_its_target_arrives_later() {
+    let answer = entry("a1", MessageRole::Assistant, vec![text("t0", "It keeps the first row.")], Some(reply_to("u1", "user", None, "How does the fold work?")));
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![answer.clone()], ..Default::default() };
+    let early = w.pass();
+    assert_eq!(early.placement(0).unwrap().kind, RowKind::Reply);
+    assert!(early.display(0).unwrap().links.is_empty(), "no target loaded yet");
+    w.input = TranscriptInput {
+        entries: vec![answer, entry("u1", MessageRole::User, vec![text("t0", "How does the fold work?")], None)],
+        ..Default::default()
+    };
+    let late = w.pass();
+    let d = late.display(0).unwrap();
+    assert!(d.links.iter().any(|l| l.url == "zeron-entry://jump?id=u1"), "{:?}", d.links);
+    assert_eq!(late.index_of_entry("u1".into()), Some(2));
 }
