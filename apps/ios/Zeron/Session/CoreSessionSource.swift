@@ -170,6 +170,7 @@ final class CoreSessionSource: SessionSource {
         case .reconnecting: .reconnecting
         case .offline: .offline
         case .hostAway: .hostAway
+        case .unpublished: .unpublished
         }
         if next != chrome {
             chrome = next

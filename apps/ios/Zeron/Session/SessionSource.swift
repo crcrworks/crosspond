@@ -54,6 +54,9 @@ struct SessionChrome: Equatable {
         case reconnecting
         case offline
         case hostAway
+        /// The chat has messages, on its host, and the host hasn't published it
+        /// to this device yet (it does so when it opens the chat).
+        case unpublished
 
         var text: String {
             switch self {
@@ -61,6 +64,7 @@ struct SessionChrome: Equatable {
             case .reconnecting: "Reconnecting…"
             case .offline: "Offline — this chat loads when you're back online"
             case .hostAway: "This chat lives on another device — it loads when that device is back online"
+            case .unpublished: "Waiting for the host to share this chat"
             }
         }
 
