@@ -523,7 +523,8 @@ internal enum class EmptyNotice(val text: String, val working: Boolean) {
     Syncing("Syncing…", true),
     Reconnecting("Reconnecting…", true),
     Offline("Offline — this chat loads when you're back online", false),
-    HostAway("This chat lives on another device — it loads when that device is back online", false);
+    HostAway("This chat lives on another device — it loads when that device is back online", false),
+    Unpublished("Waiting for the host to share this chat", false);
 
     companion object {
         fun of(load: TranscriptLoad): EmptyNotice? = when (load) {
@@ -532,6 +533,7 @@ internal enum class EmptyNotice(val text: String, val working: Boolean) {
             TranscriptLoad.RECONNECTING -> Reconnecting
             TranscriptLoad.OFFLINE -> Offline
             TranscriptLoad.HOST_AWAY -> HostAway
+            TranscriptLoad.UNPUBLISHED -> Unpublished
         }
     }
 }

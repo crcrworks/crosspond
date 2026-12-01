@@ -2502,6 +2502,7 @@ impl Tools {
                 space_id: space.as_ref().map(|s| s.id.clone()),
                 last_seen_at: None,
                 room_gen: None,
+                unread_count: 0,
                 sleep: None,
             bot_id: None,
             };

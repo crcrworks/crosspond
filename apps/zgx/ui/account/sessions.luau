@@ -79,6 +79,9 @@ export type Chat = {
 	running_subagents: number?,
 	side_chats: number?,
 	working_side_chats: number?,
+	-- How many of its messages the person has not read (the engine's count,
+	-- issue #161): the numeral its row says beside its title.
+	unread: number?,
 	-- What its agent waits on after its turn (status "waiting").
 	waiting: { WaitingOn }?,
 	-- Since when, in Unix seconds.

@@ -1601,6 +1601,77 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
     }
 }
 
+/// A harness failure carries its stderr: dozens of lines that would bury the
+/// conversation. The card folds to a few lines with "Show details", which
+/// opens the rest (issue #168).
+#[test]
+fn long_error_cards_fold_to_a_few_lines_with_show_details() {
+    use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    let error = |id: &str, message: &str| {
+        Arc::new(SessionMessageEntry {
+            answers: None,
+            reply_to: None,
+            id: id.into(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Error { id: "e".into(), message: message.into() }],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+    };
+    let stderr: String = (0..40).map(|i| format!("plugin {i}: registered web provider from stderr line")).collect::<Vec<_>>().join("\n");
+    let mut w = worker(390.0);
+    let mut input = debug_input(Vec::new(), false);
+    input.entries = vec![error("short", "Claude is overloaded right now — try again shortly."), error("long", &stderr)];
+    w.input = input;
+    let folded = w.pass();
+    let short = folded.display(0).unwrap();
+    assert!(
+        !short.widgets.iter().any(|x| matches!(x.kind, display::WidgetKind::Disclosure { .. })),
+        "a short notice keeps its card, no disclosure"
+    );
+    // `text` holds the whole paragraph; what the card paints is its runs.
+    let painted = |d: &display::RowDisplay| -> String {
+        let units: Vec<u16> = d.text.encode_utf16().collect();
+        d.runs
+            .iter()
+            .map(|r| {
+                let s: String = units[r.start as usize..(r.start + r.len) as usize].iter().filter_map(|u| char::from_u32(*u as u32)).collect();
+                s
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let key = folded.placement(1).unwrap().key;
+    let card = folded.placement(1).unwrap();
+    let d = folded.display(1).unwrap();
+    assert!(d.widgets.iter().any(|x| matches!(x.kind, display::WidgetKind::Disclosure { expanded: false })), "folded card offers the disclosure");
+    let shown = painted(&d);
+    assert!(shown.contains("Show details"), "the affordance is named: {shown}");
+    assert!(shown.contains("plugin 0:"), "the head is kept: {shown}");
+    assert!(!shown.contains("plugin 39:"), "the tail waits for the expansion: {shown}");
+    assert!(card.height < 200.0, "folded card is compact: {}", card.height);
+    // The tail is still there to open, and to copy.
+    assert!(d.copy_text.contains("plugin 39:"));
+    w.builder.expanded.insert(key);
+    w.builder.invalidate(key);
+    let open = w.pass();
+    let key = open.placement(1).unwrap().key;
+    let o = open.display(1).unwrap();
+    assert!(open.placement(1).unwrap().height > card.height * 3.0, "opening reveals the rest");
+    assert!(o.widgets.iter().any(|x| matches!(x.kind, display::WidgetKind::Disclosure { expanded: true })), "open card offers the collapse");
+    let all = painted(&o);
+    assert!(all.contains("plugin 39:"), "the whole stderr is shown: {all}");
+    assert!(all.contains("Show less"), "collapse is named: {all}");
+    // Collapsing again returns the compact card.
+    w.builder.expanded.remove(&key);
+    w.builder.invalidate(key);
+    let closed = w.pass();
+    assert!((closed.placement(1).unwrap().height - card.height).abs() < 0.01);
+}
+
 // ---- issue #136: bot-era rows ------------------------------------------------
 
 fn bot_workspace() -> Arc<zeron_client::workspace::WorkspaceSnapshot> {

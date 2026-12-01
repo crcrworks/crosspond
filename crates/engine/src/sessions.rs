@@ -3343,6 +3343,10 @@ impl Inner {
         if status != SessionStatus::Idle {
             lock(&self.runtime_waits).remove(chat_id);
         }
+        // (A turn of this chat's just ended: its reply is one more message the
+        // person has not read, if they have not read since. Counted after the
+        // row is written, from the transcript itself — see `note_unread`.)
+        let finished_turn = completed_turn.is_some();
         let waiting = (status == SessionStatus::Idle)
             .then(|| self.compose_waiting(chat_id, delegated))
             .flatten();
@@ -3425,6 +3429,15 @@ impl Inner {
             && let Some(ws) = self.workspace()
         {
             ws.record_session(&session);
+        }
+        // A finished turn is one more reply the person may not have read: the
+        // chat row carries how many there are, so a sidebar that is not
+        // showing this chat still says so (issue #161).
+        if finished_turn
+            && status == SessionStatus::Idle
+            && let Some(ws) = self.workspace()
+        {
+            self.note_unread(&ws, chat_id);
         }
         // A chat put to sleep wakes the moment it starts asking for the
         // person, or fails: this engine hosts it, so it's the one to say so,
@@ -4008,6 +4021,33 @@ impl Inner {
 
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
         self.doc_host().and_then(|host| host.workspace().cloned())
+    }
+
+    /// The chat's unread count, recounted from its transcript: how many of its
+    /// own assistant replies it holds that the person has not read since
+    /// (`Chat::unread_count`). A turn of a chat nobody is showing lands here,
+    /// so every device's sidebar can say how much waits. The person's own
+    /// messages and the machinery's system entries never count.
+    fn note_unread(&self, ws: &crate::workspace_host::WorkspaceHost, chat_id: &str) {
+        let Some(host) = self.doc_host() else { return };
+        // (Never seen: every reply it has counts. A row written by an older
+        // peer has no such field, and its `lastSeenAt` alone says what was
+        // read.)
+        let seen = match ws.chat(chat_id) {
+            Ok(Some(chat)) => chat.last_seen_at.map(|at| at.timestamp_millis()),
+            _ => return,
+        };
+        let Ok(handle) = host.open(chat_id) else { return };
+        let Ok(entries) = handle.doc().read_entries() else { return };
+        let unread = entries
+            .iter()
+            .filter(|entry| {
+                entry.role == zeron_doc::MessageRole::Assistant
+                    && entry.continuation_of.is_none()
+                    && seen.is_none_or(|seen| entry.created_at > seen)
+            })
+            .count();
+        ws.set_chat_unread(chat_id, u32::try_from(unread).unwrap_or(u32::MAX));
     }
 
     /// Sidebar freshness: push a message-persist preview into the chat's workspace row.

@@ -97,6 +97,10 @@ final class AppModel {
     /// 0033): each with its conversation's state and what its host's thread
     /// ledger last said.
     private(set) var bots: [BotRowVM] = []
+    /// The hosts those rows are drawn from that stopped answering (ADR 0035):
+    /// the home page says so above them instead of letting their last-known
+    /// rows read as live.
+    private(set) var hostReach = HostReach()
     private(set) var connectivity: Connectivity?
     /// Front-page sessions that are working / waiting on the user.
     private(set) var live = LiveCounts()
@@ -534,6 +538,21 @@ final class AppModel {
         for r in ws.archived where all[r.id] == nil { all[r.id] = r }
         let archivedVMs = ws.archived.filter(Self.listsAmongChats).map(Self.vm)
         let botVMs = Self.botRows(ws.bots, devices: ws.devices, rows: all, ledgers: botThreads)
+        // Which of the hosts those rows live on answer at all: presence is a
+        // heartbeat, and a host that stopped beating keeps its last rows.
+        let listed = page.sessions
+            + page.sectionSessions.values.flatMap { $0 }
+            + page.projectGroups.flatMap(\.sessions)
+            + archivedVMs
+        let placedOn = Set(listed.compactMap { all[$0.id]?.deviceId }).union(ws.bots.map(\.deviceId))
+        let reach = HostReach.read(
+            devices: ws.devices,
+            placedOn: placedOn,
+            phoneOffline: connectivity?.state == .offline,
+            forced: HostOfflineRig.forced
+        )
+        let reachChanged = reach != hostReach
+        hostReach = reach
         var counts = LiveCounts()
         var seen = Set<String>()
         for row in page.sessions + page.sectionSessions.values.flatMap({ $0 }) where seen.insert(row.id).inserted {
@@ -548,7 +567,7 @@ final class AppModel {
         bots = botVMs
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = hostOptions
-        let changed = rowsChanged || botsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
+        let changed = rowsChanged || botsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts || reachChanged
         lastHosts = hosts
         live = counts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }

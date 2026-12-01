@@ -205,6 +205,9 @@ struct RowWith {
     /// Its sleep: asleep until (`true`), or woke at (`false`), in Unix seconds.
     sleep: Option<(bool, i64)>,
     running_subagents: u32,
+    /// How many of its messages the person has not read (the host engine's
+    /// count on the chat row): the numeral a sidebar row shows.
+    unread: u32,
     side_chats: usize,
     working_side_chats: u32,
     known_project: bool,
@@ -654,6 +657,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
             .map(|since| since.timestamp()),
         sleep: None,
         running_subagents: 0,
+        unread: 0,
         side_chats: 0,
         working_side_chats: 0,
         known_project: false,
@@ -727,6 +731,7 @@ fn top_row(
             .map(|since| since.timestamp()),
         sleep: sleep_of(c, marks, at),
         running_subagents: zeron_proto::view::running_subagents(session, at),
+        unread: unread(c),
         side_chats,
         working_side_chats,
         known_project: project.is_some(),
@@ -766,6 +771,9 @@ fn top_row(
         // Its subagents streaming now (the sidebar's pill), and its side
         // chats: how many, how many working.
         ("running_subagents", Value::from(with.running_subagents as f64)),
+        // How many of its messages the person has not read (none for a child:
+        // its own row is where its conversation is read).
+        ("unread", Value::from(with.unread as f64)),
         ("side_chats", Value::from(with.side_chats as f64)),
         ("working_side_chats", Value::from(with.working_side_chats as f64)),
         // What its agent waits on after its turn (status "waiting"):
@@ -2300,6 +2308,13 @@ fn seen_marks(chat: &Json) -> SeenMarks {
         chat[key].as_str().and_then(unix_seconds).and_then(|s| chrono::DateTime::from_timestamp(s, 0))
     };
     SeenMarks { last_message_at: at("lastMessageAt"), last_seen_at: at("lastSeenAt") }
+}
+
+/// How many of its messages the person has not read, as the host engine
+/// counted them on the chat row (`unreadCount`): 0 for a row written before
+/// the field existed, or by a peer that does not know it.
+fn unread(chat: &Json) -> u32 {
+    chat["unreadCount"].as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32
 }
 
 /// The sidebar's state for a chat, as every viewport reads it

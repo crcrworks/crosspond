@@ -306,6 +306,16 @@ pub struct Chat {
     /// device clears the badge everywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<DateTime<Utc>>,
+    /// How many of its messages the person has not read: its own assistant
+    /// entries (a turn's reply, continuations joined) written after
+    /// `last_seen_at` — never the person's own messages, never the machinery's
+    /// rows. Written by the engine that hosts the chat (the only one holding
+    /// its transcript) as a turn finishes, and cleared wherever the chat is
+    /// seen (`last_seen_at` moves). It rides the row like `running_subagents`
+    /// so every device's sidebar can say it for a chat it has not opened.
+    /// Missing on older peers (read as 0).
+    #[serde(default)]
+    pub unread_count: u32,
     /// Which sync room generation serves this chat (docs/chat2-sync.md M2):
     /// `None`/1 = legacy s2 loro room, 2 = chat2 dumb relay. The HOST flips
     /// this in the same breath as seeding the chat2 checkpoint; every device

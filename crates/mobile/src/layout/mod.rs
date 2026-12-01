@@ -761,6 +761,7 @@ impl Worker {
                 rows::Content::Tools(t) => t.expanded,
                 rows::Content::User(u) => u.expanded,
                 rows::Content::Backstage(b) => b.expanded,
+                rows::Content::Notice(n) => n.expanded,
                 _ => false,
             })
     }

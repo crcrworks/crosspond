@@ -82,6 +82,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         space_id: Some(SPACE.into()),
         last_seen_at: Some(now),
         room_gen: Some(generation),
+        unread_count: 0,
         parent_chat_id: None,
         child_kind: None,
         sleep: None,
@@ -1043,6 +1044,37 @@ async fn a_chat_never_loaded_says_where_it_is_and_fills_in_when_its_host_returns
     assert_eq!(session.composer().transcript_load, TranscriptLoad::Offline);
     offline.set_network_online(true);
     leave(offline);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_its_host_hasnt_published_yet_says_it_is_waiting_for_the_host() {
+    let _serial = SERIAL.lock().await;
+    let chat = "imported";
+    let edge = MockEdge::start_relay().await;
+    // An imported chat: the row says it has messages, its old stored room holds
+    // none for this phone, and its host hasn't opened the chat since (opening
+    // it is what publishes the doc), so there is nothing here to show yet.
+    let _registry = Registry::start(&edge, &[chat_row(chat, 2, true)], true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    registered(&client, chat).await;
+
+    let session = client.open_session(chat).unwrap();
+    session.set_view_attached(true);
+    eventually("it to say what it waits for", 15, || {
+        session.composer().transcript_load == TranscriptLoad::Unpublished
+    })
+    .await;
+    assert!(texts(&session).is_empty());
+
+    // The host opens the chat, which publishes it: the transcript fills and the
+    // notice goes away by itself.
+    let host = Host::join(&edge, chat, history(&["what the host had"])).await;
+    eventually("the history", 20, || shows(&session, "what the host had")).await;
+    eventually("the state to clear", 5, || session.composer().transcript_load == TranscriptLoad::Ready)
+        .await;
+    host.leave().await;
+    leave(client);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
