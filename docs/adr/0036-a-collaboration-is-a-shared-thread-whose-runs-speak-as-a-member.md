@@ -186,6 +186,14 @@ backstage notice row, not speech (ADR 0032).
   delivered where its chat is hosted, and the engine refuses to invite a bot
   whose turns run on another device rather than pretending the thread spans
   devices.
+- Known gap, named rather than assumed away: the run's identity is read twice —
+  once at dispatch, for the binding, folder and capability, and once when
+  `drive_run` starts, for the entries' `speakerBotId` — so a person writing in
+  the thread in that window could in principle have one read describe another
+  member than the other. Closing it means carrying the speaker on the queued
+  turn (where `bot_id` already is) and reading it from there instead of the
+  ledger; nothing else needs to move, which is why it is deferred rather than
+  designed around.
 - Trade-off accepted: the shared chat's `bot_id` is the host, so the *chat
   row's* bot is not whose turn it is. The app learns the current speaker from
   the label on each turn; a session record read from the row alone cannot say
