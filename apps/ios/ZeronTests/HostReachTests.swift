@@ -67,14 +67,14 @@ final class HostReachTests: XCTestCase {
         let reach = HostReach.read(
             devices: [
                 device(online: false, lastSeen: now.addingTimeInterval(-600)),
-                device("dev_linux", name: "Fedora", online: false, lastSeen: now.addingTimeInterval(-60)),
+                device("dev_linux", name: "Fedora", online: false, lastSeen: now.addingTimeInterval(-25)),
             ],
             placedOn: ["dev_mac", "dev_linux"],
             phoneOffline: false
         )
         XCTAssertEqual(reach.title, "2 hosts are offline")
         // The newest beat is the one the rows are as old as.
-        XCTAssertEqual(reach.detail(now: now), "Showing what they last reported · last seen now.")
+        XCTAssertEqual(reach.detail(now: now), "Showing what they last reported · last seen just now.")
     }
 
     /// A host nothing is placed on (a desktop with no bots or chats of this
@@ -104,6 +104,21 @@ final class HostReachTests: XCTestCase {
             placedOn: ["dev_mac"],
             phoneOffline: true
         )
+        XCTAssertEqual(reach.title, "You're offline")
+        XCTAssertEqual(reach.detail(now: now), "Showing what this phone last had — it catches up when you're back.")
+    }
+
+    /// A phone with no network still says so when the hosts it last heard
+    /// from were (and are cached as) answering: the strip is the phone's
+    /// statement first, and the cached hosts are what it cannot refresh.
+    func testPhoneOfflineSaysSoWhileCachedHostsReadOnline() {
+        let reach = HostReach.read(
+            devices: [device(online: true)],
+            placedOn: ["dev_mac"],
+            phoneOffline: true
+        )
+        XCTAssertFalse(reach.isEmpty)
+        XCTAssertTrue(reach.offline.isEmpty)
         XCTAssertEqual(reach.title, "You're offline")
         XCTAssertEqual(reach.detail(now: now), "Showing what this phone last had — it catches up when you're back.")
     }

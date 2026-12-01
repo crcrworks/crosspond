@@ -27,12 +27,16 @@ struct HostReach: Equatable {
     var phoneOffline = false
 
     /// Nothing to say: every host the rows live on answers (or nothing is
-    /// placed anywhere).
-    var isEmpty: Bool { offline.isEmpty }
+    /// placed anywhere) and this phone can reach them. A phone with no network
+    /// is something to say on its own, even while the cached hosts still read
+    /// online (a phone that cannot reach the edge cannot refresh them).
+    var isEmpty: Bool { offline.isEmpty && !phoneOffline }
 
     /// The strip's first line: which host is gone, by name when there is one.
+    /// Empty when there is nothing to say — the page draws no strip then.
     var title: String {
         if phoneOffline { return "You're offline" }
+        if offline.isEmpty { return "" }
         if offline.count == 1 { return "\(offline[0].name) is offline" }
         return "\(offline.count) hosts are offline"
     }
