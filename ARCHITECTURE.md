@@ -320,7 +320,9 @@ control says **Not set** while this bot pins no default of its own, and the
 value line under it says what a thread with no purpose runs then — the shared
 default it inherits, or the bot's own model when there is none anywhere — in
 the picker's spelling, wrapping, so a long agent/model id reads whole (the
-chip's label is capped, so the value is not the chip's to say). A pick on the
+chip's label is capped, so the value is not the chip's to say). An entry that
+pins an agent and no model is a value too (`claude-code · Agent default`: that
+agent's own default, a choice, not a gap), never a blank row. A pick on the
 default writes this bot's own `default` entry and clearing it deletes that
 entry (the shared default inherits again); a pick on a label rewrites that entry
 in the scope it was made in; a label is added with its model and its scope

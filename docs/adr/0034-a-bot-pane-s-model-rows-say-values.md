@@ -31,8 +31,11 @@ answers), not an explanation of the order.
 of its own, the row's control says **Not set** in a word and the line under it
 says what a thread with no purpose runs then, in the picker's spelling: the
 shared default it inherits (`opencode-go/deepseek-v4.1-flash · high`), or, with
-no default anywhere, the model the bot's conversation runs. With nothing to
-answer the line is absent and the control keeps its word.
+no default anywhere, the model the bot's conversation runs. An entry that pins
+an agent and no model is a value too (`claude-code · Agent default`): that
+agent's own default is a choice the engine honours, so the row says it instead
+of standing blank. With nothing to answer the line is absent and the control
+keeps its word.
 
 **The line, not the chip, because the chip has a width.** The picker's chip
 caps its label and fades the tail, so a long agent/model id (`opencode-go/

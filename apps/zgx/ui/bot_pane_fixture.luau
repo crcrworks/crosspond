@@ -145,6 +145,19 @@ ui.command {
 	end,
 }
 
+-- A shared default that pins an agent and no model (issue #158): a real
+-- choice — that agent's own default — and the Default row has to say it as a
+-- value, not render nothing and look like "nothing to answer".
+ui.command {
+	id = "test.bot_pane_harness_default",
+	title = "A shared default with no model",
+	run = function()
+		models.seed({
+			{ id = "md", label = "default", harness = "claude-code" },
+		})
+	end,
+}
+
 -- No default anywhere and no model on the bot either (issue #158): the Default
 -- row's control still says a word of its own (`Not set`) instead of an empty
 -- chip, and no value line claims something answers.

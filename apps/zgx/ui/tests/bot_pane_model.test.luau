@@ -61,6 +61,11 @@ test("a long shared default reads whole, and nothing to answer is still a word",
 	app:command("test.bot_pane_long_default")
 	app:frames(30)
 	expect(app:has('#panel-bot-info-thread-default-answers >> ~"opencode-go/deepseek-v4.1-flash · high"')).to_be(true)
+	-- A shared default that names an agent and no model is a real choice (that
+	-- agent's own default): the row says it, rather than rendering nothing.
+	app:command("test.bot_pane_harness_default")
+	app:frames(30)
+	expect(app:has('#panel-bot-info-thread-default-answers >> ~"claude-code · Agent default"')).to_be(true)
 	-- No default anywhere and no model on the bot: the control keeps a word of
 	-- its own rather than an empty chip, and no value line claims an answer.
 	app:command("test.bot_pane_no_model")

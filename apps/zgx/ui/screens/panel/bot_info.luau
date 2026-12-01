@@ -462,15 +462,22 @@ local function effort_of(pinned: { reasoning: string? }?): string
 end
 
 -- A model as a row shows it: the picker's spelling and the effort it pins
--- (`opencode-go/deepseek-v4.1-flash · high`), "" where nothing is pinned. The
--- pane says a model as this value, never as a sentence about it (issue #158).
+-- (`opencode-go/deepseek-v4.1-flash · high`), or a harness with no model — a
+-- real choice, the agent's own default, not a gap — as `claude-code · agent
+-- default` (the words `BotModels.describe` uses). "" where nothing is pinned,
+-- not even a harness. The pane says a model as this value, never as a sentence
+-- about it (issue #158).
 local function model_value(pinned: { harness: string?, model: string?, reasoning: string? }?): string
 	local model = wired(pinned)
 	local level = effort_of(pinned)
-	if model == "" then
-		return model
+	if model ~= "" then
+		return if level == "" then model else `{model} · {level}`
 	end
-	return if level == "" then model else `{model} · {level}`
+	local harness = if pinned and type(pinned.harness) == "string" then pinned.harness else ""
+	if harness ~= "" then
+		return `{harness} · {locale.t("panel.bot_info.threads.preset_none")}`
+	end
+	return ""
 end
 
 -- What answers a thread with no purpose while this bot pins no default of its
@@ -887,6 +894,8 @@ local function default_picker(bot: string): Node
 			return if level == "" then nil else level
 		end,
 		none = locale.t("panel.bot_info.threads.default_unset"),
+		-- (The one word does double duty: the chip's while nothing is pinned
+		-- here, and the clear action's, `ModelSetting`'s default.)
 		label = locale.t("panel.bot_info.threads.default"),
 		harnesses = harnesses,
 		models = catalog_models,
