@@ -132,6 +132,33 @@ ui.command {
 	end,
 }
 
+-- The issue's own long example as the shared default (issue #158): the Default
+-- row has to read `opencode-go/deepseek-v4.1-flash · high` whole, not the chip's
+-- cut-off head.
+ui.command {
+	id = "test.bot_pane_long_default",
+	title = "A long shared default",
+	run = function()
+		models.seed({
+			{ id = "md", label = "default", harness = "opencode-go", model = "deepseek-v4.1-flash", reasoning = "high" },
+		})
+	end,
+}
+
+-- No default anywhere and no model on the bot either (issue #158): the Default
+-- row's control still says a word of its own (`Not set`) instead of an empty
+-- chip, and no value line claims something answers.
+ui.command {
+	id = "test.bot_pane_no_model",
+	title = "Nothing to answer",
+	run = function()
+		models.seed({})
+		sessions.now:set_key({ "bots" }, {
+			{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1" },
+		})
+	end,
+}
+
 -- Ada's two open threads (the strip's own rows, as the engine lists them).
 --
 -- Created in an order that is not their titles' (bt2 before bt1), so a list

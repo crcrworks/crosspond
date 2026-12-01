@@ -473,6 +473,20 @@ local function model_value(pinned: { harness: string?, model: string?, reasoning
 	return if level == "" then model else `{model} · {level}`
 end
 
+-- What answers a thread with no purpose while this bot pins no default of its
+-- own (issue #158): the shared default it inherits, or — with none anywhere —
+-- the model this bot's conversation runs. "" when nothing does: the row's own
+-- control then says "Not set". A long agent/model id is the row's to wrap, not
+-- the chip's to cut off.
+local function inherited_value(bot: string): string
+	local found = BotModels.default_of(bot)
+	if found then
+		return if found.scope == "shared" then model_value(found.entry) else ""
+	end
+	local b = live_bot(bot)
+	return model_value(if b then b.backend else nil)
+end
+
 -- The bot's name, editable here (`RenameBot`): the field holds what is
 -- being typed, and follows the bot's row whenever it is not being typed in
 -- (a name changed from Settings → Bots, or by the settings bot).
@@ -842,19 +856,6 @@ local function default_picker(bot: string): Node
 		end
 		return nil
 	end
-	-- What a thread with no purpose runs while this bot pins no default of its
-	-- own: the shared default it inherits, or — with none anywhere — the model
-	-- this bot's conversation runs. The row's control shows it as the value it
-	-- is, so an unset default still says what answers (issue #158).
-	local function answered(): string
-		local found = BotModels.default_of(bot)
-		if found then
-			return model_value(found.entry)
-		end
-		local b = live_bot(bot)
-		return model_value(if b then b.backend else nil)
-	end
-	local inherited = ui.computed(answered)
 	local title = locale.s("panel.bot_info.threads.default_failed")
 	local function write(value: string, effort: string?, revert: (() -> ())?)
 		local entry = own()
@@ -885,8 +886,7 @@ local function default_picker(bot: string): Node
 			local level = effort_of(own())
 			return if level == "" then nil else level
 		end,
-		none = inherited :: any,
-		clear_label = locale.t("panel.bot_info.threads.default_unset"),
+		none = locale.t("panel.bot_info.threads.default_unset"),
 		label = locale.t("panel.bot_info.threads.default"),
 		harnesses = harnesses,
 		models = catalog_models,
@@ -1030,6 +1030,13 @@ local ThreadModels = ui.component(function(props: { bot: string }): Node
 	local purposes = ui.computed(function(): { BotModels.Entry }
 		return BotModels.purposes_of_bot(props.bot)
 	end)
+	-- What answers while this bot pins no default of its own: the shared default
+	-- it inherits, or its own model when there is none anywhere (issue #158).
+	-- Said as a value of its own, wrapping, so a long agent/model id reads whole
+	-- (the chip cuts a long label off at the row's width).
+	local answers = ui.computed(function(): string
+		return inherited_value(props.bot)
+	end)
 	local function adding(): boolean
 		return adding_preset:get()[props.bot] == true
 	end
@@ -1047,6 +1054,19 @@ local ThreadModels = ui.component(function(props: { bot: string }): Node
 				color = "$text.secondary",
 			},
 			default_picker(props.bot),
+			ui.show(function(): boolean
+				return answers:get() ~= ""
+			end, ui.text {
+				function(): string
+					return answers:get()
+				end,
+				id = "panel-bot-info-thread-default-answers",
+				w_full = true,
+				wrap = true,
+				py = "$space.1",
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
 		},
 		ui.row {
 			w_full = true,
