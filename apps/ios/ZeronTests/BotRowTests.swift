@@ -1,7 +1,7 @@
 import XCTest
 @testable import Zeron
 
-/// The home page's Bots section (ADR 0032): what a row says, which chats stay
+/// The home page's Bots section (ADR 0033): what a row says, which chats stay
 /// out of the Chats lists beneath it, and the priority rules the mock fixes —
 /// from pure inputs, no host.
 final class BotRowTests: XCTestCase {

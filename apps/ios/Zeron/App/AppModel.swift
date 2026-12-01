@@ -94,7 +94,7 @@ final class AppModel {
     private(set) var frontPage = FrontPage()
     private(set) var archived: [SessionRowVM] = []
     /// The account's bots, as the home page's Bots section lists them (ADR
-    /// 0032): each with its conversation's state and what its host's thread
+    /// 0033): each with its conversation's state and what its host's thread
     /// ledger last said.
     private(set) var bots: [BotRowVM] = []
     private(set) var connectivity: Connectivity?
@@ -505,7 +505,7 @@ final class AppModel {
         // Every row the snapshot carries, bot chats included: the Bots
         // section reads its conversations and threads from here, while the
         // Chats lists below leave them out (a bot's conversation is its bot's
-        // row, and a thread it started is that row's count — ADR 0032).
+        // row, and a thread it started is that row's count — ADR 0033).
         var all: [String: SessionRow] = [:]
         for r in ws.front.pinned { all[r.id] = r }
         for s in ws.front.sections {

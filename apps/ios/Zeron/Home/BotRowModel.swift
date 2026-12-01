@@ -2,7 +2,7 @@ import Foundation
 
 /// What one bot's home row says about it.
 ///
-/// The Bots section is where a bot lives on the phone (ADR 0032): its
+/// The Bots section is where a bot lives on the phone (ADR 0033): its
 /// conversation is not listed again among the chats, and neither are the
 /// threads it started. The row is the one place that answers "who is working,
 /// who needs me", from what the registry already carries (the bot's own row

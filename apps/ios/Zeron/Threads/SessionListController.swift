@@ -43,7 +43,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     /// Headers are disclosure rows that fold their section (front page).
     var collapsible = false
     /// The bots' section at the top of the list (the front page's home,
-    /// ADR 0032): each bot one row, above the person's own chats.
+    /// ADR 0033): each bot one row, above the person's own chats.
     var showsBots = false
     /// The front page's live search is showing matches: no bots' section.
     var filtering = false
@@ -167,7 +167,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     func reload(animated: Bool) {
         var sections = buildSections()
         // The Bots section is the front page's own: above the chats, one row
-        // per bot (ADR 0032). Folders and search results list chats only.
+        // per bot (ADR 0033). Folders and search results list chats only.
         if showsBots, !filtering {
             sections.insert((id: "bots", header: "Bots", folders: [], sessions: []), at: 0)
         }
