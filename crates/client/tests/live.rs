@@ -271,6 +271,7 @@ fn host_answers(edge: &MockEdge, host_doc: &LoroDoc) -> Option<String> {
     let now = zeron_client_now();
     let entry = |id: &str, role, device: &str, text: &str| SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to: None,
         id: id.into(),
         role,

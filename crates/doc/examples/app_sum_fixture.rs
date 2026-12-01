@@ -21,6 +21,7 @@ fn main() {
     let text = |id: &str, t: &str| MessagePart::Text { id: id.into(), text: t.into() };
     let user = SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to: None,
         id: "u1".into(),
         role: MessageRole::User,
@@ -33,6 +34,7 @@ fn main() {
     };
     let reply = |parts: Vec<MessagePart>, status: MessageStatus, duration: Option<i64>| SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to: None,
         id: "a1".into(),
         role: MessageRole::Assistant,

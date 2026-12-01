@@ -144,6 +144,7 @@ impl Disk {
         self.doc
             .push_message(&SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: id.into(),
                 role: MessageRole::User,
@@ -165,6 +166,7 @@ impl Disk {
         self.doc
             .push_message(&SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: id.into(),
                 role: MessageRole::Assistant,

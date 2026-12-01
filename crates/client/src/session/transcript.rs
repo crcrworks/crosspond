@@ -351,6 +351,7 @@ mod tests {
     fn user(id: &str, text: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::User,

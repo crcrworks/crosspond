@@ -417,6 +417,7 @@ pub fn reply_entry(
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to: None,
         id: row.id.clone(),
         role: zeron_doc::MessageRole::System,
@@ -554,6 +555,7 @@ mod tests {
     fn entry(id: &str, role: zeron_doc::MessageRole, text: &str) -> std::sync::Arc<zeron_doc::SessionMessageEntry> {
         std::sync::Arc::new(zeron_doc::SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role,

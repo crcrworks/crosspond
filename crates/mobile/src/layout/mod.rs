@@ -597,6 +597,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
             .map(|e| {
                 Arc::new(SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     parts: vec![MessagePart::Text {
                         id: "t0".into(),

@@ -792,7 +792,9 @@
         "undelivered": "Undelivered to {to}",
         "automation": "Automation ran: {name}",
         "other": "A machine event",
-        "declined": "{from} declined to answer"
+        "declined": "{from} declined to answer",
+        "invite_declined": "{from} declined the collaboration",
+        "over_budget": "The collaboration \"{thread}\" paused after its bot turns"
       }
     },
     "user_message": {
@@ -811,7 +813,9 @@
       "label": "{name}'s answer",
       "answering_handle": "answering @{handle}",
       "answering_unnamed_note": "answering a mention",
-      "mail_label": "Message from {name}"
+      "mail_label": "Message from {name}",
+      "collaboration_label": "{name}, in this collaboration",
+      "invitation_label": "{name} invited you into this collaboration"
     },
     "reply_picture": {
       "not_a_picture": "Not a picture this can show",

@@ -1202,6 +1202,7 @@ impl ChatDocHandle {
         });
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to,
             id: message_id.to_string(),
             role: MessageRole::User,
@@ -1258,6 +1259,7 @@ impl ChatDocHandle {
         };
         self.doc.insert_message_before_last(before, &SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.clone(),
             role: MessageRole::System,
@@ -1332,6 +1334,7 @@ impl ChatDocHandle {
         }
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.clone(),
             role: MessageRole::Assistant,
@@ -7983,6 +7986,7 @@ mod transfer_progress_tests {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,
@@ -8047,6 +8051,7 @@ mod transfer_progress_tests {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,
@@ -8090,6 +8095,7 @@ mod transfer_progress_tests {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,

@@ -47,6 +47,7 @@ pub fn commit_voice_transcript(
     }
     doc.push_message(&SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to: None,
         id: id.clone(),
         role: match final_text.role {

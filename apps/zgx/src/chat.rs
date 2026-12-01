@@ -6065,8 +6065,14 @@ pub(crate) fn message_in(
             }
             // In the bot's own conversation, its reply is its speaker's words
             // (issue #55): the card's header says who, from the row, never from
-            // its text.
-            if let Some(bot) = bot.filter(|bot| !bot.is_empty()) {
+            // its text. In a collaboration thread the chat's bot is only the
+            // host, so an entry the engine stamped with the member whose turn
+            // it was names that member instead (issue #159).
+            let speaker_bot = entry["speakerBotId"]
+                .as_str()
+                .filter(|bot| !bot.is_empty())
+                .or(bot.filter(|bot| !bot.is_empty()));
+            if let Some(bot) = speaker_bot {
                 fields.push(("speaker", Value::record([
                     ("kind", Value::from("bot")),
                     ("id", Value::from(bot)),
@@ -9304,6 +9310,17 @@ mod tests {
         let row = in_bot(&reply).unwrap();
         assert!(is(row.field("speaker").and_then(|s| s.field("kind")), "bot"));
         assert!(is(row.field("speaker").and_then(|s| s.field("id")), "ada"));
+        // A collaboration thread's answer (issue #159): the entry itself says
+        // which member spoke, and that wins over the chat's bot — the shared
+        // chat's `botId` is its host, which is not always whose words these are.
+        let mut guest = reply.clone();
+        guest["speakerBotId"] = serde_json::json!("bo");
+        let row = in_bot(&guest).unwrap();
+        assert!(is(row.field("speaker").and_then(|s| s.field("id")), "bo"), "{row:?}");
+        let mut unstamped = reply.clone();
+        unstamped["speakerBotId"] = serde_json::json!("");
+        let row = in_bot(&unstamped).unwrap();
+        assert!(is(row.field("speaker").and_then(|s| s.field("id")), "ada"), "{row:?}");
         let prompt = in_bot(&said("hello")).unwrap();
         assert!(is(prompt.field("speaker").and_then(|s| s.field("kind")), "person"));
     }

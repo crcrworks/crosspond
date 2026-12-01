@@ -270,6 +270,15 @@ async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there
     assert_eq!(row.members[1].status, zeron_proto::collaboration::MemberStatus::Invited);
     assert!(row.members[1].joined_at.is_none());
     assert_eq!(row.speaker_bot_id.as_deref(), Some("bo"));
+    // Its turn is stamped with the member whose words they are (issue #159):
+    // the shared chat's own bot is the host, which would misattribute it.
+    rig.wait_for("Bo's answer is stamped as Bo's in the shared transcript", |rig| {
+        rig.entries(&collab_chat).iter().any(|entry| {
+            entry.role == zeron_doc::MessageRole::Assistant
+                && entry.speaker_bot_id.as_deref() == Some("bo")
+        })
+    })
+    .await;
 
     // Bo answers Ada, addressing Ada in the shared thread.
     let said = rig
@@ -311,6 +320,14 @@ async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there
         answered.contains("the failing input is an empty operator stack"),
         "the addressed turn carries the sender's words: {answered}"
     );
+    // Ada's answer is stamped as Ada's: two speakers, one chat.
+    rig.wait_for("Ada's answer is stamped as Ada's in the shared transcript", |rig| {
+        rig.entries(&collab_chat).iter().any(|entry| {
+            entry.role == zeron_doc::MessageRole::Assistant
+                && entry.speaker_bot_id.as_deref() == Some("ada")
+        })
+    })
+    .await;
     // And in the transcript it is Bo's speech, labelled with who asked.
     let turn_entry = rig
         .entries(&collab_chat)

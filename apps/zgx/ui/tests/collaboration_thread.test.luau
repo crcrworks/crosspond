@@ -1,0 +1,31 @@
+-- A collaboration thread (issue #159) reads as speakers, not as machinery: a
+-- member's addressed turn is the sender's own card, labelled as the thread's,
+-- and the guest's answer is the guest's. A decline and a spent turn budget are
+-- backstage rows — the second arrives open, because the person has to act.
+--
+-- On ui/collaboration_thread_fixture.luau.
+
+local function open(): any
+	local app = mount("collaboration_thread_fixture.luau")
+	app:resize(1000, 2400)
+	app:frames(30)
+	return app
+end
+
+test("a collaboration's turns are each speaking bot's card", function()
+	local app = open()
+	-- The host's addressed turn, and the guest's answer: two speakers, two cards.
+	expect(app:has('.message-bot-speech >> "Ada"')).to_be(true)
+	expect(app:has('.message-bot-speech >> "Bo"')).to_be(true)
+	-- The invitation is the inviter speaking into the thread, not a notice to
+	-- open: three cards, and no fourth voice.
+	expect(app:count('.message-bot-speech')).to_be(3)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a decline is backstage and a spent budget needs the person", function()
+	local app = open()
+	expect(app:has('.message-backstage >> ~"Cy declined the collaboration"')).to_be(true)
+	expect(app:has('.message-backstage >> ~"paused after its bot turns"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

@@ -64,6 +64,16 @@ each run in it speaks as the member whose turn it is.**
    registry, the settings surface) are not offered there: the thread grants a
    **voice**, not that authority.
 
+   Because the chat's `botId` is the host and cannot say who answered, the
+   engine **stamps each assistant entry a collaboration run writes with
+   `speakerBotId`** — the member whose turn it was (`SessionMessageEntry`,
+   written by the segment writer the run already uses). It is additive and
+   absent elsewhere: a bot's own conversation is one bot, and its chat row
+   already says which. The app reads the entry's speaker first and the chat's
+   bot second, so desktop and mobile attribute A's and B's speech by name from
+   the transcript alone (ADR 0032's speaker model, extended by a field rather
+   than by parsing text).
+
 3. **Inviting is one addressed turn per member.** Each invited bot gets one
    `[invitation from <host>]` turn in the shared chat, carrying the brief. It
    becomes a `member` when it first *sends* a turn (`collaboration_say`), not by
@@ -87,7 +97,21 @@ each run in it speaks as the member whose turn it is.**
    also restarts the breaker's count, because the thread is a conversation with
    them again.
 
-6. **A circuit breaker, concretely.** `turn_budget` is 12 **consecutive bot
+6. **Turn and session keys stay chat-addressed.** The issue's design direction
+   named `(chat, bot)` keying as the general shape. Here a collaboration thread
+   wakes **exactly one member per turn** — the addressee — and a bot's own
+   conversation is a different chat, so two runs can never share a chat and the
+   existing chat-keyed turn queue, session record and run lock already give
+   each run its own lane; the bot identity is carried in the run's origin
+   (`ZERON_BOT_ID` from the ledger) and on the entries it writes. Splitting the
+   keys would add a second address to every queue row, session row and wake
+   without a second run per chat to distinguish. If a future change lets a
+   thread wake several members at once (a broadcast turn), the key must become
+   `(chat, bot)` at the same time: that invariant is what keeps this decision
+   safe, and it is the thread's addressing rule, not an assumption about
+   politeness.
+
+7. **A circuit breaker, concretely.** `turn_budget` is 12 **consecutive bot
    turns without a person's message**. At the budget the next
    `collaboration_say` is refused, the thread pauses (one pause, recorded on the
    row), and one `[collaboration over budget: <title>]` turn is queued into the
@@ -95,7 +119,7 @@ each run in it speaks as the member whose turn it is.**
    refuses every further turn until the person writes in it. The refusal is a
    tool error the model reads inside its turn, so the escalation is not silent.
 
-7. **Closing is the host's, and keeps the history.** `CloseCollaboration` marks
+8. **Closing is the host's, and keeps the history.** `CloseCollaboration` marks
    the row closed, records when, and archives the chat so no further turn is
    delivered there. Members stay on record: a closed thread is history, not a
    deletion. Other members say what they found and let the host close it.

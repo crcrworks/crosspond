@@ -342,7 +342,7 @@ impl RowBuilder {
         // A bot's own conversation: its turns group by speaker and its
         // machinery folds backstage. Read from the workspace, which names the
         // bot the chat row carries.
-        let bot = input.bot_id.as_deref().and_then(|id| {
+        let own_bot = input.bot_id.as_deref().and_then(|id| {
             let row = input.workspace.as_deref()?.bot(id)?;
             Some(BotConv { name: row.name.clone(), handle: row.handle.clone() })
         });
@@ -350,6 +350,18 @@ impl RowBuilder {
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
         for entry in &input.entries {
+            // A collaboration thread runs several bots in one chat, so an entry
+            // the engine stamped with its speaker groups under that member, not
+            // the chat's host (issue #159). A chat with no such stamp (a bot's
+            // own conversation, a person's) keeps the chat's bot.
+            let bot = entry
+                .speaker_bot_id
+                .as_deref()
+                .and_then(|id| {
+                    let row = input.workspace.as_deref()?.bot(id)?;
+                    Some(BotConv { name: row.name.clone(), handle: row.handle.clone() })
+                })
+                .or_else(|| own_bot.clone());
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
             let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref(), bot.as_ref(), &loaded);
@@ -1486,6 +1498,10 @@ fn turn_summary(label: &zeron_proto::bot_turn::TurnLabel) -> String {
         TurnLabel::Undelivered { to } => format!("Undelivered to {to}"),
         TurnLabel::Declined { from } => format!("{from} declined"),
         TurnLabel::Automation { name } => format!("Automation: {name}"),
+        TurnLabel::Collaboration { from } => format!("{from}, in a collaboration"),
+        TurnLabel::Invitation { from } => format!("{from} invited you into a collaboration"),
+        TurnLabel::InviteDeclined { from } => format!("{from} declined the collaboration"),
+        TurnLabel::OverBudget { thread } => format!("The collaboration \"{thread}\" paused after its bot turns"),
     }
 }
 
@@ -1493,7 +1509,8 @@ fn turn_summary(label: &zeron_proto::bot_turn::TurnLabel) -> String {
 /// does too. Everything else can fold.
 fn turn_attention(label: &zeron_proto::bot_turn::TurnLabel, body: &str) -> bool {
     use zeron_proto::bot_turn::TurnLabel;
-    matches!(label, TurnLabel::Undelivered { .. }) || zeron_proto::run_errors::provider_problem(body).is_some()
+    matches!(label, TurnLabel::Undelivered { .. } | TurnLabel::OverBudget { .. })
+        || zeron_proto::run_errors::provider_problem(body).is_some()
 }
 
 /// The body lines of a labelled turn, as its opened items.
@@ -1507,6 +1524,8 @@ fn turn_items(label: &zeron_proto::bot_turn::TurnLabel, body: &str) -> Vec<(&'st
         TurnLabel::Undelivered { .. } => ("exclamationmark.triangle.fill", ColorRole::DangerSoft),
         TurnLabel::Declined { .. } => ("hand.raised", ColorRole::TextSecondary),
         TurnLabel::Automation { .. } => ("bolt", ColorRole::Accent),
+        TurnLabel::Collaboration { .. } | TurnLabel::Invitation { .. } => ("person.2", ColorRole::Accent),
+        TurnLabel::InviteDeclined { .. } | TurnLabel::OverBudget { .. } => ("person.2", ColorRole::Warning),
     };
     body_lines(body).into_iter().map(|line| (icon, color, line)).collect()
 }

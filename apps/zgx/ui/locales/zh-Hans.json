@@ -792,7 +792,9 @@
         "undelivered": "未送达给 {to}",
         "automation": "自动化运行：{name}",
         "other": "一个机器事件",
-        "declined": "{from} 拒绝回答"
+        "declined": "{from} 拒绝回答",
+        "invite_declined": "{from} 拒绝了这个协作",
+        "over_budget": "协作「{thread}」在多个机器人回合后暂停了"
       }
     },
     "user_message": {
@@ -811,7 +813,9 @@
       "label": "{name} 的回答",
       "answering_handle": "回答 @{handle}",
       "answering_unnamed_note": "回答一个提及",
-      "mail_label": "来自 {name} 的消息"
+      "mail_label": "来自 {name} 的消息",
+      "collaboration_label": "{name}，在这个协作中",
+      "invitation_label": "{name} 邀请你加入这个协作"
     },
     "reply_picture": {
       "not_a_picture": "不是可显示的图片",

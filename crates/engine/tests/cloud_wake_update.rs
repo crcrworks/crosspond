@@ -529,6 +529,7 @@ async fn a_killed_turn_waits_for_the_check_too() {
     ] {
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role,

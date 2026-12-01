@@ -724,6 +724,7 @@ mod tests {
     fn entry(id: &str, text: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,
@@ -1095,6 +1096,7 @@ mod context_update_tests {
     fn replay_cutoff_keeps_only_historical_parts_and_unicode_text_prefixes() {
         let mut entry = SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "message".into(),
             role: crate::MessageRole::Assistant,
@@ -1248,6 +1250,7 @@ mod context_update_tests {
     fn a_reader_takes_the_tail_then_the_rest_and_lands_on_the_transcript() {
         let entry = |id: &str, text: &str| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: crate::schema::MessageRole::Assistant,

@@ -3709,6 +3709,15 @@ impl Inner {
     /// 0023). [`zeron_mcp::offered`] turns the same origin into the tool
     /// surface the session is handed, which is what `run_once` records and
     /// compares (issue #99).
+    /// The open collaboration thread this chat is, if it is one (issue #159):
+    /// its ledger row says who hosts it and whose turn it is.
+    fn collaboration_of(&self, chat_id: &str) -> Option<zeron_proto::Collaboration> {
+        self.doc_host()
+            .and_then(|host| host.collaborations())
+            .and_then(|store| store.by_chat(chat_id))
+            .filter(zeron_proto::Collaboration::is_open)
+    }
+
     fn mcp_origin(
         &self,
         chat_id: &str,
@@ -3722,11 +3731,7 @@ impl Inner {
         // thread grants a voice, not a bot's own authority: the origin carries
         // the collaboration so the tools that need a bot's own conversation
         // are not offered.
-        let collaboration = self
-            .doc_host()
-            .and_then(|host| host.collaborations())
-            .and_then(|store| store.by_chat(chat_id))
-            .filter(zeron_proto::Collaboration::is_open);
+        let collaboration = self.collaboration_of(chat_id);
         let speaker = collaboration.as_ref().and_then(|row| row.speaker_bot_id.clone());
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
@@ -5108,6 +5113,7 @@ impl SubagentSink {
         }
         let entry = SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: new_id(),
             role: MessageRole::User,
@@ -5251,6 +5257,18 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
         .collect()
 }
 
+/// The member a collaboration thread's current turn is for (issue #159): the
+/// ledger's speaker, which is whose words the run's entries are. `None` in a
+/// chat that is not an open collaboration (its speaker is the chat's bot).
+fn collaboration_speaker(inner: &Inner, chat_id: &str) -> Option<String> {
+    lock(&inner.doc_host)
+        .as_ref()
+        .and_then(|host| host.collaborations())
+        .and_then(|store| store.by_chat(chat_id))
+        .filter(zeron_proto::Collaboration::is_open)
+        .and_then(|row| row.speaker_bot_id)
+}
+
 /// The persisted assistant text of a folded segment (workspace preview source).
 fn folded_text(parts: &[MessagePart]) -> String {
     parts
@@ -5263,11 +5281,13 @@ fn folded_text(parts: &[MessagePart]) -> String {
         .join("\n")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_segment<'a>(
     doc: &'a SessionDoc,
     writer: &mut Option<SegmentWriter<'a>>,
     entry_id: &str,
     answers: &str,
+    speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5282,6 +5302,11 @@ fn sync_segment<'a>(
         // names the user message it came from, so the transcript can show which
         // reply it answers.
         w.set_answers(answers)?;
+        // Whose words these are (issue #159): in a collaboration thread several
+        // bots answer in one chat, so the entry itself says who spoke.
+        if let Some(speaker) = speaker {
+            w.set_speaker_bot(speaker)?;
+        }
         *writer = Some(w);
     }
     if let Some(w) = writer.as_mut() {
@@ -5290,11 +5315,13 @@ fn sync_segment<'a>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
     answers: &str,
+    speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5306,6 +5333,9 @@ fn finish_segment<'a>(
         None if !folded.is_empty() => {
             let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
             w.set_answers(answers)?;
+            if let Some(speaker) = speaker {
+                w.set_speaker_bot(speaker)?;
+            }
             w.finish(&rendered, status)
         }
         None => Ok(()),
@@ -5765,6 +5795,9 @@ async fn drive_run(
     // every assistant entry the run writes, so a bot's answer can name the reply
     // it came from (a steer boundary starts a new entry, still this turn's).
     let answers = resume_state.user_message_id.clone();
+    // Whose words the segments are, when this chat is a collaboration thread
+    // (issue #159): the member it addressed, stamped on each entry it writes.
+    let speaker = collaboration_speaker(&inner, &chat_id);
     // A Cloud session machine's own setup (started or woke, cloning,
     // checked out) opens its first answer after it boots, as tool chips
     // under the message that brought it up, updated live while the clone
@@ -5792,6 +5825,7 @@ async fn drive_run(
                 &mut writer,
                 &entry_id,
                 &answers,
+                speaker.as_deref(),
                 &device_id,
                 segment_started,
                 &folded,
@@ -6020,6 +6054,7 @@ async fn drive_run(
                     writer.take(),
                     &entry_id,
                     &answers,
+                    speaker.as_deref(),
                     &device_id,
                     segment_started,
                     &folded,
@@ -6117,6 +6152,7 @@ async fn drive_run(
                 writer.take(),
                 &entry_id,
                 &answers,
+                speaker.as_deref(),
                 &device_id,
                 started_at,
                 &parts,
@@ -6607,7 +6643,7 @@ async fn drive_run(
                     if dirty {
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &answers, &device_id,
+                            doc_ref, &mut writer, &entry_id, &answers, speaker.as_deref(), &device_id,
                             segment_started, &folded,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
@@ -6669,6 +6705,7 @@ async fn drive_run(
                             writer.take(),
                             &entry_id,
                             &answers,
+                            speaker.as_deref(),
                             &device_id,
                             segment_started,
                             &folded,
@@ -7272,6 +7309,7 @@ async fn drive_run(
                 writer.take(),
                 &entry_id,
                 &answers,
+                speaker.as_deref(),
                 &device_id,
                 segment_started,
                 &folded,
@@ -7412,6 +7450,7 @@ async fn drive_run(
                     writer.take(),
                     &entry_id,
                     &answers,
+                    speaker.as_deref(),
                     &device_id,
                     segment_started,
                     &folded,
@@ -7795,6 +7834,7 @@ mod tests {
         let previous = format!("Previous {skill}\nSecond line with \\ and \"quotes\"");
         doc.push_message(&zeron_doc::SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "u1".into(),
             role: zeron_doc::MessageRole::User,
@@ -7838,6 +7878,7 @@ mod tests {
         ] {
             doc.push_message(&zeron_doc::SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: id.into(),
                 role,
@@ -8928,6 +8969,7 @@ mod tests {
         let answered = |id: &str| AgentEvent::InputResolved {
             request_id: id.into(),
             answers: None,
+            speaker_bot_id: None,
         };
         assert!(tail_of(vec![started(), asked("q1")], false).awaiting_input);
         assert!(
@@ -8960,6 +9002,7 @@ mod tests {
     fn answered_in_needs_content_after_the_message() {
         let entry = |id: &str, role: MessageRole, text: &str| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role,

@@ -1294,6 +1294,7 @@ pub fn card_entry(
 ) -> zeron_doc::SessionMessageEntry {
     zeron_doc::SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to: None,
         id: entry_id(row, card),
         role: zeron_doc::MessageRole::System,
