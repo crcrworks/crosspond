@@ -227,9 +227,10 @@ chat, what a child asks answered on its row, and Stop where it applies
 (`ui/ds/composer_dock.luau`; the tray's own words are *Threads* in a bot's
 conversation, ADR 0015). A settled thread leaves the tray at once, its result
 already a turn in the conversation.
-The right sidebar keeps the archive as a panel tab of its own
-(`ui/screens/panel/bot_threads.luau`): every thread the bot started, newest
-first, with its state and when it moved. Both read
+The right sidebar keeps the archive, nested in the bot's pane
+(`ui/screens/panel/bot_threads.luau`, ADR 0036): every thread the bot
+started, newest first, with its state and when it moved, under a back row
+that returns to the bot at work. Both read
 `ui/account/bot_threads.luau`, which reads `ListBotThreads` through the app's
 `sessions.bot_threads` action once per change of the conversation's row or its
 children (a stamp), never on a timer: the engine has no thread stream yet.
@@ -250,7 +251,8 @@ each with a state glyph, when it moved and a badge, a click opening the child's
 chat),
 **Automations** (a quiet line until the engine has them, issue #31) and the
 **All threads** row with every thread it ever started counted, in a card of its
-own, which opens the archive tab. What its turns run is the model group's to
+own, which turns the same pane to the archive (a nested view with its back row,
+ADR 0036). What its turns run is the model group's to
 say rather than a status label under its name: the pane's trailing corner is
 spent on the bot's own tools. The gear at the pane's top right swaps the same
 pane to the bot's settings — collapsible groups, each one card whose open

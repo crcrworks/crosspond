@@ -1,7 +1,7 @@
 # ADR 0036: The archive nests in the bot's pane
 
 - Status: Accepted
-- Date: 2026-12-01
+- Date: 2026-12-02
 - Issue: #164
 
 ## Context
