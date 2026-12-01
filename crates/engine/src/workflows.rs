@@ -37,10 +37,6 @@ use zeron_proto::workflow::{
     WorkflowStep, WorkflowVerdict,
 };
 
-/// The bundled `development` procedure, as data: the bot reads it with the
-/// `workflow_skill` tool (or straight from this crate).
-pub const DEVELOPMENT_SKILL: &str = include_str!("../skills/development.md");
-
 /// How many stage transitions one run's history keeps (the audit trail a
 /// sidepane shows; older ones fall off the front).
 const KEEP_STEPS: usize = 100;
@@ -82,274 +78,594 @@ const CHILD_BYTES: usize = 64 * 1024;
 /// from there.
 const ARTIFACT_BYTES: usize = 64 * 1024;
 
-/// One stage's contract: what it must hand over, and whether its completion
-/// has to be judged in a separate context (issue #87). Both are workflow data
-/// — the machine enforces the shape, the skill says what belongs in it.
-#[derive(Debug, Clone, Copy)]
-pub struct StageContract {
-    pub stage: &'static str,
-    /// Deliverable names this stage must record before it may move on. A name
-    /// the contract does not declare is refused by name, so an artifact the
-    /// next stage is not told about cannot be invented halfway through.
-    pub produces: &'static [&'static str],
-    /// Whether leaving this stage needs a [`WorkflowVerdict`] from a context
-    /// other than the one that did the work.
-    pub judged: bool,
-    /// Whether this stage may fan out into independent child executions
-    /// (issue #89): several workers, or several reviewers who did not write
-    /// what they read. A stage that declares none refuses the fan-out by name.
-    pub fanout: bool,
-}
+/// A stage's contract, a counted loop edge and the template itself are
+/// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
+/// `development` are the same type, so the ledger validates one shape.
+pub use zeron_proto::workflow::{StageContract, WorkflowLoop, WorkflowTemplate};
 
-/// One edge of the walk the machine counts. `limit` is the skill's documented
-/// cap for a loop (`review-fix` ×3), and it is a guard rather than a note:
-/// [`WorkflowStore::advance`] refuses a crossing that would pass it. An edge
-/// crossed once — `implement-review`, `merge-done` — is declared with none,
-/// because it is counted and a typo must not be able to invent a key.
-#[derive(Debug, Clone, Copy)]
-pub struct WorkflowLoop {
-    pub edge: &'static str,
-    pub limit: Option<u32>,
-}
+/// The bundled `development` procedure, as data: the bot reads it with the
+/// `workflow_skill` tool (or straight from this crate).
+pub const DEVELOPMENT_SKILL: &str = include_str!("../skills/development.md");
 
-/// A bundled workflow: behaviour is the skill's, position is the ledger's.
-#[derive(Debug, Clone, Copy)]
-pub struct WorkflowTemplate {
-    pub id: &'static str,
-    pub title: &'static str,
-    /// The stage a new run starts in.
-    pub entry: &'static str,
-    /// Every stage name the workflow knows.
-    pub stages: &'static [&'static str],
-    /// The stage that ends it: a run there does not move again.
-    pub terminal: &'static str,
-    /// The loops the machine counts, with the skill's documented limit.
-    pub loops: &'static [WorkflowLoop],
-    /// What each stage hands over and whether its completion is judged.
-    pub contracts: &'static [StageContract],
-    /// The procedure, as markdown (bundled data).
-    pub skill: &'static str,
-}
-
-pub const DEVELOPMENT: WorkflowTemplate = WorkflowTemplate {
-    id: "development",
-    title: "Development",
-    entry: "implement",
-    stages: &["implement", "review", "fix", "merge-proposal", "done"],
-    terminal: "done",
-    loops: &[
-        WorkflowLoop {
-            edge: "implement-review",
-            limit: None,
-        },
-        WorkflowLoop {
-            edge: "review-fix",
-            limit: Some(3),
-        },
-        WorkflowLoop {
-            edge: "fix-review",
-            limit: None,
-        },
-        WorkflowLoop {
-            edge: "review-merge",
-            limit: None,
-        },
-        WorkflowLoop {
-            edge: "merge-done",
-            limit: None,
-        },
-    ],
-    // The deliverables are the handover between stages; the judgements are the
-    // two places where the work is certified rather than done — the review of
-    // what was built, and the review of the merge proposal. Both are performed
-    // in a context the engine builds (a separate chat, read-only), never by the
-    // chat that did the work (issue #87).
-    contracts: &[
-        StageContract {
-            stage: "implement",
-            produces: &["implementation-report"],
-            judged: false,
-            // Independent attempts at the same change, joined before it is
-            // handed over as one report.
-            fanout: true,
-        },
-        StageContract {
-            stage: "review",
-            produces: &[],
-            judged: true,
-            // Independent reviewers: the strongest use of the primitive, since
-            // none of them wrote what they read.
-            fanout: true,
-        },
-        StageContract {
-            stage: "fix",
-            produces: &["fix-report"],
-            judged: false,
-            // One child per finding, when the findings are independent.
-            fanout: true,
-        },
-        StageContract {
-            stage: "merge-proposal",
-            produces: &["merge-proposal"],
-            judged: true,
-            // The proposal is one person's decision document, not a fan-out.
-            fanout: false,
-        },
-        StageContract {
-            stage: "done",
-            produces: &[],
-            judged: false,
-            fanout: false,
-        },
-    ],
-    skill: DEVELOPMENT_SKILL,
-};
-
-/// Every bundled workflow.
-pub const TEMPLATES: &[WorkflowTemplate] = &[DEVELOPMENT];
+/// The folder under a bot's home where its own templates live (issue #145):
+/// `<bot home>/workflows/<id>.yaml`, with the procedure markdown beside it.
+pub const WORKFLOWS_DIR: &str = "workflows";
 
 /// The workflow a caller gets when it names none.
-pub const DEFAULT_WORKFLOW: &str = DEVELOPMENT.id;
+pub const DEFAULT_WORKFLOW: &str = "development";
 
-impl WorkflowTemplate {
-    /// A bundled workflow by id, case-insensitively; `None` for one this engine
-    /// does not bundle (refused by name rather than guessed at).
-    pub fn get(id: &str) -> Option<&'static WorkflowTemplate> {
+/// The bundled `development` workflow: the template a new run gets when it
+/// attaches none. It is data, not a compiler — a stage list, an entry, a
+/// terminal stage and the edges the machine counts with their documented limit.
+pub fn development_template() -> WorkflowTemplate {
+    WorkflowTemplate {
+        id: DEFAULT_WORKFLOW.to_string(),
+        title: "Development".to_string(),
+        entry: "implement".to_string(),
+        terminal: "done".to_string(),
+        stages: ["implement", "review", "fix", "merge-proposal", "done"]
+            .iter()
+            .map(|stage| stage.to_string())
+            .collect(),
+        loops: vec![
+            WorkflowLoop {
+                edge: "implement-review".to_string(),
+                limit: None,
+            },
+            WorkflowLoop {
+                edge: "review-fix".to_string(),
+                limit: Some(3),
+            },
+            WorkflowLoop {
+                edge: "fix-review".to_string(),
+                limit: None,
+            },
+            WorkflowLoop {
+                edge: "review-merge".to_string(),
+                limit: None,
+            },
+            WorkflowLoop {
+                edge: "merge-done".to_string(),
+                limit: None,
+            },
+        ],
+        // The deliverables are the handover between stages; the judgements are
+        // the two places where the work is certified rather than done — the
+        // review of what was built, and the review of the merge proposal. Both
+        // are performed in a context the engine builds (a separate chat,
+        // read-only), never by the chat that did the work (issue #87).
+        contracts: vec![
+            StageContract {
+                stage: "implement".to_string(),
+                produces: vec!["implementation-report".to_string()],
+                judged: false,
+                // Independent attempts at the same change, joined before it is
+                // handed over as one report.
+                fanout: true,
+            },
+            StageContract {
+                stage: "review".to_string(),
+                produces: Vec::new(),
+                judged: true,
+                // Independent reviewers: the strongest use of the primitive,
+                // since none of them wrote what they read.
+                fanout: true,
+            },
+            StageContract {
+                stage: "fix".to_string(),
+                produces: vec!["fix-report".to_string()],
+                judged: false,
+                // One child per finding, when the findings are independent.
+                fanout: true,
+            },
+            StageContract {
+                stage: "merge-proposal".to_string(),
+                produces: vec!["merge-proposal".to_string()],
+                judged: true,
+                // The proposal is one person's decision document, not a fan-out.
+                fanout: false,
+            },
+            StageContract {
+                stage: "done".to_string(),
+                produces: Vec::new(),
+                judged: false,
+                fanout: false,
+            },
+        ],
+    }
+}
+
+/// One template a bot can choose from, with the procedure that goes with it
+/// (issue #145): the machine data the ledger interprets, and the markdown the
+/// bot reads. The two are kept apart because the ledger freezes the first and
+/// only lends the second — a person may improve the prose mid-run.
+#[derive(Debug, Clone)]
+pub struct TemplateEntry {
+    pub template: WorkflowTemplate,
+    /// The procedure markdown, when the file beside the template exists.
+    pub skill: Option<String>,
+    /// The markdown's file name as it was named (`development.md`,
+    /// `procedure.md`): what a refusal names when the file is missing.
+    pub skill_file: Option<String>,
+    /// Whether this is the compiled-in template rather than a file: recorded
+    /// where the entry is made, so a bot's own `development.yaml` is not called
+    /// bundled just because it took that id and the default procedure name.
+    pub bundled: bool,
+}
+
+impl TemplateEntry {
+    /// The template plus the procedure markdown: what `workflow_skill` answers
+    /// with.
+    pub fn skill_view(&self) -> serde_json::Value {
+        let mut view = self.template.view();
+        if let Some(object) = view.as_object_mut() {
+            object.insert(
+                "skill".into(),
+                match &self.skill {
+                    Some(skill) => serde_json::Value::String(skill.clone()),
+                    None => serde_json::Value::Null,
+                },
+            );
+            object.insert(
+                "skillFile".into(),
+                self.skill_file
+                    .clone()
+                    .map(serde_json::Value::String)
+                    .unwrap_or(serde_json::Value::Null),
+            );
+        }
+        view
+    }
+}
+
+/// A file that is there and cannot be offered, with the reason it was refused
+/// (issue #145). The engine never crashes on a bot's file and never walks a
+/// template it could not read: the file is simply not offered, and a caller
+/// asking for these templates by name is told what is wrong with it.
+#[derive(Debug, Clone)]
+pub struct RejectedTemplate {
+    pub id: String,
+    pub file: PathBuf,
+    pub error: String,
+}
+
+/// The workflow templates one bot can choose from (issue #145): the bundled
+/// `development`, plus every `<bot home>/workflows/*.yaml` that parses and
+/// declares a shape the machine can enforce. Reading it is cheap (a directory
+/// read and a small parse), so it is built where it is used rather than cached:
+/// a bot writing its own template takes effect on the next call, with no
+/// restart and no second store.
+#[derive(Debug, Clone, Default)]
+pub struct TemplateLibrary {
+    entries: Vec<TemplateEntry>,
+    rejected: Vec<RejectedTemplate>,
+}
+
+/// The YAML one file declares (issue #145). The id is the file's stem; `skill`
+/// names the markdown beside it, defaulting to `<id>.md`. Unknown keys are
+/// refused rather than ignored: a misspelled `produces` would otherwise be a
+/// contract that silently produces nothing.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct RawTemplate {
+    title: Option<String>,
+    entry: Option<String>,
+    terminal: Option<String>,
+    stages: Vec<String>,
+    loops: Vec<RawLoop>,
+    contracts: Vec<RawContract>,
+    skill: Option<String>,
+}
+
+/// One edge as the file spells it. Strict where the ledger's own type is not:
+/// a misspelled key in a person's file is a contract that silently does
+/// nothing, so an unknown one is a load error rather than a dropped field.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct RawLoop {
+    edge: String,
+    limit: Option<u32>,
+}
+
+/// One stage contract as the file spells it, for the same reason.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct RawContract {
+    stage: String,
+    produces: Vec<String>,
+    judged: bool,
+    fanout: bool,
+}
+
+impl TemplateLibrary {
+    /// The bundled templates alone: what a caller with no bot home (the app, a
+    /// bare assembly) can choose from.
+    pub fn bundled() -> Self {
+        Self {
+            entries: vec![TemplateEntry {
+                template: development_template(),
+                skill: Some(DEVELOPMENT_SKILL.to_string()),
+                skill_file: Some("development.md".to_string()),
+                bundled: true,
+            }],
+            rejected: Vec::new(),
+        }
+    }
+
+    /// The bundled templates plus what `<home>/workflows/` declares. A bot's own
+    /// file wins over the bundled template with the same id — the bot's data,
+    /// like its own skills — but only when it is offered: a file that does not
+    /// parse leaves the bundled one in place, so a typo can never take the
+    /// default away.
+    pub fn for_bot_home(home: &Path) -> Self {
+        let mut library = Self::bundled();
+        library.load_dir(&home.join(WORKFLOWS_DIR));
+        library
+    }
+
+    /// Every template offered, bundled ones first.
+    pub fn entries(&self) -> &[TemplateEntry] {
+        &self.entries
+    }
+
+    /// The files that are there and could not be offered, with their reasons.
+    pub fn rejected(&self) -> &[RejectedTemplate] {
+        &self.rejected
+    }
+
+    /// One template by id, case-insensitively.
+    pub fn get(&self, id: &str) -> Option<&TemplateEntry> {
         let id = id.trim();
-        TEMPLATES.iter().find(|template| template.id.eq_ignore_ascii_case(id))
-    }
-
-    pub fn default_template() -> &'static WorkflowTemplate {
-        &DEVELOPMENT
-    }
-
-    /// Whether `stage` is one this workflow declares.
-    pub fn knows(&self, stage: &str) -> bool {
-        self.stages.iter().any(|known| known.eq_ignore_ascii_case(stage))
-    }
-
-    /// The name as the workflow spells it (so a caller's `Merge-Proposal`
-    /// lands on the canonical `merge-proposal`).
-    pub fn stage_name(&self, stage: &str) -> Option<&'static str> {
-        self.stages
+        self.entries
             .iter()
-            .copied()
-            .find(|known| known.eq_ignore_ascii_case(stage.trim()))
+            .find(|entry| entry.template.id.eq_ignore_ascii_case(id))
     }
 
-    /// The traversals after which the skill stops looping, when the workflow
-    /// documents one.
-    pub fn loop_limit(&self, edge: &str) -> Option<u32> {
-        self.loops
+    /// The ids on offer, for a refusal that names them.
+    pub fn ids(&self) -> Vec<&str> {
+        self.entries
             .iter()
-            .find(|looped| looped.edge.eq_ignore_ascii_case(edge.trim()))
-            .and_then(|looped| looped.limit)
-    }
-
-    /// Whether `edge` is one this workflow counts: an `advance` naming anything
-    /// else is refused, so a typo cannot add a key that no limit ever watches.
-    pub fn knows_edge(&self, edge: &str) -> bool {
-        self.edge_name(edge).is_some()
-    }
-
-    /// The edge as the workflow spells it (so a caller's `Review-Fix` counts
-    /// under `review-fix`, the key its limit watches).
-    pub fn edge_name(&self, edge: &str) -> Option<&'static str> {
-        self.loops
-            .iter()
-            .map(|looped| looped.edge)
-            .find(|known| known.eq_ignore_ascii_case(edge.trim()))
-    }
-
-    /// The edges this workflow counts, in the order the skill names them.
-    pub fn edges(&self) -> Vec<&'static str> {
-        self.loops.iter().map(|looped| looped.edge).collect()
-    }
-
-    /// The contract a stage declares, when it declares one.
-    pub fn contract(&self, stage: &str) -> Option<&'static StageContract> {
-        self.contracts
-            .iter()
-            .find(|contract| contract.stage.eq_ignore_ascii_case(stage.trim()))
-    }
-
-    /// What a stage must hand over before it may move on.
-    pub fn produces(&self, stage: &str) -> &'static [&'static str] {
-        self.contract(stage).map(|contract| contract.produces).unwrap_or(&[])
-    }
-
-    /// The deliverable as this workflow spells it, when `stage` declares it:
-    /// the name an artifact is stored under, whatever case the caller used.
-    pub fn artifact_name(&self, stage: &str, name: &str) -> Option<&'static str> {
-        self.produces(stage)
-            .iter()
-            .copied()
-            .find(|known| known.eq_ignore_ascii_case(name.trim()))
-    }
-
-    /// Whether leaving this stage needs a judgment from a separate context.
-    pub fn is_judged(&self, stage: &str) -> bool {
-        self.contract(stage).is_some_and(|contract| contract.judged)
-    }
-
-    /// Whether this stage may fan out into independent children (issue #89).
-    pub fn fans_out(&self, stage: &str) -> bool {
-        self.contract(stage).is_some_and(|contract| contract.fanout)
-    }
-
-    /// The stages that do fan out: what a refusal names as the alternative.
-    pub fn fanout_stages(&self) -> Vec<&'static str> {
-        self.contracts
-            .iter()
-            .filter(|contract| contract.fanout)
-            .map(|contract| contract.stage)
+            .map(|entry| entry.template.id.as_str())
             .collect()
     }
 
-    /// The template as a caller reads it: what the stages are, and what the
-    /// loops mean.
+    /// Whether a file was refused under this id (so a caller naming it is told
+    /// what is wrong with it rather than "no such workflow").
+    pub fn rejection(&self, id: &str) -> Option<&RejectedTemplate> {
+        let id = id.trim();
+        self.rejected
+            .iter()
+            .find(|rejected| rejected.id.eq_ignore_ascii_case(id))
+    }
+
+    /// The refusal a caller naming `id` gets: the bundled default when nothing
+    /// was named, the file's own reason when it is there but unusable, and the
+    /// list of what else this bot offers otherwise.
+    pub fn unknown(&self, id: &str) -> String {
+        let id = id.trim();
+        if let Some(rejected) = self.rejection(id) {
+            return format!(
+                "workflow `{id}` is not offered: {} does not load — {}",
+                rejected.file.display(),
+                rejected.error
+            );
+        }
+        let offered = self.ids();
+        format!(
+            "no such workflow `{id}`: this bot offers {} (`{WORKFLOWS_DIR}/*.yaml` in its home, \
+             plus the bundled ones)",
+            if offered.is_empty() {
+                "none".to_string()
+            } else {
+                offered.join(", ")
+            }
+        )
+    }
+
+    /// The list a caller choosing a template reads: what each one offers, what
+    /// it hands over, and which files could not be offered.
     pub fn view(&self) -> serde_json::Value {
         serde_json::json!({
-            "id": self.id,
-            "title": self.title,
-            "entry": self.entry,
-            "terminal": self.terminal,
-            "stages": self.stages,
-            "loops": self.loops.iter().map(|looped| serde_json::json!({
-                "edge": looped.edge,
-                "limit": looped.limit,
-            })).collect::<Vec<serde_json::Value>>(),
-            // What each stage hands over and whether it is judged (issue #87):
-            // the same data `advance` enforces, so a caller reads the contract
-            // rather than inferring it from a refusal.
-            "contracts": self.contracts.iter().map(|contract| serde_json::json!({
-                "stage": contract.stage,
-                "produces": contract.produces,
-                "judged": contract.judged,
-                "fanout": contract.fanout,
+            "templates": self.entries.iter().map(|entry| {
+                let mut view = entry.template.view();
+                if let Some(object) = view.as_object_mut() {
+                    object.insert("skillFile".into(), entry.skill_file.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
+                    object.insert("hasSkill".into(), entry.skill.is_some().into());
+                    object.insert("bundled".into(), entry.bundled.into());
+                }
+                view
+            }).collect::<Vec<serde_json::Value>>(),
+            "rejected": self.rejected.iter().map(|rejected| serde_json::json!({
+                "id": rejected.id,
+                "file": rejected.file.display().to_string(),
+                "error": rejected.error,
             })).collect::<Vec<serde_json::Value>>(),
         })
     }
 
-    /// The whole thing, procedure included: what `workflow_skill` answers with.
-    pub fn skill_view(&self) -> serde_json::Value {
-        let mut view = self.view();
-        if let Some(object) = view.as_object_mut() {
-            object.insert("skill".into(), self.skill.into());
+    fn load_dir(&mut self, dir: &Path) {
+        let Ok(children) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut files: Vec<PathBuf> = children
+            .filter_map(Result::ok)
+            .map(|child| child.path())
+            .filter(|path| path.is_file())
+            .filter(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        extension.eq_ignore_ascii_case("yaml")
+                            || extension.eq_ignore_ascii_case("yml")
+                    })
+            })
+            .collect();
+        files.sort();
+        for file in files {
+            let Some(id) = file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::trim)
+                .filter(|stem| !stem.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            match load_template_file(&file, &id) {
+                Ok(entry) => {
+                    self.entries
+                        .retain(|known| !known.template.id.eq_ignore_ascii_case(&id));
+                    self.rejected
+                        .retain(|rejected| !rejected.id.eq_ignore_ascii_case(&id));
+                    self.entries.push(entry);
+                }
+                Err(error) => {
+                    tracing::warn!(file = %file.display(), %error, "a workflow template was refused");
+                    self.rejected.push(RejectedTemplate { id, file, error });
+                }
+            }
         }
-        view
-    }
-
-    /// Whether a run in `stage` is finished.
-    pub fn is_finished(&self, stage: &str) -> bool {
-        stage.eq_ignore_ascii_case(self.terminal)
     }
 }
 
-/// The workflow a run's `workflow` id names, with the bundled default as the
-/// fallback for a row written before the field mattered.
-pub fn template_of(run: &WorkflowRun) -> &'static WorkflowTemplate {
-    WorkflowTemplate::get(&run.workflow).unwrap_or_else(WorkflowTemplate::default_template)
+/// One file as a template, validated (issue #145): parseable, an id from its
+/// name, an entry and a terminal stage that exist, edges whose two halves are
+/// stages, and contracts on stages that exist.
+fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
+    let text =
+        std::fs::read_to_string(file).map_err(|error| format!("it could not be read ({error})"))?;
+    let raw: RawTemplate = serde_yaml_ng::from_str(&text)
+        .map_err(|error| format!("it is not valid workflow YAML ({error})"))?;
+    let title = raw
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or(id)
+        .to_string();
+    let template = WorkflowTemplate {
+        id: id.to_string(),
+        title,
+        entry: raw.entry.as_deref().unwrap_or_default().trim().to_string(),
+        terminal: raw
+            .terminal
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        stages: raw
+            .stages
+            .iter()
+            .map(|stage| stage.trim().to_string())
+            .collect(),
+        loops: raw
+            .loops
+            .into_iter()
+            .map(|looped| WorkflowLoop {
+                edge: looped.edge.trim().to_string(),
+                limit: looped.limit,
+            })
+            .collect(),
+        contracts: raw
+            .contracts
+            .into_iter()
+            .map(|contract| StageContract {
+                stage: contract.stage.trim().to_string(),
+                produces: contract
+                    .produces
+                    .iter()
+                    .map(|name| name.trim().to_string())
+                    .collect(),
+                judged: contract.judged,
+                fanout: contract.fanout,
+            })
+            .collect(),
+    };
+    validate_template(&template)?;
+    // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
+    // default. A path would let a template read anything, so only a file name
+    // is accepted.
+    let skill_file = raw
+        .skill
+        .as_deref()
+        .map(str::trim)
+        .filter(|skill| !skill.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{id}.md"));
+    if skill_file.contains('/') || skill_file.contains('\\') || skill_file.starts_with('.') {
+        return Err(format!(
+            "`skill: {skill_file}` has to be a file name beside the template, not a path"
+        ));
+    }
+    let skill = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
+    Ok(TemplateEntry {
+        template,
+        skill,
+        skill_file: Some(skill_file),
+        bundled: false,
+    })
+}
+
+/// The structural checks a template has to pass to be offered (issue #145):
+/// parseable shape only — no graph analysis, no reachability, no opinion about
+/// whether the procedure makes sense. The machine refuses a template it could
+/// not walk, because a run frozen from one would be a run a write cannot place.
+fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
+    let id = template.id.trim();
+    if id.is_empty() {
+        return Err("a template needs an id: the file's own name is one".into());
+    }
+    if template.stages.is_empty() {
+        return Err(format!(
+            "`{id}` declares no stages: a workflow needs at least an entry and a terminal stage"
+        ));
+    }
+    for (index, stage) in template.stages.iter().enumerate() {
+        if stage.is_empty() {
+            return Err(format!("`{id}` declares an empty stage name"));
+        }
+        if template.stages[index + 1..]
+            .iter()
+            .any(|other| other.eq_ignore_ascii_case(stage))
+        {
+            return Err(format!("`{id}` declares stage `{stage}` twice"));
+        }
+    }
+    if template.entry.is_empty() {
+        return Err(format!(
+            "`{id}` declares no `entry` stage: where a run starts"
+        ));
+    }
+    if !template.knows(&template.entry) {
+        return Err(format!(
+            "`{id}` names `{}` as its entry stage and does not declare it: its stages are {}",
+            template.entry,
+            template.stages.join(", ")
+        ));
+    }
+    if template.terminal.is_empty() {
+        return Err(format!(
+            "`{id}` declares no `terminal` stage: the stage that ends a run"
+        ));
+    }
+    if !template.knows(&template.terminal) {
+        return Err(format!(
+            "`{id}` names `{}` as its terminal stage and does not declare it: its stages are {}",
+            template.terminal,
+            template.stages.join(", ")
+        ));
+    }
+    for (index, looped) in template.loops.iter().enumerate() {
+        if looped.edge.is_empty() {
+            return Err(format!("`{id}` declares a loop edge with no name"));
+        }
+        if template.loops[..index]
+            .iter()
+            .any(|other| other.edge.eq_ignore_ascii_case(&looped.edge))
+        {
+            return Err(format!(
+                "`{id}` declares edge `{}` twice: it is one key the run counts under",
+                looped.edge
+            ));
+        }
+        if let Some(limit) = looped.limit
+            && limit == 0
+        {
+            return Err(format!(
+                "`{id}` caps `{}` at 0, which forbids the edge: leave `limit` out when the \
+                 crossing is not capped",
+                looped.edge
+            ));
+        }
+        if !edge_ends_named(template, &looped.edge) {
+            return Err(format!(
+                "`{id}` names edge `{}`, which is not two of its stages joined by a hyphen: its \
+                 stages are {}",
+                looped.edge,
+                template.stages.join(", ")
+            ));
+        }
+    }
+    for (index, contract) in template.contracts.iter().enumerate() {
+        if contract.stage.is_empty() && contract.produces.is_empty() {
+            continue;
+        }
+        if !template.knows(&contract.stage) {
+            return Err(format!(
+                "`{id}` declares a contract for `{}` and does not declare that stage: its stages \
+                 are {}",
+                contract.stage,
+                template.stages.join(", ")
+            ));
+        }
+        if template.contracts[..index]
+            .iter()
+            .any(|other| other.stage.eq_ignore_ascii_case(&contract.stage))
+        {
+            return Err(format!(
+                "`{id}` declares two contracts for `{}`: a stage hands over one set",
+                contract.stage
+            ));
+        }
+        for (position, name) in contract.produces.iter().enumerate() {
+            if name.is_empty() {
+                return Err(format!(
+                    "`{id}` declares an unnamed deliverable on `{}`",
+                    contract.stage
+                ));
+            }
+            if contract.produces[..position]
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(name))
+            {
+                return Err(format!(
+                    "`{id}` declares `{name}` twice on stage `{}`",
+                    contract.stage
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether an edge's two halves name stages of the workflow (issue #145).
+///
+/// The halves are read the way a skill writes its path rather than as exact
+/// stage names: `review-merge` is the `review` → `merge-proposal` step and
+/// `merge-done` the step after it, spelled with the skill's short word for the
+/// proposal. So a half may be a declared stage or the beginning of one — long
+/// enough (`MIN_EDGE_HALF`) that a typo still names nothing: `review-nowhere`
+/// is refused, `implement-reveiw` too. A stage name may itself contain a
+/// hyphen, so every hyphen is a candidate split.
+fn edge_ends_named(template: &WorkflowTemplate, edge: &str) -> bool {
+    for (index, _) in edge.match_indices('-') {
+        let (from, rest) = edge.split_at(index);
+        let Some(to) = rest.get(1..) else { continue };
+        if half_names_stage(template, from) && half_names_stage(template, to) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The shortest half an edge may use: `merge` for `merge-proposal` is the
+/// point of the rule, one letter is a typo.
+const MIN_EDGE_HALF: usize = 3;
+
+/// Whether `half` is a stage of the workflow, or the beginning of one.
+fn half_names_stage(template: &WorkflowTemplate, half: &str) -> bool {
+    let half = half.trim().to_ascii_lowercase();
+    template.stages.iter().any(|stage| {
+        let stage = stage.to_ascii_lowercase();
+        stage == half || (half.len() >= MIN_EDGE_HALF && stage.starts_with(&half))
+    })
+}
+
+/// The workflow a run's `workflow` id names, from the copy it froze at birth
+/// (issue #145), with the bundled default for a row written before templates
+/// were data.
+pub fn template_of(run: &WorkflowRun) -> WorkflowTemplate {
+    run.template.clone().unwrap_or_else(development_template)
 }
 
 /// What a caller handing the engine a new run gives it: the task, the chat
@@ -359,6 +675,10 @@ pub struct NewRun {
     pub task_id: String,
     pub chat_id: Option<String>,
     pub workflow: String,
+    /// The template the caller resolved for this bot (`TemplateLibrary`), when
+    /// it resolved one: it is frozen into the run as it stood at birth (issue
+    /// #145). `None` takes the bundled `<workflow>`.
+    pub template: Option<WorkflowTemplate>,
     pub criteria: Vec<String>,
     pub note: Option<String>,
 }
@@ -542,21 +862,30 @@ impl WorkflowStore {
 
     /// Write a new run down and put it at the workflow's entry stage. Refused
     /// when the task already has an unfinished run: one task is one position.
+    ///
+    /// The template the caller resolved (a bot's own YAML, or the bundled one)
+    /// is **copied into the run** (issue #145): editing the file afterwards does
+    /// not change a run in flight, because every later write validates against
+    /// the copy this run froze.
     pub fn start(&self, new: NewRun, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
         let workflow = new.workflow.trim();
-        let template = if workflow.is_empty() {
-            WorkflowTemplate::default_template()
-        } else {
-            WorkflowTemplate::get(workflow).ok_or_else(|| {
-                format!(
-                    "no such workflow `{workflow}`: this engine bundles {}",
-                    TEMPLATES
-                        .iter()
-                        .map(|template| template.id)
-                        .collect::<Vec<&str>>()
-                        .join(", ")
-                )
-            })?
+        let template = match new.template {
+            Some(template) => template,
+            None => {
+                // No template resolved: the bundled default, or a refusal by
+                // name. A bot's own templates are resolved by the caller (it is
+                // the one that knows whose home to read).
+                let bundled = development_template();
+                if workflow.is_empty() || bundled.id.eq_ignore_ascii_case(workflow) {
+                    bundled
+                } else {
+                    return Err(format!(
+                        "no such workflow `{workflow}`: this engine bundles {}, and a bot's own \
+                         templates are read from `{WORKFLOWS_DIR}/*.yaml` in its home",
+                        bundled.id
+                    ));
+                }
+            }
         };
         let task_id = new.task_id.trim();
         if task_id.is_empty() {
@@ -590,8 +919,9 @@ impl WorkflowStore {
                 id: format!("workflow-{}", crate::new_id()),
                 task_id: task_id.to_string(),
                 chat_id,
-                workflow: template.id.to_string(),
-                stage: template.entry.to_string(),
+                workflow: template.id.clone(),
+                template: Some(template.clone()),
+                stage: template.entry.clone(),
                 criteria_frozen_at: (!criteria.is_empty()).then_some(now),
                 criteria,
                 loops: Default::default(),
@@ -706,7 +1036,7 @@ impl WorkflowStore {
                             .contracts
                             .iter()
                             .filter(|contract| !contract.produces.is_empty())
-                            .map(|contract| contract.stage)
+                            .map(|contract| contract.stage.as_str())
                             .collect::<Vec<&str>>()
                             .join(", ")
                     )
@@ -970,7 +1300,7 @@ impl WorkflowStore {
             let missing: Vec<&str> = template
                 .produces(&run.stage)
                 .iter()
-                .copied()
+                .map(String::as_str)
                 .filter(|name| run.owed_artifact(&run.stage, name).is_none())
                 .collect();
             if !missing.is_empty() {
@@ -1615,7 +1945,7 @@ impl WorkflowStore {
             let declared = template.produces(&run.stage);
             let missing: Vec<&str> = declared
                 .iter()
-                .copied()
+                .map(String::as_str)
                 .filter(|name| run.owed_artifact(&run.stage, name).is_none())
                 .collect();
             if !missing.is_empty() {
@@ -1886,6 +2216,7 @@ mod tests {
             task_id: task.into(),
             chat_id: Some(chat.into()),
             workflow: "development".into(),
+            template: None,
             criteria: vec!["tests pass".into(), "the issue's list is covered".into()],
             note: None,
         }
@@ -2014,7 +2345,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let template = WorkflowTemplate::default_template();
+        let template = development_template();
         assert_eq!(template.loop_limit("review-fix"), Some(3));
         let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
         let mut run = step(&store, &run, "review", Some("implement-review"), now);
@@ -2169,7 +2500,7 @@ mod tests {
         assert_eq!(unchanged.stage, "implement");
         assert!(unchanged.loops.is_empty());
         // The declared edges are the skill's, and they all count.
-        let template = WorkflowTemplate::default_template();
+        let template = development_template();
         for edge in template.edges() {
             assert!(template.knows_edge(edge), "{edge}");
         }
@@ -2236,31 +2567,35 @@ mod tests {
 
     #[test]
     fn the_bundled_development_skill_names_every_stage_it_has() {
-        let template = WorkflowTemplate::default_template();
+        let template = development_template();
+        let skill = DEVELOPMENT_SKILL;
         assert_eq!(template.id, "development");
         assert_eq!(template.entry, "implement");
         assert_eq!(template.terminal, "done");
-        for stage in template.stages {
-            assert!(template.skill.contains(stage), "the skill never says `{stage}`");
+        for stage in &template.stages {
+            assert!(
+                skill.contains(stage.as_str()),
+                "the skill never says `{stage}`"
+            );
         }
-        assert!(template.skill.contains("workflow_state"));
-        assert!(template.skill.contains("advance"));
-        assert!(template.skill.contains("workflow_criteria"));
+        assert!(skill.contains("workflow_state"));
+        assert!(skill.contains("advance"));
+        assert!(skill.contains("workflow_criteria"));
         // Issue #87: the procedure names the machine's contracts and the tools
         // that satisfy them, so the markdown and the ledger cannot drift apart
         // without a test saying so.
-        assert!(template.skill.contains("workflow_artifact"));
-        assert!(template.skill.contains("workflow_judgment"));
-        assert!(template.skill.contains("workflow_verdict"));
-        for contract in template.contracts {
+        assert!(skill.contains("workflow_artifact"));
+        assert!(skill.contains("workflow_judgment"));
+        assert!(skill.contains("workflow_verdict"));
+        for contract in &template.contracts {
             assert!(
-                template.skill.contains(contract.stage),
+                skill.contains(contract.stage.as_str()),
                 "the skill never says `{}`",
                 contract.stage
             );
-            for name in contract.produces {
+            for name in &contract.produces {
                 assert!(
-                    template.skill.contains(name),
+                    skill.contains(name.as_str()),
                     "the skill never says what `{}` hands over: `{name}`",
                     contract.stage
                 );
@@ -2269,8 +2604,229 @@ mod tests {
         assert!(template.is_judged("review"));
         assert!(template.is_judged("merge-proposal"));
         assert!(!template.is_judged("implement"));
-        assert_eq!(template.produces("implement"), ["implementation-report"]);
-        assert_eq!(template.produces("fix"), ["fix-report"]);
+        assert_eq!(
+            template.produces("implement"),
+            ["implementation-report".to_string()]
+        );
+        assert_eq!(template.produces("fix"), ["fix-report".to_string()]);
+    }
+
+    /// A bot's own workflow is a file in its home (issue #145): the stem is
+    /// the id, `skill:` names the procedure beside it, and the library reads it
+    /// the same way it reads the bundled one.
+    #[test]
+    fn a_bot_home_template_is_loaded_with_its_procedure() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("arena.yaml"),
+            r"title: Arena
+entry: draft
+terminal: shipped
+stages: [draft, shipped]
+loops:
+  - edge: draft-shipped
+contracts:
+  - stage: draft
+    produces: [draft-report]
+skill: procedure.md
+",
+        )
+        .unwrap();
+        std::fs::write(workflows.join("procedure.md"), "# Arena\n").unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert!(library.rejected().is_empty(), "{:?}", library.rejected());
+        let entry = library.get("arena").expect("the bot's own template");
+        assert_eq!(entry.template.id, "arena");
+        assert_eq!(entry.template.title, "Arena");
+        assert_eq!(entry.template.entry, "draft");
+        assert_eq!(entry.template.terminal, "shipped");
+        assert_eq!(
+            entry.template.produces("draft"),
+            ["draft-report".to_string()]
+        );
+        assert!(entry.template.knows_edge("draft-shipped"));
+        assert_eq!(entry.skill.as_deref(), Some("# Arena\n"));
+        assert_eq!(entry.skill_file.as_deref(), Some("procedure.md"));
+        // The case a caller typed is not the case it has to be.
+        assert_eq!(
+            library.get("Arena").map(|entry| entry.template.id.as_str()),
+            Some("arena")
+        );
+        assert_eq!(library.ids(), ["development", "arena"]);
+        // A caller naming something else is told what this bot offers.
+        let refused = library.unknown("shipping");
+        assert!(refused.contains("no such workflow `shipping`"), "{refused}");
+        assert!(refused.contains("development, arena"), "{refused}");
+        // A bot with no `workflows/` folder still gets the bundled template.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            TemplateLibrary::for_bot_home(empty.path()).ids(),
+            ["development"]
+        );
+    }
+
+    /// A file that does not load is kept with its reason and never offered: the
+    /// engine does not crash on a bot's file, and the bundled default stays
+    /// whatever the file says (issue #145).
+    #[test]
+    fn a_bot_file_that_does_not_load_is_reported_and_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("broken.yaml"),
+            "title: Broken\nstages: [draft\n",
+        )
+        .unwrap();
+        std::fs::write(
+            workflows.join("noentry.yaml"),
+            "stages: [draft]\nterminal: draft\n",
+        )
+        .unwrap();
+        // The bot also edited the bundled id's own file into a broken one: the
+        // default survives, because a typo may not take `development` away.
+        std::fs::write(workflows.join("development.yaml"), "stages: []\n").unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        for id in ["broken", "noentry", "development"] {
+            assert!(
+                library.rejection(id).is_some(),
+                "`{id}` is reported: {:?}",
+                library.rejected()
+            );
+            let entry = library.get(id);
+            if id == "development" {
+                assert!(entry.is_some(), "the bundled default is still offered");
+            } else {
+                assert!(entry.is_none(), "`{id}` is not offered");
+            }
+        }
+        assert!(library.rejection("broken").unwrap().error.contains("YAML"));
+        assert!(
+            library
+                .rejection("noentry")
+                .unwrap()
+                .error
+                .contains("entry")
+        );
+        assert!(
+            library
+                .rejection("development")
+                .unwrap()
+                .error
+                .contains("no stages")
+        );
+        let refusal = library.unknown("broken");
+        assert!(refusal.contains("broken.yaml"), "{refusal}");
+        assert!(refusal.contains("not valid workflow YAML"), "{refusal}");
+    }
+
+    /// A bot's own file wins over the bundled template with the same id — but
+    /// only once it loads, so the default is never an accident.
+    #[test]
+    fn a_bot_template_replaces_the_bundled_one_of_the_same_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("development.yaml"),
+            "title: Development, ours\nentry: write\nterminal: release\nstages: [write, release]\n",
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert!(library.rejected().is_empty(), "{:?}", library.rejected());
+        let entry = library.get("development").expect("offered once");
+        assert_eq!(entry.template.title, "Development, ours");
+        assert_eq!(entry.template.entry, "write");
+        // The file had no procedure, so the markdown the bot reads is missing —
+        // said by name rather than served as the bundled prose.
+        assert!(entry.skill.is_none());
+        assert_eq!(entry.skill_file.as_deref(), Some("development.md"));
+        // Provenance is where the entry was made, not what it is called: a file
+        // that took the bundled id and its default procedure name is still the
+        // bot's file, and the list must not call it the compiled-in one.
+        assert!(!entry.bundled);
+        let listed = library.view();
+        assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(false));
+        assert_eq!(library.ids(), ["development"]);
+        assert!(TemplateLibrary::bundled().entries[0].bundled);
+    }
+
+    /// The structural checks a template has to pass (issue #145): each one
+    /// refuses by name, and none of them is graph analysis.
+    #[test]
+    fn an_unwalkable_template_is_refused_with_its_reason() {
+        let refused = |change: fn(&mut WorkflowTemplate)| {
+            let mut template = development_template();
+            change(&mut template);
+            validate_template(&template).expect_err("the template should be refused")
+        };
+        assert!(refused(|t| t.stages.clear()).contains("no stages"));
+        assert!(refused(|t| t.entry = "nowhere".into()).contains("`nowhere` as its entry"));
+        assert!(refused(|t| t.terminal = "never".into()).contains("`never` as its terminal"));
+        assert!(refused(|t| t.stages.push("review".into())).contains("`review` twice"));
+        let dangling = refused(|t| {
+            t.loops.push(WorkflowLoop {
+                edge: "review-nowhere".into(),
+                limit: None,
+            })
+        });
+        assert!(dangling.contains("review-nowhere"), "{dangling}");
+        assert!(
+            refused(|t| t.loops.push(WorkflowLoop {
+                edge: "review-fix".into(),
+                limit: None,
+            }))
+            .contains("twice")
+        );
+        assert!(
+            refused(|t| t.loops.push(WorkflowLoop {
+                edge: "done-done".into(),
+                limit: Some(0),
+            }))
+            .contains("caps `done-done` at 0")
+        );
+        assert!(
+            refused(|t| t.contracts.push(StageContract {
+                stage: "shipping".into(),
+                produces: vec!["report".into()],
+                judged: false,
+                fanout: false,
+            }))
+            .contains("`shipping`")
+        );
+        assert!(
+            refused(|t| t.contracts.push(StageContract {
+                stage: "fix".into(),
+                produces: vec!["duplicate".into()],
+                judged: false,
+                fanout: false,
+            }))
+            .contains("two contracts")
+        );
+        assert!(
+            refused(|t| t.contracts[0].produces = vec![String::new()])
+                .contains("unnamed deliverable")
+        );
+        // The bundled template passes the same rules it imposes on a file — an
+        // edge's halves may be the skill's short word (`review-merge` is
+        // `review` → `merge-proposal`), so enforcing "the endpoints exist" does
+        // not cost the workflow this engine ships.
+        assert!(validate_template(&development_template()).is_ok());
+        // A stage whose name has a hyphen is still an edge endpoint: the split
+        // tries every hyphen, so `review-merge-proposal` is `review` +
+        // `merge-proposal`.
+        let mut template = development_template();
+        template.loops.push(WorkflowLoop {
+            edge: "review-merge-proposal".into(),
+            limit: None,
+        });
+        assert!(
+            validate_template(&template).is_ok(),
+            "{:?}",
+            validate_template(&template)
+        );
     }
 
     #[test]

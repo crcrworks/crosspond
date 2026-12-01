@@ -32,6 +32,8 @@ async-trait.workspace = true
 zeron-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# A bot's own workflow templates (`<home>/workflows/*.yaml`, issue #145).
+serde_yaml_ng.workspace = true
 rusqlite.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

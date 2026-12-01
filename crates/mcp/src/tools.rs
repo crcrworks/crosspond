@@ -52,11 +52,11 @@ use tasks::{
     START_TASK, TASKS, UPDATE_TASK, StartTaskArgs, TasksArgs, UpdateTaskArgs,
 };
 use workflows::{
-    WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CHILD_REPORT, WORKFLOW_CRITERIA,
-    WORKFLOW_FANOUT, WORKFLOW_JUDGMENT, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_VERDICT,
+    WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CHILD_REPORT, WORKFLOW_CRITERIA, WORKFLOW_FANOUT,
+    WORKFLOW_JUDGMENT, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES, WORKFLOW_VERDICT,
     WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs, WorkflowCriteriaArgs,
-    WorkflowFanoutArgs,
-    WorkflowJudgmentArgs, WorkflowSkillArgs, WorkflowStateArgs, WorkflowVerdictArgs,
+    WorkflowFanoutArgs, WorkflowJudgmentArgs, WorkflowSkillArgs, WorkflowStateArgs,
+    WorkflowVerdictArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
 
@@ -159,7 +159,8 @@ const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. 
 
 const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen when this task's run started. They are the standard of done for every stage, so read them before judging. `action: set` freezes them, for a run that started without any: the engine accepts that write once and refuses it afterwards, because a changed goal is a new task, not a rewrite of this one.";
 
-const WORKFLOW_SKILL_DESCRIPTION: &str = "A bundled workflow's procedure, as markdown: the stages, what each one requires, the fix-round limit and what to do when it is reached. `development` ships with this engine (implement → review → fix loop → merge-proposal → done). Read it before the first move of a task, then follow it stage by stage, recording each move with `advance`.";
+const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure, as markdown: the stages, what each one requires, the fix-round limit and what to do when it is reached. `development` ships with this engine (implement → review → fix loop → merge-proposal → done); a workflow this bot wrote lives in its home as `workflows/<id>.yaml` with its procedure beside it, and `workflow_templates` lists what is on offer. Read it before the first move of a task, then follow it stage by stage, recording each move with `advance`.";
+const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach to a task: the bundled `development`, plus every `workflows/<id>.yaml` in its home directory — workflows are data here, so a pstack-style method (arena, swarm, why) is a file rather than engine code. Each template answers with its stages, its counted loop edges (with their limit) and its per-stage contracts (`produces`, `judged`, `fanout`), so choosing one is informed. A file that is there but does not load appears under `rejected` with its reason, and is never offered as a workflow.";
 
 const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the judge to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
 
@@ -182,7 +183,7 @@ const MODEL_ENTRIES_DESCRIPTION: &str = "The registered model entries: purpose l
 const REGISTER_MODEL_DESCRIPTION: &str = "Register a purpose label for `create_thread` to run on — or retune one by registering its label again. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a thread silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it, except the reserved `default`: that entry is what a thread runs when the spawn names no purpose or names one nothing answers, so registering it changes the fallback for every thread in its scope — say so. Registering a label without `botId` makes a shared preset every bot may name — say so, since it changes what the others can be started on. `remove` deletes one entry, and threads already running keep what they were started on.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
-const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
+const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
 const TASKS_DESCRIPTION: &str = "The tasks you hold: one unit of work each, newest first — its id, title, status (open, inProgress, waitingUser, done, cancelled), the threads doing it, and for a workflow task its stage and run. `open` shows only the ones still owed. This is what the person's sidepane lists under you; read it to answer \"what is still running\" without guessing from memory.";
 const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status: `inProgress` while work is running, `waitingUser` when it is blocked on the person (a question, a decision, an approval), `done` or `cancelled` to close it. Closing keeps every thread the task held — it ends the container, not the work — and a closed task does not move again (reopened work is a new task). Name the task by its id, a unique id prefix, or its exact title.";
 
@@ -250,7 +251,9 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // A fan-out child reads the run it works for and reports its own
             // outcome; it is refused the writes, the fan-out and the verdict
             // (issue #89), so several children cannot move one stage.
-            WORKFLOW_STATE | WORKFLOW_SKILL => bot_workspace || workflow_judge || workflow_child,
+            WORKFLOW_STATE | WORKFLOW_SKILL | WORKFLOW_TEMPLATES => {
+                bot_workspace || workflow_judge || workflow_child
+            }
             WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_JUDGMENT
             | WORKFLOW_FANOUT => bot_workspace,
             WORKFLOW_VERDICT => workflow_judge,
@@ -584,7 +587,7 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["get", "start"], "description": "`get` (default): the stage this task is in, its loop counts and its frozen criteria. `start`: open a run — the engine writes it at the workflow's entry stage and freezes the criteria you pass." },
-                    "workflow": { "type": "string", "description": "For start: the bundled workflow, `development` (implement → review → fix loop → merge-proposal → done) when omitted." },
+                    "workflow": { "type": "string", "description": "For start: the workflow id — `development` (implement → review → fix loop → merge-proposal → done) when omitted, or one this bot offers (see `workflow_templates`). It is copied into the run, so a later edit to its YAML does not move this run." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "For start: the task's acceptance criteria as the person stated them, one item each. They are frozen with the run and never rewritten." },
                     "task": { "type": "string", "description": "For start: a task name of your own. Omit it and the task is this chat." },
                     "note": { "type": "string", "description": "For start: one line about why the work starts now." }
@@ -621,7 +624,17 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "workflow": { "type": "string", "description": "The workflow's id (`development` when omitted)." }
+                    "workflow": { "type": "string", "description": "The workflow's id (`development` when omitted). See `workflow_templates` for what this bot offers." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_TEMPLATES,
+            description: WORKFLOW_TEMPLATES_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "chatId": { "type": "string", "description": "Whose templates to list. Leave it out: an agent caller always answers for its own chat's bot." }
                 }
             }),
         },
@@ -716,7 +729,7 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "title": { "type": "string", "description": "What this unit of work is, in one line: the header the person sees in their list." },
                     "brief": { "type": "string", "description": "The whole task for the thread, one paragraph: what to achieve and how it will know it is done. Link state instead of copying it." },
-                    "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → done). Omit it for a plain task with no stages." },
+                    "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
                     "model": { "type": "string", "description": "One of the registered model entries (its purpose label, or its id): the task's thread then runs that instead of the default. Leave it out to run the default thread model when one is registered, and your own binding when none is." }
@@ -1679,6 +1692,7 @@ impl Tools {
                 Box::pin(self.workflow_criteria(parse::<WorkflowCriteriaArgs>(args)?)).await
             }
             WORKFLOW_SKILL => Box::pin(self.workflow_skill(parse::<WorkflowSkillArgs>(args)?)).await,
+            WORKFLOW_TEMPLATES => self.workflow_templates(args).await,
             WORKFLOW_ARTIFACT => {
                 Box::pin(self.workflow_artifact(parse::<WorkflowArtifactArgs>(args)?)).await
             }
@@ -3655,7 +3669,9 @@ mod tests {
                         "updatedAt": "2026-12-01T07:00:00Z",
                     }))
                 }
-                methods::GET_WORKFLOW_STATE | methods::GET_WORKFLOW_SKILL => {
+                methods::GET_WORKFLOW_STATE
+                | methods::GET_WORKFLOW_SKILL
+                | methods::LIST_WORKFLOW_TEMPLATES => {
                     self.reads
                         .lock()
                         .unwrap()
@@ -3665,6 +3681,27 @@ mod tests {
                             "id": "development",
                             "stages": ["implement", "review", "fix", "merge-proposal", "done"],
                             "skill": "# Development workflow",
+                        }))
+                    } else if method == methods::LIST_WORKFLOW_TEMPLATES {
+                        RpcReply::Value(json!({
+                            "templates": [{
+                                "id": "development",
+                                "title": "Development",
+                                "entry": "implement",
+                                "terminal": "done",
+                                "stages": ["implement", "review", "fix", "merge-proposal", "done"],
+                                "loops": [{ "edge": "review-fix", "limit": 3 }],
+                                "contracts": [{
+                                    "stage": "implement",
+                                    "produces": ["implementation-report"],
+                                    "judged": false,
+                                    "fanout": true,
+                                }],
+                                "skillFile": "development.md",
+                                "hasSkill": true,
+                                "bundled": true,
+                            }],
+                            "rejected": [],
                         }))
                     } else {
                         RpcReply::Value(json!({ "run": serde_json::Value::Null }))
@@ -4238,7 +4275,13 @@ mod tests {
                 ..Default::default()
             },
         );
-        for name in [WORKFLOW_STATE, WORKFLOW_ADVANCE, WORKFLOW_CRITERIA, WORKFLOW_SKILL] {
+        for name in [
+            WORKFLOW_STATE,
+            WORKFLOW_ADVANCE,
+            WORKFLOW_CRITERIA,
+            WORKFLOW_SKILL,
+            WORKFLOW_TEMPLATES,
+        ] {
             assert!(tools.list().iter().any(|def| def.name == name), "{name}");
         }
         // A thread the bot started: no bot id (it sends as nobody, ADR 0008),
@@ -4380,6 +4423,26 @@ mod tests {
 
         let skill = tools.call(WORKFLOW_SKILL, json!({})).await.expect("skill");
         assert_eq!(skill["workflow"]["stages"][0], "implement", "{skill}");
+
+        // Choosing a workflow is informed (issue #145): the list is the engine
+        // method's answer, and the note says how to use it.
+        let listed = tools
+            .call(WORKFLOW_TEMPLATES, json!({}))
+            .await
+            .expect("templates");
+        assert_eq!(listed["templates"][0]["id"], "development", "{listed}");
+        assert_eq!(listed["rejected"], json!([]), "{listed}");
+        assert!(
+            listed["note"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("workflow_state"),
+            "{listed}"
+        );
+        assert!(
+            !plain.has(WORKFLOW_TEMPLATES),
+            "a plain chat walks no workflow, so it is offered no templates"
+        );
 
         // The two primitives reach their own methods (issue #87), and a verdict
         // from this chat is the engine's to refuse, not this crate's to hide.

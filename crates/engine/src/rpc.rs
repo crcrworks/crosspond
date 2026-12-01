@@ -4915,6 +4915,7 @@ impl RpcService for EngineRpc {
             methods::SET_WORKFLOW_CRITERIA => self.set_workflow_criteria(params),
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
+            methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
             methods::RECORD_WORKFLOW_ARTIFACT => self.record_workflow_artifact(params),
             methods::START_WORKFLOW_JUDGMENT => self.start_workflow_judgment(params).await,
             methods::RECORD_WORKFLOW_VERDICT => self.record_workflow_verdict(params),

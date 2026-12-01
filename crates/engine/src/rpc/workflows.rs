@@ -28,7 +28,7 @@ use zeron_proto::workflow::{
 };
 use zeron_rpc::{RpcError, RpcReply};
 
-use crate::workflows::{self, NewChildSlot, NewRun, WorkflowStore, WorkflowTemplate};
+use crate::workflows::{self, NewChildSlot, NewRun, TemplateLibrary, WorkflowStore};
 
 use super::EngineRpc;
 
@@ -88,12 +88,33 @@ impl EngineRpc {
                 }
             },
         };
+        // The template is resolved here, once, and frozen into the run: the
+        // bot's own YAML if it wrote one under that id, the bundled one
+        // otherwise (issue #145).
+        let library = self.template_library(p.chat_id.as_deref());
+        let named = p.workflow.as_deref().map(str::trim).unwrap_or_default();
+        let template = if named.is_empty() {
+            Some(
+                library
+                    .get(workflows::DEFAULT_WORKFLOW)
+                    .map(|entry| entry.template.clone())
+                    .unwrap_or_else(workflows::development_template),
+            )
+        } else {
+            Some(
+                library
+                    .get(named)
+                    .map(|entry| entry.template.clone())
+                    .ok_or_else(|| RpcError::Failed(library.unknown(named)))?,
+            )
+        };
         let run = store
             .start(
                 NewRun {
                     task_id,
                     chat_id: p.chat_id,
                     workflow: p.workflow.unwrap_or_default(),
+                    template,
                     criteria: p.criteria.unwrap_or_default(),
                     note: p.note,
                 },
@@ -307,7 +328,7 @@ impl EngineRpc {
         let missing: Vec<&str> = template
             .produces(&run.stage)
             .iter()
-            .copied()
+            .map(String::as_str)
             .filter(|name| run.owed_artifact(&run.stage, name).is_none())
             .collect();
         if !missing.is_empty() {
@@ -1227,29 +1248,75 @@ impl EngineRpc {
     }
 
     /// `GetWorkflowSkill {workflow?}` → the bundled procedure as data.
+    /// `GetWorkflowSkill {workflow?, chatId?}` → the procedure as data.
     pub(super) fn get_workflow_skill(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
             #[serde(default)]
             workflow: Option<String>,
+            /// Whose templates to read: the app names the bot's conversation, an
+            /// agent caller always answers for its own chat.
+            #[serde(default)]
+            chat_id: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         let named = p.workflow.as_deref().map(str::trim).filter(|id| !id.is_empty());
-        let template = match named {
-            Some(id) => WorkflowTemplate::get(id).ok_or_else(|| {
-                RpcError::BadParams(format!(
-                    "no such workflow `{id}`: this engine bundles {}",
-                    workflows::TEMPLATES
-                        .iter()
-                        .map(|template| template.id)
-                        .collect::<Vec<&str>>()
-                        .join(", ")
-                ))
+        let chat = super::bot_threads::calling_chat().or(p.chat_id);
+        let library = self.template_library(chat.as_deref());
+        let entry = match named {
+            Some(id) => library
+                .get(id)
+                .ok_or_else(|| RpcError::BadParams(library.unknown(id)))?,
+            None => library.get(workflows::DEFAULT_WORKFLOW).ok_or_else(|| {
+                RpcError::Failed("the bundled development template is missing".into())
             })?,
-            None => WorkflowTemplate::default_template(),
         };
-        RpcReply::value(&template.skill_view())
+        // A template whose procedure file is missing says so by name rather
+        // than serving an empty document as if it were the procedure.
+        if entry.skill.is_none() {
+            return Err(RpcError::Failed(format!(
+                "workflow `{}` has no procedure: {} is missing beside it",
+                entry.template.id,
+                entry.skill_file.as_deref().unwrap_or("its markdown")
+            )));
+        }
+        RpcReply::value(&entry.skill_view())
+    }
+
+    /// `ListWorkflowTemplates {chatId?}` → `{templates, rejected}`: what this
+    /// bot can choose from, and which of its files could not be offered
+    /// (issue #145).
+    pub(super) fn list_workflow_templates(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            chat_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let chat = super::bot_threads::calling_chat().or(p.chat_id);
+        RpcReply::value(&self.template_library(chat.as_deref()).view())
+    }
+
+    /// The templates the bot behind `chat` offers (issue #145): the bundled
+    /// ones plus the YAML in its home. A caller with no chat, or a chat with no
+    /// bot (the app assembling a run by hand), gets the bundled ones.
+    fn template_library(&self, chat: Option<&str>) -> TemplateLibrary {
+        let bot = chat.and_then(|chat| {
+            self.workspace
+                .chat(chat)
+                .ok()
+                .flatten()
+                .and_then(|chat| chat.bot_id)
+        });
+        match bot {
+            Some(bot_id) => TemplateLibrary::for_bot_home(&self.bot_store().home(&bot_id)),
+            None => TemplateLibrary::bundled(),
+        }
     }
 
     fn workflow_store(&self) -> Result<WorkflowStore, RpcError> {
@@ -1370,10 +1437,10 @@ impl EngineRpc {
         // a reader sees `review-fix` at 0 of 3 rather than a key that appears
         // only after the first round.
         let mut loops = serde_json::Map::new();
-        for looped in template.loops {
-            let count = run.loop_count(looped.edge);
+        for looped in &template.loops {
+            let count = run.loop_count(&looped.edge);
             loops.insert(
-                looped.edge.to_string(),
+                looped.edge.clone(),
                 json!({
                     "count": count,
                     "limit": looped.limit,
@@ -1391,18 +1458,17 @@ impl EngineRpc {
         // Issue #87: what this stage declared it would produce, and which of
         // those the run has not handed over yet — the work chat reads `owed` to
         // know what it must still deliver before asking for a move.
-        let contract = template.contract(&run.stage);
-        let owed: Vec<&str> = template
-            .produces(&run.stage)
+        let produces = template.produces(&run.stage).to_vec();
+        let owed: Vec<&str> = produces
             .iter()
-            .copied()
+            .map(String::as_str)
             .filter(|name| run.owed_artifact(&run.stage, name).is_none())
             .collect();
         object.insert(
             "contract".into(),
             json!({
                 "stage": run.stage,
-                "produces": contract.map(|contract| contract.produces).unwrap_or(&[]),
+                "produces": produces,
                 "judged": template.is_judged(&run.stage),
             }),
         );
@@ -1433,7 +1499,7 @@ impl EngineRpc {
                     .stages
                     .iter()
                     .filter(|stage| !stage.eq_ignore_ascii_case(&run.stage))
-                    .map(|stage| serde_json::Value::from(*stage))
+                    .map(|stage| serde_json::Value::from(stage.clone()))
                     .collect::<Vec<serde_json::Value>>()
                     .into()
             },
