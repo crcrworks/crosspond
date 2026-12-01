@@ -260,6 +260,10 @@ impl EngineRpc {
             run: Option<String>,
             #[serde(default)]
             task: Option<String>,
+            /// The model the judge runs on (issue #142): a registry entry's
+            /// label or id. Omitted keeps the parent's configuration.
+            #[serde(default)]
+            model: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         let store = self.workflow_store()?;
@@ -329,6 +333,13 @@ impl EngineRpc {
                 RpcError::Failed(format!("chat {parent_chat_id} is gone: no work to judge"))
             })?;
         let judge_chat_id = crate::new_id();
+        // What it runs (issue #142): the parent's configuration unless the
+        // caller named a model — then the registry entry's, resolved and
+        // catalog-checked exactly as a spawn's is, and written on the row so
+        // the ledger says which model judged the work.
+        let named_model = self
+            .workflow_model(parent.bot_id.as_deref(), p.model.as_deref())
+            .await?;
         // The same agent and model that did the work, in a chat of its own: what
         // changes is not the model but the construction — no bot, read-only
         // sandbox, supervised access, and a session marker that offers the judge
@@ -343,6 +354,9 @@ impl EngineRpc {
             access: zeron_proto::AccessMode::Supervised,
             plan: false,
         });
+        if let Some(model) = &named_model {
+            apply_model(&mut config, model);
+        }
         config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         config.access = zeron_proto::AccessMode::Supervised;
         config.plan = false;
@@ -364,7 +378,15 @@ impl EngineRpc {
                 &format!("Judgment · {} · {}", run.stage, run.task_id),
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
-        let assigned = match store.begin_judgment(&run.id, &judge_chat_id, now) {
+        let assigned = match store.begin_judgment(
+            &run.id,
+            &judge_chat_id,
+            named_model
+                .as_ref()
+                .and_then(|model| model.binding.model.clone()),
+            named_model.as_ref().map(|model| model.label.clone()),
+            now,
+        ) {
             Ok(assigned) => assigned,
             Err(error) => {
                 // Nothing was written to the ledger: the chat made for it would
@@ -565,7 +587,7 @@ impl EngineRpc {
     /// Asking twice for the same stage and visit is not an error: the existing
     /// fan-out comes back, and only the briefs a crash left unsent go out, so a
     /// restart never duplicates a child that already ran.
-    pub(super) fn start_workflow_fanout(
+    pub(super) async fn start_workflow_fanout(
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
@@ -576,6 +598,10 @@ impl EngineRpc {
             brief: String,
             #[serde(default)]
             read_only: Option<bool>,
+            /// The model this child runs on (issue #142): a registry entry's
+            /// label or id. Omitted inherits the parent's configuration.
+            #[serde(default)]
+            model: Option<String>,
         }
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -699,13 +725,26 @@ impl EngineRpc {
             access: zeron_proto::AccessMode::Supervised,
             plan: false,
         });
+        // What each child runs (issue #142): its own registry entry when it
+        // named one, resolved and catalog-checked before any chat is made — a
+        // refused name must leave no context behind.
+        let mut models: Vec<Option<NamedModel>> = Vec::new();
+        for child in &p.children {
+            models.push(
+                self.workflow_model(parent.bot_id.as_deref(), child.model.as_deref())
+                    .await?,
+            );
+        }
         let mut slots: Vec<NewChildSlot> = Vec::new();
         let mut made: Vec<String> = Vec::new();
-        for child in &p.children {
+        for (index, child) in p.children.iter().enumerate() {
             // Read-only by default: a child that may edit says so, and even then
             // it inherits the parent's sandbox rather than a wider one.
             let read_only = child.read_only.unwrap_or(true);
             let mut config = inherited.clone();
+            if let Some(model) = &models[index] {
+                apply_model(&mut config, model);
+            }
             config.sandbox = if read_only {
                 zeron_proto::SandboxLevel::ReadOnly
             } else {
@@ -738,6 +777,10 @@ impl EngineRpc {
                 chat_id,
                 read_only,
                 brief: child.brief.trim().to_string(),
+                model: models[index]
+                    .as_ref()
+                    .and_then(|model| model.binding.model.clone()),
+                model_label: models[index].as_ref().map(|model| model.label.clone()),
             });
         }
         let now = Utc::now();
@@ -771,6 +814,46 @@ impl EngineRpc {
             "fanout": fanout_view(&fanout),
             "run": self.workflow_view(&sent),
             "note": "The children run in chats of their own, built for this stage: each is read-only unless you asked otherwise, and each reports with `workflow_child_report`. The stage does not move until they are joined with `workflow_fanout` action `join`.",
+        }))
+    }
+
+    /// What a fan-out child or a judging context runs (issue #142): the
+    /// registry entry the caller named, resolved through the same
+    /// [`ModelRegistry::resolve_spawn`] a spawn uses and checked against this
+    /// device's catalog, so a purpose label and an explicit entry resolve the
+    /// same way a bot's thread does.
+    ///
+    /// Naming nothing is not a default: it is *inheritance*, exactly as before
+    /// the field existed — the child or judge keeps the parent's configuration.
+    /// The registry's default entry is what an unnamed *spawn* falls back to,
+    /// and a stage's children are not spawns of the bot.
+    async fn workflow_model(
+        &self,
+        bot_id: Option<&str>,
+        named: Option<&str>,
+    ) -> Result<Option<NamedModel>, RpcError> {
+        let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
+            return Ok(None);
+        };
+        let registry = self.doc_host.model_registry().ok_or_else(|| {
+            RpcError::Failed(
+                "this engine has no model registry wired: omit `model` to run the context on the \
+                 parent's configuration"
+                    .into(),
+            )
+        })?;
+        // A chat with no bot names only the shared entries: the scope of a name
+        // is the bot that may use it, and this context is no bot's.
+        let resolved = registry
+            .resolve_spawn(bot_id.unwrap_or_default(), Some(named))
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let Some(entry) = resolved.entry else {
+            return Ok(None);
+        };
+        self.check_binding(&entry.binding()).await?;
+        Ok(Some(NamedModel {
+            binding: entry.binding(),
+            label: entry.label.clone(),
         }))
     }
 
@@ -1284,6 +1367,21 @@ impl EngineRpc {
     }
 }
 
+/// What a caller named for a child or a judge to run (issue #142): the
+/// registry entry's binding, and the label it was registered under.
+struct NamedModel {
+    binding: zeron_proto::BotBinding,
+    label: String,
+}
+
+/// Give a context the binding the caller named, keeping everything else the
+/// construction decided (sandbox, access, plan, model options).
+fn apply_model(config: &mut zeron_proto::ChatConfig, model: &NamedModel) {
+    config.harness = model.binding.harness;
+    config.model = model.binding.model.clone();
+    config.reasoning = model.binding.reasoning;
+}
+
 /// A caller-supplied name, trimmed; `None` for an empty one.
 fn named(named: Option<&str>) -> Option<&str> {
     named.map(str::trim).filter(|named| !named.is_empty())
@@ -1317,6 +1415,8 @@ fn fanout_view(fanout: &WorkflowFanOut) -> serde_json::Value {
             "slot": child.slot,
             "label": child.label,
             "chatId": child.chat_id,
+            "model": child.model,
+            "modelLabel": child.model_label,
             "readOnly": child.read_only,
             "brief": child.brief,
             "startedAt": child.started_at,

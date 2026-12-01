@@ -58,15 +58,28 @@ impl Harness for Recorder {
         true
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-        Ok(vec![Model {
-            default: true,
-            id: "mock-1".into(),
-            label: "Mock 1".into(),
-            provider: None,
-            description: None,
-            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
-            options: vec![],
-        }])
+        // Two models, so a test can route a child or a judge to another one
+        // and see the difference in the ledger (issue #142).
+        Ok(vec![
+            Model {
+                default: true,
+                id: "mock-1".into(),
+                label: "Mock 1".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+                options: vec![],
+            },
+            Model {
+                default: false,
+                id: "mock-2".into(),
+                label: "Mock 2".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+                options: vec![],
+            },
+        ])
     }
     async fn run(
         &self,
@@ -1357,4 +1370,206 @@ async fn a_fanout_survives_a_restart_without_duplicating_completed_children() {
             .unwrap_or_else(|error| panic!("{path:?} is missing: {error}"));
         assert_eq!(content, child.label.eq("verifier-a").then(|| "no findings").unwrap_or("1400 passed"));
     }
+}
+
+/// Issue #142: a fan-out child may name the model it runs on, resolved through
+/// the same registry a spawn uses, and the ledger records which model each
+/// child ran on — the difference between "three candidates" and "three copies
+/// of one". A child that names nothing inherits, exactly as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fanout_records_the_model_each_child_runs_on() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the candidates differ in approach"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the diff, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+
+    // Two purposes, two models: what a pstack-style arena calls its runner rows.
+    for (label, model) in [("arena-runner-a", "mock-1"), ("arena-runner-b", "mock-2")] {
+        rig.rpc(
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": { "label": label, "harness": "mock", "model": model } }),
+        )
+        .await
+        .expect("register a purpose label");
+    }
+
+    // A name nothing answers is refused by name, before any child is built.
+    let refusal = refused(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "candidate-a", "brief": "one approach", "model": "nowhere" },
+            { "label": "candidate-b", "brief": "another approach" },
+        ]}),
+    )
+    .await;
+    assert!(refusal.contains("nowhere"), "{refusal}");
+    assert!(
+        rig.store().get(&run_id).unwrap().live_fanout().is_none(),
+        "a refused name starts no fan-out"
+    );
+
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "candidate-a", "brief": "one approach", "model": "arena-runner-a" },
+            { "label": "candidate-b", "brief": "another approach", "model": "arena-runner-b" },
+            { "label": "candidate-c", "brief": "a third approach" },
+        ]}),
+    )
+    .await;
+    let children = fanned["fanout"]["children"]
+        .as_array()
+        .expect("the children")
+        .clone();
+    assert_eq!(children[0]["model"], "mock-1");
+    assert_eq!(children[0]["modelLabel"], "arena-runner-a");
+    assert_eq!(children[1]["model"], "mock-2");
+    assert_eq!(children[1]["modelLabel"], "arena-runner-b");
+    assert!(
+        children[2]["model"].is_null() && children[2]["modelLabel"].is_null(),
+        "a child that names nothing inherits: {children:?}"
+    );
+
+    // The chats were built with those models, not merely recorded as such.
+    let config = |child: &Value| {
+        let chat = child["chatId"].as_str().expect("a child chat");
+        rig.core
+            .workspace
+            .chat(chat)
+            .unwrap()
+            .expect("the child chat exists")
+            .config
+            .clone()
+            .expect("a configuration")
+    };
+    assert_eq!(config(&children[0]).model.as_deref(), Some("mock-1"));
+    assert_eq!(config(&children[1]).model.as_deref(), Some("mock-2"));
+    // The third named nothing: it runs what this chat runs, exactly as before
+    // the field existed (the registry's default is a spawn's fallback, not a
+    // fan-out child's).
+    let parent_model = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .expect("the work chat")
+        .config
+        .clone()
+        .expect("a configuration")
+        .model;
+    assert_eq!(config(&children[2]).model, parent_model);
+
+    // And the ledger keeps it: the row is the record a person audits later.
+    let run = rig.store().get(&run_id).unwrap();
+    let fanout = run.live_fanout().expect("the fan-out");
+    assert_eq!(fanout.children[0].model.as_deref(), Some("mock-1"));
+    assert_eq!(fanout.children[0].model_label.as_deref(), Some("arena-runner-a"));
+    assert_eq!(fanout.children[1].model.as_deref(), Some("mock-2"));
+    assert_eq!(fanout.children[1].model_label.as_deref(), Some("arena-runner-b"));
+}
+
+/// Issue #142: a judgment may name the model its judge runs on, and the row
+/// records it — "an independent judge" becomes checkable rather than claimed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_judgment_runs_on_the_model_its_caller_names() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the diff is safe"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the diff, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+
+    rig.rpc(
+        methods::SET_MODEL_REGISTRY_ENTRY,
+        json!({ "entry": {
+            "label": "cross-judge", "harness": "mock", "model": "mock-2", "reasoning": "high",
+        }}),
+    )
+    .await
+    .expect("register the judge's purpose");
+
+    // A name nothing answers is refused before a judging chat is made.
+    let refusal = rig
+        .rpc(
+            methods::START_WORKFLOW_JUDGMENT,
+            json!({ "run": run_id, "model": "nowhere" }),
+        )
+        .await
+        .expect_err("a name nothing answers is refused");
+    assert!(refusal.contains("nowhere"), "{refusal}");
+    assert!(
+        rig.store().get(&run_id).unwrap().judgment.is_none(),
+        "a refusal records no judgment"
+    );
+
+    let begun = rig
+        .rpc(
+            methods::START_WORKFLOW_JUDGMENT,
+            json!({ "run": run_id, "model": "cross-judge" }),
+        )
+        .await
+        .expect("startWorkflowJudgment");
+    assert_eq!(begun["judgment"]["model"], "mock-2");
+    assert_eq!(begun["judgment"]["modelLabel"], "cross-judge");
+    let judge_chat = begun["judgment"]["chatId"].as_str().expect("a judge chat").to_string();
+    let row = rig
+        .core
+        .workspace
+        .chat(&judge_chat)
+        .unwrap()
+        .expect("the judging chat exists");
+    let config = row.config.clone().expect("a configuration");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-2"),
+        "the chat runs the model, not only the row"
+    );
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+    assert_eq!(
+        config.sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "another model is still a read-only judge"
+    );
+    assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+
+    let run = rig.store().get(&run_id).unwrap();
+    let judgment = run.judgment.clone().expect("the judgment");
+    assert_eq!(judgment.model.as_deref(), Some("mock-2"));
+    assert_eq!(judgment.model_label.as_deref(), Some("cross-judge"));
 }

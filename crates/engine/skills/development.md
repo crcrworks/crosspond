@@ -68,7 +68,10 @@ for the judgment and to act on it:
 - `workflow_judgment` builds a chat for this stage alone, hands it the frozen
   criteria and the artifacts above, and waits for its verdict. The call returns
   the verdict — `advance`, `loopBack` or `escalate` — with the reason the judge
-  wrote.
+  wrote. Name `model` (a registered purpose label or entry id) to judge on a
+  different model than the one that did the work: the ledger records which model
+  judged, so "independently reviewed" is checkable afterwards. Omitted, the
+  judge inherits this chat's configuration.
 - On `advance`: `advance` to `merge-proposal` with `edge: "review-merge"` and a
   `note` that carries the judge's reason in one line. The verdict is spent by
   that move.
@@ -98,6 +101,11 @@ to compare, or verification by contexts that wrote none of what they read
   says `readOnly: false`, and sends each its brief plus the frozen criteria and
   the deliverables handed over so far. The children do not see each other; that
   independence is the whole point, so do not hand one child another's answer.
+- Each child may name its own `model` (a registered purpose label or entry id),
+  so one fan-out is several models rather than several copies of one, and
+  `workflow_state` → `fanout` records which model each child ran on. Omitted, a
+  child inherits this chat's configuration. A name nothing answers is refused
+  before any child is built.
 - `join` is `all` (default), `any`, or `quorum` with a number. `action: "join"`
   waits a bounded time and then collects them: it refuses while a child is still
   running (naming it) and while the rule is unsatisfied (naming the ones that

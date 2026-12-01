@@ -353,13 +353,19 @@ pub struct NewRun {
 }
 
 /// One child a fan-out builds: the chat the engine made for it, what it was
-/// told, and whether it was built read-only (issue #89).
+/// told, whether it was built read-only, and — when the caller named one — the
+/// model it runs (issue #142).
 #[derive(Debug, Clone)]
 pub struct NewChildSlot {
     pub label: String,
     pub chat_id: String,
     pub read_only: bool,
     pub brief: String,
+    /// The model the child's config was built on, resolved by the caller
+    /// through the registry. `None` inherits the parent's configuration.
+    pub model: Option<String>,
+    /// The registry entry that model came from (its purpose label).
+    pub model_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -863,6 +869,8 @@ impl WorkflowStore {
         &self,
         id: &str,
         chat_id: &str,
+        model: Option<String>,
+        model_label: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
         let chat_id = chat_id.trim().to_string();
@@ -931,6 +939,8 @@ impl WorkflowStore {
                 id: format!("judgment-{}", crate::new_id()),
                 stage: run.stage.clone(),
                 chat_id,
+                model,
+                model_label,
                 started_at: now,
                 sent_at: None,
             });
@@ -1075,6 +1085,8 @@ impl WorkflowStore {
                         slot: index as u32 + 1,
                         label: child.label.trim().to_string(),
                         chat_id: child.chat_id.trim().to_string(),
+                        model: child.model,
+                        model_label: child.model_label,
                         read_only: child.read_only,
                         brief: child.brief.trim().to_string(),
                         started_at: now,

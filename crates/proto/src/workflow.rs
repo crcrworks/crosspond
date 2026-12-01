@@ -159,6 +159,16 @@ pub struct WorkflowJudgment {
     pub stage: String,
     /// The judging chat — never the run's own chat.
     pub chat_id: String,
+    /// The model the judging chat was built on (issue #142), when the caller
+    /// named one: the registry resolved it, so a judge on another model than
+    /// the work is a fact of the ledger rather than a claim in prose. `None`
+    /// means it inherited the parent's configuration, exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The registry entry the model came from — the purpose label a person
+    /// wrote — so the row says *why* it ran there. `Some` only with `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_label: Option<String>,
     pub started_at: DateTime<Utc>,
     /// When its brief was handed to the durable queue. `None` on a crash
     /// between the row and the send, so a retry sends it once.
@@ -284,6 +294,15 @@ pub struct WorkflowChild {
     pub label: String,
     /// The context that runs it — never the run's own chat.
     pub chat_id: String,
+    /// The model this child was built on (issue #142), when its caller named
+    /// one: the registry resolved it, so the fan-out's diversity is readable
+    /// from the ledger. `None` means it inherited the parent's configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The registry entry the model came from — the purpose label a person
+    /// wrote — so the row says which role the child was routed as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_label: Option<String>,
     /// Built read-only: the child can read and report, and cannot edit. This is
     /// the construction, not an instruction it is asked to follow.
     pub read_only: bool,
