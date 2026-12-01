@@ -1,4 +1,4 @@
-# 0033 — A bot pane's model rows say values, not the rule
+# 0034 — A bot pane's model rows say values, not the rule
 
 - Status: accepted
 - Date: 2026-12-01
