@@ -19,6 +19,14 @@ So the tool the person asked for (an automation) did not exist for the model,
 and the model said so. Nothing about the call was wrong — only how much prose
 the call arrived with.
 
+The compaction this decision introduced then lost a tool of its own: in issue
+#174 a Settings bot, restarted rather than freshly started, was handed every
+tool by the engine and still had no `create_bot` in the table it read — with
+`show_visual` (2038), `workflow_fanout` (2027), `automation` (2014) and
+`create_theme` (1975) gone with it. Those are the declarations that had been
+sitting just under this decision's budget, so the budget, not the compaction,
+was the thing to move.
+
 ## Decision
 
 **A harness known to drop oversized declarations is handed the same tools in a
@@ -30,7 +38,7 @@ compact form, and only that harness.**
   has no stamp and keeps the full text.
 - `tools::declarations::adapt` runs after the surface is settled
   (`offered`, after the delegation adaptation) and only for Antigravity. Every
-  declaration over `DROPPED_DECLARATION_BUDGET` (2048 bytes: name,
+  declaration over `DROPPED_DECLARATION_BUDGET` (1536 bytes: name,
   description, serialized input schema) is compacted; everything under it is
   handed exactly as it is.
 - Compaction takes **words and nothing else**. The tool's description keeps the
@@ -59,16 +67,24 @@ compact form, and only that harness.**
   map are property names, not keywords: a property literally called
   `description` (`commitment` has one) stays in the call contract while its
   own prose goes, and a test pins that.
-- The budget is conservative on purpose. 2048 sits below the largest
-  declaration Antigravity was seen to *keep* (2340), with ~13% of margin, rather
-  than at the boundary it was seen to drop (2783). Nothing in the evidence says
-  what the harness counts — bytes, characters, tokens or schema complexity — so
-  the budget is the number we can defend, not a guess at its limit.
-- A test holds every declaration Antigravity is offered, over seven origin
-  shapes, to the budget, and another holds that compaction by words alone is
-  enough (the last-resort form, which drops property descriptions entirely, is
-  never reached with the catalog as it stands — and strips only descriptions
-  when it is).
+- The budget is conservative on purpose, and issue #174 showed 2048 was not
+  conservative enough. The 2048 of this decision sat ~13% below the largest
+  declaration Antigravity had been seen to *keep* (2340); a live Settings bot
+  then lost `create_bot` (2038 bytes) and `automation` (2014) after a session
+  restart, so the harness's real limit is at most 2038 and the earlier reading
+  was measuring the wrong end of the evidence. 1536 sits 25% below the smallest
+  declaration seen *dropped*, and 34% below the one seen kept. Nothing still
+  says what the harness counts — bytes, characters, tokens or schema complexity
+  — so the margin is sized to absorb a measure that is not bytes, and the
+  budget is the number we can defend, not a guess at its limit.
+- A test holds every declaration Antigravity is offered, over ten origin
+  shapes, to the budget — including the settings bot's own conversation, its
+  thread and its thinking, which is the only place `create_bot` and the other
+  settings tools are offered, so the guard measures the shape issue #174 lost
+  the tool in. Another test fails if no shape offers those tools any more, and
+  another holds that compaction by words alone is enough (the last-resort form,
+  which drops property descriptions entirely, is never reached with the catalog
+  as it stands — and strips only descriptions when it is).
 
 ## Alternatives
 
@@ -90,9 +106,10 @@ compact form, and only that harness.**
 
 ## Consequences
 
-- Antigravity is offered every tool every other harness is, at 2.0 kB or less
-  per declaration; a Settings bot's `automation` declaration goes from 3539
-  bytes to 2014, with its 13 properties and their enums unchanged.
+- Antigravity is offered every tool every other harness is, at 1.5 kB or less
+  per declaration; a Settings bot's `create_bot` declaration goes from 2038
+  bytes to 1279 and its `automation` from 3539 to 1465, each with its
+  properties, types, enums, defaults and `required` unchanged.
 - The compact texts are tuned to the budget, so the guard test fails when a
   later edit pushes a declaration over it: the fix is fewer words, not a larger
   budget.
