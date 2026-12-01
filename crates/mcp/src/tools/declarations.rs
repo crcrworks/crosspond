@@ -338,6 +338,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "criteria" => Some("The person's acceptance criteria, frozen with the run."),
             "workflow" => Some("`development` to walk a workflow; omit for a plain task."),
             "project" => Some("A linked project (id or name): the work happens in its checkout."),
+            "device" => Some("Run it on that device."),
             "model" => Some("A registered purpose label or id."),
             "harness" => Some("A harness id (`list_harnesses`)."),
             "parent" => Some("Parent chat (id, prefix, or title)."),
