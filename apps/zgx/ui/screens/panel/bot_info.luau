@@ -10,12 +10,14 @@
 --   BotInfo.context(chat)   the bot a chat belongs to, if it is one's:
 --                           `{ bot, chat }` (a bot's conversation, or a
 --                           thread it started — both carry its id)
---   BotInfo.Pane { chat = fn, opening = fn(child, title), archive = fn,
+--   BotInfo.Pane { chat = fn, opening = fn(child, title),
 --                  open_kind = fn(kind) }
 --
 -- `opening` opens a thread's child chat (a lane, as the archive's rows do);
--- `archive` shows the panel's archive of every thread; `open_kind` opens a
--- panel tab of the bot's own (its terminal, its files).
+-- `open_kind` opens a panel tab of the bot's own (its terminal, its files).
+-- The archive of every thread is the pane's own nested view (issue #164),
+-- entered from the All threads row and left by its back row, as the settings
+-- and task views are — never a tab or a dead end of its own.
 --
 -- The threads are read again as the conversation moves
 -- (`account/bot_threads`), never on a timer, as the archive reads them.
@@ -34,6 +36,7 @@ local TasksStore = require("@account/tasks")
 local AutomationsStore = require("@account/automations")
 local AutomationsSection = require("@app/screens/panel/automations")
 local BotView = require("@app/screens/panel/bot_view")
+local ThreadsView = require("@app/screens/panel/bot_threads")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 local BotModels = require("@account/models")
@@ -1285,7 +1288,6 @@ export type Props = {
 	-- Whether the pane shows (a closed panel builds nothing that calls).
 	showing: (() -> boolean)?,
 	opening: (child: string, title: string) -> (),
-	archive: () -> (),
 	open_kind: (kind: string) -> (),
 }
 
@@ -1393,6 +1395,52 @@ function M.Pane(props: Props): Node
 	end
 	local function set_view(v: string)
 		BotView.show(chat:peek(), v)
+	end
+	-- A nested view's way back (issue #164): the chevron and the view's name
+	-- are one control, so a click on either goes back — the back links the
+	-- settings pages use (screens/settings/add_agent) at the nested rows' inset.
+	-- `id` names the row (the tests', and the scene's); `icon_id` and
+	-- `label_id` its two halves, so a click that lands on either still finds
+	-- the row.
+	local function back_row(id: string, icon_id: string, label_id: string, title: any, spoken: string, to: string): Node
+		return ui.row {
+			id = id,
+			class = "panel-bot-info-back-row",
+			role = "button",
+			focusable = true,
+			w_full = true,
+			items = "center",
+			gap = "$space.1",
+			px = PAD,
+			py = "$space.1",
+			cursor = "pointer",
+			focus = control.ring,
+			color = "$text.tertiary",
+			hover = { color = "$text.primary" },
+			label = function(): string
+				return spoken
+			end,
+			on_click = function()
+				set_view(to)
+			end,
+			on_key = function(e: any): boolean?
+				if (e.key == "Enter" or e.key == " ") and not (e.cmd or e.ctrl or e.alt) then
+					set_view(to)
+					return true
+				end
+				return nil
+			end,
+			ui.div {
+				id = icon_id,
+				w = 22,
+				h = 22,
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				Icon { name = "alt-arrow-left", size = 14 },
+			},
+			ui.text { id = label_id, title, text_size = SUB, weight = "$font.weight.medium" },
+		}
 	end
 	-- This device's models, for the bot's own model picker (the catalog the
 	-- composer reads), and its thread models (the registry Settings → Bots
@@ -1764,7 +1812,9 @@ function M.Pane(props: Props): Node
 					icon = "list",
 					label = locale.t("panel.bot_info.all_threads"),
 					h = ROW,
-					on_click = props.archive,
+					on_click = function()
+						set_view(BotView.ARCHIVE)
+					end,
 					trail = ui.row {
 						gap = "$space.1",
 						items = "center",
@@ -1785,6 +1835,43 @@ function M.Pane(props: Props): Node
 					},
 				},
 			}),
+		}
+	end
+
+	-- Every thread it started — settled ones too, newest first — inside the
+	-- pane (issue #164): the archive the `bot_threads` tab draws, but nested
+	-- as the settings and task views are, so leaving it is a back row rather
+	-- than a dead end. Its rows still open the child's chat.
+	local function archive(): Node
+		local id = chat:peek()
+		-- (Read again as the conversation moves, at the stamp the pane and the
+		-- archive tab share, as the settings view reads its skills.)
+		if id then
+			BotThreadsStore.follow(id, BotThreadsStore.stamp(id))
+		end
+		return ui.column {
+			id = "panel-bot-info-archive-view",
+			w_full = true,
+			gap = SECTION_GAP,
+			back_row(
+				"panel-bot-info-archive-back",
+				"panel-bot-info-archive-back-icon",
+				"panel-bot-info-archive-back-label",
+				locale.t("panel.bot_info.all_threads"),
+				locale.s("panel.bot_info.back"),
+				BotView.OPS
+			),
+			ui.column {
+				id = "panel-bot-info-archive-list",
+				w_full = true,
+				min_h = 0,
+				ThreadsView.BotThreads {
+					session = function(): string?
+						return chat:get()
+					end,
+					opening = props.opening,
+				},
+			},
 		}
 	end
 
@@ -1812,25 +1899,15 @@ function M.Pane(props: Props): Node
 			w_full = true,
 			gap = SECTION_GAP,
 			-- (Back to the bot at work, for a hand that went looking for a
-			-- gear alone.)
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.1",
-				px = PAD,
-				py = "$space.1",
-				IconButton {
-					id = "panel-bot-info-back",
-					icon = "alt-arrow-left",
-					label = locale.s("panel.bot_info.back"),
-					size = "sm",
-					tone = "quiet",
-					on_click = function()
-						set_view(BotView.OPS)
-					end,
-				},
-				ui.text { locale.t("panel.bot_info.settings"), text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
-			},
+			-- gear alone: the chevron and the name are one control — issue #164.)
+			back_row(
+				"panel-bot-info-back",
+				"panel-bot-info-back-icon",
+				"panel-bot-info-back-label",
+				locale.t("panel.bot_info.settings"),
+				locale.s("panel.bot_info.back"),
+				BotView.OPS
+			),
 			group(id, "profile", locale.s("panel.bot_info.group.profile"), function(): string
 				return if bot then bot.name else ""
 			end, function(): Node
@@ -2110,26 +2187,16 @@ function M.Pane(props: Props): Node
 			id = "panel-bot-info-task",
 			w_full = true,
 			gap = SECTION_GAP,
-			-- (Back to the bot at work: the same arrow, in the same place, as
-			-- the settings view's.)
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.1",
-				px = PAD,
-				py = "$space.1",
-				IconButton {
-					id = "panel-bot-info-task-back",
-					icon = "alt-arrow-left",
-					label = locale.s("panel.bot_info.task.back"),
-					size = "sm",
-					tone = "quiet",
-					on_click = function()
-						set_view(BotView.OPS)
-					end,
-				},
-				ui.text { locale.t("panel.bot_info.tasks"), text_size = SUB, weight = "$font.weight.medium", color = "$text.tertiary" },
-			},
+			-- (Back to the bot at work: the same row, in the same place, as the
+			-- settings view's.)
+			back_row(
+				"panel-bot-info-task-back",
+				"panel-bot-info-task-back-icon",
+				"panel-bot-info-task-back-label",
+				locale.t("panel.bot_info.tasks"),
+				locale.s("panel.bot_info.task.back"),
+				BotView.OPS
+			),
 			card_of(),
 		}
 	end
@@ -2157,8 +2224,11 @@ function M.Pane(props: Props): Node
 					if task_id then
 						return task_detail(task_id)
 					end
-					if which == "settings" then
+					if which == BotView.SETTINGS then
 						return settings()
+					end
+					if which == BotView.ARCHIVE then
+						return archive()
 					end
 					return ops()
 				end, { w_full = true }),

@@ -18,6 +18,19 @@ local models = require("@account/models")
 local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
 
+-- The open lane, noted (`open_lane:<child chat id>`): the panel opens a
+-- lane tab for a thread's row, whose own watch the host would answer — here
+-- a plain action of the fixture's (zgx's `ui.actions`), as a test's host
+-- would, so the row's click is looked at and not the engine's absence.
+local calls = ui.state("test_bot_pane_calls", "")
+ui.actions {
+	["chat.open_lane"] = function(arg: any)
+		local id = if type(arg) == "table" and type(arg.id) == "string" then arg.id else ""
+		local said = calls:peek()
+		calls:set(if said == "" then `open_lane:{id}` else `{said},open_lane:{id}`)
+	end,
+}
+
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`), so the
 -- same panel beside each shows what each should.
 local at = os.time()
