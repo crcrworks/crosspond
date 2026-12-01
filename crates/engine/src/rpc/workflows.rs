@@ -562,6 +562,11 @@ impl EngineRpc {
     /// `workflow_child_report`, and none of the tools that move or write — so a
     /// child cannot certify or move the stage whose work it is doing.
     ///
+    /// A child runs in the checkout its `cwd` names, or in the work chat's own
+    /// (as every child did before this was optional): parallel children that
+    /// write can each have their own tree, which the caller makes itself
+    /// (issue #143).
+    ///
     /// Asking twice for the same stage and visit is not an error: the existing
     /// fan-out comes back, and only the briefs a crash left unsent go out, so a
     /// restart never duplicates a child that already ran.
@@ -576,6 +581,12 @@ impl EngineRpc {
             brief: String,
             #[serde(default)]
             read_only: Option<bool>,
+            /// The checkout this child runs in (issue #143): a path the caller
+            /// named — a worktree it made itself, since creating one is its
+            /// shell work and not the engine's. Omitted keeps the work chat's
+            /// own cwd, which is what every child got before.
+            #[serde(default)]
+            cwd: Option<String>,
         }
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -714,6 +725,16 @@ impl EngineRpc {
             config.access = zeron_proto::AccessMode::Supervised;
             config.plan = false;
             let chat_id = crate::new_id();
+            // Where this child runs: the checkout the caller named, or the work
+            // chat's own — the same path every child got before (issue #143), so
+            // omitting `cwd` is not a behavior change.
+            let cwd = child
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|cwd| !cwd.is_empty())
+                .map(str::to_string)
+                .or_else(|| parent.cwd.clone());
             self.workspace
                 .create_chat_hosted(
                     &chat_id,
@@ -721,7 +742,7 @@ impl EngineRpc {
                     Some(&parent.device_id),
                     Some(&parent.device_id),
                     Some(config),
-                    parent.cwd.clone(),
+                    cwd.clone(),
                     Some(parent_chat_id.clone()),
                     Some(zeron_proto::ChildKind::Subagent),
                 )
@@ -737,6 +758,7 @@ impl EngineRpc {
                 label: child.label.trim().to_string(),
                 chat_id,
                 read_only,
+                cwd,
                 brief: child.brief.trim().to_string(),
             });
         }
@@ -1318,6 +1340,7 @@ fn fanout_view(fanout: &WorkflowFanOut) -> serde_json::Value {
             "label": child.label,
             "chatId": child.chat_id,
             "readOnly": child.read_only,
+            "cwd": child.cwd,
             "brief": child.brief,
             "startedAt": child.started_at,
             "sentAt": child.sent_at,

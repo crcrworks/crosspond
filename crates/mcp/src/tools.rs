@@ -167,7 +167,7 @@ const WORKFLOW_JUDGMENT_DESCRIPTION: &str = "Ask for this stage to be judged, wh
 
 const WORKFLOW_VERDICT_DESCRIPTION: &str = "Record your judgment of the stage you were built to judge. `advance` if it is complete against the frozen criteria, `loopBack` if it needs another round, `escalate` if it cannot be judged here or the person has to decide. Read the deliverables in full first — the run's artifacts are files, and their summaries are not a substitute. `reason` is what you checked and what you found, and `inputs` names the deliverables the verdict rests on. This is the one write a judging chat has: it does not edit, it does not advance the run, and a verdict from the chat that did the work is refused by name.";
 
-const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again.";
+const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` says which checkout it runs in: the parent makes the worktree (`git worktree add`) and the engine honors the path, so parallel children that write are actually independent; omit it and the child runs in this chat's cwd, as before. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again.";
 
 const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the parent whose fan-out you are one child of. Call it once, when the work is done or stopped: `outcome` is `succeeded` (you produced the work), `failed` (you could not) or `cancelled`; `reason` says what you did or what stopped you; `content` is the work itself — the change, the findings, the evidence — not a promise to write it. The engine writes it to the parent run's own directory and records it against your child row, and the parent's join reads it with the other children's reports. This is your one write: you cannot move the run, record deliverables, judge it or fan it out — the parent joins and moves, and independence is what makes your report worth reading.";
 
@@ -666,7 +666,7 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["start", "join", "record", "abandon"], "description": "`start` (default): build the children and send them their briefs. `join`: collect them once they have reported. `record`: write down that one child failed or was cancelled, for a child that cannot report for itself. `abandon`: give up on the rest on the record, with a reason." },
-                    "children": { "type": "array", "description": "For start: two or more independent children, each with its own `label` (how the join names it) and `brief` (what it is to do, self-contained — it sees none of the others' work).", "items": { "type": "object", "properties": { "label": { "type": "string", "description": "Unique within the fan-out, e.g. `verifier-a`." }, "brief": { "type": "string", "description": "The one thing this child does, self-contained." }, "readOnly": { "type": "boolean", "description": "Default true: a read-only child cannot edit what it checks. `false` lets it edit within this chat's sandbox — for parallel implementation, not for review." } }, "required": ["label", "brief"] } },
+                    "children": { "type": "array", "description": "For start: two or more independent children, each with its own `label` (how the join names it) and `brief` (what it is to do, self-contained — it sees none of the others' work).", "items": { "type": "object", "properties": { "label": { "type": "string", "description": "Unique within the fan-out, e.g. `verifier-a`." }, "brief": { "type": "string", "description": "The one thing this child does, self-contained." }, "readOnly": { "type": "boolean", "description": "Default true: a read-only child cannot edit what it checks. `false` lets it edit within this chat's sandbox — for parallel implementation, not for review." }, "cwd": { "type": "string", "description": "The checkout this child runs in, e.g. a worktree you made for it with `git worktree add`. Omitted: this chat's cwd, as before." } }, "required": ["label", "brief"] } },
                     "join": { "type": "string", "enum": ["all", "any", "quorum"], "description": "For start: how the children must end for the stage to move. `all` (default): every child succeeded. `any`: one success is enough. `quorum`: `quorum` successes are." },
                     "quorum": { "type": "integer", "description": "For start with `join: \"quorum\"`: how many children must succeed." },
                     "child": { "type": "string", "description": "For record: the child whose outcome this is — its label (as `workflow_state` → `fanout` lists it), its id or its chat." },
@@ -4411,8 +4411,12 @@ mod tests {
                 json!({
                     "action": "start",
                     "children": [
-                        { "label": "verifier-a", "brief": "check the diff" },
-                        { "label": "verifier-b", "brief": "run the suite" },
+                        {
+                            "label": "verifier-a",
+                            "brief": "check the diff",
+                            "cwd": "/tmp/arena-143/candidate-a",
+                        },
+                        { "label": "verifier-b", "brief": "run the suite", "cwd": "  " },
                     ],
                 }),
             )
@@ -4520,6 +4524,16 @@ mod tests {
             by_method(methods::START_WORKFLOW_FAN_OUT)["children"][0]["readOnly"],
             json!(true),
             "a child is read-only unless the caller says otherwise"
+        );
+        // The checkout a child runs in is the path the caller named; a blank one
+        // is no path at all, so the engine keeps the work chat's (issue #143).
+        assert_eq!(
+            by_method(methods::START_WORKFLOW_FAN_OUT)["children"][0]["cwd"],
+            "/tmp/arena-143/candidate-a"
+        );
+        assert_eq!(
+            by_method(methods::START_WORKFLOW_FAN_OUT)["children"][1]["cwd"],
+            json!(null)
         );
         let reported = writes
             .iter()

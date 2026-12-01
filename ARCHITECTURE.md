@@ -755,13 +755,20 @@ prose.
 - **A fan-out is a row of the run.** `WorkflowFanOut` (`id, stage, visit, join,
   quorum, children, startedAt, joinedAt?, abandoned?`) sits on
   `WorkflowRun.fanouts`, and each `WorkflowChild` (`id, slot, label, chatId,
-  readOnly, brief, startedAt, sentAt?, outcome?`) is one chat. One open fan-out
-  per stage visit (`live_fanout()`), at most 8 children, unique labels,
+  readOnly, cwd?, brief, startedAt, sentAt?, outcome?`) is one chat. One open
+  fan-out per stage visit (`live_fanout()`), at most 8 children, unique labels,
   `JoinRule::{All, Any, Quorum}`. Every child is built by the engine, not by the
   parent's prose: a child of the work chat, no bot, read-only by construction
   unless the caller says `readOnly: false` (and even then it inherits the
   parent's sandbox, never a wider one), stamped with
   `ZERON_WORKFLOW_CHILD=<child id>`.
+- **A child runs in the checkout the caller names (ADR 0030).** `cwd` is
+  optional on a child; the engine honors that path when it builds the chat and
+  records it on the child row, so parallel children that write are independent
+  because they are in different trees — not because they were told to be.
+  Making the worktree stays the caller's shell work (`git worktree add` and the
+  cleanup that follows); the engine never creates or removes one. Omitting
+  `cwd` keeps the work chat's own, which is what every child got before.
 - **The child's surface is a report, not a lever.** `ZERON_WORKFLOW_CHILD`
   offers `workflow_state`, `workflow_skill` and `workflow_child_report` —
   nothing that advances, hands over deliverables, judges or fans out — and the

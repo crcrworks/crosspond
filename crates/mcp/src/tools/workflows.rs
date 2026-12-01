@@ -141,6 +141,10 @@ pub(super) struct FanoutChildArgs {
     /// it is checking. A child that must produce work says `false` and inherits
     /// the parent's sandbox.
     read_only: Option<bool>,
+    /// The checkout this child runs in: the path of a worktree the caller made
+    /// for it (`git worktree add`), so parallel children that write cannot tread
+    /// on each other. Omitted, it runs in this chat's cwd, as before.
+    cwd: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -472,6 +476,11 @@ impl Tools {
                         "label": child.label.trim(),
                         "brief": child.brief,
                         "readOnly": child.read_only.unwrap_or(true),
+                        "cwd": child
+                            .cwd
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|cwd| !cwd.is_empty()),
                     }));
                 }
                 let reply = self
