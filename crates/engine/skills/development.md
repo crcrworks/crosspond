@@ -74,12 +74,20 @@ for the judgment and to act on it:
   judge inherits this chat's configuration; a name nothing answers runs the
   registry's `default` when one is set (the row keeps the name you asked for),
   and is refused by name when there is none.
+- The judge scores the rubric, not just the stage: its verdict carries
+  `scores`, one row per acceptance criterion with the `criterion`, a `pass`
+  (true/false) or a 0-100 `score`, and a `note`. That is what makes "the judge
+  scored it" something the ledger shows rather than something the prose claims,
+  and it is what a comparison of two rounds (or two candidates) reads. Read the
+  rows back with `workflow_state` → `verdicts`; a `loopBack` whose scores name
+  three failing criteria is three concrete items for `fix`, not a sentence.
 - On `advance`: `advance` to `merge-proposal` with `edge: "review-merge"` and a
   `note` that carries the judge's reason in one line. The verdict is spent by
   that move.
 - On `loopBack`: `advance` to `fix` with `edge: "review-fix"` and a `note` that
-  lists the findings as concrete, checkable items — the judge's reason is what
-  the next round is for.
+  lists the findings as concrete, checkable items — the judge's reason and its
+  scored criteria are what the next round is for. A criterion that scored below
+  full is a finding even when the reason is one line.
 - On `escalate`: the judgment could not be made here, or the person has to
   decide. Do not move the run and do not guess: say what needs deciding and ask.
 
@@ -120,7 +128,12 @@ to compare, or verification by contexts that wrote none of what they read
   failed). You can do your own part of the stage while they run.
 - A child reports with `workflow_child_report` — `succeeded`, `failed` or
   `cancelled`, with the work in `content` — and cannot move the run, hand over
-  deliverables, judge or fan out. A child that cannot report is recorded
+  deliverables, judge or fan out. Its report also carries the structured half:
+  a `status` (`pass` — nothing outstanding, `issues` — findings the parent has
+  to read, `blocked` — it could not finish) and `findings`, one item each. That
+  is how a join reads what a child found without re-reading its prose, and how
+  several children's findings are compared rather than merged into a sentence.
+  A child that cannot report is recorded
   `failed`/`cancelled` on its behalf with `workflow_fanout` `action: "record"`
   and its `child`, `outcome` and `reason` (never `succeeded`): a dead session is
   an outcome, not a silence to wait on.
@@ -200,6 +213,13 @@ given.
   `escalate` verdict stops the walk instead of allowing it. An `escalate` is a
   question to the person: their own verdict answers it, supersedes it, and is
   what the next move is made on.
+- A verdict may carry `scores` — one row per acceptance criterion, each with the
+  `criterion`, a `pass` or a 0-100 `score`, and a `note` — and a child report may
+  carry a `status` (`pass`/`issues`/`blocked`) and `findings`. They are the
+  structured record of what was judged, and neither is a condition of a move: a
+  verdict given as one line still moves a stage. A malformed score row (no
+  `criterion`, neither `pass` nor `score`, a score above 100) is refused by name
+  rather than read as agreement.
 - Loop counts only go up, and they survive a restart: a fix round is never
   silently reset. A capped edge (`review-fix`, at most three) is refused past its
   cap, so three rounds is the most a run records however long it takes.

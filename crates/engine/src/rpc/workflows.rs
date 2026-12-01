@@ -23,7 +23,8 @@
 use chrono::Utc;
 use serde_json::json;
 use zeron_proto::workflow::{
-    ChildOutcome, JoinRule, Verdict, WorkflowChild, WorkflowFanOut, WorkflowJudgment, WorkflowRun,
+    ChildOutcome, ChildStatus, JoinRule, Verdict, WorkflowChild, WorkflowFanOut, WorkflowJudgment,
+    WorkflowRun, WorkflowScore,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -435,6 +436,10 @@ impl EngineRpc {
             reason: String,
             #[serde(default)]
             inputs: Vec<String>,
+            /// The per-criterion results, when the judge scored a rubric
+            /// (issue #144). Optional: a verdict given as one line stays valid.
+            #[serde(default)]
+            scores: Vec<WorkflowScore>,
             /// The person's own verdict, recorded by the app: the judging
             /// context's identity is the chat for an agent, never its claim.
             #[serde(default)]
@@ -480,6 +485,7 @@ impl EngineRpc {
                 verdict,
                 &p.reason,
                 &p.inputs,
+                &p.scores,
                 &judge,
                 Utc::now(),
             )
@@ -552,7 +558,11 @@ impl EngineRpc {
              - `verdict`: `advance` (the stage is complete), `loopBack` (it needs another round) \
              or `escalate` (it cannot be judged here, or the person has to decide);\n\
              - `reason`: what you checked and what you found, in your words;\n\
-             - `inputs`: the deliverable names you judged.\n\n\
+             - `inputs`: the deliverable names you judged;\n\
+             - `scores`: one row per acceptance criterion you can judge — `criterion`, a `pass` \
+             (true/false) or a 0-100 `score`, and a `note` saying what you found for it. Score \
+             the criteria; do not flatten them into one sentence. Leave `scores` out only when \
+             the criteria cannot be scored one by one, and say why in `reason`.\n\n\
              You may read the run itself with `workflow_state` (the stage, the frozen criteria, \
              the history) and the procedure with `workflow_skill`. Do not edit anything, do not \
              try to move the run, and do not record a verdict you did not reach by reading.",
@@ -963,6 +973,10 @@ impl EngineRpc {
             "\nWhen you are done, call `workflow_child_report` once:\n\
              - `outcome`: `succeeded` (you produced the work), `failed` (you could not, and the \
              reason says what you hit) or `cancelled`;\n\
+             - `status`: `pass` (nothing outstanding), `issues` (you found things the parent has to \
+             read) or `blocked` (you could not finish);\n\
+             - `findings`: what you found, one item each — the parent joins these without \
+             re-reading your prose;\n\
              - `reason`: what you did or what stopped you, in your words;\n\
              - `content`: what you produced — the work itself, not a promise to write it. It is \
              written to the run's own directory and is the reference the join reads.\n\n\
@@ -1013,6 +1027,14 @@ impl EngineRpc {
             reason: Option<String>,
             #[serde(default)]
             content: Option<String>,
+            /// The structured verdict on the child's own work (issue #144):
+            /// `pass`, `issues` or `blocked`. Optional.
+            #[serde(default)]
+            status: Option<String>,
+            /// What it found, one item each. Optional, and kept only when it is
+            /// given: a report of `succeeded` plus prose stays valid.
+            #[serde(default)]
+            findings: Vec<String>,
         }
         let p: Params = super::parse_params(params)?;
         let store = self.workflow_store()?;
@@ -1022,6 +1044,14 @@ impl EngineRpc {
                 p.outcome.trim()
             ))
         })?;
+        let status = match p.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(status) => Some(ChildStatus::parse(status).ok_or_else(|| {
+                RpcError::BadParams(format!(
+                    "`{status}` is not a child status: use pass, issues or blocked"
+                ))
+            })?),
+        };
         let calling = super::bot_threads::calling_chat();
         let (run, named) = match calling.as_deref() {
             Some(calling) => match store.child_of_chat(calling) {
@@ -1075,6 +1105,8 @@ impl EngineRpc {
                 outcome,
                 p.reason.as_deref(),
                 p.content.as_deref(),
+                status,
+                &p.findings,
                 calling.as_deref().unwrap_or("person"),
                 Utc::now(),
             )
