@@ -1387,6 +1387,17 @@ impl SessionsEngine {
             .get()
             .cloned()
             .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"));
+        // A collaboration thread's run stands in the speaking bot's home (issue
+        // #159, ADR 0036): the shared chat's row keeps the host's folder, but
+        // the work is the member's, so its file tools read and write its own
+        // home — its memory, its instructions, what it leaves for later turns.
+        if let Some(bot) = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.collaboration_speaker(&chat_id))
+        {
+            request.cwd = crate::bots::BotStore::home_cwd(&bot.id);
+        }
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
         // Native-only catalog entries have no portable file fallback. Reject
@@ -3985,7 +3996,18 @@ impl Inner {
     /// (the chat its row names) or a thread it started (the row carries the
     /// bot's id). What it decides is capability — which MCP servers, which
     /// shared skills — and that follows the bot, not its archive flag.
+    ///
+    /// In a collaboration thread it is the member whose turn it is (issue
+    /// #159, ADR 0036): the shared chat's row names the host, but the run is
+    /// the member's, so its attached skills and MCP servers are the ones that
+    /// follow it — never the host's.
     pub(super) fn capability_bot(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        if let Some(bot) = self
+            .doc_host()
+            .and_then(|host| host.collaboration_speaker(chat_id))
+        {
+            return Some(bot);
+        }
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         workspace.bot(chat.bot_id.as_deref()?).ok().flatten()

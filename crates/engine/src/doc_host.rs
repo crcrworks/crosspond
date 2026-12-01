@@ -1965,6 +1965,26 @@ impl DocHost {
         self.inner.task_ledger.get().cloned()
     }
 
+    /// The bot a collaboration chat's next run speaks as (issue #159, ADR
+    /// 0036): the member the ledger says has the turn, while the thread is
+    /// open. `None` for every other chat, whose identity is its own row's.
+    ///
+    /// Identity follows the bot, not the chat. A run in a collaboration takes
+    /// its prompt, binding, home folder, attached skills and MCP servers from
+    /// this bot; the shared chat's own `botId` stays the host, which is what
+    /// the person's thread list shows.
+    pub(crate) fn collaboration_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let workspace = self.workspace()?;
+        let row = self
+            .inner
+            .collaborations
+            .get()?
+            .by_chat(chat_id)
+            .filter(zeron_proto::Collaboration::is_open)?;
+        let bot_id = row.speaker_bot_id?;
+        workspace.bot(&bot_id).ok().flatten()
+    }
+
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:
     /// identity, its own instructions (its main conversation only), its memory
     /// and how to answer. `None` for every chat a person started, and for one
@@ -1979,7 +1999,7 @@ impl DocHost {
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         // A collaboration thread is a shared transcript, and its runs speak for
-        // the member whose turn it is (issue #159, ADR 0034): identity follows
+        // the member whose turn it is (issue #159, ADR 0036): identity follows
         // the bot, not the chat. Until a turn is addressed here there is no
         // bot run to prompt (a title run, for one).
         let collaboration = self
@@ -2035,8 +2055,14 @@ impl DocHost {
                 .as_deref()
                 .and_then(|id| projects.iter().find(|project| project.space_id == id))
         };
-        let (prompt, problems) =
-            bots.prompt_with_links(&bot, main_conversation, &projects, standing);
+        let (prompt, problems) = if collaboration.is_some() {
+            // A collaboration thread is a room the bot was invited into, not a
+            // worker it started (issue #159, ADR 0036): the thread-started
+            // boilerplate is replaced by the shared-transcript one.
+            bots.prompt_in_collaboration(&bot, &projects)
+        } else {
+            bots.prompt_with_links(&bot, main_conversation, &projects, standing)
+        };
         for path in problems {
             // One unreadable home file costs its section, not the bot: the
             // identity and the rest still go out, and this is the only trace
@@ -6649,7 +6675,26 @@ impl DocHost {
     /// that pinned a model keeps it, whatever the default says. Threads a bot
     /// started are not this: they resolve through the registry's purpose
     /// labels and their own default (ADR 0025).
+    ///
+    /// A collaboration thread's run is the member whose turn it is (issue
+    /// #159, ADR 0036): its binding decides the harness, model, effort,
+    /// options, sandbox and access, resolved exactly as that bot's own
+    /// conversation resolves them — never the host's, which is what the shared
+    /// chat row holds.
     fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
+        if let Some(bot) = self.collaboration_speaker(chat_id) {
+            let default = self.model_registry().and_then(|registry| registry.bot_default());
+            let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
+            let config = crate::bots::conversation_config(&binding);
+            request.harness = Some(config.harness);
+            request.model = config.model;
+            request.reasoning = config.reasoning;
+            request.model_options = config.model_options;
+            request.sandbox = config.sandbox;
+            request.access = config.access;
+            request.plan = config.plan;
+            return;
+        }
         let Some(workspace) = self.workspace() else {
             return;
         };

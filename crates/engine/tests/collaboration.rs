@@ -25,6 +25,10 @@ use zeron_rpc::methods;
 
 struct Recorder {
     prompts: Arc<Mutex<Vec<String>>>,
+    /// Every run's request whole, so a test can read what the engine built
+    /// (binding, folder) and not only the prompt (issue #159: the run must be
+    /// the speaker's, not the shared chat's).
+    requests: Arc<Mutex<Vec<RunRequest>>>,
 }
 
 #[async_trait]
@@ -64,6 +68,7 @@ impl Harness for Recorder {
         _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        self.requests.lock().unwrap().push(request.clone());
         let events = vec![
             Ok(AgentEvent::TextDelta {
                 text: "noted".into(),
@@ -82,14 +87,17 @@ impl Harness for Recorder {
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
 }
 
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
         let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let requests: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
         let registry = HarnessRegistry::new();
         registry.register(Arc::new(Recorder {
             prompts: prompts.clone(),
+            requests: requests.clone(),
         }));
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
@@ -100,7 +108,7 @@ impl Rig {
                 retry: Duration::from_millis(20),
             });
         }
-        Self { core, prompts }
+        Self { core, prompts, requests }
     }
 
     async fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -129,13 +137,24 @@ impl Rig {
 
     /// A bot with its conversation, as a client makes one.
     async fn bot(&self, id: &str, name: &str) -> String {
+        self.bot_bound(
+            id,
+            name,
+            json!({ "harness": "mock", "model": "mock-1", "reasoning": "high" }),
+        )
+        .await
+    }
+
+    /// The same, with a binding of its own: a test that says whose binding a
+    /// run used has to give the two bots different ones first.
+    async fn bot_bound(&self, id: &str, name: &str, backend: serde_json::Value) -> String {
         let chat_id = format!("{id}-chat");
         self.rpc(
             methods::CREATE_BOT,
             json!({
                 "botId": id,
                 "name": name,
-                "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+                "backend": backend,
                 "conversationChatId": chat_id,
             }),
         )
@@ -165,6 +184,10 @@ impl Rig {
 
     fn ran(&self) -> Vec<String> {
         self.prompts.lock().unwrap().clone()
+    }
+
+    fn ran_requests(&self) -> Vec<RunRequest> {
+        self.requests.lock().unwrap().clone()
     }
 
     async fn wait_for(&self, what: &str, mut ready: impl FnMut(&Rig) -> bool) {
@@ -533,5 +556,175 @@ async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there
         prompt.starts_with("You are Cy") && prompt.contains("Fix the pond parser")
     }));
     let _ = (bo_chat, cy_chat);
+    rig.core.shutdown().await;
+}
+
+/// ADR 0027 inside a collaboration (issue #159, acceptance 4): a member asks a
+/// question with an addressed turn, the wait becomes a durable row, the
+/// addressee's own run says how to answer it, and answering closes it there.
+/// Nothing is mailed into either bot's conversation — that crossing is what a
+/// collaboration exists to avoid.
+///
+/// The same run proves BLOCKING 1 of the review: the guest's run is built from
+/// its own binding and its own home, not from the shared chat's row (which
+/// holds the host's).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_asked_in_a_collaboration_is_answered_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    // Bo's binding and Ada's differ on purpose: which one a guest run used is
+    // then readable from the request the harness was handed.
+    let _bo_chat = rig
+        .bot_bound(
+            "bo",
+            "Bo",
+            json!({ "harness": "mock", "model": "mock-1", "reasoning": "minimal" }),
+        )
+        .await;
+
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Find the failing input",
+                "brief": "the fuzz target is red; find the input that breaks it and say why",
+                "members": [{ "bot": "bo" }],
+            }),
+        )
+        .await
+        .expect("the host opens a collaboration");
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+    rig.wait_for("the invitation reached Bo", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[invitation from Ada]"))
+    })
+    .await;
+
+    // Bo's turn answers and asks in one addressed turn: the question travels as
+    // the thread's own wait, not as mail to Ada's conversation.
+    let asked = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({
+                "to": "Ada",
+                "text": "which seed should I reproduce against?",
+                "expectsReply": true,
+            }),
+        )
+        .await
+        .expect("a member asks a question in the thread");
+    let expectation_id = asked["expectationId"]
+        .as_str()
+        .expect("the wait got an id")
+        .to_string();
+    assert!(asked["expectationClosed"].is_null(), "{asked}");
+
+    // Ada's run is woken by the addressed turn and told how to answer it: in
+    // the thread, naming the same wait.
+    rig.wait_for("Ada's turn carries the wait", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains(&format!("[reply requested: {expectation_id}]")))
+    })
+    .await;
+    let asked_prompt = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains(&format!("[reply requested: {expectation_id}]")))
+        .expect("Ada was woken with the wait");
+    assert!(asked_prompt.starts_with("You are Ada, a Crosspond bot."), "{asked_prompt}");
+    assert!(
+        asked_prompt.contains("`collaboration_say`") && asked_prompt.contains("`reply: true`"),
+        "the thread's own path answers a question asked in it: {asked_prompt}"
+    );
+
+    // The guest's run is the guest: its binding, its folder, its instructions.
+    let requests = rig.ran_requests();
+    let bo_request = requests
+        .iter()
+        .find(|request| request.prompt.starts_with("You are Bo, a Crosspond bot."))
+        .expect("Bo ran in the thread");
+    assert_eq!(
+        bo_request.reasoning,
+        Some(ReasoningLevel::Minimal),
+        "the guest runs on its own binding, not the host's high effort"
+    );
+    assert_eq!(
+        bo_request.cwd,
+        dir.path().join("bots").join("bo"),
+        "the guest works in its own home, not the host's folder"
+    );
+    assert!(
+        bo_request.prompt.contains("This is a collaboration thread"),
+        "a member is not told it started the thread: {}",
+        bo_request.prompt
+    );
+    assert!(
+        !bo_request.prompt.contains("Send your final reply"),
+        "the guest has no reply to hand back: {}",
+        bo_request.prompt
+    );
+
+    // The wait is a row, and the member whose turn it is reads its own waits in
+    // the shared chat — one bot cannot inventory another's.
+    let listed = rig
+        .as_agent(&collab_chat, methods::LIST_REPLY_EXPECTATIONS, json!({}))
+        .await
+        .expect("the asking member reads the thread's waits");
+    let rows = listed["expectations"].as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["id"], expectation_id.as_str());
+    assert_eq!(rows[0]["senderBotId"], "bo");
+    assert_eq!(rows[0]["recipientBotId"], "ada");
+
+    // Ada answers in the thread: the reply closes that one wait, and Bo is
+    // woken with the answer as an addressed turn.
+    let answered = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({
+                "to": "Bo",
+                "text": "seed 41: an empty operator stack",
+                "reply": true,
+                "expectationId": expectation_id,
+            }),
+        )
+        .await
+        .expect("a member answers in the thread");
+    assert_eq!(answered["expectationClosed"], expectation_id.as_str());
+    assert_eq!(answered["alreadyClosed"], false);
+    let store = rig.core.doc_host.reply_expectations().expect("ledger wired");
+    let row = store.get(&expectation_id).expect("the row is durable");
+    assert_eq!(
+        row.status,
+        zeron_proto::reply_expectation::ReplyExpectationStatus::Answered
+    );
+    rig.wait_for("Bo heard Ada's answer", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("[collaboration from Ada]") && prompt.contains("seed 41"))
+    })
+    .await;
+
+    // A reply with no wait behind it is not silently accepted: an expectation
+    // id from another pair is refused whole.
+    let stranger = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({
+                "to": "Ada",
+                "text": "answering nothing",
+                "reply": true,
+                "expectationId": "reply-expectation-nope",
+            }),
+        )
+        .await
+        .expect_err("a reply must close a real wait");
+    assert!(stranger.to_lowercase().contains("no such"), "{stranger}");
+
     rig.core.shutdown().await;
 }

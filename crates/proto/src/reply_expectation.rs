@@ -251,6 +251,28 @@ pub fn request_block(id: &str, sender: &str) -> String {
 /// body.
 const REQUEST_OPEN: &str = "\n\n[reply requested: ";
 
+/// The same block inside a collaboration thread (issue #159): the answer
+/// travels as another addressed turn there — `message_bot` writes into the
+/// recipient's own conversation, which is exactly what a collaboration keeps
+/// out — so it names `collaboration_say` and the same stored wait.
+///
+/// Appended by the queue after the body is quoted, like [`request_block`].
+pub fn collaboration_request_block(id: &str, sender: &str) -> String {
+    let sender = sender.trim();
+    let sender = if sender.is_empty() {
+        "The member that asked"
+    } else {
+        sender
+    };
+    format!(
+        "[reply requested: {id}]\n\
+         {sender} is waiting for an answer to this. Answer it in the thread with \
+         `collaboration_say` (`reply: true`, `expectationId: \"{id}\"`), addressed to that member \
+         — that closes the wait once. If you will not answer, say so with `decline_reply` \
+         (`expectationId: \"{id}\"`, and why). Silence is not a decline: it keeps the wait open."
+    )
+}
+
 /// A turn's text with the block [`request_block`] appended cut off: what a
 /// reader is shown of a bot's mail (issue #112).
 ///
@@ -432,6 +454,28 @@ mod tests {
         assert!(cut.chars().count() <= 141, "{cut}");
         assert!(cut.ends_with('…'));
         assert!(cut.starts_with("word word"));
+    }
+
+    #[test]
+    fn a_collaboration_question_names_the_threads_own_answer_path() {
+        let block = collaboration_request_block("reply-expectation-7", "Bo");
+        assert!(
+            block.starts_with("[reply requested: reply-expectation-7]"),
+            "{block}"
+        );
+        // The answer travels as another addressed turn there: `message_bot`
+        // would write into the asker's own conversation, which is the crossing
+        // a collaboration exists to avoid.
+        assert!(block.contains("`collaboration_say`"), "{block}");
+        assert!(block.contains("`reply: true`"), "{block}");
+        assert!(block.contains("`expectationId"), "{block}");
+        assert!(block.contains("`decline_reply`"), "{block}");
+        assert!(!block.contains("message_bot"), "{block}");
+        // A sender with no name still reads as a member, never as nobody.
+        assert!(collaboration_request_block("x", "  ").contains("The member that asked"));
+        // The block is machinery: it is cut from what a reader is shown.
+        let text = format!("which seed?\n\n{block}");
+        assert_eq!(strip_request_block(&text), "which seed?");
     }
 
     #[test]

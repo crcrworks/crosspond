@@ -265,6 +265,33 @@ impl LinkedProject {
     }
 }
 
+/// Which room a bot's prompt is for (issue #159): its own conversation with
+/// the person, a thread it started, or a collaboration thread it was invited
+/// into. The last two share the terse worker register; they differ in who
+/// started whom and where a final reply goes, which is exactly the paragraph
+/// that must not be wrong.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Situation {
+    /// The bot's own conversation: the person reads it.
+    Conversation,
+    /// A thread the bot started: it owns the work and its final reply returns
+    /// to the bot that started it.
+    Thread,
+    /// A collaboration thread: a shared transcript of members and the person.
+    Collaboration,
+}
+
+impl Situation {
+    /// The two situations a `main_conversation` flag can name.
+    pub fn of_conversation(main_conversation: bool) -> Self {
+        if main_conversation {
+            Situation::Conversation
+        } else {
+            Situation::Thread
+        }
+    }
+}
+
 /// Whether a bot's binding pins a model of its own. A blank model — what a
 /// client may send, and what the catalog check already reads as "no model" —
 /// pins nothing, so the resolution below must read it the same way.
@@ -439,7 +466,9 @@ impl BotStore {
     /// `BOTS.md` the person can see but the engine cannot read still gets its
     /// identity and memory, and the person hears that one file is unreadable.
     pub fn prompt(&self, bot: &Bot, main_conversation: bool) -> Result<String, EngineError> {
-        Ok(self.prompt_with_problems(bot, main_conversation).0)
+        Ok(self
+            .prompt_for(bot, Situation::of_conversation(main_conversation), &[], None)
+            .0)
     }
 
     /// [`Self::prompt`], plus the home files that could not be read (a section
@@ -450,7 +479,20 @@ impl BotStore {
         bot: &Bot,
         main_conversation: bool,
     ) -> (String, Vec<PathBuf>) {
-        self.prompt_with_links(bot, main_conversation, &[], None)
+        self.prompt_for(bot, Situation::of_conversation(main_conversation), &[], None)
+    }
+
+    /// A collaboration thread's member (issue #159): the same identity,
+    /// instructions and memory, under the shared transcript's rules instead
+    /// of a thread it started. What it gets is the bot as itself — the thread
+    /// is a room it was invited into, not a worker it handed work to — so its
+    /// instructions come along, and the thread-started boilerplate does not.
+    pub fn prompt_in_collaboration(
+        &self,
+        bot: &Bot,
+        projects: &[LinkedProject],
+    ) -> (String, Vec<PathBuf>) {
+        self.prompt_for(bot, Situation::Collaboration, projects, None)
     }
 
     /// The same prompt, with the projects this bot may work in resolved for
@@ -466,19 +508,35 @@ impl BotStore {
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
     ) -> (String, Vec<PathBuf>) {
+        self.prompt_for(
+            bot,
+            Situation::of_conversation(main_conversation),
+            projects,
+            workspace,
+        )
+    }
+
+    fn prompt_for(
+        &self,
+        bot: &Bot,
+        situation: Situation,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+    ) -> (String, Vec<PathBuf>) {
         if bot.is_archived() {
             return (String::new(), Vec::new());
         }
-        self.assemble(bot, main_conversation, projects, workspace)
+        self.assemble(bot, situation, projects, workspace)
     }
 
     fn assemble(
         &self,
         bot: &Bot,
-        main_conversation: bool,
+        situation: Situation,
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
     ) -> (String, Vec<PathBuf>) {
+        let main_conversation = situation == Situation::Conversation;
         let name = bot.name.trim();
         let name = if name.is_empty() { bot.id.as_str() } else { name };
         let home = self.home(&bot.id);
@@ -499,6 +557,16 @@ impl BotStore {
             // What stays here and what a thread owns (issue 67): the voice says
             // how to hand work over, this says what counts as work.
             out.push_str(&format!("\n{WORK_BOUNDARY}\n"));
+        } else if situation == Situation::Collaboration {
+            // A room several bots and the person share (issue #159): nobody
+            // started this bot, so neither half of the thread paragraph is
+            // true here, and the collaboration section appended by the caller
+            // carries the addressing rules.
+            out.push_str(
+                "This is a collaboration thread: one shared transcript that the other members and \
+                 your person read. Only a turn addressed to you reaches you, and what you say goes \
+                 to the member you address, in front of them. Do the work here and end your turn.\n",
+            );
         } else {
             out.push_str(
                 "This is a thread you started, so its work is yours, but the conversation \
@@ -517,7 +585,7 @@ impl BotStore {
             }
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
-        if main_conversation {
+        if main_conversation || situation == Situation::Collaboration {
             let instructions = self.section(bot, INSTRUCTIONS_FILE, &mut problems);
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(

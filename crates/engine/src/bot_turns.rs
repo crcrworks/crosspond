@@ -480,14 +480,20 @@ impl Supervisor {
         let mut text = turn.label.message(&turn.body);
         // A question that expects an answer carries the expectation id as data,
         // after the body has been quoted: the sender's words can never forge
-        // this block (issue #79).
+        // this block (issue #79). In a collaboration thread the block names
+        // that thread's own tool to answer with (issue #159).
         if let Some(id) = turn.expectation_id.as_deref() {
-            let from = match &turn.label {
-                TurnLabel::Message { from } => from.clone(),
-                _ => String::new(),
+            let (from, in_collaboration) = match &turn.label {
+                TurnLabel::Message { from } => (from.clone(), false),
+                TurnLabel::Collaboration { from } => (from.clone(), true),
+                _ => (String::new(), false),
             };
             text.push_str("\n\n");
-            text.push_str(&zeron_proto::reply_expectation::request_block(id, &from));
+            text.push_str(&if in_collaboration {
+                zeron_proto::reply_expectation::collaboration_request_block(id, &from)
+            } else {
+                zeron_proto::reply_expectation::request_block(id, &from)
+            });
         }
         match self.doc_host.deliver_wake(&turn.chat_id, &turn.id, &text).await {
             Ok(true) => {

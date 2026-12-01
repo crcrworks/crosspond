@@ -248,15 +248,22 @@ impl EngineRpc {
         }))
     }
 
-    /// `CollaborationSay {collaborationId?, to, text}` → `{turnId, chatId,
-    /// botId, botTurns, turnBudget}`: one member addresses another in the
-    /// shared thread.
+    /// `CollaborationSay {collaborationId?, to, text, reply?, expectsReply?,
+    /// expectationId?}` → `{turnId, chatId, botId, botTurns, turnBudget,
+    /// expectationId?, expectationClosed?, alreadyClosed?}`: one member
+    /// addresses another in the shared thread.
     ///
     /// Only the chat that is the collaboration speaks here, and it speaks as
     /// the member whose turn the queue stamped — a call cannot claim another
     /// bot's name. A turn wakes exactly one addressee, which is the structural
     /// reason two bots cannot talk past each other: an unaddressed message does
     /// not exist.
+    ///
+    /// A turn can also ask for an answer or give one (ADR 0027 inside a thread,
+    /// issue #159): `message_bot` writes into a bot's own conversation, which is
+    /// exactly the crossing a collaboration exists to avoid, so the expectation
+    /// travels with the addressed turn instead. Both sides of a row carry this
+    /// chat and the pair of bot ids is what names it.
     pub(super) fn collaboration_say(&self, params: Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -266,10 +273,34 @@ impl EngineRpc {
             /// The member to address: id, unique prefix, or exact name.
             to: String,
             text: String,
+            /// This turn asks the addressee for an answer: the wait becomes a
+            /// durable row the person sees.
+            #[serde(default)]
+            expects_reply: bool,
+            /// This turn is the answer to a `[reply requested: …]` the
+            /// addressee sent: it closes that wait.
+            #[serde(default)]
+            reply: bool,
+            /// The wait `reply` closes, when the caller knows its id.
+            #[serde(default)]
+            expectation_id: Option<String>,
             #[serde(default)]
             from_chat_id: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
+        if p.expects_reply && p.reply {
+            return Err(RpcError::BadParams(
+                "a reply answers a wait; it cannot also ask for one (put `expectsReply` on the \
+                 question)"
+                    .into(),
+            ));
+        }
+        if p.expectation_id.is_some() && !p.reply {
+            return Err(RpcError::BadParams(
+                "`expectationId` names the wait an answer closes: pass `reply: true` with it"
+                    .into(),
+            ));
+        }
         if p.text.trim().is_empty() {
             return Err(RpcError::BadParams("a collaboration turn needs text".into()));
         }
@@ -334,6 +365,30 @@ impl EngineRpc {
         let Some(turns) = self.doc_host.bot_turns() else {
             return Err(refused("the turn queue is not wired here"));
         };
+        let expectations = self.doc_host.reply_expectations();
+        if p.expects_reply && expectations.is_none() {
+            return Err(refused(
+                "the reply-expectation ledger is not wired here: this turn cannot ask for an answer",
+            ));
+        }
+        // The wait this turn answers is settled before anything is queued, so a
+        // stale or ambiguous id refuses the turn whole: a turn that closed the
+        // wrong row would be worse than one not delivered.
+        let waiting = if p.reply {
+            self.collaboration_reply_wait(
+                p.expectation_id.as_deref(),
+                &sender.id,
+                &target_id,
+                &row.chat_id,
+            )?
+        } else {
+            None
+        };
+        let expectation_id = if p.expects_reply {
+            expectations.as_ref().map(|store| store.next_id())
+        } else {
+            None
+        };
         let counted = store
             .record_bot_turn(&row.id)
             .ok_or_else(|| refused(format!("no such collaboration: {}", row.id)))?;
@@ -345,8 +400,43 @@ impl EngineRpc {
             },
             body: p.text,
             reply_to: None,
-            expectation_id: None,
+            expectation_id: expectation_id.clone(),
         });
+        if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.as_ref()) {
+            if let Err(error) = store.create_with_id(
+                id.clone(),
+                crate::reply_expectations::NewExpectation {
+                    sender_bot_id: sender.id.clone(),
+                    sender_chat_id: row.chat_id.clone(),
+                    recipient_bot_id: target_id.clone(),
+                    recipient_chat_id: row.chat_id.clone(),
+                    message_turn_id: turn.id.clone(),
+                    subject: turn.body.clone(),
+                },
+                chrono::Utc::now(),
+            ) {
+                return Err(RpcError::Failed(error));
+            }
+        }
+        // Answering closes the wait once; a second answer to the same row is
+        // harmless and says so rather than rewriting it.
+        let mut answered = None;
+        let mut already_closed = false;
+        if let (Some(store), Some(wait)) = (expectations.as_ref(), waiting.as_ref()) {
+            match store.close(
+                &wait.id,
+                zeron_proto::reply_expectation::ReplyResolution::Answered,
+                None,
+                Some(turn.id.clone()),
+                chrono::Utc::now(),
+            ) {
+                Ok(outcome) => {
+                    already_closed = !outcome.changed();
+                    answered = Some(wait.id.clone());
+                }
+                Err(error) => return Err(RpcError::Failed(error)),
+            }
+        }
         tracing::info!(collaboration = %row.id, turn = %turn.id, from = %sender_id,
             to = %target_id, "a collaboration turn was addressed");
         RpcReply::value(&json!({
@@ -356,6 +446,9 @@ impl EngineRpc {
             "botName": target_name,
             "botTurns": counted.bot_turns,
             "turnBudget": counted.turn_budget,
+            "expectationId": expectation_id,
+            "expectationClosed": answered,
+            "alreadyClosed": already_closed,
         }))
     }
 

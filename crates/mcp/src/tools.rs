@@ -198,11 +198,17 @@ const UPDATE_TASK_DESCRIPTION: &str = "Move a task's status: `inProgress` while 
 pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     let in_chat = origin.chat_id.is_some();
     // The bot whose own conversation this is. A collaboration thread's run
-    // speaks as a member (issue #159) but holds no bot's own authority: the
-    // thread grants a voice, so every tool that acts as the bot needs the
-    // conversation, not merely an identity.
+    // speaks as a member (issue #159) but holds no bot's own *authority* there:
+    // the thread grants a voice, not a bot's own conversation, so the tools
+    // that act on that conversation (writing into another bot's mail, starting
+    // threads, tasks, automations) need it.
     let bot = origin_bot_id(origin);
     let own = bot.filter(|_| origin.collaboration.is_none());
+    // Replies are different: a question asked in the thread is answered in the
+    // thread (ADR 0027, issue #159), so the expectation tools are not authority
+    // over the bot's own conversation — they are the answering path for the
+    // member whose turn it is.
+    let replies = own.is_some() || origin.collaboration.is_some();
     let bot_workspace = origin.bot_workspace;
     let workflow_judge = is_workflow_judge(origin);
     let workflow_child = is_workflow_child(origin);
@@ -222,11 +228,12 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
         .into_iter()
         .filter(|tool| match tool.name {
             // The waits under a mail a bot sent are that bot's business: its
-            // own conversation reads, declines and cancels them, and the
-            // engine scopes every call to that conversation.
-            LIST_BOTS | MESSAGE_BOT | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
-                own.is_some()
-            }
+            // own conversation reads, declines and cancels them, and the engine
+            // scopes every call to that conversation. In a collaboration thread
+            // the same ledger answers the question in place (ADR 0027, issue
+            // #159), so the same tools are the member's answering path there.
+            LIST_BOTS | MESSAGE_BOT => own.is_some(),
+            REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => replies,
             // Collaboration threads (issue #159): opening one is a bot's own
             // act in its own conversation; speaking, declining and closing
             // happen in the shared chat, whose run speaks as the member whose
@@ -493,6 +500,9 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "to": { "type": "string", "description": "The member this turn is for: its id, a unique id prefix, or its exact name." },
                     "text": { "type": "string", "description": "What to say to it, in your own words." },
+                    "expects_reply": { "type": "boolean", "default": false, "description": "Set when this turn asks that member for an answer: the wait becomes a durable row (the person sees `waiting for Pond · 12m`), its turn says how to answer or decline, and a quiet wait is raised back to you as an `[owed]` turn." },
+                    "reply": { "type": "boolean", "default": false, "description": "Set when this turn answers a `[reply requested: …]` from the member you address: it closes that wait once, and the asker reads it here in the thread." },
+                    "expectation_id": { "type": "string", "description": "With `reply: true`: the id from the `[reply requested: …]` block. Without it the answer closes the one open wait that member has on you in this thread." },
                     "collaboration_id": { "type": "string", "description": "The thread, when you are not calling from the shared chat itself." }
                 },
                 "required": ["to", "text"]
@@ -1152,8 +1162,16 @@ const COLLABORATION_SAY_DESCRIPTION: &str = "\
 Say something in this collaboration thread to one named member: the next ask, a finding it needs, the \
 answer it is waiting for. Naming exactly one member is the whole rule — it is what wakes that bot and \
 what stops two bots talking past each other into a loop — so a turn you do not address to anyone does \
-not exist. Write what you have to say in `text`; the person reads it in the shared thread. Use \
-`collaboration_close` when the thread is settled, not silence.";
+not exist. Write what you have to say in `text`; the person reads it in the shared thread.
+
+Questions between members live here, not in `message_bot`: pass `expects_reply: true` when your turn \
+asks for an answer (the wait becomes a row the person sees, and the member's turn says how to answer \
+or decline it), and `reply: true` — with the `expectation_id` from its `[reply requested: …]` block — \
+when your turn is the answer. A reply asked for in the thread is answered in the thread; \
+`message_bot` would write into that bot's own conversation, which is what this thread exists to keep \
+apart.
+
+Use `collaboration_close` when the thread is settled, not silence.";
 
 const COLLABORATION_DECLINE_DESCRIPTION: &str = "\
 Decline this collaboration thread's invitation: you will not join, or you are leaving before taking \
@@ -1177,15 +1195,17 @@ const REPLY_EXPECTATIONS_DESCRIPTION: &str = "\
 The questions you asked other bots that are still waiting on an answer: the expectation id, the bot \
 asked, what it was about, how long ago, and when it was last raised back to you. A wait ends as \
 `answered`, `declined` (the other bot said it will not answer), `cancelled` (you closed it) or \
-`undeliverable` (the message never reached it). Only your own conversation's waits are listed. Read \
-this when the person asks what you are waiting on, or before phoning an answer back.";
+`undeliverable` (the message never reached it). Only waits you hold are listed — in your own \
+conversation, and in a collaboration thread the ones you asked there. Read this when the person asks \
+what you are waiting on, or before phoning an answer back.";
 
 const DECLINE_REPLY_DESCRIPTION: &str = "\
 Say you will not answer a question another bot put to you: the one your turn shows as \
 `[reply requested: …]`. Pass its id, and in your own words why — the asking bot reads the reason, \
 as a `[declined by …]` turn. Declining is honest and closes the wait; silence does not, and the \
 other bot (and the person) would go on expecting an answer you already decided not to give. Answer \
-with `message_bot` when you can instead.";
+with `collaboration_say` (`reply: true`) when the question was asked in a thread, and with \
+`message_bot` (`reply: true`) when it arrived as mail in your own conversation.";
 
 const CANCEL_REPLY_DESCRIPTION: &str = "\
 Close a reply expectation of your own: you no longer need the answer to a question you asked. The \
@@ -1237,6 +1257,15 @@ struct CollaborationSayArgs {
     text: String,
     #[serde(default)]
     collaboration_id: Option<String>,
+    /// This turn asks the addressee for an answer.
+    #[serde(default)]
+    expects_reply: bool,
+    /// This turn is the answer to the addressee's `[reply requested: …]`.
+    #[serde(default)]
+    reply: bool,
+    /// The wait `reply` closes.
+    #[serde(default)]
+    expectation_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2871,6 +2900,15 @@ impl Tools {
         if let Some(id) = args.collaboration_id.as_deref().filter(|id| !id.trim().is_empty()) {
             params["collaborationId"] = json!(id);
         }
+        if args.expects_reply {
+            params["expectsReply"] = json!(true);
+        }
+        if args.reply {
+            params["reply"] = json!(true);
+        }
+        if let Some(id) = args.expectation_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            params["expectationId"] = json!(id);
+        }
         let sent = self
             .zeron
             .call_rpc(methods::COLLABORATION_SAY, params)
@@ -2883,6 +2921,9 @@ impl Tools {
             "chatId": sent["chatId"],
             "botTurns": sent["botTurns"],
             "turnBudget": sent["turnBudget"],
+            "expectationId": sent["expectationId"],
+            "expectationClosed": sent["expectationClosed"],
+            "alreadyClosed": sent["alreadyClosed"],
             "note": "Addressed. That member is woken in this thread; make this the last thing \
                      you send this turn rather than waiting here.",
         }))
@@ -4289,7 +4330,10 @@ mod tests {
     /// Collaboration threads (issue #159): opening one is a bot's own act, and
     /// speaking in one is the shared chat's — the thread grants a voice, not the
     /// bot's own authority, so the tools of a bot's own conversation are not
-    /// offered inside it.
+    /// offered inside it. The reply-expectation tools are the exception, and
+    /// they are the point of ADR 0027 inside a thread: a question asked there is
+    /// answered there, so the member's turn can read, answer, decline and
+    /// cancel waits without either bot writing into the other's conversation.
     #[tokio::test]
     async fn a_collaboration_thread_is_offered_addressing_not_a_bots_own_authority() {
         let world = Arc::new(World::default());
@@ -4328,6 +4372,12 @@ mod tests {
             COLLABORATION_DECLINE,
             COLLABORATION_CLOSE,
             COLLABORATIONS,
+            // A question between members is asked and answered in the thread
+            // itself (ADR 0027, issue #159): no `message_bot` needed, and none
+            // offered — that would cross into the other bot's conversation.
+            REPLY_EXPECTATIONS,
+            DECLINE_REPLY,
+            CANCEL_REPLY,
         ] {
             assert!(listed.contains(&name), "{name} missing from a collaboration: {listed:?}");
         }
