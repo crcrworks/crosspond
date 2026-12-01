@@ -1592,10 +1592,14 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
 // ---- issue #136: bot-era rows ------------------------------------------------
 
 fn bot_workspace() -> Arc<zeron_client::workspace::WorkspaceSnapshot> {
+    bot_workspace_with_handle("hermes")
+}
+
+fn bot_workspace_with_handle(handle: &str) -> Arc<zeron_client::workspace::WorkspaceSnapshot> {
     let bot = zeron_client::workspace::BotView {
         id: "bot1".into(),
         name: "Hermes".into(),
-        handle: "hermes".into(),
+        handle: handle.into(),
         device_id: "dev".into(),
         home: Some("/home/hermes".into()),
         conversation_chat_id: Some("chat-hermes".into()),
@@ -1839,4 +1843,60 @@ fn an_automation_card_offers_the_action_it_allows() {
     let d = frame.display(ix).unwrap();
     assert!(d.text.contains("Deleted"), "{}", d.text);
     assert!(d.links.is_empty(), "{:?}", d.links);
+}
+
+/// A long handle in the footer is clamped, and clamping it must not take the
+/// card's own link with it: the tracer beside it already sits on the row.
+#[test]
+fn a_long_handle_keeps_the_bot_conversations_link() {
+    let handle = "hermes-the-fleet-overseer-of-every-bot-on-every-host";
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![entry("a1", MessageRole::Assistant, vec![bot_reply_part("b0", "the fold keeps the first row")], None)],
+        workspace: Some(bot_workspace_with_handle(handle)),
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let ix = (0..frame.row_count()).find(|i| frame.placement(*i).unwrap().kind == RowKind::BotReply).expect("a card");
+    let d = frame.display(ix).unwrap();
+    assert!(d.text.contains("Open Hermes"), "{}", d.text);
+    assert!(
+        d.links.iter().any(|l| l.url == "zeron-chat://open?id=chat-hermes"),
+        "the clamed footer dropped the card's link: {:?}",
+        d.links
+    );
+}
+
+/// A workspace (and a chat row's bot id) can arrive after the transcript:
+/// the rows must be built again, not reused from when the chat was a person's.
+#[test]
+fn a_bot_conversation_arriving_late_folds_its_mail() {
+    let mail = entry("u1", MessageRole::User, vec![text("t0", "[message from Ada]\n\ncan you check the parser?")], None);
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![mail.clone()], workspace: None, bot_id: None, ..Default::default() };
+    let before = w.pass();
+    assert_eq!(before.placement(0).unwrap().kind, RowKind::User, "no bot yet: the person's mail reads as their words");
+    w.input = TranscriptInput { entries: vec![mail], workspace: Some(bot_workspace()), bot_id: Some("bot1".into()), ..Default::default() };
+    let after = w.pass();
+    assert_eq!(after.placement(0).unwrap().kind, RowKind::Backstage, "the bot's conversation folds the same words");
+}
+
+/// A quote links once its target is loaded, even if the target arrives after
+/// the entry that answers it.
+#[test]
+fn a_reply_links_when_its_target_arrives_later() {
+    let answer = entry("a1", MessageRole::Assistant, vec![text("t0", "It keeps the first row.")], Some(reply_to("u1", "user", None, "How does the fold work?")));
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![answer.clone()], ..Default::default() };
+    let early = w.pass();
+    assert_eq!(early.placement(0).unwrap().kind, RowKind::Reply);
+    assert!(early.display(0).unwrap().links.is_empty(), "no target loaded yet");
+    w.input = TranscriptInput {
+        entries: vec![answer, entry("u1", MessageRole::User, vec![text("t0", "How does the fold work?")], None)],
+        ..Default::default()
+    };
+    let late = w.pass();
+    let d = late.display(0).unwrap();
+    assert!(d.links.iter().any(|l| l.url == "zeron-entry://jump?id=u1"), "{:?}", d.links);
+    assert_eq!(late.index_of_entry("u1".into()), Some(2));
 }

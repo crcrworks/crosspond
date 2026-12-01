@@ -352,7 +352,7 @@ impl RowBuilder {
         for entry in &input.entries {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
-            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref());
+            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref(), bot.as_ref(), &loaded);
             let reuse = self
                 .entries
                 .get(&entry.id)
@@ -442,11 +442,36 @@ impl RowBuilder {
         self.pending.retain(|_, (_, row)| row.key != key);
     }
 
-    /// Context outside the entry that changes its rows: gaps, and an agent
-    /// message's sender as the workspace lists it (a rename, a provider).
-    fn entry_sig(&self, entry: &SessionMessageEntry, first: bool, prev: Option<MessageRole>, workspace: Option<&WorkspaceSnapshot>) -> u64 {
-        let gaps = (first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1);
+    /// Context outside the entry that changes its rows: gaps, whether the
+    /// conversation is a bot's (its turns fold backstage and its speakers are
+    /// named), whether a reply's target is loaded (which decides its link), and
+    /// what the workspace says about the bots the entry names (a rename, the
+    /// conversation a card opens).
+    fn entry_sig(
+        &self,
+        entry: &SessionMessageEntry,
+        first: bool,
+        prev: Option<MessageRole>,
+        workspace: Option<&WorkspaceSnapshot>,
+        bot: Option<&BotConv>,
+        loaded: &HashSet<&str>,
+    ) -> u64 {
         use std::hash::{Hash, Hasher};
+        let mut base = std::collections::hash_map::DefaultHasher::new();
+        ((first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1)).hash(&mut base);
+        bot.map(|b| (b.name.as_str(), b.handle.as_str())).hash(&mut base);
+        entry.reply_to.as_ref().map(|r| (r.id.as_str(), loaded.contains(r.id.as_str()))).hash(&mut base);
+        for part in &entry.parts {
+            let bot_id = match part {
+                MessagePart::BotReply { bot_id, .. } | MessagePart::Automation { bot_id, .. } => bot_id,
+                _ => continue,
+            };
+            workspace
+                .and_then(|w| w.bot(bot_id))
+                .map(|b| (b.name.as_str(), b.handle.as_str(), b.conversation_chat_id.as_deref()))
+                .hash(&mut base);
+        }
+        let gaps = base.finish();
         if entry.role != MessageRole::User {
             // Messages this agent sent: each recipient as the workspace lists it.
             let mut h = None::<std::collections::hash_map::DefaultHasher>;
@@ -1991,6 +2016,7 @@ fn place_backstage(b: &Backstage, px: Px, x: f32, top: f32, cw: f32, mut out: Op
 
 pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines: usize, px: Px, out: &mut DisplayBuilder) -> f32 {
     let runs_before = out.runs.len();
+    let links_before = out.links.len();
     if max_lines == 1 && t.p.max_content_width() > width {
         // One unwrapped line; runs starting past the slot are dropped, the
         // straddling one is clipped by the fade.
@@ -2006,7 +2032,10 @@ pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines:
                 i += 1;
             }
         }
-        out.links.retain(|l| l.x < limit && l.y < y + t.lh);
+        // Only the links this clamp covers: a link placed before this call
+        // (an action trailing the clamped text) is not this line's to drop.
+        let tail = out.links.split_off(links_before);
+        out.links.extend(tail.into_iter().filter(|l| l.x < limit && l.y < y + t.lh));
         let fw = px.v(geom::FADE).min(width);
         out.fade(limit - fw, y, fw, t.lh, FadeEdge::Trailing);
         return t.lh;
@@ -2015,7 +2044,8 @@ pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines:
     let limit = y + max_lines as f32 * t.lh;
     if h > max_lines as f32 * t.lh {
         out.runs.truncate(runs_before + out.runs[runs_before..].iter().take_while(|r: &&TextRun| r.baseline < limit).count());
-        out.links.retain(|l| l.y < limit);
+        let tail = out.links.split_off(links_before);
+        out.links.extend(tail.into_iter().filter(|l| l.y < limit));
         out.fade(x, limit - t.lh, width, t.lh, FadeEdge::Bottom);
         return max_lines as f32 * t.lh;
     }
