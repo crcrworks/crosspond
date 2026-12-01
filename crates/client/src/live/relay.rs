@@ -43,7 +43,10 @@ pub(crate) fn deadline(method: &str) -> Duration {
 fn map_rpc(device_id: &str, method: &str, err: RpcError) -> ClientError {
     match err {
         RpcError::UnknownMethod(m) => ClientError::Unsupported(format!("{m} on {device_id}")),
-        RpcError::BadParams(m) | RpcError::Failed(m) | RpcError::Capability(m) => {
+        // Refused parameters stay tellable from a host that ran and failed:
+        // the app may fix a call it got wrong, but not one the host broke.
+        RpcError::BadParams(m) => ClientError::InvalidArgument(format!("{method}: {m}")),
+        RpcError::Failed(m) | RpcError::Capability(m) => {
             ClientError::HostError(format!("{method}: {m}"))
         }
         RpcError::Transport(m) => ClientError::HostUnavailable(format!("{device_id}: {m}")),
@@ -444,6 +447,55 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
             backoff = next_watch_retry(backoff);
         }
     });
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+
+    /// AC3: a phone must be able to tell a sleeping host from an engine too old
+    /// for the call from a call the host read and refused.
+    #[test]
+    fn refused_parameters_are_not_an_unreachable_host() {
+        let refused = map_rpc(
+            "mac",
+            methods::LIST_TASKS,
+            RpcError::BadParams("botId".into()),
+        );
+        assert!(
+            matches!(&refused, ClientError::InvalidArgument(m) if m.contains("ListTasks") && m.contains("botId")),
+            "{refused:?}"
+        );
+
+        let missing = map_rpc(
+            "mac",
+            methods::LIST_TASKS,
+            RpcError::UnknownMethod("ListTasks".into()),
+        );
+        assert!(
+            matches!(&missing, ClientError::Unsupported(m) if m.contains("ListTasks")),
+            "{missing:?}"
+        );
+
+        for ran_and_failed in [
+            RpcError::Failed("boom".into()),
+            RpcError::Capability("no git".into()),
+        ] {
+            let mapped = map_rpc("mac", methods::LIST_TASKS, ran_and_failed);
+            assert!(matches!(mapped, ClientError::HostError(_)), "{mapped:?}");
+        }
+
+        for away in [
+            RpcError::Transport("timed out".into()),
+            RpcError::Closed,
+        ] {
+            let mapped = map_rpc("mac", methods::LIST_TASKS, away);
+            assert!(
+                matches!(&mapped, ClientError::HostUnavailable(m) if m.starts_with("mac")),
+                "{mapped:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

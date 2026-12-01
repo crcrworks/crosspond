@@ -537,6 +537,17 @@ pub struct SessionRow {
     /// Waiting on a background process its agent said it waits on: the
     /// person may stop waiting (`CoreClient::stop_waiting`).
     pub waits_on_process: bool,
+    /// The bot whose conversation this chat is, or whose thread it is
+    /// (synced `Chat::botId`). `None` on every chat a person started — group
+    /// rows by this, never by parsing titles or handles out of prose.
+    pub bot_id: Option<String>,
+    /// This row is a bot's one persistent conversation (where its turns and
+    /// results land).
+    pub is_bot_conversation: bool,
+    /// This row is a thread the bot started (a child chat of its
+    /// conversation). Its ledger row — status, brief, result — is device-local
+    /// host state: read it with `CoreClient::list_bot_threads`, not from here.
+    pub is_bot_child_thread: bool,
 }
 
 impl From<&zc::SessionRow> for SessionRow {
@@ -584,6 +595,9 @@ impl From<&zc::SessionRow> for SessionRow {
             sleep_until_ms: r.sleep_until_ms,
             woke_at_ms: r.woke_at_ms,
             waits_on_process: r.waits_on_process,
+            bot_id: r.bot_id.clone(),
+            is_bot_conversation: r.is_bot_conversation,
+            is_bot_child_thread: r.is_bot_child_thread,
         }
     }
 }
@@ -746,6 +760,9 @@ pub struct WorkspaceSnapshot {
     pub pull_requests: PullRequestGroups,
     pub archived: Vec<SessionRow>,
     pub devices: Vec<DeviceView>,
+    /// The account's persistent bots (registry order): who the app lists, and
+    /// the `@handle` each answers to.
+    pub bots: Vec<BotSummary>,
 }
 
 impl From<&zc::WorkspaceSnapshot> for WorkspaceSnapshot {
@@ -761,6 +778,488 @@ impl From<&zc::WorkspaceSnapshot> for WorkspaceSnapshot {
             pull_requests: (&w.pull_requests).into(),
             archived: rows(&w.archived),
             devices: w.devices.iter().map(Into::into).collect(),
+            bots: w.bots.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+// ── bots / host ledgers ───────────────────────────────────────────────────
+//
+// Both halves of the bot surface meet here. A bot itself (its identity, home
+// and conversation) is a *registry* row: it arrives with the workspace sync
+// like a chat, and this is what the workspace snapshot carries.
+//
+// Everything else a bot owns — its child threads, tasks, automations, the
+// waits it holds, its workflow runs — is **device-local host state**, kept by
+// the engine that runs the bot and never synced. The app reads those through
+// the typed host calls on `CoreClient` (`list_bot_threads`, `list_tasks`, …),
+// which decode the host's own rows. They are not folded into `SessionRow`:
+// a synced row must not start telling a device-local story.
+//
+// Refresh model for the MVP (no realtime ledger stream):
+// - bots and chat rows move with `workspace()`/`workspace_revision()` (sync);
+// - ledgers are fetched when a bot conversation opens, when the app comes to
+//   the foreground (`on_foreground`), after a mutation this app made, and when
+//   the observed chat revision changes. A pull is cheap and idempotent, so a
+//   redundant fetch costs less than a stale row.
+
+/// One persistent bot, as the app lists and labels it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BotSummary {
+    pub bot_id: String,
+    pub name: String,
+    /// The `@handle` a mention resolves through (derived from the name, never
+    /// stored) — type `@` + this to address the bot.
+    pub handle: String,
+    /// The device that holds the bot's home and runs its turns.
+    pub device_id: String,
+    /// Absolute path of the home on `device_id`; `None` on a row whose home has
+    /// not been made on this device yet.
+    pub home_path: Option<String>,
+    /// The bot's one persistent conversation; `None` until it has been made
+    /// (`open_bot_conversation` makes it).
+    pub conversation_chat_id: Option<String>,
+    /// Wire harness id (`claude-code`) its turns run on.
+    pub harness: String,
+    pub model: Option<String>,
+    /// Wire effort (`xhigh`).
+    pub reasoning: Option<String>,
+    /// It steps aside: its conversation keeps working, its turns run without
+    /// its identity, instructions or memory.
+    pub archived: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: Option<i64>,
+}
+
+impl From<&zc::BotView> for BotSummary {
+    fn from(b: &zc::BotView) -> Self {
+        Self {
+            bot_id: b.id.clone(),
+            name: b.name.clone(),
+            handle: b.handle.clone(),
+            device_id: b.device_id.clone(),
+            home_path: b.home.clone(),
+            conversation_chat_id: b.conversation_chat_id.clone(),
+            harness: b.harness.clone(),
+            model: b.model.clone(),
+            reasoning: b.reasoning.clone(),
+            archived: b.archived,
+            created_at_ms: b.created_at_ms,
+            updated_at_ms: b.updated_at_ms,
+        }
+    }
+}
+
+/// Where a bot's device-local ledgers are read from, resolved from the synced
+/// registry row: the app asks the device that runs the bot, and scopes the
+/// ledger calls by the bot's conversation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BotLedgerScope {
+    pub bot_id: String,
+    /// The device whose engine holds the ledger (the bot's own; never the
+    /// phone's).
+    pub device_id: String,
+    /// The bot's persistent conversation — the `chat_id` the ledger calls
+    /// scope by, and the chat whose revision triggers a re-pull.
+    pub chat_id: Option<String>,
+}
+
+impl From<&zc::BotView> for BotLedgerScope {
+    fn from(b: &zc::BotView) -> Self {
+        Self {
+            bot_id: b.id.clone(),
+            device_id: b.device_id.clone(),
+            chat_id: b.conversation_chat_id.clone(),
+        }
+    }
+}
+
+/// `open_bot_conversation`'s answer: the bot's one persistent conversation,
+/// made on the host if this call found none.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BotConversation {
+    pub chat_id: String,
+    /// This call made it (rather than finding it already there).
+    pub created: bool,
+}
+
+impl From<zc::BotConversation> for BotConversation {
+    fn from(c: zc::BotConversation) -> Self {
+        Self {
+            chat_id: c.chat_id,
+            created: c.created,
+        }
+    }
+}
+
+/// A thread a bot started (host ledger row: `list_bot_threads`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BotThreadSummary {
+    pub thread_id: String,
+    pub bot_id: String,
+    /// The bot's conversation, where the result turn lands.
+    pub parent_chat_id: String,
+    /// The turn of that conversation that started it.
+    pub parent_turn_id: String,
+    /// The child chat — the thread itself (an ordinary `SessionRow`).
+    pub child_chat_id: String,
+    pub device_id: String,
+    pub title: String,
+    pub brief: String,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    /// The purpose label it was started as, when a registry entry named one.
+    pub label: Option<String>,
+    /// The linked project it worked in; `None` = the bot's home.
+    pub workspace: Option<BotThreadWorkspace>,
+    /// Wire status: `queued`, `running`, `awaitingInput`, `completed`,
+    /// `failed`, `cancelled`.
+    pub status: String,
+    pub created_at_ms: i64,
+    pub settled_at_ms: Option<i64>,
+    /// The turn queued for the result, once it was.
+    pub result_turn_id: Option<String>,
+}
+
+/// The checkout a bot thread ran in, as its row recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BotThreadWorkspace {
+    pub space_id: String,
+    pub name: String,
+    pub path: Option<String>,
+}
+
+impl From<&zc::BotThreadSummary> for BotThreadSummary {
+    fn from(t: &zc::BotThreadSummary) -> Self {
+        Self {
+            thread_id: t.thread_id.clone(),
+            bot_id: t.bot_id.clone(),
+            parent_chat_id: t.parent_chat_id.clone(),
+            parent_turn_id: t.parent_turn_id.clone(),
+            child_chat_id: t.child_chat_id.clone(),
+            device_id: t.device_id.clone(),
+            title: t.title.clone(),
+            brief: t.brief.clone(),
+            harness: t.harness.clone(),
+            model: t.model.clone(),
+            label: t.label.clone(),
+            workspace: t.workspace.as_ref().map(|w| BotThreadWorkspace {
+                space_id: w.space_id.clone(),
+                name: w.name.clone(),
+                path: w.path.clone(),
+            }),
+            status: t.status.clone(),
+            created_at_ms: t.created_at.timestamp_millis(),
+            settled_at_ms: t.settled_at.map(|at| at.timestamp_millis()),
+            result_turn_id: t.result_turn_id.clone(),
+        }
+    }
+}
+
+/// One unit of work a bot holds (host ledger row: `list_tasks`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TaskSummary {
+    pub task_id: String,
+    pub bot_id: String,
+    /// The bot's conversation the task belongs to.
+    pub parent_chat_id: String,
+    pub parent_turn_id: Option<String>,
+    pub title: String,
+    /// Wire status: `open`, `inProgress`, `waitingUser`, `done`, `cancelled`.
+    pub status: String,
+    /// Still owed (the host's own reading of the status).
+    pub open: bool,
+    /// The bundled workflow it walks (`development`), when one is attached.
+    pub workflow: Option<String>,
+    /// The stage its run is in, when a workflow is attached.
+    pub stage: Option<String>,
+    pub threads: Vec<TaskThread>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub closed_at_ms: Option<i64>,
+}
+
+/// One thread a task holds.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TaskThread {
+    pub thread_id: String,
+    pub chat_id: String,
+    pub added_at_ms: i64,
+}
+
+impl From<&zc::TaskSummary> for TaskSummary {
+    fn from(t: &zc::TaskSummary) -> Self {
+        Self {
+            task_id: t.task_id.clone(),
+            bot_id: t.bot_id.clone(),
+            parent_chat_id: t.parent_chat_id.clone(),
+            parent_turn_id: t.parent_turn_id.clone(),
+            title: t.title.clone(),
+            status: t.status.clone(),
+            open: t.open,
+            workflow: t.workflow.clone(),
+            stage: t.stage.clone(),
+            threads: t
+                .threads
+                .iter()
+                .map(|thread| TaskThread {
+                    thread_id: thread.thread_id.clone(),
+                    chat_id: thread.chat_id.clone(),
+                    added_at_ms: thread.added_at.timestamp_millis(),
+                })
+                .collect(),
+            created_at_ms: t.created_at.timestamp_millis(),
+            updated_at_ms: t.updated_at.timestamp_millis(),
+            closed_at_ms: t.closed_at.map(|at| at.timestamp_millis()),
+        }
+    }
+}
+
+/// A standing wiring that wakes a bot (host ledger row: `list_automations`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AutomationSummary {
+    pub automation_id: String,
+    pub bot_id: String,
+    pub name: String,
+    pub prompt: String,
+    /// The trigger in one line ("every day 7:00 (Asia/Tokyo)").
+    pub trigger_text: Option<String>,
+    /// Wire status: `active`, `paused`, `held` (the person is away),
+    /// `blocked` (a restart has not settled).
+    pub status: Option<String>,
+    /// The device whose engine fires it.
+    pub device_id: String,
+    /// Paused by the person: kept, and firing nothing.
+    pub paused: bool,
+    pub next_due_at_ms: Option<i64>,
+    pub last_fired_at_ms: Option<i64>,
+    pub last_success_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl From<&zc::AutomationSummary> for AutomationSummary {
+    fn from(a: &zc::AutomationSummary) -> Self {
+        Self {
+            automation_id: a.id.clone(),
+            bot_id: a.bot_id.clone(),
+            name: a.name.clone(),
+            prompt: a.prompt.clone(),
+            trigger_text: a.trigger_text.clone(),
+            status: a.status.clone(),
+            device_id: a.device_id.clone(),
+            paused: a.paused,
+            next_due_at_ms: a.next_due_at.map(|at| at.timestamp_millis()),
+            last_fired_at_ms: a.last_fired_at.map(|at| at.timestamp_millis()),
+            last_success_at_ms: a.last_success_at.map(|at| at.timestamp_millis()),
+            created_at_ms: a.created_at.timestamp_millis(),
+            updated_at_ms: a.updated_at.timestamp_millis(),
+        }
+    }
+}
+
+/// One execution of an automation (host ledger row: `list_automation_runs`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AutomationRunSummary {
+    pub run_id: String,
+    pub automation_id: String,
+    pub bot_id: String,
+    /// The bot's conversation the run belongs to.
+    pub chat_id: String,
+    /// Wire status: `pending`, `running`, `completed`, `failed`, `closed`,
+    /// `skipped`.
+    pub status: String,
+    /// Why it fired, as facts (the slot, the events, what a catch-up covers).
+    pub reason: String,
+    pub due_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+    pub started_at_ms: Option<i64>,
+    pub finished_at_ms: Option<i64>,
+    pub thread_id: Option<String>,
+    pub thread_chat_id: Option<String>,
+    pub turn_id: Option<String>,
+    /// The bot's conversation has heard about it.
+    pub delivered: bool,
+    pub result: Option<String>,
+}
+
+impl From<&zc::AutomationRunSummary> for AutomationRunSummary {
+    fn from(r: &zc::AutomationRunSummary) -> Self {
+        Self {
+            run_id: r.id.clone(),
+            automation_id: r.automation_id.clone(),
+            bot_id: r.bot_id.clone(),
+            chat_id: r.chat_id.clone(),
+            status: r.status.clone(),
+            reason: r.reason.clone(),
+            due_at_ms: r.due_at.map(|at| at.timestamp_millis()),
+            created_at_ms: r.created_at.timestamp_millis(),
+            started_at_ms: r.started_at.map(|at| at.timestamp_millis()),
+            finished_at_ms: r.finished_at.map(|at| at.timestamp_millis()),
+            thread_id: r.thread_id.clone(),
+            thread_chat_id: r.thread_chat_id.clone(),
+            turn_id: r.turn_id.clone(),
+            delivered: r.delivered,
+            result: r.result.clone(),
+        }
+    }
+}
+
+/// A durable wait a conversation is holding (host ledger row:
+/// `list_reply_expectations`): a question it asked another bot.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReplyExpectationSummary {
+    pub expectation_id: String,
+    pub sender_bot_id: String,
+    pub sender_chat_id: String,
+    pub recipient_bot_id: String,
+    pub recipient_chat_id: String,
+    pub subject: String,
+    pub body: String,
+    /// Wire status: `pending`, `answered`, `declined`, `cancelled`,
+    /// `undeliverable` (the host emits `pending`; `open` is only a parse alias,
+    /// so switch on `pending` for a wait still owed).
+    pub status: String,
+    pub check_at_ms: i64,
+    /// How the wait ended, once it did.
+    pub closing: Option<ReplyExpectationClosing>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// How a wait ended.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReplyExpectationClosing {
+    /// Wire resolution: `answered`, `declined`, `cancelled`, `undeliverable`.
+    pub resolution: String,
+    pub note: Option<String>,
+    pub reply_turn_id: Option<String>,
+    pub at_ms: i64,
+}
+
+impl From<&zc::ReplyExpectationSummary> for ReplyExpectationSummary {
+    fn from(e: &zc::ReplyExpectationSummary) -> Self {
+        Self {
+            expectation_id: e.id.clone(),
+            sender_bot_id: e.sender_bot_id.clone(),
+            sender_chat_id: e.sender_chat_id.clone(),
+            recipient_bot_id: e.recipient_bot_id.clone(),
+            recipient_chat_id: e.recipient_chat_id.clone(),
+            subject: e.subject.clone(),
+            body: e.body.clone(),
+            status: e.status.clone(),
+            check_at_ms: e.check_at.timestamp_millis(),
+            closing: e.closing.as_ref().map(|c| ReplyExpectationClosing {
+                resolution: c.resolution.clone(),
+                note: c.note.clone(),
+                reply_turn_id: c.reply_turn_id.clone(),
+                at_ms: c.at.timestamp_millis(),
+            }),
+            created_at_ms: e.created_at.timestamp_millis(),
+            updated_at_ms: e.updated_at.timestamp_millis(),
+        }
+    }
+}
+
+/// One workflow run (host ledger row: `list_workflow_runs`): the stage a task
+/// is in and the loops it crossed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkflowRunSummary {
+    pub run_id: String,
+    pub task_id: String,
+    pub chat_id: Option<String>,
+    /// The bundled workflow's id (`development`).
+    pub workflow: String,
+    pub stage: String,
+    pub criteria: Vec<String>,
+    /// Loop edge → traversals so far (monotonic).
+    pub loops: HashMap<String, u32>,
+    /// This stage ends the workflow.
+    pub finished: bool,
+    /// One line the host adds ("development · review").
+    pub summary: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl From<&zc::WorkflowRunSummary> for WorkflowRunSummary {
+    fn from(r: &zc::WorkflowRunSummary) -> Self {
+        Self {
+            run_id: r.id.clone(),
+            task_id: r.task_id.clone(),
+            chat_id: r.chat_id.clone(),
+            workflow: r.workflow.clone(),
+            stage: r.stage.clone(),
+            criteria: r.criteria.clone(),
+            loops: r.loops.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            finished: r.finished,
+            summary: r.summary.clone(),
+            created_at_ms: r.created_at.timestamp_millis(),
+            updated_at_ms: r.updated_at.timestamp_millis(),
+        }
+    }
+}
+
+/// One bot a message named (`@handle`), and the turn it was handed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BotMention {
+    /// The handle as typed, without the `@`.
+    pub typed: String,
+    pub bot_id: String,
+    pub name: String,
+}
+
+/// A handle that reached no bot. Nothing is created for it — no bot, no chat,
+/// no turn — and `describe` says why in words the app can show.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UnresolvedBotMention {
+    /// The handle as typed, without the `@`.
+    pub typed: String,
+    /// Wire reason: `unknown` (no bot has that handle), `ambiguous` (more than
+    /// one does), `unavailable` (it exists but cannot take the message here:
+    /// another device runs it, or it has no conversation yet).
+    pub reason: String,
+    /// Who else it could have been, for `ambiguous`.
+    pub candidates: Vec<String>,
+    /// The host's own words for an `unavailable` bot.
+    pub detail: Option<String>,
+    /// What to show the person, in the same words the host answers with.
+    pub describe: String,
+}
+
+/// What `mention_bots` came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct MentionBotsResult {
+    pub mentions: Vec<BotMention>,
+    pub unresolved: Vec<UnresolvedBotMention>,
+}
+
+impl From<zc::MentionBotsResult> for MentionBotsResult {
+    fn from(r: zc::MentionBotsResult) -> Self {
+        Self {
+            mentions: r
+                .mentions
+                .iter()
+                .map(|m| BotMention {
+                    typed: m.typed.clone(),
+                    bot_id: m.bot_id.clone(),
+                    name: m.name.clone(),
+                })
+                .collect(),
+            unresolved: r
+                .unresolved
+                .iter()
+                .map(|u| UnresolvedBotMention {
+                    typed: u.typed.clone(),
+                    reason: serde_json::to_value(u.reason)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default(),
+                    candidates: u.candidates.clone(),
+                    detail: u.detail.clone(),
+                    describe: u.describe(),
+                })
+                .collect(),
         }
     }
 }
@@ -1135,4 +1634,182 @@ pub struct PushPrefs {
     pub done: bool,
     pub input: bool,
     pub failed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
+        text.parse().expect("an RFC 3339 timestamp")
+    }
+
+    #[test]
+    fn bot_rows_carry_the_derived_handle_and_the_conversation() {
+        let view = zc::BotView {
+            id: "ada".into(),
+            name: "Ada Lovelace".into(),
+            handle: "ada-lovelace".into(),
+            device_id: "mac".into(),
+            home: Some("/Users/wing/bots/ada".into()),
+            conversation_chat_id: None,
+            harness: "claude-code".into(),
+            model: Some("opus-4".into()),
+            reasoning: Some("high".into()),
+            archived: false,
+            created_at_ms: 1_766_000_000_000,
+            updated_at_ms: None,
+        };
+        let row = BotSummary::from(&view);
+        assert_eq!(row.bot_id, "ada");
+        assert_eq!(row.handle, "ada-lovelace");
+        assert_eq!(row.home_path.as_deref(), Some("/Users/wing/bots/ada"));
+        assert_eq!(row.conversation_chat_id, None, "made on first open");
+        assert_eq!(row.harness, "claude-code");
+        assert_eq!(row.reasoning.as_deref(), Some("high"));
+        assert!(!row.archived);
+        assert_eq!(row.updated_at_ms, None);
+    }
+
+    #[test]
+    fn a_bot_ledger_is_read_from_the_bots_own_device() {
+        let mut view = zc::BotView {
+            id: "ada".into(),
+            name: "Ada Lovelace".into(),
+            handle: "ada-lovelace".into(),
+            device_id: "mac".into(),
+            home: None,
+            conversation_chat_id: None,
+            harness: "claude-code".into(),
+            model: None,
+            reasoning: None,
+            archived: false,
+            created_at_ms: 0,
+            updated_at_ms: None,
+        };
+        let scope = BotLedgerScope::from(&view);
+        assert_eq!(scope.device_id, "mac", "not the phone that is looking");
+        assert_eq!(scope.chat_id, None, "no conversation yet");
+
+        view.conversation_chat_id = Some("chat-ada".into());
+        assert_eq!(BotLedgerScope::from(&view).chat_id.as_deref(), Some("chat-ada"));
+    }
+
+    #[test]
+    fn bot_thread_rows_convert_timestamps_to_millis() {
+        let row = zc::BotThreadSummary {
+            thread_id: "thread-1".into(),
+            bot_id: "ada".into(),
+            parent_chat_id: "chat-ada".into(),
+            parent_turn_id: "turn-7".into(),
+            child_chat_id: "chat-work".into(),
+            device_id: "mac".into(),
+            title: "Fix the parser".into(),
+            brief: "Fix the failing parser test.".into(),
+            harness: Some("claude-code".into()),
+            model: None,
+            label: Some("implementation".into()),
+            workspace: Some(zc::BotThreadWorkspaceRow {
+                space_id: "pond".into(),
+                name: "pond".into(),
+                path: None,
+            }),
+            status: "running".into(),
+            created_at: at("2026-11-30T00:00:00Z"),
+            settled_at: None,
+            result_turn_id: None,
+        };
+        let row = BotThreadSummary::from(&row);
+        assert_eq!(row.child_chat_id, "chat-work");
+        assert_eq!(row.created_at_ms, 1_795_996_800_000);
+        assert_eq!(row.settled_at_ms, None);
+        assert_eq!(
+            row.workspace.as_ref().map(|w| w.space_id.as_str()),
+            Some("pond")
+        );
+    }
+
+    #[test]
+    fn automation_rows_and_runs_come_across_whole() {
+        let row = zc::AutomationSummary {
+            id: "auto-1".into(),
+            bot_id: "ada".into(),
+            name: "morning report".into(),
+            prompt: "summarise the queue".into(),
+            trigger_text: Some("every day 7:00 (Asia/Tokyo)".into()),
+            status: Some("paused".into()),
+            device_id: "mac".into(),
+            paused: true,
+            next_due_at: Some(at("2026-12-01T22:00:00Z")),
+            last_fired_at: None,
+            last_success_at: None,
+            created_at: at("2026-11-01T00:00:00Z"),
+            updated_at: at("2026-11-02T00:00:00Z"),
+        };
+        let row = AutomationSummary::from(&row);
+        assert_eq!(row.automation_id, "auto-1");
+        assert!(row.paused);
+        assert_eq!(row.status.as_deref(), Some("paused"));
+        assert_eq!(row.next_due_at_ms, Some(1_796_162_400_000));
+
+        let run = zc::AutomationRunSummary {
+            id: "run-1".into(),
+            automation_id: "auto-1".into(),
+            bot_id: "ada".into(),
+            chat_id: "chat-ada".into(),
+            status: "completed".into(),
+            reason: "slot 07:00".into(),
+            due_at: Some(at("2026-12-01T22:00:00Z")),
+            created_at: at("2026-12-01T22:00:00Z"),
+            started_at: Some(at("2026-12-01T22:00:05Z")),
+            finished_at: Some(at("2026-12-01T22:03:00Z")),
+            thread_id: Some("thread-1".into()),
+            thread_chat_id: Some("chat-work".into()),
+            turn_id: Some("turn-9".into()),
+            delivered: true,
+            result: Some("wrote the report".into()),
+        };
+        let run = AutomationRunSummary::from(&run);
+        assert_eq!(run.run_id, "run-1");
+        assert!(run.delivered);
+        assert_eq!(run.status, "completed");
+        assert_eq!(run.finished_at_ms, Some(1_796_162_580_000));
+    }
+
+    #[test]
+    fn workflow_loops_and_criteria_cross_the_ffi() {
+        let run = zc::WorkflowRunSummary {
+            id: "workflow-1".into(),
+            task_id: "task-1".into(),
+            chat_id: Some("chat-work".into()),
+            workflow: "development".into(),
+            stage: "review".into(),
+            criteria: vec!["the suite is green".into()],
+            loops: [("review-fix".to_owned(), 1u32)].into_iter().collect(),
+            finished: false,
+            summary: Some("development · review".into()),
+            created_at: at("2026-11-30T00:00:00Z"),
+            updated_at: at("2026-11-30T00:05:00Z"),
+        };
+        let run = WorkflowRunSummary::from(&run);
+        assert!(!run.finished);
+        assert_eq!(run.loops.get("review-fix"), Some(&1));
+        assert_eq!(run.criteria, ["the suite is green"]);
+    }
+
+    #[test]
+    fn unresolved_mentions_come_across_with_the_words_to_show() {
+        let result: zc::MentionBotsResult = serde_json::from_value(serde_json::json!({
+            "mentions": [{ "typed": "ada", "botId": "ada", "name": "Ada" }],
+            "unresolved": [{ "typed": "nobody", "reason": "unknown" }]
+        }))
+        .expect("the host's answer decodes");
+        let result = MentionBotsResult::from(result);
+        assert_eq!(result.mentions[0].bot_id, "ada");
+        let unresolved = &result.unresolved[0];
+        assert_eq!(unresolved.typed, "nobody");
+        assert_eq!(unresolved.reason, "unknown", "the wire word, not a debug name");
+        assert_eq!(unresolved.describe, "@nobody: no bot by that name");
+        assert!(unresolved.candidates.is_empty());
+    }
 }
