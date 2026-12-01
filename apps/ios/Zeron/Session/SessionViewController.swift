@@ -178,8 +178,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return [] }
             // Bots first (by handle), then workspace files: one list, two
             // headings — the core's handle rule decides who a bot token is.
+            // Archived bots are left out: the engine never resolves a mention
+            // of one (`zeron_proto::bot_mention::resolve`), so offering it
+            // would be a list of things that do not work (desktop does the
+            // same, `apps/zgx/src/sessions.rs`).
             var bots: [(String, MentionCandidate)] = []
-            for bot in self.app.client?.bots() ?? [] {
+            for bot in self.app.client?.bots() ?? [] where !bot.archived {
                 let handle = bot.handle
                 if !q.isEmpty, !handle.localizedCaseInsensitiveContains(q), !bot.name.localizedCaseInsensitiveContains(q) { continue }
                 let device = self.app.deviceName(bot.deviceId)

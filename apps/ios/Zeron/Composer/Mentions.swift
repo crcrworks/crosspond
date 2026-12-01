@@ -42,6 +42,13 @@ struct MentionIndex {
             depth += 1
             token = "@" + parts.suffix(depth).joined(separator: "/")
         }
+        if isTaken(token, by: file) {
+            // A checkout-root file whose basename is a bot handle (or another
+            // root file) has no parent folder left to disambiguate with. Keep
+            // the leading slash — no handle can contain `/` — so the two
+            // kinds never share a key and one never encodes as the other.
+            token = "@/" + parts.joined(separator: "/")
+        }
         tokens[token] = .file(file)
         return token
     }

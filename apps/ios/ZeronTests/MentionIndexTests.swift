@@ -39,6 +39,33 @@ final class MentionIndexTests: XCTestCase {
         XCTAssertEqual(index.encode("@atlas and @atlas.rs"), "@atlas and @atlas.rs")
     }
 
+    func testRootFileNamedLikeABotKeepsTheOtherKind() {
+        var index = MentionIndex()
+        index.reserve(handles: ["hermes"])
+        // Bot picked first, then the checkout-root file with the same name:
+        // there is no folder to escalate to, so the file takes the leading
+        // slash instead of sharing the bot's key.
+        XCTAssertEqual(index.token(for: "hermes"), "@hermes")
+        let file = FileMatch(path: "hermes", isDir: false)
+        XCTAssertEqual(index.token(for: file), "@/hermes")
+        XCTAssertEqual(
+            index.encode("@hermes look at @/hermes"),
+            "@hermes look at [hermes](zeron-file:hermes)"
+        )
+    }
+
+    func testRootFileFirstThenBotDoesNotEatTheFileToken() {
+        var index = MentionIndex()
+        index.reserve(handles: ["hermes"])
+        let file = FileMatch(path: "hermes", isDir: false)
+        XCTAssertEqual(index.token(for: file), "@/hermes")
+        XCTAssertEqual(index.token(for: "hermes"), "@hermes")
+        XCTAssertEqual(
+            index.encode("@/hermes then @hermes"),
+            "[hermes](zeron-file:hermes) then @hermes"
+        )
+    }
+
     func testTwoFilesSharingABasenameDiverge() {
         var index = MentionIndex()
         let a = index.token(for: FileMatch(path: "src/a/main.rs", isDir: false))
