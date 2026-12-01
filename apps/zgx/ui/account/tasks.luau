@@ -1,7 +1,7 @@
 -- A bot conversation's tasks, as the engine's ledger has them (`ListTasks`:
 -- crates/engine/src/rpc/tasks.rs, ADR 0022), kept here for what shows them:
--- the composer's task chips above the pill, and the bot's pane (its Tasks
--- section and one task's detail, issue #117).
+-- the Tasks tab of the composer's deck above the pill, and the bot's pane
+-- (its Tasks section and one task's detail, issues #117 and #162).
 --
 --   tasks.follow(chat, stamp)   read them once now, and again whenever
 --                               `stamp` changes (a thread moving, a status
@@ -12,8 +12,8 @@
 --                               first, settled ones too (a read)
 --   tasks.active(chat)          the ones still owed (`open`, `inProgress`,
 --                               `waitingUser`), newest first: what the
---                               composer's chips and the pane's Tasks section
---                               list
+--                               composer's Tasks tab and the pane's Tasks
+--                               section list
 --   tasks.get(chat, id)         one, or nil
 --   tasks.seed(chat, list)      what a fixture (or a gallery page) is given:
 --                               a seeded conversation reads nothing more
@@ -69,8 +69,9 @@ function M.of(chat: string?): { Task }
 	return tasks:get()[chat] or {}
 end
 
--- The ones still owed, newest first: what the composer's chips and the pane's
--- Tasks section list. (A finished task keeps its row; it is not active work.)
+-- The ones still owed, newest first: what the composer's Tasks tab and the
+-- pane's Tasks section list. (A finished task keeps its row; it is not active
+-- work.)
 function M.active(chat: string?): { Task }
 	local out = {}
 	for _, t in M.of(chat) do
@@ -118,7 +119,7 @@ function M.follow(chat: string?, stamp: string)
 	end
 	asked[chat] = stamp
 	-- (A host without the action — a fixture's, a test's — reads nothing: the
-	-- chips and the section stay empty rather than the page failing.)
+	-- tab and the section stay empty rather than the page failing.)
 	local ok, promise = pcall(ui.call, "sessions.tasks", { chat = chat })
 	if not ok then
 		return
