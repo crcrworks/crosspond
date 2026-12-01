@@ -93,6 +93,11 @@ return ui.column {
 			speaker = function(): T.Speaker?
 				return { kind = "bot", id = "Ada", name = "Ada", handle = "ada" }
 			end,
+			-- (The rows name their own speaker: the screen names it from the
+			-- bot rows it holds, as screens/chat/session does.)
+			speaker_of = function(id: string): T.Speaker?
+				return { kind = "bot", id = id, name = id, handle = string.lower(id) }
+			end,
 		}
 	end),
 }

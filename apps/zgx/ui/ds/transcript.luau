@@ -190,6 +190,10 @@ export type Props = {
 	-- speaker cards (ds/speaker_card), and the machinery that wakes it is a
 	-- quiet seam rather than something the person said (issue #55).
 	speaker: (() -> Speaker?)?,
+	-- A bot by id, named (and given a handle) from the host's bot rows
+	-- (issue #159): a collaboration thread's entries name the member who
+	-- spoke, and the transcript cannot know names by itself.
+	speaker_of: ((id: string) -> Speaker?)?,
 	-- Whether this is a bot's own conversation (issue #56): a room, not a
 	-- command line. A send there appends where the conversation stands — the
 	-- view keeps following only if it was at the end, a reader up in the
@@ -2948,6 +2952,28 @@ local function Transcript(props: Props): Node
 		ui.on_cleanup(function()
 			runways[m.id] = nil
 		end)
+		-- Who speaks this row: the entry's own speaker when the engine stamped
+		-- one (a collaboration thread, issue #159 — the chat's bot is only the
+		-- host there), named by the screen that has the bot rows; otherwise the
+		-- conversation's own bot.
+		local says: Speaker? = if m.speaker ~= nil and m.speaker.kind == "bot" and (m.speaker.id or "") ~= ""
+			then (function(): Speaker
+				local id = m.speaker.id :: string
+				-- (Named from the bot rows the screen holds, when it holds them.)
+				local named = if props.speaker_of then props.speaker_of(id) else nil
+				if named then
+					return named
+				end
+				-- (The conversation's own bot, when the row is its speech: that
+				-- speaker is already named.)
+				local own = if props.speaker then props.speaker() else nil
+				if own and own.id == id and (own.name or "") ~= "" then
+					return own
+				end
+				return { kind = "bot", id = id, name = m.speaker.name, handle = m.speaker.handle }
+			end)()
+			elseif props.speaker then props.speaker()
+			else nil
 		return ui.row {
 			ref = outer,
 			on_wheel = wheeled,
@@ -3062,12 +3088,16 @@ local function Transcript(props: Props): Node
 					}
 					-- A bot's own reply (issue #55): its speaker card, with its work
 					-- and its one working state inside the same boundary.
-					elseif props.speaker and props.speaker() ~= nil then ui.column {
+					--
+					-- In a collaboration thread the entry itself names the member
+					-- whose turn it was (issue #159): the chat's bot is only the
+					-- host, so a row's own speaker wins over the conversation's.
+					elseif says ~= nil then ui.column {
 						w_full = true,
 						reference(),
 						answered(),
 						SpeakerCard {
-						speaker = props.speaker() :: Speaker,
+						speaker = says :: Speaker,
 						id = m.id,
 						-- (Still a reply to a plugin's selector: the card is what a
 						-- reply is now.)

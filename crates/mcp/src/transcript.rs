@@ -328,7 +328,6 @@ mod tests {
                         questions: vec![],
                         resolved: false,
                         answers: None,
-                        speaker_bot_id: None,
                     },
                 ],
             ),

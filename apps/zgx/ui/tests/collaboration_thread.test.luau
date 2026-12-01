@@ -17,9 +17,10 @@ test("a collaboration's turns are each speaking bot's card", function()
 	-- The host's addressed turn, and the guest's answer: two speakers, two cards.
 	expect(app:has('.message-bot-speech >> "Ada"')).to_be(true)
 	expect(app:has('.message-bot-speech >> "Bo"')).to_be(true)
-	-- The invitation is the inviter speaking into the thread, not a notice to
-	-- open: three cards, and no fourth voice.
-	expect(app:count('.message-bot-speech')).to_be(3)
+	-- The invitation, the guest's answer, the host's turn and the guest's
+	-- answer to it: four cards, one voice each, and no notice pretending to
+	-- be speech.
+	expect(app:count('.message-bot-speech')).to_be(4)
 	expect(app:error()).to_be(nil)
 end)
 

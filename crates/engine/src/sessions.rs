@@ -8969,7 +8969,6 @@ mod tests {
         let answered = |id: &str| AgentEvent::InputResolved {
             request_id: id.into(),
             answers: None,
-            speaker_bot_id: None,
         };
         assert!(tail_of(vec![started(), asked("q1")], false).awaiting_input);
         assert!(
