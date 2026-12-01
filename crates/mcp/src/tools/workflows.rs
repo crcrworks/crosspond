@@ -138,7 +138,11 @@ pub(super) struct WorkflowArtifactArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WorkflowJudgmentArgs {}
+pub(super) struct WorkflowJudgmentArgs {
+    /// The model the judge runs on: a registered purpose label or id. Omitted,
+    /// it inherits this chat's configuration.
+    model: Option<String>,
+}
 
 /// One child of a fan-out, as the parent asks for it.
 #[derive(Deserialize, Default)]
@@ -153,6 +157,14 @@ pub(super) struct FanoutChildArgs {
     /// it is checking. A child that must produce work says `false` and inherits
     /// the parent's sandbox.
     read_only: Option<bool>,
+    /// The checkout this child runs in: the path of a worktree the caller made
+    /// for it (`git worktree add`), so parallel children that write cannot tread
+    /// on each other. Omitted, it runs in this chat's cwd, as before.
+    cwd: Option<String>,
+    /// The model this child runs on: a registered purpose label or id, so one
+    /// fan-out can be several models (and say so in the ledger). Omitted, it
+    /// inherits this chat's configuration.
+    model: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -421,11 +433,14 @@ impl Tools {
     /// (issue #87).
     pub(super) async fn workflow_judgment(
         &self,
-        _args: WorkflowJudgmentArgs,
+        args: WorkflowJudgmentArgs,
     ) -> anyhow::Result<Value> {
         let reply = self
             .zeron
-            .call(methods::START_WORKFLOW_JUDGMENT, json!({}))
+            .call(
+                methods::START_WORKFLOW_JUDGMENT,
+                json!({ "model": args.model }),
+            )
             .await?;
         let judgment = reply.get("judgment").cloned().unwrap_or(Value::Null);
         let stage = judgment
@@ -516,6 +531,12 @@ impl Tools {
                         "label": child.label.trim(),
                         "brief": child.brief,
                         "readOnly": child.read_only.unwrap_or(true),
+                        "cwd": child
+                            .cwd
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|cwd| !cwd.is_empty()),
+                        "model": child.model,
                     }));
                 }
                 let reply = self

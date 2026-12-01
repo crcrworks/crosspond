@@ -273,8 +273,8 @@ pub mod methods {
     /// first — what the queue owes a bot (a restart, a busy chat, an engine
     /// that was down when the turn was written).
     pub const LIST_BOT_TURNS: &str = "ListBotTurns";
-    /// `SpawnBotThread {botId, brief, title?, project?, model?}` → the thread
-    /// row: start a child thread of a bot's conversation. The child is an
+    /// `SpawnBotThread {botId, brief, title?, project?, model?, device?}` → the
+    /// thread row: start a child thread of a bot's conversation. The child is an
     /// ordinary chat on the bot's device, carrying `botId` (identity and
     /// `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, and
     /// configured with the bot's binding — unless `model` names a registered
@@ -285,10 +285,21 @@ pub mod methods {
     /// unique id prefix, or its exact name): the thread then runs in that
     /// checkout, and the row records the workspace; with no project it inherits
     /// the parent's folder, which for a bot's conversation is its home. An
-    /// unlinked project is refused by name. Written down before it is sent, so
-    /// an engine that stops in between sends the brief once on its next start,
-    /// and its result comes back as a `[result for …]` turn. Bounded: a few per
-    /// turn, a few open.
+    /// unlinked project is refused by name. `device` places the thread on
+    /// another of the account's computers (id, a unique id prefix, or its name;
+    /// issue #90, ADR 0030): the child chat's host is that device, so its engine
+    /// runs the brief and its worktree is made there, while the row, the
+    /// supervision and the `[result for …]` turn stay here. Placement is
+    /// birth-only — a running thread is never moved — and a device that is
+    /// unknown, Cloud, a phone or offline is refused by name before anything is
+    /// written. The project follows the placement: a named project, and the one
+    /// an unnamed spawn would inherit from the parent, must both live on the
+    /// device the thread runs on, or the spawn is refused by name rather than
+    /// started in a checkout that machine cannot see. Omitted, the thread runs
+    /// where the bot's conversation does.
+    /// Written down before it is sent, so an engine that stops in between sends
+    /// the brief once on its next start, and its result comes back as a
+    /// `[result for …]` turn. Bounded: a few per turn, a few open.
     pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
     /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
     /// started, with their state — what its conversation's strip shows running
@@ -469,7 +480,10 @@ pub mod methods {
     /// the work, read-only unless the caller asked otherwise, no bot, marked
     /// with `ZERON_WORKFLOW_CHILD=<child id>` — so the tool surface that could
     /// move or certify the run is absent by construction. A child reports with
-    /// `workflow_child_report` alone. Asking twice for the same stage and visit
+    /// `workflow_child_report` alone. Each child also runs in the checkout its
+    /// `cwd` names, or in the work chat's own when it names none, and the
+    /// ledger records which (issue #143): the engine honors a worktree path, it
+    /// does not make one. Asking twice for the same stage and visit
     /// returns the same fan-out and sends only the briefs a crash left unsent,
     /// so a restart never duplicates a child that already ran.
     pub const START_WORKFLOW_FAN_OUT: &str = "StartWorkflowFanOut";
@@ -582,11 +596,13 @@ pub mod methods {
     /// alreadyClosed}`: the asking bot no longer needs the answer, and closes
     /// its own wait. The recipient is not told; nothing was owed to it.
     pub const CANCEL_REPLY: &str = "CancelReply";
-    /// `MentionBots {chatId, text}` → `{mentions, unresolved}`: hand a message
-    /// to every bot it names with `@handle`, from any conversation. Each named
-    /// bot gets one `[mention in …]` turn in its own conversation (or
+    /// `MentionBots {chatId, text, title?}` → `{mentions, unresolved}`: hand a
+    /// message to every bot it names with `@handle`, from any conversation. Each
+    /// named bot gets one `[mention in …]` turn in its own conversation (or
     /// `[mention]` when the message was typed there), and its reply is posted
-    /// back into `chatId` attributed to it. A handle that names no bot — or
+    /// back into `chatId` attributed to it. `title` names the conversation in
+    /// that label when the caller knows a better one than the chat row's own. A
+    /// handle that names no bot — or
     /// more than one — is refused by name in `unresolved`, and nothing is
     /// created for it: no bot, no chat, no turn.
     pub const MENTION_BOTS: &str = "MentionBots";

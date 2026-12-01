@@ -4919,7 +4919,7 @@ impl RpcService for EngineRpc {
             methods::RECORD_WORKFLOW_ARTIFACT => self.record_workflow_artifact(params),
             methods::START_WORKFLOW_JUDGMENT => self.start_workflow_judgment(params).await,
             methods::RECORD_WORKFLOW_VERDICT => self.record_workflow_verdict(params),
-            methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params),
+            methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
             methods::JOIN_WORKFLOW_FAN_OUT => self.join_workflow_fanout(params),
             methods::ABANDON_WORKFLOW_FAN_OUT => self.abandon_workflow_fanout(params),

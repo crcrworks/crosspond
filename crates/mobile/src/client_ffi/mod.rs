@@ -217,6 +217,220 @@ impl CoreClient {
         self.client.connectivity().into()
     }
 
+    // ── bots (registry rows) ───────────────────────────────────────────────
+
+    /// The account's persistent bots, registry order (archived included: their
+    /// conversation keeps working). Handle `bot_id` and `is_bot_conversation`
+    /// on rows to group the sidebar.
+    pub fn bots(&self) -> Vec<BotSummary> {
+        self.client
+            .workspace()
+            .bots
+            .iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub fn bot(&self, bot_id: String) -> Option<BotSummary> {
+        self.client.workspace().bot(&bot_id).map(Into::into)
+    }
+
+    /// Where a bot's device-local ledgers live: the device to ask, and the
+    /// conversation to scope by. `None` for an unknown bot id.
+    pub fn bot_ledger_scope(&self, bot_id: String) -> Option<BotLedgerScope> {
+        self.client.workspace().bot(&bot_id).map(Into::into)
+    }
+
+    // ── bot ledgers (device-local host state) ──────────────────────────────
+    //
+    // These rows are not synced: they live on the engine that runs the bot, so
+    // each call names the `device_id` to ask (a bot's own `device_id`). Pull
+    // them when a bot conversation opens, on `on_foreground`, after a mutation
+    // below, and when `workspace_revision` changes — there is no stream.
+    //
+    // Failures keep the three cases apart: `HostUnavailable` (the device is
+    // asleep or unreachable — show the cached rows and retry on the next
+    // foreground), `Unsupported` (that engine predates the call) and
+    // `InvalidArgument` (the host read the call and refused it).
+
+    /// Make (or find) the bot's one persistent conversation on its device.
+    pub async fn open_bot_conversation(
+        &self,
+        device_id: String,
+        bot_id: String,
+    ) -> CoreResult<BotConversation> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .open_bot_conversation(&device_id, &bot_id)
+                .await
+                .map(Into::into)
+        })
+        .await
+    }
+
+    /// The threads a bot started, newest first. Scope by `bot_id`, or by the
+    /// `chat_id` whose threads they are.
+    pub async fn list_bot_threads(
+        &self,
+        device_id: String,
+        bot_id: Option<String>,
+        chat_id: Option<String>,
+    ) -> CoreResult<Vec<BotThreadSummary>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let rows = client
+                .list_bot_threads(&device_id, bot_id.as_deref(), chat_id.as_deref())
+                .await?;
+            Ok(rows.iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    /// A bot's units of work, newest first. `open = Some(true)` keeps only what
+    /// is still owed.
+    pub async fn list_tasks(
+        &self,
+        device_id: String,
+        bot_id: Option<String>,
+        chat_id: Option<String>,
+        open: Option<bool>,
+    ) -> CoreResult<Vec<TaskSummary>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let rows = client
+                .list_tasks(&device_id, bot_id.as_deref(), chat_id.as_deref(), open)
+                .await?;
+            Ok(rows.iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    /// A bot's standing wirings.
+    pub async fn list_automations(
+        &self,
+        device_id: String,
+        bot_id: Option<String>,
+        chat_id: Option<String>,
+    ) -> CoreResult<Vec<AutomationSummary>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let rows = client
+                .list_automations(&device_id, bot_id.as_deref(), chat_id.as_deref())
+                .await?;
+            Ok(rows.iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    /// Pause (or resume) an automation; the row as it now is comes back.
+    pub async fn set_automation_paused(
+        &self,
+        device_id: String,
+        automation_id: String,
+        paused: bool,
+    ) -> CoreResult<AutomationSummary> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .set_automation_paused(&device_id, &automation_id, paused)
+                .await
+                .map(|row| (&row).into())
+        })
+        .await
+    }
+
+    /// Delete an automation (its runs stay in the ledger). Returns its id.
+    pub async fn delete_automation(
+        &self,
+        device_id: String,
+        automation_id: String,
+    ) -> CoreResult<String> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client.delete_automation(&device_id, &automation_id).await
+        })
+        .await
+    }
+
+    /// What an automation actually did, newest first (`limit` = how many).
+    pub async fn list_automation_runs(
+        &self,
+        device_id: String,
+        automation_id: String,
+        limit: Option<u32>,
+    ) -> CoreResult<Vec<AutomationRunSummary>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let rows = client
+                .list_automation_runs(&device_id, &automation_id, limit)
+                .await?;
+            Ok(rows.iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    /// The durable waits a conversation holds (questions it asked other bots).
+    pub async fn list_reply_expectations(
+        &self,
+        device_id: String,
+        chat_id: Option<String>,
+        include_closed: Option<bool>,
+        limit: Option<u32>,
+    ) -> CoreResult<Vec<ReplyExpectationSummary>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let rows = client
+                .list_reply_expectations(
+                    &device_id,
+                    chat_id.as_deref(),
+                    include_closed,
+                    limit,
+                )
+                .await?;
+            Ok(rows.iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    /// Every workflow run, newest first (`active = Some(true)` keeps the ones
+    /// still walking).
+    pub async fn list_workflow_runs(
+        &self,
+        device_id: String,
+        chat_id: Option<String>,
+        active: Option<bool>,
+    ) -> CoreResult<Vec<WorkflowRunSummary>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let rows = client
+                .list_workflow_runs(&device_id, chat_id.as_deref(), active)
+                .await?;
+            Ok(rows.iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    /// Hand a message's `@handle`s to bots: one `[mention …]` turn per bot the
+    /// host resolves. Handles that reach nobody come back in `unresolved` (with
+    /// the host's own words) and create nothing.
+    pub async fn mention_bots(
+        &self,
+        device_id: String,
+        chat_id: String,
+        text: String,
+        title: Option<String>,
+    ) -> CoreResult<MentionBotsResult> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .mention_bots(&device_id, &chat_id, &text, title.as_deref())
+                .await
+                .map(Into::into)
+        })
+        .await
+    }
+
     // ── workspace writes ───────────────────────────────────────────────────
 
     /// Mint a chat row (born on chat2). Returns the new chat id.

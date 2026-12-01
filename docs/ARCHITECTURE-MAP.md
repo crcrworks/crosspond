@@ -579,4 +579,6 @@ retry) + reuse of `deliver_wake` and the command plane.*
 - Whether a bot may hold a *different backend* per stage (壁打ち vs implement vs
   review). `RunRequest.harness`/`model` already ride every command, so the
   capability exists; the manifest work (§4) is what makes it declarative instead
-  of a switch statement.
+  of a switch statement. The contexts a stage *builds* are decided: a fan-out
+  child and a judge may name a registry entry (ADR 0030). What is still open is
+  the bot's own conversation per stage.

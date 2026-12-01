@@ -114,6 +114,9 @@ impl EngineRpc {
                 Some(prepared.title.clone()),
                 p.project,
                 p.model,
+                // A task's thread is placed where its spawn says (issue #90);
+                // a task names no device, so it is the parent's, as before.
+                None,
             )
             .await?;
         // The machine layer, when the task walks a workflow: one run, whose task
