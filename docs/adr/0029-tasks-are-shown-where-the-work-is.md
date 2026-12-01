@@ -3,6 +3,9 @@
 - Status: accepted
 - Date: 2026-11-30
 - Issue: #117
+- Superseded in part: the composer's strip of chips, by
+  [ADR 0034](0034-the-composers-deck-lists-tasks-beside-the-threads.md) (issue
+  #162)
 - Builds on: 0022 (a task holds the threads), 0021 (a task's stage), 0016 (the
   bot's own pane), 0015 (a bot's threads are child chats)
 
@@ -120,3 +123,11 @@ Three things this ADR said, or left unsaid, that the interface did not do:
   finished turn — no row's second, no thread's — and counts the `sessions.tasks`
   read the store makes: one with the turn in the stamp, none without it. The
   store's rows to the chips stay a test of their own.
+
+## Errata (issue #162)
+
+- **The chips are a tab of the composer's deck now, not a row of its frame.**
+  The strip inside the composer's frame grew the input with every task and
+  thread, competed with the trays' pill and `Jump to latest` at three depths,
+  and could not nest a task's threads under it. The task rows, their nesting and
+  the pane's Tasks card are unchanged; where the rows live is ADR 0034.

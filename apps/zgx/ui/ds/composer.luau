@@ -283,12 +283,13 @@ export type Props = {
 	-- The trays' pill's width while it shows (for "Scroll to end" to make
 	-- room in turn).
 	on_pill_width: ((w: number?) -> ())?,
-	-- What the conversation is achieving, over the pill and under the folded
-	-- trays' pill (screens/chat/task_strip): a row of its own, in the frame,
-	-- so it grows the composer rather than floating over what it would hide.
-	-- (Its tasks and threads read themselves; the caller only says which
-	-- conversation.)
-	work_strip: Node?,
+	-- What the conversation is achieving (issue #162): its tasks still owed and
+	-- the threads doing them, as a tab of the deck (ds/composer_dock's `work`),
+	-- beside the threads that run them. (Its rows read themselves elsewhere;
+	-- the caller says what they are and what a click opens.)
+	work: State<{ dock.Work }>?,
+	on_open_work: ((id: string) -> ())?,
+	on_open_work_thread: ((chat: string, title: string) -> ())?,
 
 	-- What the agent asks: a question (its chosen options kept by the
 	-- caller), or an approval.
@@ -2733,7 +2734,7 @@ return ui.component(function(props: Props): Node
 			return out
 		end)
 	end
-	if props.queue or props.todos or props.tasks or alerts then
+	if props.queue or props.todos or props.tasks or props.work or alerts then
 		trays, tray_pill = dock.parts {
 			queue = props.queue,
 			can_steer = props.can_steer,
@@ -2755,6 +2756,9 @@ return ui.component(function(props: Props): Node
 			on_stop_all = props.on_stop_all,
 			on_open_task = props.on_open_task,
 			on_answer_task = props.on_answer_task,
+			work = props.work,
+			on_open_work = props.on_open_work,
+			on_open_work_thread = props.on_open_work_thread,
 			open = props.tray,
 			narrow = narrow,
 			aside = props.aside,
@@ -2862,7 +2866,7 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			},
-			ui.column { ref = deck_size, w_full = true, shrink = 0, props.work_strip, trays },
+			ui.column { ref = deck_size, w_full = true, shrink = 0, trays },
 			ui.popover(m.popover(surface)),
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },

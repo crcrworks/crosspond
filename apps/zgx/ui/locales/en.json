@@ -912,7 +912,8 @@
       "hide_finished": "Hide {n} finished",
       "queued_messages": "Queued messages",
       "queued": "Queued",
-      "threads": "Threads"
+      "threads": "Threads",
+      "tasks": "Tasks"
     },
     "composer_mentions": {
       "files": "Files",
@@ -1189,7 +1190,6 @@
       "waiting": "Waiting for {to}'s reply"
     },
     "task_chip": {
-      "strip": "Tasks",
       "open": "Open task {title}",
       "open_thread": "Open thread {title}",
       "a_thread": "A thread",
