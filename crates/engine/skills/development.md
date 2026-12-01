@@ -130,7 +130,11 @@ to compare, or verification by contexts that wrote none of what they read
 
 You may also fan out to implement: children with `readOnly: false` inherit this
 chat's sandbox, and you still join and move the stage yourself. Use it when the
-work truly splits; one stage done once is just `advance`.
+work truly splits; one stage done once is just `advance`. Two children that write
+need two checkouts: make each worktree yourself (`git worktree add <path>`) and
+name it as that child's `cwd` — the engine honors the path and records it on the
+child, and never makes or removes one. A child without a `cwd` writes in this
+chat's checkout, so two writers without one are a race, not a fan-out.
 
 ## 4. `fix` — and hand over `fix-report`
 

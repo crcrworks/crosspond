@@ -400,7 +400,7 @@ down. An ordinary chat — the person's own, or a thread a bot started (issue
 
 ### A bot's working folder is its home (ADR 0012)
 
-A bot's home (`{data}/bots/<botId>`, ADR 0004) is the bot's only permanent place, so it is also where the bot works (ADR 0012, design 3.6). A bot conversation's chat row stores the cwd home-relative (`~/.zeron/bots/<botId>`), exactly as a projectless chat stores a scratch folder, and the host resolves it under its own data dir and creates it when the run spawns (`repos::resolve_chat_cwd`) — so a staging or isolated profile gets its own `bots/` tree rather than `~/.zeron`. Both creation paths carry it: `create_chat_hosted` (a client's `createChat`, and `OpenBotConversation`'s chat) and `claim_chat` (a run that outran its `createChat`), keyed on the bot row naming that chat as its `conversationChatId` — a child thread carries the same `botId` but is not the conversation, so it inherits its parent's cwd like any other child, and with no project that cwd is the home (threads share the home; there is no `home/threads`). A pair created the other way round — the chat first, the bot row after — is repaired when the row lands (`attach_conversation`): a conversation that still runs in a scratch folder or `~` is moved to the home, one that already has a folder of its own keeps it. Ordinary chats keep the scratch folder unchanged. Because the home is stored home-relative but lives under the host's data dir, `repos::resolve_chat_cwd` resolves `~/.zeron/bots/<name>[/…]` under `{data}/bots` (every run, warm start, terminal cwd, file search and workspace-files root goes through it), and `chat_image_folder` admits the home by its existing rule (it refuses a folder that holds the data dir or the home, not one below them), applied to the canonical folder and strictly below `{data}/bots` — a cwd-text test would let `~/.zeron/bots/ada/../..` canonicalize to the data dir itself. `BotStore::MEMORY_TEMPLATE` carries the other half of the convention: a fixed `## This home` topic where the bot records the layout and its intent, so a fresh context does not drift the structure.
+A bot's home (`{data}/bots/<botId>`, ADR 0004) is the bot's only permanent place, so it is also where the bot works (ADR 0012, design 3.6). A bot conversation's chat row stores the cwd home-relative (`~/.zeron/bots/<botId>`), exactly as a projectless chat stores a scratch folder, and the host resolves it under its own data dir and creates it when the run spawns (`repos::resolve_chat_cwd`) — so a staging or isolated profile gets its own `bots/` tree rather than `~/.zeron`. Both creation paths carry it: `create_chat_hosted` (a client's `createChat`, and `OpenBotConversation`'s chat) and `claim_chat` (a run that outran its `createChat`), keyed on the bot row naming that chat as its `conversationChatId` — a child thread carries the same `botId` but is not the conversation, so it inherits its parent's cwd like any other child (a workflow fan-out child may name its own checkout instead: ADR 0031), and with no project that cwd is the home (threads share the home; there is no `home/threads`). A pair created the other way round — the chat first, the bot row after — is repaired when the row lands (`attach_conversation`): a conversation that still runs in a scratch folder or `~` is moved to the home, one that already has a folder of its own keeps it. Ordinary chats keep the scratch folder unchanged. Because the home is stored home-relative but lives under the host's data dir, `repos::resolve_chat_cwd` resolves `~/.zeron/bots/<name>[/…]` under `{data}/bots` (every run, warm start, terminal cwd, file search and workspace-files root goes through it), and `chat_image_folder` admits the home by its existing rule (it refuses a folder that holds the data dir or the home, not one below them), applied to the canonical folder and strictly below `{data}/bots` — a cwd-text test would let `~/.zeron/bots/ada/../..` canonicalize to the data dir itself. `BotStore::MEMORY_TEMPLATE` carries the other half of the convention: a fixed `## This home` topic where the bot records the layout and its intent, so a fresh context does not drift the structure.
 
 A conversation run by a bot is an ordinary chat whose row carries the bot's id
 (`botId`), and what its turns run is the **bot's binding**, not that chat's
@@ -761,7 +761,7 @@ prose.
 - **A fan-out is a row of the run.** `WorkflowFanOut` (`id, stage, visit, join,
   quorum, children, startedAt, joinedAt?, abandoned?`) sits on
   `WorkflowRun.fanouts`, and each `WorkflowChild` (`id, slot, label, chatId,
-  model?, modelLabel?, modelRequested?, readOnly, brief, startedAt, sentAt?,
+  model?, modelLabel?, modelRequested?, readOnly, cwd?, brief, startedAt, sentAt?,
   outcome?`) is one chat. One open fan-out
   per stage visit (`live_fanout()`), at most 8 children, unique labels,
   `JoinRule::{All, Any, Quorum}`. Every child is built by the engine, not by the
@@ -769,6 +769,13 @@ prose.
   unless the caller says `readOnly: false` (and even then it inherits the
   parent's sandbox, never a wider one), stamped with
   `ZERON_WORKFLOW_CHILD=<child id>`.
+- **A child runs in the checkout the caller names (ADR 0031).** `cwd` is
+  optional on a child; the engine honors that path when it builds the chat and
+  records it on the child row, so parallel children that write are independent
+  because they are in different trees — not because they were told to be.
+  Making the worktree stays the caller's shell work (`git worktree add` and the
+  cleanup that follows); the engine never creates or removes one. Omitting
+  `cwd` keeps the work chat's own, which is what every child got before.
 - **A child may be routed by role.** `workflow_fanout` `action: start` takes an
   optional `model` per child: a registry purpose label or entry id (issue #142),
   resolved through `ModelRegistry::resolve_spawn` and the same catalog check a

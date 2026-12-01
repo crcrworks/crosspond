@@ -353,13 +353,17 @@ pub struct NewRun {
 }
 
 /// One child a fan-out builds: the chat the engine made for it, what it was
-/// told, whether it was built read-only, and — when the caller named one — the
-/// model it runs (issue #142).
+/// told, whether it was built read-only, the checkout it runs in (issue #89,
+/// #143), and — when the caller named one — the model it runs (issue #142).
 #[derive(Debug, Clone)]
 pub struct NewChildSlot {
     pub label: String,
     pub chat_id: String,
     pub read_only: bool,
+    /// The checkout the child runs in: the caller's path if it named one, the
+    /// work chat's otherwise. The engine honors it; making a worktree is the
+    /// caller's own shell work.
+    pub cwd: Option<String>,
     pub brief: String,
     /// The model the child's config was built on, resolved by the caller
     /// through the registry. `None` inherits the parent's configuration.
@@ -1095,6 +1099,7 @@ impl WorkflowStore {
                         model_label: child.model_label,
                         model_requested: child.model_requested,
                         read_only: child.read_only,
+                        cwd: child.cwd,
                         brief: child.brief.trim().to_string(),
                         started_at: now,
                         sent_at: None,
@@ -2407,6 +2412,7 @@ mod tests {
                 label: label.into(),
                 chat_id: format!("chat-{label}"),
                 read_only: true,
+                cwd: None,
                 brief: format!("verify it, as {label}"),
                 model: None,
                 model_label: None,
