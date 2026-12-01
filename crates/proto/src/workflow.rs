@@ -836,6 +836,7 @@ mod tests {
             verdicts: Vec::new(),
             judgment: None,
             fanouts: Vec::new(),
+            template: None,
             created_at: now,
             updated_at: now,
         }
