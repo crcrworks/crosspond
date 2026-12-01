@@ -135,9 +135,9 @@ local function same_pick(a: { [string]: any }?, b: { [string]: any }?): boolean
 	end
 	return true
 end
--- The tray open behind the composer (its todos, tasks or queue), kept
--- across a reload.
-local TRAY = ui.state("chat_tray", nil :: ("todos" | "tasks" | "queue")?)
+-- The tray open behind the composer (its alerts, todos, the threads, the
+-- tasks or the queue; ds/composer_dock's `Tray`), kept across a reload.
+local TRAY = ui.state("chat_tray", nil :: ("alerts" | "todos" | "agents" | "tasks" | "work" | "queue")?)
 
 local function Composer(): Node
 	-- The session shown, or nil on a new chat.
@@ -1516,6 +1516,13 @@ local function Composer(): Node
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
+		-- What the conversation is achieving (issue #162): a Tasks tab of the
+		-- composer's deck, beside the threads running it.
+		local worked = TaskStrip.bind {
+			chat = function(): string?
+				return session_id:get()
+			end,
+		}
 		return ds.Composer {
 			dictation = dictation,
 			on_sizes = function(sizes: ds.ComposerSizes)
@@ -1544,15 +1551,13 @@ local function Composer(): Node
 				return shared.pill_width_of("jump", shared.at_foot:get()):get()
 			end,
 			on_pill_width = shared.pill_teller("waiting", "window"),
-			-- What the conversation is achieving, over the pill and under the
-			-- folded trays' pill (issue #117): the task first, its threads'
-			-- chips beside it. (It reads the conversation as it draws, so a
-			-- route moved keeps it on the chat shown.)
-			work_strip = TaskStrip.Strip {
-				chat = function(): string?
-					return session_id:get()
-				end,
-			},
+			-- What the conversation is achieving (issue #162): the tasks still
+			-- owed and the threads doing them, as the deck's Tasks tab beside
+			-- the threads that run them. (It reads the conversation as it
+			-- draws, so a route moved keeps it on the chat shown.)
+			work = worked.work,
+			on_open_work = worked.on_open_work,
+			on_open_work_thread = worked.on_open_thread,
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),

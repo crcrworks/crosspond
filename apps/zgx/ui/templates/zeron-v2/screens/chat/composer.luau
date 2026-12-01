@@ -1467,6 +1467,13 @@ local function Composer(): Node
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
+		-- What the conversation is achieving (issue #162): a Tasks tab of the
+		-- composer's deck, beside the threads running it.
+		local worked = TaskStrip.bind {
+			chat = function(): string?
+				return session_id:get()
+			end,
+		}
 		return ds.Composer {
 			dictation = dictation,
 			on_sizes = function(sizes: ds.ComposerSizes)
@@ -1497,15 +1504,12 @@ local function Composer(): Node
 					shared.pill_width:set(w)
 				end
 			end,
-			-- What the conversation is achieving, over the pill and under the
-			-- folded trays' pill (issue #117): the task first, its threads'
-			-- chips beside it. (It reads the conversation as it draws, so a
-			-- route moved keeps it on the chat shown.)
-			work_strip = TaskStrip.Strip {
-				chat = function(): string?
-					return session_id:get()
-				end,
-			},
+			-- What the conversation is achieving (issue #162): the tasks still
+			-- owed and the threads doing them, as the deck's Tasks tab beside
+			-- the threads that run them.
+			work = worked.work,
+			on_open_work = worked.on_open_work,
+			on_open_work_thread = worked.on_open_thread,
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),

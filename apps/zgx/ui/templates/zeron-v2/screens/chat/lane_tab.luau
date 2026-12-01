@@ -517,6 +517,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil
 			or (current ~= nil and (current.state == "missing" or current.state == "offline"))
 	end, name)
+	-- What the conversation is achieving (issue #162): a Tasks tab of the
+	-- composer's deck, beside the threads running it.
+	local worked = TaskStrip.bind {
+		chat = function(): string?
+			return chat
+		end,
+	}
 	return ds.Composer {
 		dictation = dictation,
 		on_sizes = if dock_target
@@ -535,13 +542,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return Shared.pill_width_of("jump", name):get()
 		end,
 		on_pill_width = Shared.pill_teller("waiting", name),
-		-- What the conversation is achieving, over the pill (issue #117):
-		-- its task first, the threads doing it beside it.
-		work_strip = TaskStrip.Strip {
-			chat = function(): string?
-				return chat
-			end,
-		},
+		-- What the conversation is achieving (issue #162): its tasks still owed
+		-- and the threads doing them, as the deck's Tasks tab beside the
+		-- threads that run them.
+		work = worked.work,
+		on_open_work = worked.on_open_work,
+		on_open_work_thread = worked.on_open_thread,
 		cargo = carried,
 		-- (Its chips' × under the pointer, as the chat page's.)
 		on_remove_cargo = remove_carried,

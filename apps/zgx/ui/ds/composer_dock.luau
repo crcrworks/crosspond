@@ -33,6 +33,12 @@
 -- header counts what runs and leads with an agent's name over a command's.
 -- A list longer than the deck's cap scrolls, its edges fading as there is
 -- more past them.
+--
+-- The conversation's tasks ride the same deck (issue #162): a `Tasks` tab
+-- beside the threads that run them, its rows the tasks still owed with their
+-- threads under each. What the work is *for* is not a row of the composer's
+-- own frame; it is a tray like the rest, and folded it is a capsule in the
+-- pill over the composer.
 
 local Icon = require("@self/icon")
 local IconButtonModule = require("@self/icon_button")
@@ -100,7 +106,20 @@ export type Task = {
 }
 export type Answer = { id: string, label: string, primary: boolean? }
 export type Ask = { id: string?, words: string?, code: string?, options: boolean?, answers: { Answer } }
-export type Tray = "alerts" | "todos" | "agents" | "tasks" | "queue"
+-- What a conversation is achieving (a Crosspond task, ADR 0022): the work the
+-- threads beside it are done for, never a thread of its own. `where` is the
+-- word it stands at (its workflow's stage when it walks one, else its status)
+-- and `kind` the glyph's, as the pane reads them; `threads` are the ones doing
+-- it, drawn under it as its own rows.
+export type WorkThread = {
+	chat: string,
+	title: string,
+	kind: status.Kind,
+	-- The word it goes by when it is not simply working ("" while it is).
+	note: string?,
+}
+export type Work = { id: string, title: string, where: string, kind: status.Kind, threads: { WorkThread } }
+export type Tray = "alerts" | "todos" | "agents" | "tasks" | "work" | "queue"
 -- Something to know about the chat (a context nearly full, a rate limit, a
 -- server that failed to start): how serious, what it is, a word more, and
 -- a thing to do about it (its button's label).
@@ -160,6 +179,15 @@ export type Props = {
 	-- default, and "threads" in a bot's own conversation, where the work it
 	-- hands out is Crosspond's threads (ADR 0015).
 	tasks_word: (() -> string)?,
+	-- What the conversation is achieving (issue #162): the tasks still owed,
+	-- newest first, each with the threads doing it. A tab of the deck beside
+	-- the threads that run them (`work`), so their presence rides the folded
+	-- pill row over the composer rather than a row of the composer's own frame.
+	work: State<{ Work }>?,
+	-- A task's row opens its detail in the sidepane; a thread's its child chat
+	-- (issue #117's navigation, kept).
+	on_open_work: ((id: string) -> ())?,
+	on_open_work_thread: ((chat: string, title: string) -> ())?,
 	on_stop_task: ((id: string) -> ())?,
 	on_stop_all: (() -> ())?,
 	-- A subagent's row opens it (a tab of the panel). Its row is a plain
@@ -1450,8 +1478,175 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 	}
 end
 
--- An alert: its tone's glyph in its ink, what it is, a word more, its
--- action, and letting it go.
+-- A thread doing a task's work, as one of the task's own rows (issue #162):
+-- quiet, indented under it, its state's dot and its name (and the word where
+-- it isn't simply working, which the dot already says). It opens the child
+-- chat, as the tray's rows do (issue #117).
+local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, props: Props, height: number): Node
+	-- (The row follows its thread: zgx's animated rows get no state of their
+	-- own, so what it says is found in the task's list by its chat.)
+	local function live(): WorkThread
+		for _, x in threads:get() do
+			if x.chat == t.chat then
+				return x
+			end
+		end
+		return t
+	end
+	local opens = props.on_open_work_thread ~= nil
+	local p: { [any]: any } = {
+		id = `composer-task-thread-{t.chat}`,
+		h = height,
+		w_full = true,
+		-- (Under the task's words: its inset, its glyph and the gap.)
+		pl = ui.raw(34, "under the task's words"),
+		pr = "$space.2",
+		gap = "$space.2",
+		items = "center",
+		rounded = "$zeron.composer.tray.row_radius",
+		role = if opens then "button" else "listitem",
+		hover = { bg = "$hover" },
+	}
+	if opens then
+		p.label = locale.t("ds.task_chip.open_thread", { title = t.title })
+		p.cursor = "pointer"
+		p.focus = control.ring
+		p.active = { bg = "$pressed" }
+		p.on_click = function()
+			if props.on_open_work_thread then
+				props.on_open_work_thread(t.chat, t.title)
+			end
+		end
+	end
+	local parts: { Child } = {
+		ui.div {
+			w = 10,
+			h = 10,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			ui.switch(function(): status.Kind
+				return live().kind
+			end, {
+				working = status.StatusDot { kind = "working", size = 7 },
+				waiting = status.StatusDot { kind = "waiting", size = 7 },
+				input = status.StatusDot { kind = "input", size = 7 },
+				done = status.StatusDot { kind = "done", size = 7 },
+				failed = status.StatusDot { kind = "failed", size = 7 },
+			}),
+		},
+		FadeText {
+			function(): string
+				return live().title
+			end,
+			literal = true,
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+		ui.div { grow = 1 },
+		ui.show(function(): boolean
+			local x = live()
+			return x.note ~= nil and x.note ~= ""
+		end, ui.text {
+			function(): string
+				return live().note or ""
+			end,
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		}),
+	}
+	for _, c in parts do
+		table.insert(p, c)
+	end
+	return ui.row(p)
+end
+
+-- A task in the Tasks tray: what it is and where it stands, and under it the
+-- threads doing it — the task first, so the work is what the list is read as
+-- and the rows are what does it. Its click opens the task's detail in the
+-- sidepane (issue #117).
+local function work_row(t: Work, row: State<Work>, props: Props, height: number): Node
+	local opens = props.on_open_work ~= nil
+	local p: { [any]: any } = {
+		id = `composer-task-{t.id}`,
+		h = height,
+		pl = "$space.2",
+		pr = "$space.2",
+		gap = "$space.2",
+		items = "center",
+		rounded = "$zeron.composer.tray.row_radius",
+		role = if opens then "button" else "listitem",
+		hover = { bg = "$hover" },
+	}
+	if opens then
+		p.label = locale.t("ds.task_chip.open", { title = t.title })
+		p.cursor = "pointer"
+		p.focus = control.ring
+		p.active = { bg = "$pressed" }
+		p.on_click = function()
+			if props.on_open_work then
+				props.on_open_work(t.id)
+			end
+		end
+	end
+	local parts: { Child } = {
+		ui.div {
+			w = 18,
+			h = 18,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			-- (Its state's glyph, whichever it is now: the pane's own.)
+			status.StatusIcon {
+				kind = function(): status.Kind
+					return row:get().kind
+				end,
+				size = 14,
+			},
+		},
+		FadeText {
+			t.title,
+			literal = true,
+			shrink = 1,
+			min_w = 48,
+			text_size = "$font.size.md",
+			color = "$text.primary",
+		},
+		-- (Where it stands takes what the name leaves, from nothing.)
+		ui.div { grow = 1 },
+		ui.text {
+			function(): string
+				return row:get().where
+			end,
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+	}
+	for _, c in parts do
+		table.insert(p, c)
+	end
+	local children: { Node } = { ui.row(p) }
+	-- (Its threads are rows of their own, following the list: one that starts
+	-- while the tray is open appears under its task, one that settles goes.)
+	local threads = ui.computed(function(): { WorkThread }
+		return row:get().threads
+	end)
+	table.insert(
+		children,
+		ui.each(threads, function(x: WorkThread): Node
+			return work_thread_row(x, threads, props, height)
+		end, {
+			key = function(x: WorkThread): string
+				return x.chat
+			end,
+		})
+	)
+	return ui.column { w_full = true, table.unpack(children) }
+end
+
 -- Whether any of these alerts raises the tab (one that isn't quiet).
 local function loud_in(list: { Alert }): boolean
 	for _, x in list do
@@ -1462,6 +1657,8 @@ local function loud_in(list: { Alert }): boolean
 	return false
 end
 
+-- An alert: its tone's glyph in its ink, what it is, a word more, its
+-- action, and letting it go.
 local function alert_row(a: Alert, row: State<Alert>, props: Props, height: number, width: State<number>, grid: { name: number, columns: { GridColumn } }?): Node
 	local choice = grid ~= nil
 	local function ink(): string
@@ -1733,7 +1930,7 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 			open:set(nil)
 		elseif now == "todos" and (not has_todos() or (all_done() and not live())) then
 			open:set(nil)
-		elseif (now == "tasks" or now == "agents") and not has(now) then
+		elseif (now == "tasks" or now == "agents" or now == "work") and not has(now) then
 			open:set(nil)
 		elseif now == "alerts" and (props.alerts == nil or not loud_in(props.alerts:get())) then
 			open:set(nil)
@@ -2187,6 +2384,83 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 		end
 		running_tab("agents", true)
 		running_tab("tasks", false)
+	end
+
+	-- What the conversation is achieving (issue #162): its tasks still owed,
+	-- newest first, each with the threads doing it under it. A tab of the deck
+	-- beside the threads that run them — the folded pill's row over the
+	-- composer — so the work being done *for* is not a row inside the
+	-- composer's own frame (ADR 0034).
+	if props.work then
+		local work = props.work
+		local function present(): boolean
+			return #work:get() > 0
+		end
+		table.insert(present_fns, { id = "work", present = present })
+		-- Folded, it says the newest task, where it stands, and how many more
+		-- are owed (as the running tab says what runs).
+		local function summary(): string
+			local list = work:get()
+			local first = list[1]
+			if not first then
+				return ""
+			end
+			local s = first.title
+			if first.where ~= "" then
+				s ..= ` · {first.where}`
+			end
+			if #list > 1 then
+				s ..= ` · {locale.s("ds.composer_dock.more_running", { n = #list - 1 })}`
+			end
+			return s
+		end
+		local body = ui.column {
+			w_full = true,
+			pb = "$space.1",
+			role = "list",
+			label = locale.t("ds.composer_dock.tasks"),
+			ui.each(work, function(t: Work): Node
+				-- (The row follows its task: zgx's animated rows keep no state of
+				-- their own, so what it says is read from the list by its id.)
+				local row = ui.computed(function(): Work
+					for _, x in work:get() do
+						if x.id == t.id then
+							return x
+						end
+					end
+					return t
+				end)
+				return work_row(t, row, props, geometry.row)
+			end, {
+				key = function(t: Work): string
+					return t.id
+				end,
+				animate = { duration = 220, ease = "outCubic" },
+				enter = { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+				exit = { opacity = 0, duration = 120 },
+			}),
+		}
+		-- (Beside the threads that run them: ahead of what runs, whichever of
+		-- those two tabs is there.)
+		local at = #tabs + 1
+		for i, t in tabs do
+			if t.id == "tasks" then
+				at = i
+				break
+			end
+		end
+		table.insert(tabs, at, {
+			id = "work",
+			glyph = Icon { name = "checklist", size = 16 },
+			pill_glyph = Icon { name = "checklist", size = 14 },
+			title = "ds.composer_dock.tasks",
+			count = function()
+				return tostring(#work:get())
+			end,
+			summary = summary,
+			body = body,
+			present = present,
+		})
 	end
 
 	-- The queue.
