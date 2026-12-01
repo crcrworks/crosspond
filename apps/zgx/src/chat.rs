@@ -5815,8 +5815,23 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &s
         zeron_proto::TurnLabel::Declined { from } => {
             notice = vec![("kind".into(), Value::from("declined")), ("from".into(), Value::from(from.as_str()))];
         }
-        // (Mail is a speaker's own row, never a notice.)
-        zeron_proto::TurnLabel::Message { .. } | zeron_proto::TurnLabel::Reply { .. } => {}
+        // A bot that was invited into a collaboration and would not join
+        // (issue #159): the host reads it as a seam, and the words under it
+        // are the reason it gave.
+        zeron_proto::TurnLabel::InviteDeclined { from } => {
+            notice = vec![("kind".into(), Value::from("invite_declined")), ("from".into(), Value::from(from.as_str()))];
+        }
+        // A collaboration that ran its turn budget without the person (issue
+        // #159): it paused, and this is the host's to act on.
+        zeron_proto::TurnLabel::OverBudget { thread } => {
+            notice = vec![("kind".into(), Value::from("over_budget")), ("thread".into(), Value::from(thread.as_str()))];
+        }
+        // (Mail and a collaboration's addressed turns are a speaker's own row,
+        // never a notice.)
+        zeron_proto::TurnLabel::Message { .. }
+        | zeron_proto::TurnLabel::Reply { .. }
+        | zeron_proto::TurnLabel::Collaboration { .. }
+        | zeron_proto::TurnLabel::Invitation { .. } => {}
     }
     // What a run of them belongs to: the same thread, automation or producer.
     let group = match label {
@@ -5827,11 +5842,19 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &s
         zeron_proto::TurnLabel::Undelivered { .. } => "undelivered".to_string(),
         // (One decline is one answer to one question: it stands alone.)
         zeron_proto::TurnLabel::Declined { .. } => String::new(),
-        zeron_proto::TurnLabel::Message { .. } | zeron_proto::TurnLabel::Reply { .. } => String::new(),
+        // (A paused thread is one seam: the turn after it is the person's, not
+        // another bot's budget.)
+        zeron_proto::TurnLabel::OverBudget { thread } => format!("over-budget:{thread}"),
+        zeron_proto::TurnLabel::InviteDeclined { .. } => String::new(),
+        zeron_proto::TurnLabel::Message { .. }
+        | zeron_proto::TurnLabel::Reply { .. }
+        | zeron_proto::TurnLabel::Collaboration { .. }
+        | zeron_proto::TurnLabel::Invitation { .. } => String::new(),
     };
     // A thread that failed, or a message that never landed, is the person's
     // to know about: those rows stay open.
     let attention = matches!(label, zeron_proto::TurnLabel::Undelivered { .. })
+        || matches!(label, zeron_proto::TurnLabel::OverBudget { .. })
         || matches!(label, zeron_proto::TurnLabel::Result { .. }
             if zeron_proto::bot_thread::result_status(detail) == Some("failed"));
     Value::record([
@@ -5912,15 +5935,22 @@ pub(crate) fn message_in(
             {
                 match &label {
                     zeron_proto::TurnLabel::Message { from }
-                    | zeron_proto::TurnLabel::Reply { from } => {
+                    | zeron_proto::TurnLabel::Reply { from }
+                    | zeron_proto::TurnLabel::Collaboration { from }
+                    | zeron_proto::TurnLabel::Invitation { from } => {
                         // Another bot spoke: its words are its speaker card's
                         // (issue #55), so the row says who, and which direction.
+                        // A collaboration's turn is a member speaking in the
+                        // shared thread (issue #159), and its first turn is the
+                        // invitation that joins it.
                         speaker = Value::record([
                             ("kind", Value::from("bot")),
                             ("name", Value::from(from.as_str())),
                         ]);
                         mail = Some(match &label {
                             zeron_proto::TurnLabel::Reply { .. } => "reply",
+                            zeron_proto::TurnLabel::Collaboration { .. } => "collaboration",
+                            zeron_proto::TurnLabel::Invitation { .. } => "invitation",
                             _ => "message",
                         });
                         // What the page shows is the sender's words, whole
@@ -9199,6 +9229,18 @@ mod tests {
         assert!(is(m.field("speaker").and_then(|s| s.field("name")), "Bo"));
         assert!(is(m.field("mail"), "reply"));
         assert!(is(m.field("text"), "on it"));
+        // A collaboration's addressed turn and its invitation (issue #159) are
+        // that member's speech too, in the shared thread's transcript.
+        let m = in_bot(&said(&zeron_proto::TurnLabel::Collaboration { from: "Bo".into() }.message("it is the lexer"))).unwrap();
+        assert!(is(m.field("role"), "user"), "{m:?}");
+        assert!(is(m.field("speaker").and_then(|s| s.field("name")), "Bo"));
+        assert!(is(m.field("mail"), "collaboration"));
+        assert!(is(m.field("text"), "it is the lexer"));
+        assert!(!backstage_row(&m), "{m:?}");
+        let m = in_bot(&said(&zeron_proto::TurnLabel::Invitation { from: "Ada".into() }.message("join us"))).unwrap();
+        assert!(is(m.field("speaker").and_then(|s| s.field("name")), "Ada"));
+        assert!(is(m.field("mail"), "invitation"));
+        assert!(is(m.field("text"), "join us"));
         // A question: the expectation's note goes with the prompt, not on the
         // page (issue #112).
         let asked = format!(
@@ -9220,6 +9262,8 @@ mod tests {
             (zeron_proto::TurnLabel::Undelivered { to: "Ada".into() }.message("gone"), "undelivered"),
             (zeron_proto::TurnLabel::Result { about: "the parser".into() }.message("done"), "result"),
             (zeron_proto::TurnLabel::Automation { name: "the sweep".into() }.message("tick"), "automation"),
+            (zeron_proto::TurnLabel::InviteDeclined { from: "Cy".into() }.message("not mine"), "invite_declined"),
+            (zeron_proto::TurnLabel::OverBudget { thread: "the pond".into() }.message("paused"), "over_budget"),
         ] {
             let m = in_bot(&said(&text)).unwrap();
             assert!(is(m.field("role"), "notice"), "{text}: {m:?}");

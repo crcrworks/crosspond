@@ -244,13 +244,16 @@ impl CollaborationStore {
 
     /// A member said no. `None` when it was not invited, or already answered.
     pub fn decline(&self, id: &str, bot_id: &str) -> Option<Collaboration> {
-        self.change(id, |row| {
+        let mut declined = false;
+        let row = self.change(id, |row| {
             if let Some(member) = row.members.iter_mut().find(|member| member.bot_id == bot_id)
                 && member.status == MemberStatus::Invited
             {
                 member.status = MemberStatus::Declined;
+                declined = true;
             }
-        })
+        });
+        row.filter(|_| declined)
     }
 
     /// The host closed the thread. Idempotent: closing a closed thread changes
@@ -494,8 +497,6 @@ mod tests {
         assert_eq!(store.resolve("Fix the pond").unwrap().unwrap().id, row.id);
         assert!(store.resolve("nope").unwrap().is_none());
         // Two open threads with one title: refused, not guessed.
-        let mut second = thread(&store);
-        second.chat_id = "second".into();
         store.open_thread(
             &store.next_id(),
             NewCollaboration {

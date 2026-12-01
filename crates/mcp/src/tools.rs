@@ -1123,7 +1123,10 @@ archived bot takes no turns), and whether its turns run on this device (mail rea
 The person reads every bot-to-bot exchange.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
-Write to another bot, loosely and in your own words: a question, a finding, a heads-up. The person \
+Write to another bot, loosely and in your own words: a question, a finding, a heads-up — one note, \
+landing in that bot's own conversation. For work that takes more than one exchange, use \
+`start_collaboration` instead: one shared thread you host, so the back-and-forth is not split across \
+two conversations. The person \
 reads it (it shows in both conversations), and the bot is woken with it as a `[message from …]` \
 turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
 of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
@@ -4280,6 +4283,66 @@ mod tests {
     /// A bot actually creates one through the tool it is offered (issue #99,
     /// acceptance 2 and 5): the call reaches the engine as `CreateAutomation`
     /// with the one-shot trigger the caller meant, and names no bot — the
+    /// Collaboration threads (issue #159): opening one is a bot's own act, and
+    /// speaking in one is the shared chat's — the thread grants a voice, not the
+    /// bot's own authority, so the tools of a bot's own conversation are not
+    /// offered inside it.
+    #[tokio::test]
+    async fn a_collaboration_thread_is_offered_addressing_not_a_bots_own_authority() {
+        let world = Arc::new(World::default());
+        let own = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        let listed: Vec<&str> = own.list().iter().map(|def| def.name).collect();
+        for name in [START_COLLABORATION, COLLABORATIONS, MESSAGE_BOT, CREATE_THREAD] {
+            assert!(listed.contains(&name), "{name} missing from a bot's conversation: {listed:?}");
+        }
+        assert!(!listed.contains(&COLLABORATION_SAY), "{listed:?}");
+
+        // In the shared thread a member speaks, declines and (as host) closes;
+        // it does not open another thread, mail another bot, or hold tasks and
+        // automations — those need its own conversation.
+        let shared = agent_tools(
+            world,
+            Origin {
+                bot_id: Some("bo".into()),
+                chat_id: Some("collab-chat".into()),
+                device_id: Some("dev-local".into()),
+                collaboration: Some("collaboration-1".into()),
+                ..Default::default()
+            },
+        );
+        let listed: Vec<&str> = shared.list().iter().map(|def| def.name).collect();
+        for name in [
+            COLLABORATION_SAY,
+            COLLABORATION_DECLINE,
+            COLLABORATION_CLOSE,
+            COLLABORATIONS,
+        ] {
+            assert!(listed.contains(&name), "{name} missing from a collaboration: {listed:?}");
+        }
+        for name in [
+            START_COLLABORATION,
+            MESSAGE_BOT,
+            LIST_BOTS,
+            CREATE_THREAD,
+            START_TASK,
+            TASKS,
+            AUTOMATION,
+            COMMITMENTS,
+            WORKFLOW_ADVANCE,
+        ] {
+            assert!(!listed.contains(&name), "{name} in a collaboration: {listed:?}");
+        }
+    }
+
     /// engine pins that to the conversation.
     #[tokio::test]
     async fn a_bot_creates_a_one_shot_automation() {

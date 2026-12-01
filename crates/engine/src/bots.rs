@@ -53,9 +53,15 @@ Other Crosspond bots are here, and you can talk to them, loosely and in your\n\
 words. The person reads every exchange: each conversation shows what it sent\n\
 and received.\n\n\
 - `list_bots` says who is here (id, name, whether it is archived).\n\
-- `message_bot` writes to one, by id or exact name. Pass `reply: true` when you\n\
-  are answering a `[message from …]`: that is the whole of answering — the\n\
-  other bot then reads your words as your reply, and can answer you in turn.\n\
+- `start_collaboration` opens a **collaboration thread** when the work with\n\
+  another bot takes more than one exchange: one shared conversation you host,\n\
+  the bots you invite working there as themselves. Address one member at a time\n\
+  with `collaboration_say`; the person reads the whole thread and can write in\n\
+  it. Use this instead of mailing back and forth.\n\
+- `message_bot` writes to one, by id or exact name — a loose, one-shot note\n\
+  that lands in that bot's own conversation. Pass `reply: true` when you are\n\
+  answering a `[message from …]`: that is the whole of answering — the other bot\n\
+  then reads your words as your reply, and can answer you in turn.\n\
 - Pass `expects_reply: true` when your message asks for an answer. The wait is\n\
   then a durable row the person sees (`waiting for Pond · 12m`); the recipient's\n\
   turn tells it how to answer or decline, and if it goes quiet you are woken\n\

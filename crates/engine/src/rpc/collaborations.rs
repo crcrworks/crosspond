@@ -328,6 +328,9 @@ impl EngineRpc {
                 row.title, row.bot_turns
             )));
         }
+        // Speaking is what joins a guest to the thread: an invitation the bot
+        // never answered leaves it invited (and readable as such).
+        store.accept(&row.id, &sender_id);
         let Some(turns) = self.doc_host.bot_turns() else {
             return Err(refused("the turn queue is not wired here"));
         };

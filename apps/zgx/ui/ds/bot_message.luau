@@ -17,7 +17,8 @@
 --
 -- `BotMessage { m }`, where `m` is the transcript row this draws (`role =
 -- "bot"` with its `bot` = `{ id, name, handle }`; or a mail prompt, `role =
--- "user"` with `speaker.kind = "bot"` and `mail` = "message" | "reply").
+-- "user"` with `speaker.kind = "bot"` and `mail` = "message" | "reply" |
+-- "collaboration" | "invitation").
 
 local Markdown = require("@self/markdown")
 local SpeakerCard = require("@self/speaker_card")
@@ -63,6 +64,11 @@ return ui.component(function(props: { m: Message }): Node
 		-- An answer posted back, or a message that came here: either way it is
 		-- a speaker card (its class says so, beside the bot's own).
 		label = function(): Message
+			if props.m.mail == "collaboration" then
+				return locale.t("ds.bot_message.collaboration_label", { name = name() })
+			elseif props.m.mail == "invitation" then
+				return locale.t("ds.bot_message.invitation_label", { name = name() })
+			end
 			return if props.m.mail ~= nil
 				then locale.t("ds.bot_message.mail_label", { name = name() })
 				else locale.t("ds.bot_message.label", { name = name() })

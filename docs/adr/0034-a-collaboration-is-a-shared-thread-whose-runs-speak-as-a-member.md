@@ -1,0 +1,129 @@
+# ADR 0034 — A bot invites another bot into a collaboration thread, and identity follows the bot
+
+- Status: accepted
+- Date: 2026-12-02
+- Issue: #159
+- Builds on: 0005 (the turn queue), 0006 (a bot's threads), 0008 (bot-to-bot
+  mail), 0027 (a question is a durable expectation), 0032 (a bot conversation
+  reads as speakers)
+- Revises: 0008 decision 1 (an agent only sends from a bot's *own*
+  conversation): a collaboration thread is a second place a bot speaks with its
+  own identity
+
+## Context
+
+ADR 0008 made loose mail first-class: `message_bot` writes one labelled turn
+into the other bot's own conversation, so the sender's words land in the
+recipient's transcript — a conversation only that bot and the person were in.
+That is right for a heads-up or a one-off question. It is wrong for work the two
+bots do **together**: the exchange is interleaved with everything else in the
+recipient's conversation, the recipient answers into *its* conversation and the
+sender's next answer comes back into *its*, and the person reading either side
+sees half the conversation. The more turns a piece of joint work takes, the
+less the transcript resembles it.
+
+The person's decision (2026-12-02) was OpenBot's channels model applied here:
+when bot A is told "ask B to do X", A should open a **dedicated thread, invite B
+into it, and work there** — one shared transcript both bots and the person read
+and write in, with each bot still running as itself. A person is a participant,
+not a relay.
+
+The pieces exist. A chat is a transcript with a row, its own device and project;
+the turn queue is durable and chat-addressed (ADR 0005); a chat's run already
+gets an identity through `ZERON_BOT_ID` and its prompt from `bot_prompt`; the
+app already reads a bot's speech as a speaker card (ADR 0032). What was missing
+was a chat that is nobody's *own* conversation but still has bots in it, and a
+rule for whose identity a run in it takes.
+
+## Decision
+
+**A collaboration thread is a chat of the host's conversation, with members, and
+each run in it speaks as the member whose turn it is.**
+
+1. **Opening one is a bot's own act.** `StartCollaboration {title, brief?,
+   members}` is called from the host's own conversation, like `create_thread`.
+   It creates a chat on that conversation's device and project, with
+   `parentChatId` = the host's conversation and the new
+   `ChildKind::Collaboration`, and records a row in the collaboration ledger
+   beside the turn queue: host, members (status `invited` / `member` /
+   `declined`), whose turn it is, the bot turns spent, and the budget. The chat
+   is titled with the thread's name, so the person's thread list reads what it
+   is and where it came from. Nothing is copied into any bot's conversation: the
+   shared chat *is* the transcript.
+
+2. **Identity follows the bot, not the chat.** A run in a collaboration chat
+   takes its `ZERON_BOT_ID` from the ledger's speaker — the member the turn in
+   flight is for — and `bot_prompt` builds that bot's prompt (its identity, its
+   memory) plus the collaboration section (the thread, the host, the members,
+   how to address one). The chat's own `bot_id` stays the host, so the app draws
+   the thread as the host's child and the existing label/speaker rendering
+   applies. `bot_of_conversation` is unchanged: `message_bot` and
+   `create_thread` still need a bot's *own* conversation. A collaboration run
+   is marked `ZERON_COLLABORATION`, and the tools that need a bot's own
+   authority (mail, threads, tasks, automations, commitments, the model
+   registry, the settings surface) are not offered there: the thread grants a
+   **voice**, not that authority.
+
+3. **Inviting is one addressed turn per member.** Each invited bot gets one
+   `[invitation from <host>]` turn in the shared chat, carrying the brief. It
+   becomes a `member` when it first *sends* a turn (`collaboration_say`), not by
+   reading the invitation; if it will not join it calls `collaboration_decline`
+   and the host reads `[invite declined by <bot>]` with the reason — silence is
+   not a decline.
+
+4. **Addressing is structural, and that is the loop prevention.** A turn in the
+   thread is written by `collaboration_say {to, text}` and wakes exactly the one
+   member it names, as `[collaboration from <sender>]`. Only the chat that *is*
+   the collaboration may call it, and the speaker comes from the ledger, never
+   from the call: a bot cannot speak with another member's voice, cannot address
+   itself, and cannot address a member that declined. There is no broadcast and
+   no unaddressed turn, so "two bots talking past each other" has no shape to
+   take. ADR 0027's reply expectation still works *inside* a collaboration when
+   a member needs a durable answer; the ordinary turn is the cheap path.
+
+5. **The person is a participant.** A message the person sends in the shared
+   chat is a normal `QueueMessage`: the engine reads the handle they typed
+   (`@Bo`), gives that member the turn, and otherwise the host. Their message
+   also restarts the breaker's count, because the thread is a conversation with
+   them again.
+
+6. **A circuit breaker, concretely.** `turn_budget` is 12 **consecutive bot
+   turns without a person's message**. At the budget the next
+   `collaboration_say` is refused, the thread pauses (one pause, recorded on the
+   row), and one `[collaboration over budget: <title>]` turn is queued into the
+   host's *own* conversation with what to tell the person. A paused thread
+   refuses every further turn until the person writes in it. The refusal is a
+   tool error the model reads inside its turn, so the escalation is not silent.
+
+7. **Closing is the host's, and keeps the history.** `CloseCollaboration` marks
+   the row closed, records when, and archives the chat so no further turn is
+   delivered there. Members stay on record: a closed thread is history, not a
+   deletion. Other members say what they found and let the host close it.
+
+The app reads the thread by the same rules as any bot conversation: a
+collaboration turn is that member's **speaker card** (labelled as the
+collaboration's), an invitation is the inviter's, and a decline or a pause is a
+backstage notice row, not speech (ADR 0032).
+
+## Consequences
+
+- Joint work has a home the person can open, read whole, and write in, instead
+  of two half-conversations. `message_bot` remains the loose one-shot channel;
+  its tool text and the identity prompt now point multi-turn work at
+  `start_collaboration`.
+- A bot's memory, model and skills still apply inside the thread, because the
+  run is still that bot's. Its *authority* (threads, tasks, automations, mail)
+  does not: work that needs those is done in its own conversation, which the
+  collaboration prompt says.
+- The breaker is a budget, not a semantic judge: it bounds a runaway thread and
+  hands the decision to the person. What a thread is *for* remains the host's
+  judgement.
+- The ledger is device-local, like the turn queue: a collaboration's turns are
+  delivered where its chat is hosted, and the engine refuses to invite a bot
+  whose turns run on another device rather than pretending the thread spans
+  devices.
+- Trade-off accepted: the shared chat's `bot_id` is the host, so the *chat
+  row's* bot is not whose turn it is. The app learns the current speaker from
+  the label on each turn; a session record read from the row alone cannot say
+  who is speaking without the ledger, which is why the tools that act as a bot
+  are filtered by `ZERON_COLLABORATION` rather than by `bot_id`.

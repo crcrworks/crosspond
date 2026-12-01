@@ -469,7 +469,11 @@ impl Supervisor {
                 return Handed::Gone;
             }
             store.set_speaker(&row.id, &turn.bot_id);
-            store.accept(&row.id, &turn.bot_id);
+            // The invitation turn is how a guest decides, so it does not join
+            // by reading it: the first turn it *sends* does (or it declines).
+            if !matches!(turn.label, zeron_proto::TurnLabel::Invitation { .. }) {
+                store.accept(&row.id, &turn.bot_id);
+            }
         }
         // Broken across lines here so the label reads as its own block; the
         // body's own label-shaped text is quoted (`TurnLabel::message`).

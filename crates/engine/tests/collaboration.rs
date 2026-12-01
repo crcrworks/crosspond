@@ -1,0 +1,520 @@
+//! Collaboration threads, end to end (issue #159): a host bot opens a shared
+//! transcript, invites another bot into it, they address each other turn by
+//! turn — each run speaking with its own identity — an invited bot declines,
+//! the turn breaker pauses a thread that ran long, and the host closes it.
+//!
+//! These run against a real `EngineCore` over the in-memory IPC transport with
+//! a scripted harness that records the prompt of every run it is asked for, so
+//! "whose identity did this run speak with" is read from the prompt the engine
+//! actually built, not from a flag the test set.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::json;
+
+use zeron_engine::EngineCore;
+use zeron_engine::HarnessRegistry;
+use zeron_engine::bot_turns::Timing;
+use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_proto::{AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
+use zeron_rpc::methods;
+
+struct Recorder {
+    prompts: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Harness for Recorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "noted".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("collaboration".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
+
+struct Rig {
+    core: EngineCore,
+    prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl Rig {
+    fn new(dir: &std::path::Path) -> Self {
+        let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(Recorder {
+            prompts: prompts.clone(),
+        }));
+        let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
+            .expect("engine core assembles");
+        core.sessions.set_no_ipc_port();
+        if let Some(turns) = core.doc_host.bot_turns() {
+            turns.set_timing(Timing {
+                tick: Duration::from_millis(50),
+                retry: Duration::from_millis(20),
+            });
+        }
+        Self { core, prompts }
+    }
+
+    async fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        zeron_rpc::memory_client(self.core.rpc_service())
+            .call(method, params)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The same wrapping `crates/engine/src/sessions.rs` builds for a run's
+    /// tools, so the agent guard is exercised rather than bypassed.
+    async fn as_agent(
+        &self,
+        chat: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        zeron_rpc::memory_client(zeron_rpc::agent_service(
+            self.core.rpc_service(),
+            chat.to_owned(),
+        ))
+        .call(method, params)
+        .await
+        .map_err(|error| error.to_string())
+    }
+
+    /// A bot with its conversation, as a client makes one.
+    async fn bot(&self, id: &str, name: &str) -> String {
+        let chat_id = format!("{id}-chat");
+        self.rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": id,
+                "name": name,
+                "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+                "conversationChatId": chat_id,
+            }),
+        )
+        .await
+        .expect("createBot");
+        self.create_chat(&chat_id).await;
+        chat_id
+    }
+
+    async fn create_chat(&self, chat_id: &str) {
+        self.rpc(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "deviceId": self.core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+        self.core
+            .workspace
+            .rename_chat(chat_id, "Bot")
+            .expect("pre-title");
+    }
+
+    fn ran(&self) -> Vec<String> {
+        self.prompts.lock().unwrap().clone()
+    }
+
+    async fn wait_for(&self, what: &str, mut ready: impl FnMut(&Rig) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !ready(self) {
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting: {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn entries(&self, chat_id: &str) -> Vec<zeron_doc::SessionMessageEntry> {
+        self.core
+            .doc_host
+            .open(chat_id)
+            .expect("open chat")
+            .doc()
+            .read_entries()
+            .unwrap_or_default()
+    }
+}
+
+/// The whole of issue #159 in one run: open, invite, two addressed turns with
+/// the right identity on each side, a decline, the breaker firing, a person's
+/// message taking over, and the host closing the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let bo_chat = rig.bot("bo", "Bo").await;
+    let cy_chat = rig.bot("cy", "Cy").await;
+
+    // Ada opens the thread and invites Bo: an act of its own conversation, and
+    // the chat it makes is that conversation's child.
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Fix the pond parser",
+                "brief": "the fuzz target is red; find the failing input and fix it",
+                "members": [{ "bot": "bo" }],
+            }),
+        )
+        .await
+        .expect("the host opens a collaboration from its own conversation");
+    let collaboration_id = started["id"].as_str().unwrap().to_string();
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+    let row = started["collaboration"].clone();
+    assert_eq!(row["hostBotId"], "ada");
+    assert_eq!(row["members"][0]["botId"], "ada");
+    assert_eq!(row["members"][0]["status"], "member");
+    assert_eq!(row["members"][1]["botId"], "bo");
+    assert_eq!(row["members"][1]["status"], "invited");
+    assert_eq!(row["turnBudget"], 12);
+    // The shared thread is a chat of Ada's conversation, on its device, marked
+    // as a collaboration so the person's thread list says what it is.
+    let chat = rig.core.workspace.chat(&collab_chat).unwrap().unwrap();
+    assert_eq!(chat.parent_chat_id.as_deref(), Some(ada_chat.as_str()));
+    assert_eq!(chat.bot_id.as_deref(), Some("ada"));
+    assert_eq!(chat.child_kind, Some(zeron_proto::ChildKind::Collaboration));
+    assert_eq!(chat.device_id, rig.core.device_id);
+
+    // Bo is woken in the shared chat, not in its own: the invitation names Ada
+    // and the prompt is the collaboration's, with Bo's own identity.
+    rig.wait_for("the invitation reached Bo", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[invitation from Ada]"))
+    })
+    .await;
+    let invitation = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[invitation from Ada]"))
+        .expect("the invitation ran");
+    assert!(
+        invitation.starts_with("You are Bo, a Crosspond bot."),
+        "the invited bot runs as itself: {invitation}"
+    );
+    assert!(
+        invitation.contains("## Collaboration thread") && invitation.contains("Fix the pond parser"),
+        "the run knows the thread it was invited into: {invitation}"
+    );
+    assert!(invitation.contains("Host: Ada"), "{invitation}");
+    assert!(
+        !invitation.contains("You are Ada"),
+        "the shared chat's host must not become the guest's identity: {invitation}"
+    );
+    // Nothing was copied into Bo's own conversation.
+    assert!(!rig.ran().iter().any(|prompt| prompt.contains("[invitation from Ada]")
+        && prompt.starts_with("You are Ada")));
+    let _invitation_entry = rig
+        .entries(&collab_chat)
+        .into_iter()
+        .find(|entry| {
+            matches!(&entry.parts[0], zeron_doc::MessagePart::Text { text, .. }
+                if text.starts_with("[invitation from Ada]"))
+        })
+        .expect("the invitation is in the shared transcript");
+    // Reading the invitation does not join Bo: its first sent turn will. The
+    // chat speaks as Bo meanwhile, because the turn is Bo's to decide.
+    let store = rig.core.doc_host.collaborations().expect("ledger wired");
+    let row = store.get(&collaboration_id).unwrap();
+    assert_eq!(row.members[1].status, zeron_proto::collaboration::MemberStatus::Invited);
+    assert!(row.members[1].joined_at.is_none());
+    assert_eq!(row.speaker_bot_id.as_deref(), Some("bo"));
+
+    // Bo answers Ada, addressing Ada in the shared thread.
+    let said = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({ "to": "Ada", "text": "the failing input is an empty operator stack" }),
+        )
+        .await
+        .expect("a member addresses another in the shared chat");
+    assert_eq!(said["botId"], "ada");
+    // Speaking joined Bo to the thread.
+    let joined = store.get(&collaboration_id).unwrap();
+    assert_eq!(
+        joined.members[1].status,
+        zeron_proto::collaboration::MemberStatus::Member
+    );
+    assert!(joined.members[1].joined_at.is_some());
+    rig.wait_for("Bo's turn reached Ada", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("[collaboration from Bo]"))
+    })
+    .await;
+    let answered = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[collaboration from Bo]"))
+        .unwrap();
+    assert!(
+        answered.starts_with("You are Ada, a Crosspond bot."),
+        "identity follows the bot whose turn it is: {answered}"
+    );
+    assert!(
+        answered.contains("Host: Ada (you)"),
+        "the host reads itself as host in the shared thread: {answered}"
+    );
+    assert!(
+        answered.contains("the failing input is an empty operator stack"),
+        "the addressed turn carries the sender's words: {answered}"
+    );
+    // And in the transcript it is Bo's speech, labelled with who asked.
+    let turn_entry = rig
+        .entries(&collab_chat)
+        .into_iter()
+        .find(|entry| {
+            matches!(&entry.parts[0], zeron_doc::MessagePart::Text { text, .. }
+                if text.starts_with("[collaboration from Bo]"))
+        })
+        .expect("the addressed turn is in the shared transcript");
+    assert!(matches!(
+        &turn_entry.parts[0],
+        zeron_doc::MessagePart::Text { text, .. }
+            if text.contains("the failing input is an empty operator stack")
+    ));
+    // Exactly one bot was woken by it, and nobody else in the thread.
+    assert_eq!(
+        rig.ran()
+            .iter()
+            .filter(|prompt| prompt.contains("[collaboration from Bo]"))
+            .count(),
+        1
+    );
+
+    // Ada replies in the same thread, and Bo is the one woken.
+    rig.as_agent(
+        &collab_chat,
+        methods::COLLABORATION_SAY,
+        json!({ "to": "bo", "text": "fix the stack pop and run the fuzz target again" }),
+    )
+    .await
+    .expect("the host addresses the guest");
+    rig.wait_for("Ada's turn reached Bo", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.contains("[collaboration from Ada]")
+                && prompt.contains("fix the stack pop and run the fuzz target again")
+        })
+    })
+    .await;
+    let second = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[collaboration from Ada]"))
+        .unwrap();
+    assert!(second.starts_with("You are Bo, a Crosspond bot."), "{second}");
+    assert!(second.contains("Host: Ada"), "{second}");
+    assert!(!second.contains("Host: Ada (you)"), "{second}");
+
+    // The turn budget: eleven bot turns in (the two addressed turns above, plus
+    // nine counted here), one more is allowed and lands at the budget; the
+    // next is refused, the thread pauses, and the host is told once in its own
+    // conversation.
+    for _ in 0..9 {
+        store.record_bot_turn(&collaboration_id);
+    }
+    rig.as_agent(
+        &collab_chat,
+        methods::COLLABORATION_SAY,
+        json!({ "to": "ada", "text": "one more before the budget" }),
+    )
+    .await
+    .expect("a turn at the budget is still allowed");
+    rig.wait_for("the budget turn ran and Ada holds the thread", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("one more before the budget"))
+    })
+    .await;
+    let refused = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({ "to": "bo", "text": "past the budget" }),
+        )
+        .await
+        .expect_err("a turn past the budget is refused");
+    assert!(refused.contains("paused"), "the refusal says the thread paused: {refused}");
+    rig.wait_for("the host was told the thread paused", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.contains("[collaboration over budget: Fix the pond parser]")
+                && prompt.starts_with("You are Ada")
+        })
+    })
+    .await;
+    let paused = store.get(&collaboration_id).unwrap();
+    assert!(paused.paused);
+    assert_eq!(paused.bot_turns, 12);
+    // A second refused turn does not tell the host again.
+    let refused_again = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({ "to": "bo", "text": "still past the budget" }),
+        )
+        .await
+        .expect_err("a paused thread refuses every turn");
+    assert!(refused_again.contains("paused"), "{refused_again}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        rig.ran()
+            .iter()
+            .filter(|prompt| {
+                prompt.contains("[collaboration over budget: Fix the pond parser]")
+            })
+            .count(),
+        1,
+        "one pause, one notice"
+    );
+
+    // The person writes in the thread, addressing Bo: Bo takes the turn and the
+    // breaker's count starts over.
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": collab_chat, "text": "@Bo the fuzz target is still red — take a look" }),
+    )
+    .await
+    .expect("the person writes in the shared thread");
+    rig.wait_for("the person's message reached Bo", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.contains("@Bo the fuzz target is still red") && prompt.starts_with("You are Bo")
+        })
+    })
+    .await;
+    let resumed = store.get(&collaboration_id).unwrap();
+    assert!(!resumed.paused, "the person's message lets the thread listen again");
+    assert_eq!(resumed.bot_turns, 0);
+    assert_eq!(resumed.speaker_bot_id.as_deref(), Some("bo"));
+
+    // A second collaboration, to decline: Cy is invited, says no, and Ada reads
+    // the decline as a turn.
+    let second_start = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Audit the release notes",
+                "brief": "read them against the changelog",
+                "members": [{ "bot": "cy" }],
+            }),
+        )
+        .await
+        .expect("the host opens a second thread");
+    let second_id = second_start["id"].as_str().unwrap().to_string();
+    let second_chat = second_start["chatId"].as_str().unwrap().to_string();
+    rig.wait_for("the second invitation reached Cy", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[invitation from Ada]")
+            && prompt.contains("Audit the release notes"))
+    })
+    .await;
+    let declined = rig
+        .as_agent(
+            &second_chat,
+            methods::DECLINE_COLLABORATION,
+            json!({ "reason": "the changelog is not mine to audit" }),
+        )
+        .await
+        .expect("an invited member declines");
+    assert_eq!(declined["collaboration"]["members"][1]["status"], "declined");
+    rig.wait_for("Cy's decline reached Ada", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.contains("[invite declined by Cy]")
+                && prompt.contains("the changelog is not mine to audit")
+        })
+    })
+    .await;
+    let declined_row = store.get(&second_id).unwrap();
+    assert_eq!(
+        declined_row.members[1].status,
+        zeron_proto::collaboration::MemberStatus::Declined
+    );
+    // The declined member is not addressable any more.
+    let addressed_to_declined = rig
+        .as_agent(
+            &second_chat,
+            methods::COLLABORATION_SAY,
+            json!({ "to": "Cy", "text": "sure?" }),
+        )
+        .await
+        .expect_err("a declined member cannot be addressed");
+    assert!(addressed_to_declined.contains("no member"), "{addressed_to_declined}");
+
+    // Ada closed it, as its host; the chat is archived and the ledger keeps who
+    // was in it.
+    let closed = rig
+        .as_agent(&second_chat, methods::CLOSE_COLLABORATION, json!({}))
+        .await
+        .expect("the host closes its thread");
+    assert_eq!(closed["collaboration"]["status"], "closed");
+    assert!(closed["collaboration"]["closedAt"].is_string());
+    let archived = rig.core.workspace.chat(&second_chat).unwrap().unwrap();
+    assert!(archived.archived, "a closed thread's chat is archived");
+    let after_close = rig
+        .as_agent(
+            &second_chat,
+            methods::COLLABORATION_SAY,
+            json!({ "to": "cy", "text": "too late" }),
+        )
+        .await
+        .expect_err("a closed thread refuses turns");
+    assert!(after_close.contains("closed"), "{after_close}");
+
+    // The thread's work never leaked into the bot that only declined it, and
+    // identity followed the bot in every run: nobody else's words came with
+    // somebody else's name.
+    assert!(!rig.ran().iter().any(|prompt| {
+        prompt.starts_with("You are Cy") && prompt.contains("Fix the pond parser")
+    }));
+    let _ = (bo_chat, cy_chat);
+    rig.core.shutdown().await;
+}
