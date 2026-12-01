@@ -135,6 +135,10 @@ each run in it speaks as the member whose turn it is.**
    host's *own* conversation with what to tell the person. A paused thread
    refuses every further turn until the person writes in it. The refusal is a
    tool error the model reads inside its turn, so the escalation is not silent.
+   A question and its answer are turns like any other — the expectation path
+   adds no side channel — so an interrogation loop is bounded by the same
+   budget, and the breaker is what makes the structural addressing safe rather
+   than merely tidy.
 
 8. **Mail stays, as the loose channel; work defaults here.** ADR 0008's
    `message_bot` is unchanged — a heads-up, a pointer, one question that closes
