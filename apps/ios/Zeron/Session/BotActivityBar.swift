@@ -115,15 +115,20 @@ final class BotActivityBar: UIView {
         chipRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for task in tasks.prefix(3) {
             let status = BotActivityStatus(task: task.status)
+            let stage = task.stage.flatMap { $0.isEmpty ? nil : $0 }
             let chip = BotChip(
+                // Stage and age share the line: what it is walking, and how
+                // long it has been there.
                 title: Self.title(task.title, fallback: "Task"),
-                detail: Self.age(for: task, status: status),
+                detail: [stage, Self.age(for: task, status: status)].compactMap { $0 }.joined(separator: " · "),
                 status: status,
                 height: Self.chipsHeight,
                 titleSize: 13.5
             )
             chip.accessibilityIdentifier = "bot-task-chip"
-            chip.accessibilityLabel = "\(status.word): \(Self.title(task.title, fallback: "Task"))"
+            chip.accessibilityLabel = [status.word, Self.title(task.title, fallback: "Task"), stage]
+                .compactMap { $0 }
+                .joined(separator: ", ")
             chip.addAction(UIAction { [weak self] _ in self?.onTask?(task) }, for: .touchUpInside)
             chipRow.addArrangedSubview(chip)
         }
