@@ -916,7 +916,11 @@ function M.chat_of(id: string): { title: string, mark: string?, status: string?,
 		title = if title ~= "" then title else string.sub(id, 1, 8),
 		mark = found.agent,
 		status = status,
-		detail = sessions.ran_on(found),
+		-- (A collaboration thread among the host's child chats says what it is,
+		-- as its tray row does, ADR 0034 / issue #159.)
+		detail = if found.child_kind == "collaboration"
+			then locale.s("ds.chat.collaboration_child")
+			else sessions.ran_on(found),
 	}
 end
 

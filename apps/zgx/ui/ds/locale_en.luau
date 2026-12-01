@@ -1015,4 +1015,5 @@ return {
 	["ds.backstage.task.input"] = "{title} asks you",
 	["ds.backstage.task.queued"] = "{title} is queued",
 	["ds.backstage.task.running"] = "{title} is still running",
+	["ds.chat.collaboration_child"] = "Collaboration thread",
 } :: { [string]: string }

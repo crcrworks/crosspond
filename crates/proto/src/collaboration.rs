@@ -192,9 +192,13 @@ pub fn prompt(collaboration: &Collaboration, bot_id: &str) -> String {
          anyone is for the host.\n\
          - After {budget} bot turns in a row without the person, the thread pauses and \
          the host is told: do not try to keep it going.\n\n\
-         Please use a collaboration thread for multi-turn work with another bot. \
-         `message_bot` mail is the loose one-shot channel and is not where a \
-         back-and-forth belongs.\n",
+         Work with another bot starts here, not in its own conversation: a \
+         collaboration thread is the default for anything that takes more than \
+         one exchange — handing work over, being handed it, or answering about \
+         it. `message_bot` mail is only a loose, one-shot note (a heads-up, a \
+         pointer, a question that closes in its answer), never a place for work \
+         that spans turns. A person naming a bot in a chat is not this: that is \
+         a mention, and the bot answers it in that chat.\n",
         title = collaboration.title,
         host = host,
         yours = if is_host { " (you)" } else { "" },

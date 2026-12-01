@@ -119,7 +119,23 @@ each run in it speaks as the member whose turn it is.**
    refuses every further turn until the person writes in it. The refusal is a
    tool error the model reads inside its turn, so the escalation is not silent.
 
-8. **Closing is the host's, and keeps the history.** `CloseCollaboration` marks
+8. **Mail stays, as the loose channel; work defaults here.** ADR 0008's
+   `message_bot` is unchanged — a heads-up, a pointer, one question that closes
+   in its answer — but it is no longer where work with another bot travels.
+   **The default for a piece of work is a collaboration thread**: handing a bot
+   work, being handed work, and everything that takes more than one exchange.
+   Both tools' descriptions and the identity prompt say it in those words, so a
+   bot reaching for `message_bot` for a back-and-forth is steered to
+   `start_collaboration` instead of learning it from the person's impatience.
+
+9. **A person's mention is not a collaboration.** Naming a bot in a chat
+   (`@Bo`) keeps exactly the semantics issue #7 gave it: a `[mention]` turn
+   handed to that bot, whose answer comes back into the same conversation. A
+   mention never opens a collaboration thread and never needs one. The thread is
+   how *bots* bundle work between themselves; the person's lightweight reach for
+   a bot stays a mention, because a person who wanted a room would make a chat.
+
+10. **Closing is the host's, and keeps the history.** `CloseCollaboration` marks
    the row closed, records when, and archives the chat so no further turn is
    delivered there. Members stay on record: a closed thread is history, not a
    deletion. Other members say what they found and let the host close it.
@@ -132,9 +148,12 @@ backstage notice row, not speech (ADR 0032).
 ## Consequences
 
 - Joint work has a home the person can open, read whole, and write in, instead
-  of two half-conversations. `message_bot` remains the loose one-shot channel;
-  its tool text and the identity prompt now point multi-turn work at
-  `start_collaboration`.
+  of two half-conversations. Mail is not removed, only demoted: `message_bot`
+  stays the loose one-shot channel, and both tools' words and the identity
+  prompt say that work belongs in a thread. A bot that mails a back-and-forth
+  instead of opening one is doing the thing this ADR names as wrong — the
+  prompt's etiquette is what makes the default reachable before the person has
+  to ask.
 - A bot's memory, model and skills still apply inside the thread, because the
   run is still that bot's. Its *authority* (threads, tasks, automations, mail)
   does not: work that needs those is done in its own conversation, which the

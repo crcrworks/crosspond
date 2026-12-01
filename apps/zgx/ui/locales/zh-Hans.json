@@ -4481,5 +4481,6 @@
   "ds.backstage.task.stopped": "{title} stopped",
   "ds.backstage.task.input": "{title} asks you",
   "ds.backstage.task.queued": "{title} is queued",
-  "ds.backstage.task.running": "{title} is still running"
+  "ds.backstage.task.running": "{title} is still running",
+  "ds.chat.collaboration_child": "协作会话"
 }

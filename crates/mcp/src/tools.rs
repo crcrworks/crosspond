@@ -1124,9 +1124,10 @@ The person reads every bot-to-bot exchange.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
 Write to another bot, loosely and in your own words: a question, a finding, a heads-up — one note, \
-landing in that bot's own conversation. For work that takes more than one exchange, use \
-`start_collaboration` instead: one shared thread you host, so the back-and-forth is not split across \
-two conversations. The person \
+landing in that bot's own conversation. This is the loose channel, not the one work travels on: \
+anything that takes more than one exchange — handing a bot a piece of work, or being handed one — \
+belongs in a collaboration thread you host (`start_collaboration`), so the back-and-forth is not \
+split across two conversations. The person \
 reads it (it shows in both conversations), and the bot is woken with it as a `[message from …]` \
 turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
 of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
@@ -1137,8 +1138,9 @@ belongs in your own answer to them.";
 const START_COLLABORATION_DESCRIPTION: &str = "\
 Open a collaboration thread: one shared conversation, with you as its host, that you invite other \
 bots into so you can work on a piece of work together — ask one, are asked back, hand over, answer, \
-put two heads on it. Use it when the work takes more than one exchange with another bot; `message_bot` \
-is the loose one-shot note and is not where a back-and-forth belongs. The thread is a chat of its \
+put two heads on it. This is the default for work with another bot: anything that takes more than one \
+exchange belongs here, not in that bot's conversation; `message_bot` is only the loose one-shot \
+note. The thread is a chat of its \
 own (the person sees it under your conversation, reads every word, and can write in it), each member \
 runs with its own identity and model there, and nothing is copied into anyone's conversation. Name \
 the `members` to invite (ids or exact names; `list_bots` shows them) and put the work in `brief`: the \
