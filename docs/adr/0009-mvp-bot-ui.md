@@ -105,6 +105,11 @@ Three questions had no answer in the code:
    has threads at all (an archive with nothing in it is not a place), so the
    history stays one click from the conversation without a new window.
 
+   *(Amended, issue #164: a bot's conversation shows the archive as its
+   pane's own nested view, behind its All threads row, not as a tab —
+   [ADR 0036](0036-the-archive-nests-in-the-bot-pane.md). The `bot_threads`
+   tab kind itself stays.)*
+
 5. **Threads are read on a change, not on a clock.** The engine has no
    `WatchBotThreads`; adding one is a separate change. Until then
    `apps/zgx/src/sessions.rs` answers a `sessions.bot_threads {chat}` action

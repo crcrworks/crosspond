@@ -1454,9 +1454,6 @@ M.Panel = ui.component(function(props: Props): Node
 					M.open_lane_tab(sid, { kind = "subagent", id = child, title = title, data = { parent = sid } })
 				end
 			end,
-			archive = function()
-				state.open(k, "bot_threads")
-			end,
 			open_kind = function(kind: string)
 				open_kind(kind :: state.Kind)
 			end,

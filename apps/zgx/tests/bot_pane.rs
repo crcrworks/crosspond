@@ -188,8 +188,10 @@ fn the_all_threads_row_opens_the_archive_of_every_thread() {
     assert!(tree.contains("Measure the transcript's layout"), "{tree}");
     assert!(tree.contains("Audit the parser's fuzz targets"), "{tree}");
     assert!(tree.contains("Check the release notes"), "{tree}");
-    // (A tab is in front now: the strip is back, and the tab bar with it.)
-    assert!(app.find("#panel-strip").is_some(), "{tree}");
+    // (The archive is the pane's own nested view (issue #164): its back row
+    // stands over the list, and no tab of its own was opened.)
+    assert!(app.find("#panel-bot-info-archive-view").is_some(), "{tree}");
+    assert!(app.find("#panel-bot-info-archive-back").is_some(), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

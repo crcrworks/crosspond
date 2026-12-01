@@ -88,10 +88,14 @@ threads' mode-switch button goes away".
 
 6. **The old entry is gone.** The panel home no longer offers the archive as
    one of its choices (`has_threads`, `panel-open-bot-threads`), and the
-   `panel.empty.bot_threads` row is gone with it. The archive tab itself stays:
+   `panel.empty.bot_threads` row is gone with it. The archive itself stays:
    it is what the **All threads** row opens, and what lists settled threads
    beside the running ones — but it is entered from the bot's pane, never from
    a mode switch.
+
+   *(Amended, issue #164: the archive is the pane's own nested view now, a
+   back row over the same list, rather than a tab the pane opens —
+   [ADR 0036](0036-the-archive-nests-in-the-bot-pane.md).)*
 
 7. **The threads are still read on a change, never on a clock.** The pane reads
    through `account/bot_threads` (`follow(chat, stamp)`, the same stamp the

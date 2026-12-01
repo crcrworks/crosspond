@@ -1,9 +1,10 @@
 --!strict
 -- Which view a bot's pane shows (ADR 0016, issue #117): "ops" (the bot at
--- work), "settings" (its own settings, behind the gear), or "task:<id>" — one
--- unit of work's detail, opened by a click on its chip over the composer or on
--- its row in the pane's Tasks section, and left by the same back arrow the
--- settings view has.
+-- work), "settings" (its own settings, behind the gear), "archive" (every
+-- thread it started, entered from the All threads row and left by its back
+-- row — issue #164), or "task:<id>" — one unit of work's detail, opened by a
+-- click on its chip over the composer or on its row in the pane's Tasks
+-- section, and left by the same back arrow the settings view has.
 --
 -- Kept outside the pane, per conversation, so a reload, a template swapped in,
 -- or the pane built again finds it where it was — and so the composer's chips
@@ -15,6 +16,10 @@ local view = ui.state("panel_bot_info_view", {} :: { [string]: string })
 
 M.OPS = "ops"
 M.SETTINGS = "settings"
+-- The pane's nested archive of every thread it started (issue #164): the same
+-- list the panel's `bot_threads` tab draws, shown inside the pane rather than
+-- as a dead-end view of its own.
+M.ARCHIVE = "archive"
 
 -- The view `chat`'s pane shows, "ops" until one is asked for.
 function M.of(chat: string?): string
