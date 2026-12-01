@@ -12905,8 +12905,9 @@ public struct ReplyExpectationSummary: Equatable, Hashable {
     public var subject: String
     public var body: String
     /**
-     * Wire status: `open`, `answered`, `declined`, `cancelled`,
-     * `undeliverable`.
+     * Wire status: `pending`, `answered`, `declined`, `cancelled`,
+     * `undeliverable` (the host emits `pending`; `open` is only a parse alias,
+     * so switch on `pending` for a wait still owed).
      */
     public var status: String
     public var checkAtMs: Int64
@@ -12921,8 +12922,9 @@ public struct ReplyExpectationSummary: Equatable, Hashable {
     // declare one manually.
     public init(expectationId: String, senderBotId: String, senderChatId: String, recipientBotId: String, recipientChatId: String, subject: String, body: String, 
         /**
-         * Wire status: `open`, `answered`, `declined`, `cancelled`,
-         * `undeliverable`.
+         * Wire status: `pending`, `answered`, `declined`, `cancelled`,
+         * `undeliverable` (the host emits `pending`; `open` is only a parse alias,
+         * so switch on `pending` for a wait still owed).
          */status: String, checkAtMs: Int64, 
         /**
          * How the wait ended, once it did.

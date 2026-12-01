@@ -215,8 +215,8 @@ pub struct ReplyExpectationSummary {
     pub subject: String,
     #[serde(default)]
     pub body: String,
-    /// Wire status: `open`, `answered`, `declined`, `cancelled`,
-    /// `undeliverable`.
+    /// Wire status: `pending`, `answered`, `declined`, `cancelled`,
+    /// `undeliverable` (the host emits `pending`; `open` is only a parse alias).
     pub status: String,
     pub check_at: DateTime<Utc>,
     #[serde(default)]
@@ -723,6 +723,24 @@ mod tests {
             rows[0].closing.as_ref().map(|c| c.resolution.as_str()),
             Some("declined")
         );
+
+        // A wait still owed arrives as `pending` — the host never writes `open`
+        // (`open` is only a parse alias), so an app switching on these docs must
+        // match this word.
+        let value = json!({
+            "expectations": [{
+                "id": "reply-2", "senderBotId": "ada", "senderChatId": "chat-ada",
+                "recipientBotId": "pond", "recipientChatId": "chat-pond",
+                "subject": "the parser", "status": "pending",
+                "checkAt": "2026-11-30T01:00:00Z",
+                "createdAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z"
+            }]
+        });
+        let rows: Vec<ReplyExpectationSummary> =
+            decode_list(methods::LIST_REPLY_EXPECTATIONS, "expectations", value).unwrap();
+        assert_eq!(rows[0].status, "pending");
+        assert!(rows[0].closing.is_none());
     }
 
     #[test]

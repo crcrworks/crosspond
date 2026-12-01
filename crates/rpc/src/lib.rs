@@ -566,11 +566,13 @@ pub mod methods {
     /// alreadyClosed}`: the asking bot no longer needs the answer, and closes
     /// its own wait. The recipient is not told; nothing was owed to it.
     pub const CANCEL_REPLY: &str = "CancelReply";
-    /// `MentionBots {chatId, text}` → `{mentions, unresolved}`: hand a message
-    /// to every bot it names with `@handle`, from any conversation. Each named
-    /// bot gets one `[mention in …]` turn in its own conversation (or
+    /// `MentionBots {chatId, text, title?}` → `{mentions, unresolved}`: hand a
+    /// message to every bot it names with `@handle`, from any conversation. Each
+    /// named bot gets one `[mention in …]` turn in its own conversation (or
     /// `[mention]` when the message was typed there), and its reply is posted
-    /// back into `chatId` attributed to it. A handle that names no bot — or
+    /// back into `chatId` attributed to it. `title` names the conversation in
+    /// that label when the caller knows a better one than the chat row's own. A
+    /// handle that names no bot — or
     /// more than one — is refused by name in `unresolved`, and nothing is
     /// created for it: no bot, no chat, no turn.
     pub const MENTION_BOTS: &str = "MentionBots";

@@ -1116,8 +1116,9 @@ pub struct ReplyExpectationSummary {
     pub recipient_chat_id: String,
     pub subject: String,
     pub body: String,
-    /// Wire status: `open`, `answered`, `declined`, `cancelled`,
-    /// `undeliverable`.
+    /// Wire status: `pending`, `answered`, `declined`, `cancelled`,
+    /// `undeliverable` (the host emits `pending`; `open` is only a parse alias,
+    /// so switch on `pending` for a wait still owed).
     pub status: String,
     pub check_at_ms: i64,
     /// How the wait ended, once it did.
