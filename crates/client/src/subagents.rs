@@ -362,6 +362,7 @@ mod tests {
     fn lists_spawns_with_their_own_lifecycle() {
         let entry = Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "m1".into(),
             role: MessageRole::Assistant,

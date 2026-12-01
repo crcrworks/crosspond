@@ -142,6 +142,7 @@ mod tests {
     fn entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,

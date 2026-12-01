@@ -523,6 +523,23 @@ do
 			sessions.now:set(now)
 		end,
 	}
+	-- A collaboration thread (issue #159, ADR 0036) under s2: a chat two bots
+	-- and the person speak in, so its tray row says what it is — apart from
+	-- the chats s2 started for one agent.
+	ui.command {
+		id = "collaboration_child",
+		title = "s2 has a collaboration thread under it, and a subagent besides",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k8", parent = "s2", title = "Fix the pond parser", device = "mac", bot = "Ada", status = "working", updated = 20, created = 20, child_kind = "collaboration" },
+				{ id = "k1", parent = "s2", title = "audit the parser", device = "mac", status = "working", updated = 10, created = 10, child_kind = "subagent" },
+			}
+			now.children = children
+			sessions.now:set(now)
+		end,
+	}
 	-- s2 delegated to two children on other providers, one on another device,
 	-- which asks to run a command (as the host says it); answers are noted
 	-- (`respond_child:<chat>:<request>:<decision>`), stops too.

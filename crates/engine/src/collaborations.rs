@@ -1,0 +1,527 @@
+//! The collaboration ledger (issue #159): the collaboration threads this
+//! device hosts — who is in each one, whose turn it is, and whether the
+//! breaker has paused it.
+//!
+//! A collaboration is a chat, so its transcript and turns are the doc host's
+//! and the turn queue's. What is *not* in either is the membership: who was
+//! invited, who joined, who declined, and how many bot turns have gone by
+//! without the person. That is this file, beside `bot-turns.json`, because it
+//! is the same kind of thing: device-local coordination state that must survive
+//! a restart, written before anything acts on it.
+//!
+//! Nothing here decides anything. The calls in `rpc/collaborations.rs` and the
+//! turn queue's hand-over are what move a row; this store only keeps it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use zeron_proto::collaboration::{
+    Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET, Member, MemberStatus,
+};
+
+/// Kept rows: a closed collaboration is history, not a reason to grow forever.
+const KEEP_CLOSED: usize = 200;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct State {
+    collaborations: Vec<Collaboration>,
+}
+
+/// What to write: the chat is made by the caller (the RPC), the ledger only
+/// records the thread it made.
+#[derive(Debug, Clone)]
+pub struct NewCollaboration {
+    pub chat_id: String,
+    pub host_bot_id: String,
+    pub host_chat_id: String,
+    pub title: String,
+    pub brief: String,
+    /// `(bot_id, name)`, guests only: the host is added as the first member by
+    /// [`open`](CollaborationStore::open_thread).
+    pub invited: Vec<(String, String)>,
+}
+
+/// The store ([`crate::doc_host::DocHost`] hands it out).
+#[derive(Clone)]
+pub struct CollaborationStore {
+    inner: Arc<Store>,
+}
+
+struct Store {
+    path: PathBuf,
+    state: Mutex<State>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl CollaborationStore {
+    /// Open the ledger under a store root (`{store root}/collaborations.json`).
+    /// A file that cannot be read costs the rows, not the engine.
+    pub fn open(store_root: &Path) -> Self {
+        let path = store_root.join("collaborations.json");
+        let state: State = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| match serde_json::from_slice(&bytes) {
+                Ok(state) => Some(state),
+                Err(error) => {
+                    tracing::error!(%error, "collaboration rows couldn't be read; starting over");
+                    None
+                }
+            })
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Store {
+                path,
+                state: Mutex::new(state),
+            }),
+        }
+    }
+
+    /// The id a thread made now is written under. Separate from the write so a
+    /// chat can be created under it first.
+    pub fn next_id(&self) -> String {
+        format!("collaboration-{}", crate::new_id())
+    }
+
+    /// Write a thread down. Durable before it is acted on.
+    pub fn open_thread(&self, id: &str, new: NewCollaboration) -> Collaboration {
+        let now = Utc::now();
+        let mut members = vec![Member {
+            bot_id: new.host_bot_id.clone(),
+            name: String::new(),
+            status: MemberStatus::Member,
+            invited_at: now,
+            joined_at: Some(now),
+        }];
+        members.extend(new.invited.into_iter().map(|(bot_id, name)| Member {
+            bot_id,
+            name,
+            status: MemberStatus::Invited,
+            invited_at: now,
+            joined_at: None,
+        }));
+        let row = Collaboration {
+            id: id.to_string(),
+            chat_id: new.chat_id,
+            host_bot_id: new.host_bot_id,
+            host_chat_id: new.host_chat_id,
+            title: new.title,
+            brief: new.brief,
+            members,
+            status: CollaborationStatus::Open,
+            speaker_bot_id: None,
+            bot_turns: 0,
+            turn_budget: DEFAULT_TURN_BUDGET,
+            paused: false,
+            created_at: now,
+            closed_at: None,
+        };
+        self.update(|state| {
+            state.collaborations.push(row.clone());
+            row.clone()
+        })
+    }
+
+    /// The host's name, when the caller knows it: the prompt prints names.
+    pub fn name_host(&self, id: &str, name: &str) {
+        self.update(|state| {
+            if let Some(row) = state.collaborations.iter_mut().find(|row| row.id == id)
+                && let Some(host) = row.members.first_mut()
+            {
+                host.name = name.to_string();
+            }
+        });
+    }
+
+    pub fn get(&self, id: &str) -> Option<Collaboration> {
+        lock(&self.inner.state)
+            .collaborations
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+    }
+
+    /// The thread speaking in `chat_id`, when that chat is a collaboration's.
+    pub fn by_chat(&self, chat_id: &str) -> Option<Collaboration> {
+        lock(&self.inner.state)
+            .collaborations
+            .iter()
+            .find(|row| row.chat_id == chat_id)
+            .cloned()
+    }
+
+    /// Every row, newest first (a bot's list and the app's).
+    pub fn all(&self) -> Vec<Collaboration> {
+        let mut rows = lock(&self.inner.state).collaborations.clone();
+        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        rows
+    }
+
+    /// The open threads one bot is a member of, newest first.
+    pub fn of_bot(&self, bot_id: &str) -> Vec<Collaboration> {
+        self.all()
+            .into_iter()
+            .filter(|row| row.is_open() && row.member(bot_id).is_some())
+            .collect()
+    }
+
+    /// Resolve a collaboration by id, unique id prefix, its chat's id, or (as a
+    /// last resort) its exact title among the open ones. An ambiguous key is
+    /// refused rather than guessed, like every other lookup here.
+    pub fn resolve(&self, key: &str) -> Result<Option<Collaboration>, String> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let rows = lock(&self.inner.state).collaborations.clone();
+        if let Some(row) = rows
+            .iter()
+            .find(|row| row.id == key || row.chat_id == key)
+        {
+            return Ok(Some(row.clone()));
+        }
+        let by_prefix: Vec<&Collaboration> = rows.iter().filter(|row| row.id.starts_with(key)).collect();
+        match by_prefix.as_slice() {
+            [one] => return Ok(Some((*one).clone())),
+            [] => {}
+            several => {
+                return Err(format!(
+                    "{key} fits {} collaborations: {} — name one by its full id",
+                    several.len(),
+                    several.iter().map(|row| row.id.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+        let by_title: Vec<&Collaboration> = rows
+            .iter()
+            .filter(|row| row.is_open() && row.title == key)
+            .collect();
+        match by_title.as_slice() {
+            [one] => Ok(Some((*one).clone())),
+            [] => Ok(None),
+            several => Err(format!(
+                "{key} fits {} collaborations: {} — name one by its full id",
+                several.len(),
+                several.iter().map(|row| row.id.as_str()).collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+
+    /// Whose turn the chat is about to run. Set before a turn is handed over
+    /// (and when the person speaks), because the run's identity is read from
+    /// it — identity follows the bot, not the chat (ADR 0036).
+    pub fn set_speaker(&self, id: &str, bot_id: &str) -> Option<Collaboration> {
+        self.change(id, |row| {
+            row.speaker_bot_id = Some(bot_id.to_string());
+        })
+    }
+
+    /// The speaker and where the thread stands, when it is still open.
+    pub fn speaker(&self, chat_id: &str) -> Option<String> {
+        self.by_chat(chat_id)
+            .filter(Collaboration::is_open)
+            .and_then(|row| row.speaker_bot_id)
+    }
+
+    /// An invited member took its turn: it is in the thread now. The first
+    /// turn of a member is what joins it (an invitation is not standing).
+    pub fn accept(&self, id: &str, bot_id: &str) -> Option<Collaboration> {
+        self.change(id, |row| {
+            if let Some(member) = row.members.iter_mut().find(|member| member.bot_id == bot_id)
+                && member.status == MemberStatus::Invited
+            {
+                member.status = MemberStatus::Member;
+                member.joined_at = Some(Utc::now());
+            }
+        })
+    }
+
+    /// A member said no. `None` when it was not invited, or already answered.
+    pub fn decline(&self, id: &str, bot_id: &str) -> Option<Collaboration> {
+        let mut declined = false;
+        let row = self.change(id, |row| {
+            if let Some(member) = row.members.iter_mut().find(|member| member.bot_id == bot_id)
+                && member.status == MemberStatus::Invited
+            {
+                member.status = MemberStatus::Declined;
+                declined = true;
+            }
+        });
+        row.filter(|_| declined)
+    }
+
+    /// The host closed the thread. Idempotent: closing a closed thread changes
+    /// nothing (and says so through the unchanged row).
+    pub fn close(&self, id: &str, at: DateTime<Utc>) -> Option<Collaboration> {
+        self.change(id, |row| {
+            if row.is_open() {
+                row.status = CollaborationStatus::Closed;
+                row.closed_at = Some(at);
+            }
+        })
+    }
+
+    /// Count a bot turn against the breaker. Returns the row as it stands now,
+    /// so the caller can read used/budget from one place.
+    pub fn record_bot_turn(&self, id: &str) -> Option<Collaboration> {
+        self.change(id, |row| {
+            row.bot_turns = row.bot_turns.saturating_add(1);
+        })
+    }
+
+    /// The person said something in the thread: the breaker's count starts
+    /// over and a paused thread listens again.
+    pub fn person_spoke(&self, id: &str) -> Option<Collaboration> {
+        self.change(id, |row| {
+            row.bot_turns = 0;
+            row.paused = false;
+        })
+    }
+
+    /// Pause the thread, once: `true` for the call that fired the breaker.
+    pub fn pause(&self, id: &str) -> bool {
+        let mut fired = false;
+        self.change(id, |row| {
+            if !row.paused {
+                row.paused = true;
+                fired = true;
+            }
+        });
+        fired
+    }
+
+    /// Apply `change` to one row and keep what it left on disk before anyone
+    /// acts on it.
+    fn change(&self, id: &str, change: impl FnOnce(&mut Collaboration)) -> Option<Collaboration> {
+        self.update(|state| {
+            let row = state.collaborations.iter_mut().find(|row| row.id == id)?;
+            change(row);
+            Some(row.clone())
+        })
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let mut state = lock(&self.inner.state);
+        let out = change(&mut state);
+        let closed = state
+            .collaborations
+            .iter()
+            .filter(|row| !row.is_open())
+            .count();
+        if closed > KEEP_CLOSED {
+            // Drop the oldest closed rows; open threads are never pruned.
+            let mut seen = 0usize;
+            state.collaborations.retain(|row| {
+                if row.is_open() {
+                    return true;
+                }
+                seen += 1;
+                seen > closed - KEEP_CLOSED
+            });
+        }
+        let written = serde_json::to_vec(&*state)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                let tmp = self.inner.path.with_extension("json.tmp");
+                std::fs::write(&tmp, bytes)?;
+                std::fs::rename(&tmp, &self.inner.path)
+            });
+        if let Err(error) = written {
+            tracing::error!(%error, "collaboration rows weren't saved");
+        }
+        out
+    }
+}
+
+/// The event a fired breaker carries to the host: one line naming the thread,
+/// with what to do about it.
+pub fn over_budget_body(row: &Collaboration) -> String {
+    format!(
+        "The collaboration thread \"{}\" paused after {} bot turns in a row without \
+         the person. Tell them where it stands; it listens again when they write in it.",
+        row.title, row.bot_turns
+    )
+}
+
+/// A bot turn in a collaboration hung on the breaker: it may not be delivered,
+/// and the host is owed the reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Budget {
+    /// Under the budget: the turn may be queued.
+    Ok,
+    /// At the budget: this turn is the one that pauses the thread and tells the
+    /// host, and nothing is queued.
+    Refused,
+}
+
+/// Read the breaker from the row: a paused thread refuses everything, one at
+/// its budget refuses the next turn.
+pub fn budget(row: &Collaboration) -> Budget {
+    if row.paused || row.bot_turns >= row.turn_budget {
+        Budget::Refused
+    } else {
+        Budget::Ok
+    }
+}
+
+/// The thread's `chat_id`s, for a lookup that only has a chat.
+pub fn chats(rows: &[Collaboration]) -> HashMap<String, String> {
+    rows.iter()
+        .map(|row| (row.chat_id.clone(), row.id.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, CollaborationStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CollaborationStore::open(dir.path());
+        (dir, store)
+    }
+
+    fn thread(store: &CollaborationStore) -> Collaboration {
+        store.open_thread(
+            &store.next_id(),
+            NewCollaboration {
+                chat_id: "collab-chat".into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Fix the pond".into(),
+                brief: "the fuzz target is red".into(),
+                invited: vec![("bo".into(), "Bo".into())],
+            },
+        )
+    }
+
+    #[test]
+    fn a_thread_is_written_down_with_its_host_and_guests() {
+        let (dir, store) = store();
+        let row = thread(&store);
+        assert_eq!(row.members.len(), 2);
+        assert_eq!(row.members[0].bot_id, "ada");
+        assert_eq!(row.members[0].status, MemberStatus::Member);
+        assert_eq!(row.members[1].status, MemberStatus::Invited);
+        assert!(row.is_open());
+        // And it survives the engine going away.
+        drop(store);
+        let reopened = CollaborationStore::open(dir.path());
+        let kept = reopened.by_chat("collab-chat").expect("kept");
+        assert_eq!(kept.id, row.id);
+        assert_eq!(kept.title, "Fix the pond");
+        assert_eq!(kept.turn_budget, DEFAULT_TURN_BUDGET);
+    }
+
+    #[test]
+    fn a_guest_joins_by_taking_its_first_turn_and_can_decline_instead() {
+        let (_dir, store) = store();
+        let row = thread(&store);
+        assert_eq!(
+            store.accept(&row.id, "bo").unwrap().members[1].status,
+            MemberStatus::Member
+        );
+        assert!(store.accept(&row.id, "bo").unwrap().members[1].joined_at.is_some());
+        // A second thread, to decline in.
+        let other = store.open_thread(
+            &store.next_id(),
+            NewCollaboration {
+                chat_id: "other".into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Audit".into(),
+                brief: String::new(),
+                invited: vec![("cy".into(), "Cy".into())],
+            },
+        );
+        assert_eq!(
+            store.decline(&other.id, "cy").unwrap().member("cy").unwrap().status,
+            MemberStatus::Declined
+        );
+        // Only an invited member can decline, and only once.
+        assert!(store.decline(&other.id, "cy").is_none());
+        assert!(store.decline(&other.id, "ada").is_none());
+    }
+
+    #[test]
+    fn the_breaker_counts_bot_turns_and_the_person_resets_it() {
+        let (_dir, store) = store();
+        let row = thread(&store);
+        for _ in 0..2 {
+            store.record_bot_turn(&row.id);
+        }
+        let counted = store.get(&row.id).unwrap();
+        assert_eq!(counted.bot_turns, 2);
+        assert_eq!(budget(&counted), Budget::Ok);
+        // The person writes: the count starts over.
+        assert_eq!(store.person_spoke(&row.id).unwrap().bot_turns, 0);
+        // At the budget the next turn is refused, and the pause fires once.
+        let mut full = store.get(&row.id).unwrap();
+        full.bot_turns = full.turn_budget;
+        store.change(&row.id, |row| row.bot_turns = full.turn_budget);
+        assert_eq!(budget(&store.get(&row.id).unwrap()), Budget::Refused);
+        assert!(store.pause(&row.id), "pauses once");
+        assert!(!store.pause(&row.id), "a second turn does not pause again");
+        assert!(store.get(&row.id).unwrap().paused);
+        // A person's message lets it listen again.
+        let resumed = store.person_spoke(&row.id).unwrap();
+        assert!(!resumed.paused);
+        assert_eq!(budget(&resumed), Budget::Ok);
+    }
+
+    #[test]
+    fn closing_is_idempotent_and_survives_a_restart() {
+        let (dir, store) = store();
+        let row = thread(&store);
+        let closed = store.close(&row.id, Utc::now()).unwrap();
+        assert!(!closed.is_open());
+        assert!(closed.closed_at.is_some());
+        let again = store.close(&row.id, Utc::now()).unwrap();
+        assert_eq!(again.closed_at, closed.closed_at);
+        drop(store);
+        assert!(!CollaborationStore::open(dir.path()).get(&row.id).unwrap().is_open());
+    }
+
+    #[test]
+    fn a_key_resolves_by_id_prefix_chat_or_title_and_an_ambiguous_one_is_refused() {
+        let (_dir, store) = store();
+        let row = thread(&store);
+        assert_eq!(store.resolve(&row.id).unwrap().unwrap().id, row.id);
+        assert_eq!(store.resolve("collab-chat").unwrap().unwrap().id, row.id);
+        assert_eq!(store.resolve("Fix the pond").unwrap().unwrap().id, row.id);
+        assert!(store.resolve("nope").unwrap().is_none());
+        // Two open threads with one title: refused, not guessed.
+        store.open_thread(
+            &store.next_id(),
+            NewCollaboration {
+                chat_id: "second".into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Fix the pond".into(),
+                brief: String::new(),
+                invited: vec![],
+            },
+        );
+        let error = store.resolve("Fix the pond").unwrap_err();
+        assert!(error.contains("fits 2 collaborations"), "{error}");
+    }
+
+    #[test]
+    fn an_unreadable_ledger_costs_the_rows_not_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("collaborations.json"), b"{ not json").unwrap();
+        let store = CollaborationStore::open(dir.path());
+        assert!(store.all().is_empty());
+        assert!(store.by_chat("x").is_none());
+        assert!(store.get("x").is_none());
+        // And it is usable straight away.
+        let row = thread(&store);
+        assert_eq!(store.get(&row.id).unwrap().id, row.id);
+    }
+}

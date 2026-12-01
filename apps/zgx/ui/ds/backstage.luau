@@ -40,8 +40,11 @@ export type Notice = {
 	name: string?,
 	tasks: { Task }?,
 	open: number?,
-	-- A bot that was asked and declined to answer (issue #79).
+	-- A bot that was asked and declined to answer (issue #79), and one that
+	-- declined a collaboration's invitation (issue #159).
 	from: string?,
+	-- A collaboration thread that paused after its turn budget (issue #159).
+	thread: string?,
 	-- A question this conversation's bot asked and is still waiting on
 	-- (issue #79): the question in one line, and how long it has waited.
 	subject: string?,
@@ -116,6 +119,14 @@ local function words(m: Message): string
 		return locale.s("ds.transcript.notice.declined", {
 			from = if (n.from or "") ~= "" then n.from else locale.s("ds.backstage.a_bot"),
 		})
+	elseif n.kind == "invite_declined" then
+		return locale.s("ds.transcript.notice.invite_declined", {
+			from = if (n.from or "") ~= "" then n.from else locale.s("ds.backstage.a_bot"),
+		})
+	elseif n.kind == "over_budget" then
+		return locale.s("ds.transcript.notice.over_budget", {
+			thread = if (n.thread or "") ~= "" then n.thread else locale.s("ds.backstage.a_thread"),
+		})
 	elseif n.kind == "waiting" then
 		return locale.s("ds.backstage.waiting", {
 			to = if (n.to or "") ~= "" then n.to else locale.s("ds.backstage.a_bot"),
@@ -149,6 +160,10 @@ local function glyph(m: Message): string
 		return "calendar"
 	elseif kind == "declined" then
 		return "close-circle"
+	elseif kind == "invite_declined" then
+		return "close-circle"
+	elseif kind == "over_budget" then
+		return "clock-circle"
 	elseif kind == "waiting" then
 		return "chat-round-line"
 	elseif kind == "delegation" or kind == "results" or kind == "question" then

@@ -206,6 +206,7 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
@@ -253,6 +254,7 @@ fn work_handed_over_shows_a_line_per_chat() {
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
@@ -300,6 +302,7 @@ fn work_handed_over_says_how_each_chat_stands() {
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
@@ -346,6 +349,7 @@ fn question_chip_reads_what_was_answered() {
         w.input = TranscriptInput {
             entries: vec![Arc::new(SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: "a".into(),
                 role: MessageRole::Assistant,
@@ -421,6 +425,7 @@ fn thinking_renders_styled_markdown_not_markers() {
     w.input = TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
@@ -463,6 +468,7 @@ fn thinking_renders_styled_markdown_not_markers() {
         w.input = TranscriptInput {
             entries: vec![Arc::new(SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: "a".into(),
                 role: MessageRole::Assistant,
@@ -498,6 +504,7 @@ fn streaming_thought_markdown_settles_to_the_fresh_parse() {
     let entry = |status: MessageStatus, text: &str| {
         Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
@@ -550,6 +557,7 @@ fn thought_input(text: &str, streaming: bool) -> TranscriptInput {
     TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "a".into(),
             role: MessageRole::Assistant,
@@ -694,6 +702,7 @@ fn bench_layout_passes() {
         let mut e = entries.clone();
         e.push(Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "live".into(),
             role: MessageRole::Assistant,
@@ -835,6 +844,7 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
         w.input = TranscriptInput {
             entries: vec![Arc::new(SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: "a".into(),
                 role: MessageRole::Assistant,
@@ -903,6 +913,7 @@ fn visual_rows_take_the_height_their_worker_measures() {
     view.set_input(TranscriptInput {
         entries: vec![Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "a1".into(),
             role: MessageRole::Assistant,
@@ -1545,6 +1556,7 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
     let error = |id: &str, message: &str| {
         Arc::new(SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::Assistant,
@@ -1607,6 +1619,7 @@ fn long_error_cards_fold_to_a_few_lines_with_show_details() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            speaker_bot_id: None,
         })
     };
     let stderr: String = (0..40).map(|i| format!("plugin {i}: registered web provider from stderr line")).collect::<Vec<_>>().join("\n");
@@ -1696,6 +1709,7 @@ fn bot_input(entries: Vec<Arc<zeron_doc::schema::SessionMessageEntry>>) -> Trans
 fn entry(id: &str, role: MessageRole, parts: Vec<MessagePart>, reply_to: Option<zeron_proto::ReplyTarget>) -> Arc<zeron_doc::schema::SessionMessageEntry> {
     Arc::new(zeron_doc::schema::SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to,
         id: id.into(),
         role,

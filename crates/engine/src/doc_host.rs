@@ -356,6 +356,10 @@ struct DocHostInner {
     /// Bot turns waiting for their chats (engine assembly): the wake RPC puts
     /// one here, and the queue's supervisor delivers it.
     bot_turns: OnceLock<crate::bot_turns::BotTurns>,
+    /// Collaboration threads (engine assembly): the shared transcripts bots
+    /// were invited into, read by the run's identity and by addressing
+    /// (issue #159).
+    collaborations: OnceLock<crate::collaborations::CollaborationStore>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
     /// The purpose-labelled models a thread may be started on (engine
     /// assembly): `SetModelRegistryEntry` writes it, `SpawnBotThread` reads it
@@ -1198,6 +1202,7 @@ impl ChatDocHandle {
         });
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to,
             id: message_id.to_string(),
             role: MessageRole::User,
@@ -1254,6 +1259,7 @@ impl ChatDocHandle {
         };
         self.doc.insert_message_before_last(before, &SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.clone(),
             role: MessageRole::System,
@@ -1328,6 +1334,7 @@ impl ChatDocHandle {
         }
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.clone(),
             role: MessageRole::Assistant,
@@ -1460,6 +1467,7 @@ impl DocHost {
                 uploads: OnceLock::new(),
                 bots: OnceLock::new(),
                 bot_turns: OnceLock::new(),
+                collaborations: OnceLock::new(),
                 bot_threads: OnceLock::new(),
                 model_registry: OnceLock::new(),
                 memory_index: OnceLock::new(),
@@ -1840,6 +1848,18 @@ impl DocHost {
         self.inner.bot_turns.get().cloned()
     }
 
+    /// Wire the collaboration ledger (engine assembly): a thread is written
+    /// here when it opens, and its membership is what a run in it reads to know
+    /// whose turn it is (issue #159).
+    pub fn set_collaborations(&self, collaborations: crate::collaborations::CollaborationStore) {
+        let _ = self.inner.collaborations.set(collaborations);
+    }
+
+    /// The collaboration ledger, when this assembly has one.
+    pub fn collaborations(&self) -> Option<crate::collaborations::CollaborationStore> {
+        self.inner.collaborations.get().cloned()
+    }
+
     /// Wire the store of threads bots started (engine assembly): `SpawnBotThread`
     /// writes to it, and its supervisor sends each brief and reports what came
     /// back.
@@ -1945,6 +1965,26 @@ impl DocHost {
         self.inner.task_ledger.get().cloned()
     }
 
+    /// The bot a collaboration chat's next run speaks as (issue #159, ADR
+    /// 0036): the member the ledger says has the turn, while the thread is
+    /// open. `None` for every other chat, whose identity is its own row's.
+    ///
+    /// Identity follows the bot, not the chat. A run in a collaboration takes
+    /// its prompt, binding, home folder, attached skills and MCP servers from
+    /// this bot; the shared chat's own `botId` stays the host, which is what
+    /// the person's thread list shows.
+    pub(crate) fn collaboration_speaker(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let workspace = self.workspace()?;
+        let row = self
+            .inner
+            .collaborations
+            .get()?
+            .by_chat(chat_id)
+            .filter(zeron_proto::Collaboration::is_open)?;
+        let bot_id = row.speaker_bot_id?;
+        workspace.bot(&bot_id).ok().flatten()
+    }
+
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:
     /// identity, its own instructions (its main conversation only), its memory
     /// and how to answer. `None` for every chat a person started, and for one
@@ -1958,11 +1998,29 @@ impl DocHost {
         let bots = self.inner.bots.get()?;
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
-        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        // A collaboration thread is a shared transcript, and its runs speak for
+        // the member whose turn it is (issue #159, ADR 0036): identity follows
+        // the bot, not the chat. Until a turn is addressed here there is no
+        // bot run to prompt (a title run, for one).
+        let collaboration = self
+            .inner
+            .collaborations
+            .get()
+            .and_then(|store| store.by_chat(chat_id))
+            .filter(zeron_proto::Collaboration::is_open);
+        let (bot_id, collaboration) = match collaboration {
+            Some(row) => (row.speaker_bot_id.clone()?, Some(row)),
+            None => (chat.bot_id.clone()?, None),
+        };
+        let bot = workspace.bot(&bot_id).ok().flatten()?;
         if bot.is_archived() {
             return None;
         }
-        let main_conversation = bot.conversation_chat_id.as_deref() == Some(chat_id);
+        // Nobody's own conversation: the collaboration section below is what
+        // tells it how to work here, so the main-conversation instructions
+        // (create_thread, mail) stay out.
+        let main_conversation =
+            collaboration.is_none() && bot.conversation_chat_id.as_deref() == Some(chat_id);
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
         // row is gone costs its line, not the prompt.
@@ -1997,8 +2055,14 @@ impl DocHost {
                 .as_deref()
                 .and_then(|id| projects.iter().find(|project| project.space_id == id))
         };
-        let (prompt, problems) =
-            bots.prompt_with_links(&bot, main_conversation, &projects, standing);
+        let (prompt, problems) = if collaboration.is_some() {
+            // A collaboration thread is a room the bot was invited into, not a
+            // worker it started (issue #159, ADR 0036): the thread-started
+            // boilerplate is replaced by the shared-transcript one.
+            bots.prompt_in_collaboration(&bot, &projects)
+        } else {
+            bots.prompt_with_links(&bot, main_conversation, &projects, standing)
+        };
         for path in problems {
             // One unreadable home file costs its section, not the bot: the
             // identity and the rest still go out, and this is the only trace
@@ -2009,7 +2073,13 @@ impl DocHost {
                 "bot home file unreadable; the prompt is missing that section"
             );
         }
-        Some(prompt)
+        Some(match collaboration {
+            Some(row) => format!(
+                "{prompt}\n\n{}",
+                zeron_proto::collaboration::prompt(&row, &bot_id)
+            ),
+            None => prompt,
+        })
     }
 
     pub fn set_project_action_runtime(
@@ -6605,7 +6675,26 @@ impl DocHost {
     /// that pinned a model keeps it, whatever the default says. Threads a bot
     /// started are not this: they resolve through the registry's purpose
     /// labels and their own default (ADR 0025).
+    ///
+    /// A collaboration thread's run is the member whose turn it is (issue
+    /// #159, ADR 0036): its binding decides the harness, model, effort,
+    /// options, sandbox and access, resolved exactly as that bot's own
+    /// conversation resolves them — never the host's, which is what the shared
+    /// chat row holds.
     fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
+        if let Some(bot) = self.collaboration_speaker(chat_id) {
+            let default = self.model_registry().and_then(|registry| registry.bot_default());
+            let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
+            let config = crate::bots::conversation_config(&binding);
+            request.harness = Some(config.harness);
+            request.model = config.model;
+            request.reasoning = config.reasoning;
+            request.model_options = config.model_options;
+            request.sandbox = config.sandbox;
+            request.access = config.access;
+            request.plan = config.plan;
+            return;
+        }
         let Some(workspace) = self.workspace() else {
             return;
         };
@@ -7942,6 +8031,7 @@ mod transfer_progress_tests {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,
@@ -8006,6 +8096,7 @@ mod transfer_progress_tests {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,
@@ -8049,6 +8140,7 @@ mod transfer_progress_tests {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: format!("row-{i}"),
                     role: zeron_doc::MessageRole::User,

@@ -58,6 +58,13 @@ pub struct Origin {
     /// reports back to it ([`crate::tools::CREATE_THREAD`]), and write to the
     /// other bots (`message_bot`).
     pub bot_id: Option<String>,
+    /// The collaboration thread this run speaks in, when it is one (issue
+    /// #159, [`zeron_proto::McpServer::COLLABORATION_ID_ENV`]): the shared
+    /// chat's collaboration id. `Some` means [`Self::bot_id`] is the member
+    /// whose turn it is rather than the chat's own bot, and the tools that
+    /// need a bot's own conversation are not offered — the thread grants a
+    /// voice, not that authority.
+    pub collaboration: Option<String>,
     /// The chat a bot works in — its conversation or a thread it started
     /// ([`zeron_proto::McpServer::BOT_WORKSPACE_ENV`]): where a task's workflow
     /// is offered (issue #46, ADR 0021). Separate from [`Self::bot_id`], which
@@ -134,6 +141,7 @@ impl Origin {
                 read(zeron_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
             ),
             bot_id: read(zeron_proto::McpServer::BOT_ID_ENV),
+            collaboration: read(zeron_proto::McpServer::COLLABORATION_ID_ENV),
             bot_workspace: read(zeron_proto::McpServer::BOT_WORKSPACE_ENV).as_deref() == Some("1"),
             workflow_judge: read(zeron_proto::McpServer::WORKFLOW_JUDGE_ENV),
             workflow_child: read(zeron_proto::McpServer::WORKFLOW_CHILD_ENV),

@@ -311,6 +311,9 @@ pub(crate) struct Supervisor {
     /// The reply-expectation ledger, when this assembly has one: a message
     /// that can never be delivered closes the wait it opened.
     pub(crate) expectations: Option<crate::reply_expectations::ReplyExpectationStore>,
+    /// The collaboration ledger, when this assembly has one: a turn handed to
+    /// a shared thread stamps whose turn it is (issue #159).
+    pub(crate) collaborations: Option<crate::collaborations::CollaborationStore>,
 }
 
 impl Supervisor {
@@ -448,19 +451,49 @@ impl Supervisor {
         if claimed.is_none() {
             return Handed::Gone; // settled meanwhile
         }
+        // A collaboration thread's run speaks as the member this turn is for
+        // (issue #159): stamp the speaker before the run is assembled, since
+        // that is where `ZERON_BOT_ID` and the prompt read it from. The first
+        // turn a guest takes is what joins it to the thread; one that declined
+        // is not woken here again.
+        if let Some(store) = &self.collaborations
+            && let Some(row) = store.by_chat(&turn.chat_id)
+        {
+            if row
+                .member(&turn.bot_id)
+                .is_some_and(|member| member.status == zeron_proto::collaboration::MemberStatus::Declined)
+            {
+                tracing::info!(turn = %turn.id, bot = %turn.bot_id,
+                    "collaboration turn dropped: the member declined the thread");
+                self.turns.settle(&turn.id);
+                return Handed::Gone;
+            }
+            store.set_speaker(&row.id, &turn.bot_id);
+            // The invitation turn is how a guest decides, so it does not join
+            // by reading it: the first turn it *sends* does (or it declines).
+            if !matches!(turn.label, zeron_proto::TurnLabel::Invitation { .. }) {
+                store.accept(&row.id, &turn.bot_id);
+            }
+        }
         // Broken across lines here so the label reads as its own block; the
         // body's own label-shaped text is quoted (`TurnLabel::message`).
         let mut text = turn.label.message(&turn.body);
         // A question that expects an answer carries the expectation id as data,
         // after the body has been quoted: the sender's words can never forge
-        // this block (issue #79).
+        // this block (issue #79). In a collaboration thread the block names
+        // that thread's own tool to answer with (issue #159).
         if let Some(id) = turn.expectation_id.as_deref() {
-            let from = match &turn.label {
-                TurnLabel::Message { from } => from.clone(),
-                _ => String::new(),
+            let (from, in_collaboration) = match &turn.label {
+                TurnLabel::Message { from } => (from.clone(), false),
+                TurnLabel::Collaboration { from } => (from.clone(), true),
+                _ => (String::new(), false),
             };
             text.push_str("\n\n");
-            text.push_str(&zeron_proto::reply_expectation::request_block(id, &from));
+            text.push_str(&if in_collaboration {
+                zeron_proto::reply_expectation::collaboration_request_block(id, &from)
+            } else {
+                zeron_proto::reply_expectation::request_block(id, &from)
+            });
         }
         match self.doc_host.deliver_wake(&turn.chat_id, &turn.id, &text).await {
             Ok(true) => {

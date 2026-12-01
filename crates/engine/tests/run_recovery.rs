@@ -385,6 +385,7 @@ fn manufacture_crash_with_reply(
     let doc = SessionDoc::init(CHAT).unwrap();
     let entry = |id: &str, role, text: &str, created_at, status, reply_to| SessionMessageEntry {
         answers: None,
+        speaker_bot_id: None,
         reply_to,
         id: id.into(),
         role,

@@ -191,6 +191,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              it. A due check wakes you with an `[owed]` turn. When the work has a shape — an \
              `automation`, a `create_thread`, a task, a decision — use that instead."
         }
+        super::MESSAGE_BOT => {
+            "Write one loose note to another bot (`bot` / `botId` / `name`), in `text`. It lands \
+             in that bot's own conversation and returns at once: the answer comes later as a \
+             `[reply from …]` turn. Pass `reply` when answering one, `expects_reply` to ask for \
+             a durable answer, and `expectation_id` to close the exact wait named in a \
+             `[reply requested: …]` block. For work that takes more than one exchange, use \
+             `start_collaboration` instead."
+        }
         super::CREATE_THREAD => {
             "Start a thread of your own for work rather than conversation: the default place for \
              work — code or file changes, investigation and diagnosis even when brief, running \

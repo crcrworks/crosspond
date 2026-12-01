@@ -76,6 +76,13 @@ pub struct SessionMessageEntry {
     /// machinery rows, and in docs written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<String>,
+    /// Which bot spoke this entry (issue #159): a collaboration thread's runs
+    /// all share one chat, so its `botId` is the host and cannot say who
+    /// answered. Set on an assistant entry the engine wrote for a member's
+    /// turn; absent everywhere else (a bot's own conversation is one bot).
+    /// Additive, like `answers`: old readers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_bot_id: Option<String>,
 }
 
 /// The doc-resident flat part map (`DocMessagePart` in TS). Distinct from the app-layer
@@ -1674,6 +1681,9 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(answers) = &entry.answers {
         map.insert("answers", answers.as_str())?;
     }
+    if let Some(speaker) = &entry.speaker_bot_id {
+        map.insert("speakerBotId", speaker.as_str())?;
+    }
     Ok(())
 }
 
@@ -1831,11 +1841,14 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         reply_to: Option<zeron_proto::ReplyTarget>,
         #[serde(default)]
         answers: Option<String>,
+        #[serde(default, rename = "speakerBotId")]
+        speaker_bot_id: Option<String>,
     }
     match serde_json::from_value::<RawEntry>(v.clone()) {
         Ok(raw) => Ok(SessionMessageEntry {
             reply_to: raw.reply_to,
             answers: raw.answers,
+            speaker_bot_id: raw.speaker_bot_id,
             id: raw.id,
             role: raw.role,
             parts: raw.parts.into_iter().map(from_doc_part).collect(),
@@ -1915,6 +1928,7 @@ fn salvage_entry(
             .get("replyTo")
             .and_then(|x| serde_json::from_value(x.clone()).ok()),
         answers: str_field("answers"),
+        speaker_bot_id: str_field("speakerBotId"),
     })
 }
 
@@ -2111,6 +2125,7 @@ impl<'a> SegmentWriter<'a> {
             &SessionMessageEntry {
                 reply_to: None,
                 answers: None,
+                speaker_bot_id: None,
                 id: entry_id.into(),
                 role: MessageRole::Assistant,
                 parts: vec![],
@@ -2146,6 +2161,18 @@ impl<'a> SegmentWriter<'a> {
     /// turn opened it, so a bot's answer can name the reply it came from.
     pub fn set_answers(&mut self, message_id: &str) -> Result<(), DocError> {
         self.entry_map()?.insert("answers", message_id)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Record which bot spoke this entry (issue #159): a collaboration
+    /// thread's assistant entries are several bots' words in one chat, so the
+    /// speaker rides with the entry, not with the chat's `botId` (its host).
+    pub fn set_speaker_bot(&mut self, bot_id: &str) -> Result<(), DocError> {
+        if bot_id.is_empty() {
+            return Ok(());
+        }
+        self.entry_map()?.insert("speakerBotId", bot_id)?;
         self.doc.commit();
         Ok(())
     }
@@ -2453,6 +2480,7 @@ mod tests {
         let doc = Arc::new(SessionDoc::from_doc(loro));
         let entry = |id: &str| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::User,
@@ -2527,6 +2555,7 @@ mod tests {
         use std::sync::{Arc, Mutex, OnceLock};
         let entry = |id: &str| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::User,
@@ -2584,6 +2613,7 @@ mod tests {
         use std::sync::{Arc, Mutex, OnceLock};
         let entry = |id: &str| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::User,
@@ -2663,6 +2693,7 @@ mod tests {
         };
         let entry = |id: &str, words: &str| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::User,
@@ -2786,6 +2817,7 @@ mod tests {
         };
         let entry = |id: &str, continuation_of: Option<&str>| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::User,
@@ -2881,6 +2913,7 @@ mod tests {
         };
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             duration_ms: None,
             id: "mention-1".into(),
@@ -2912,6 +2945,7 @@ mod tests {
         };
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             duration_ms: None,
             id: "fork:side".into(),
@@ -2941,6 +2975,7 @@ mod tests {
         };
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: Some(target.clone()),
             duration_ms: None,
             id: "m-answer".into(),
@@ -2960,6 +2995,7 @@ mod tests {
         // written without it reads back as none.
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             duration_ms: None,
             id: "m-plain".into(),
@@ -3048,6 +3084,7 @@ mod tests {
         };
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             duration_ms: None,
             id: "switch:1".into(),
@@ -3071,6 +3108,7 @@ mod tests {
         for segment in 0..4 {
             doc.push_message(&SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: format!("segment-{segment}"),
                 role: MessageRole::Assistant,
@@ -3115,6 +3153,7 @@ mod tests {
         let push = |id: &str, parts: usize, continuation_of: Option<&str>| {
             doc.push_message(&SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: id.into(),
                 role: MessageRole::Assistant,
@@ -3235,6 +3274,7 @@ mod tests {
     fn user_entry(id: &str, text: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: MessageRole::User,
@@ -3509,6 +3549,7 @@ mod tests {
         let doc = SessionDoc::init("chat-1").unwrap();
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "m1".into(),
             role: MessageRole::Assistant,
@@ -3555,6 +3596,7 @@ mod tests {
         let doc = SessionDoc::init("chat-1").unwrap();
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "m1".into(),
             role: MessageRole::Assistant,
@@ -3978,6 +4020,7 @@ mod tests {
         let doc = SessionDoc::init("chat-3").unwrap();
         doc.push_message(&SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "m1".into(),
             role: MessageRole::Assistant,

@@ -361,6 +361,17 @@ local function Session(id: Id?): Node
 							end
 							return { kind = "bot", id = id }
 						end,
+						-- A row that names its own speaker (a collaboration
+						-- thread's member, issue #159): named and given a handle
+						-- from the same bot rows.
+						speaker_of = function(id: string): T.Speaker?
+							for _, bot in sessions.bots:get() do
+								if bot.id == id then
+									return { kind = "bot", id = bot.id, name = bot.name, handle = bot.handle }
+								end
+							end
+							return { kind = "bot", id = id }
+						end,
 						-- A bot's own conversation is a room, not a command line
 						-- (issue #56): a send appends where the conversation is
 						-- instead of gliding to the top. The thread a bot started is

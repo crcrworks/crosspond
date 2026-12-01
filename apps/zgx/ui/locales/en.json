@@ -793,7 +793,9 @@
         "undelivered": "Undelivered to {to}",
         "automation": "Automation ran: {name}",
         "other": "A machine event",
-        "declined": "{from} declined to answer"
+        "declined": "{from} declined to answer",
+        "invite_declined": "{from} declined the collaboration",
+        "over_budget": "The collaboration \"{thread}\" paused after its bot turns"
       }
     },
     "user_message": {
@@ -812,7 +814,9 @@
       "label": "{name}'s answer",
       "answering_handle": "answering @{handle}",
       "answering_unnamed_note": "answering a mention",
-      "mail_label": "Message from {name}"
+      "mail_label": "Message from {name}",
+      "collaboration_label": "{name}, in this collaboration",
+      "invitation_label": "{name} invited you into this collaboration"
     },
     "reply_picture": {
       "not_a_picture": "Not a picture this can show",
@@ -4473,5 +4477,6 @@
   "ds.backstage.task.stopped": "{title} stopped",
   "ds.backstage.task.input": "{title} asks you",
   "ds.backstage.task.queued": "{title} is queued",
-  "ds.backstage.task.running": "{title} is still running"
+  "ds.backstage.task.running": "{title} is still running",
+  "ds.chat.collaboration_child": "Collaboration thread"
 }

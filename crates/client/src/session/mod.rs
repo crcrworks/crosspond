@@ -1107,6 +1107,7 @@ fn derive_pending(
                         rev,
                         message: Arc::new(SessionMessageEntry {
                             answers: None,
+                            speaker_bot_id: None,
                             reply_to: None,
                             id: pending.message_id.clone(),
                             role: MessageRole::User,
@@ -1210,6 +1211,7 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
             rev: st.tracker.next_rev(),
             message: Arc::new(SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: setup_id,
                 role: MessageRole::Assistant,
@@ -2208,6 +2210,7 @@ mod setup_placeholder_tests {
                 rev: 1,
                 message: Arc::new(SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: "m1".into(),
                     role: MessageRole::User,

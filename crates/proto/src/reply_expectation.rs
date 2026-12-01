@@ -251,6 +251,28 @@ pub fn request_block(id: &str, sender: &str) -> String {
 /// body.
 const REQUEST_OPEN: &str = "\n\n[reply requested: ";
 
+/// The same block inside a collaboration thread (issue #159): the answer
+/// travels as another addressed turn there — `message_bot` writes into the
+/// recipient's own conversation, which is exactly what a collaboration keeps
+/// out — so it names `collaboration_say` and the same stored wait.
+///
+/// Appended by the queue after the body is quoted, like [`request_block`].
+pub fn collaboration_request_block(id: &str, sender: &str) -> String {
+    let sender = sender.trim();
+    let sender = if sender.is_empty() {
+        "The member that asked"
+    } else {
+        sender
+    };
+    format!(
+        "[reply requested: {id}]\n\
+         {sender} is waiting for an answer to this. Answer it in the thread with \
+         `collaboration_say` (`reply: true`, `expectationId: \"{id}\"`), addressed to that member \
+         — that closes the wait once. If you will not answer, say so with `decline_reply` \
+         (`expectationId: \"{id}\"`, and why). Silence is not a decline: it keeps the wait open."
+    )
+}
+
 /// A turn's text with the block [`request_block`] appended cut off: what a
 /// reader is shown of a bot's mail (issue #112).
 ///
@@ -280,9 +302,8 @@ pub fn decline_label(sender_name: &str) -> String {
     )
 }
 
-/// The `[owed]` turn's body when a wait has gone quiet: the facts the sender
-/// needs, and the two things it can do about them.
-pub fn owed_body(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc>) -> String {
+/// The facts an `[owed]` body starts with, whichever chat it is raised in.
+fn owed_facts(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc>) -> String {
     let waited = row.age_minutes(now);
     let mut body = format!(
         "Reply expectation {}: waiting for {}'s answer.\n",
@@ -305,11 +326,39 @@ pub fn owed_body(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc
         "This is wake {} for this wait.\n\n",
         row.wake.count.saturating_add(1)
     ));
+    body
+}
+
+/// The `[owed]` turn's body when a wait has gone quiet: the facts the sender
+/// needs, and the two things it can do about them.
+pub fn owed_body(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc>) -> String {
+    let mut body = owed_facts(row, recipient_name, now);
     body.push_str(
         "It has not answered, and silence is not a decline. Do not wait inside your turn: carry \
          on with your own work. Either it answers later as `[reply from …]`, or you no longer \
          need it — then close the wait with `cancel_reply` (its id is above) so the person's \
          waiting row goes.",
+    );
+    body
+}
+
+/// The `[owed]` body for a wait asked in a collaboration thread (issue #159):
+/// the same facts, but the answer arrives *in the thread* as `[collaboration
+/// from …]`, and the way to press the member is the thread's own tool —
+/// `collaboration_say` is what a collaboration run is offered, not
+/// `message_bot`.
+pub fn collaboration_owed_body(
+    row: &ReplyExpectation,
+    recipient_name: &str,
+    now: DateTime<Utc>,
+) -> String {
+    let mut body = owed_facts(row, recipient_name, now);
+    body.push_str(
+        "It has not answered, and silence is not a decline. Do not wait inside your turn: carry \
+         on with your own work. Either it answers later in this thread as `[collaboration from …]`, \
+         or you no longer need it — then close the wait with `cancel_reply` (its id is above) so \
+         the person's waiting row goes. To press it, address that member again here with \
+         `collaboration_say`.",
     );
     body
 }
@@ -435,6 +484,28 @@ mod tests {
     }
 
     #[test]
+    fn a_collaboration_question_names_the_threads_own_answer_path() {
+        let block = collaboration_request_block("reply-expectation-7", "Bo");
+        assert!(
+            block.starts_with("[reply requested: reply-expectation-7]"),
+            "{block}"
+        );
+        // The answer travels as another addressed turn there: `message_bot`
+        // would write into the asker's own conversation, which is the crossing
+        // a collaboration exists to avoid.
+        assert!(block.contains("`collaboration_say`"), "{block}");
+        assert!(block.contains("`reply: true`"), "{block}");
+        assert!(block.contains("`expectationId"), "{block}");
+        assert!(block.contains("`decline_reply`"), "{block}");
+        assert!(!block.contains("message_bot"), "{block}");
+        // A sender with no name still reads as a member, never as nobody.
+        assert!(collaboration_request_block("x", "  ").contains("The member that asked"));
+        // The block is machinery: it is cut from what a reader is shown.
+        let text = format!("which seed?\n\n{block}");
+        assert_eq!(strip_request_block(&text), "which seed?");
+    }
+
+    #[test]
     fn the_request_block_is_cut_from_what_a_reader_is_shown() {
         let block = request_block("reply-expectation-7", "Ada");
         // A turn as the queue writes it: the label's body, then the block.
@@ -501,5 +572,21 @@ mod tests {
         // The wake being written is the one after the recorded count.
         assert!(body.contains("This is wake 2 for this wait"), "{body}");
         assert!(body.contains("Do not wait inside your turn"), "{body}");
+    }
+
+    #[test]
+    fn a_thread_wait_is_pressed_with_the_threads_own_tool() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 2, 9, 12, 0).unwrap();
+        let body = collaboration_owed_body(&row(), "Pond", now);
+        // The facts are the same ones mail raises with.
+        assert!(body.contains("reply-expectation-1"), "{body}");
+        assert!(body.contains("waiting for Pond's answer"), "{body}");
+        assert!(body.contains("the parser fix"), "{body}");
+        // But the answer and the way to press it belong to the thread.
+        assert!(body.contains("in this thread as `[collaboration from …]`"), "{body}");
+        assert!(body.contains("`collaboration_say`"), "{body}");
+        assert!(body.contains("cancel_reply"), "{body}");
+        assert!(!body.contains("`message_bot`"), "{body}");
+        assert!(!body.contains("[reply from"), "{body}");
     }
 }

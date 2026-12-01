@@ -48,6 +48,7 @@ mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;
 pub mod chat2_host;
+pub mod collaborations;
 mod chat_persistence;
 mod cloud_accounts;
 pub mod cloud_client;
@@ -496,12 +497,18 @@ impl EngineCore {
         // be delivered closes the wait it opened — so it is wired before the
         // queue starts. The watchdog itself is spawned after the ledger below.
         let reply_expectations = reply_expectations::ReplyExpectationStore::open(profile.store_root());
+        // Collaboration threads (issue #159): the membership of the shared
+        // transcripts bots are invited into. The queue reads it to stamp a
+        // run's identity, and the RPC writes it when a thread opens.
+        let collaborations = collaborations::CollaborationStore::open(profile.store_root());
+        doc_host.set_collaborations(collaborations.clone());
         doc_host.set_reply_expectations(reply_expectations.clone());
         bot_turns::Supervisor {
             turns: bot_turns.clone(),
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
             expectations: Some(reply_expectations.clone()),
+            collaborations: Some(collaborations.clone()),
         }
         .spawn();
         // A bot's own threads: its brief is sent by one task, and the result

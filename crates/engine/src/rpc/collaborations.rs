@@ -1,0 +1,749 @@
+//! Collaboration threads (issue #159): the RPC surface of a shared transcript a
+//! host bot invited other bots into.
+//!
+//! Opening one is a bot's own act, so it happens where a bot's authority lives
+//! — its conversation — and the thread is a chat of that conversation's device
+//! and project. Speaking in one is the thread's act: only the chat that *is*
+//! the collaboration may address it, and the voice is the member whose turn the
+//! queue stamped ([`crate::collaborations::CollaborationStore::set_speaker`]),
+//! never a name the caller sends.
+//!
+//! Every write goes through the same pieces the rest of the engine already
+//! trusts: the chat row is the workspace's, the transcript is the doc host's,
+//! the wake is the turn queue's, and the membership is the collaboration
+//! ledger's. There is no relay and nothing is copied: a bot writes into the
+//! shared transcript and the queue wakes exactly the one bot the turn names.
+
+use serde_json::{Value, json};
+use zeron_proto::ChildKind;
+use zeron_proto::collaboration::{Member, MemberStatus};
+use zeron_rpc::RpcError;
+
+use super::{EngineRpc, RpcReply, bots::display_name};
+use crate::collaborations::{Budget, CollaborationStore, NewCollaboration};
+
+/// Refuse a call to a collaboration thread with a reason the model can act on.
+fn refused(message: impl Into<String>) -> RpcError {
+    RpcError::Failed(message.into())
+}
+
+impl EngineRpc {
+    fn collaboration_store(&self) -> Result<CollaborationStore, RpcError> {
+        self.doc_host
+            .collaborations()
+            .ok_or_else(|| refused("the collaboration ledger is not wired here"))
+    }
+
+    /// The chat a call speaks from: what the agent's server names (the engine
+    /// vouches for it), else the `fromChatId` a local app sends.
+    fn collaboration_caller(
+        &self,
+        from_chat: Option<&str>,
+    ) -> Result<String, RpcError> {
+        match zeron_rpc::caller() {
+            zeron_rpc::Caller::Agent { chat: Some(chat) } => Ok(chat),
+            zeron_rpc::Caller::Agent { chat: None } => Err(refused(
+                "Only an agent running in a Crosspond chat speaks in a collaboration",
+            )),
+            _ => from_chat
+                .map(str::to_owned)
+                .ok_or_else(|| RpcError::BadParams("fromChatId names the calling chat".into())),
+        }
+    }
+
+    /// The open collaboration whose *chat* the given chat is.
+    fn collaboration_here(
+        &self,
+        store: &CollaborationStore,
+        chat_id: &str,
+    ) -> Result<zeron_proto::Collaboration, RpcError> {
+        let row = store
+            .by_chat(chat_id)
+            .ok_or_else(|| refused(format!("chat {chat_id} is not a collaboration thread")))?;
+        if !row.is_open() {
+            return Err(refused(format!(
+                "collaboration \"{}\" is closed",
+                row.title
+            )));
+        }
+        Ok(row)
+    }
+
+    /// `StartCollaboration {title, brief?, members, fromChatId?}` → `{id,
+    /// chatId, collaboration, invited}`: a host bot opens a shared thread and
+    /// invites other bots into it.
+    ///
+    /// Called from the host's own conversation, like `create_thread`: the new
+    /// chat is that conversation's child, on its device and in its project, so
+    /// the person's thread list shows where it came from. Each invited member
+    /// gets one `[invitation from …]` turn in the shared chat; registering
+    /// takes the turn, declining says so.
+    pub(super) fn start_collaboration(
+        &self,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            title: String,
+            #[serde(default)]
+            brief: String,
+            /// `(bot?, botId?, name?)` — resolved like `message_bot` names a
+            /// bot, so a model may name one by id or by the name it read.
+            members: Vec<MemberArg>,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MemberArg {
+            #[serde(default)]
+            bot: Option<String>,
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let title = p.title.trim().to_string();
+        if title.is_empty() {
+            return Err(RpcError::BadParams("a collaboration needs a title".into()));
+        }
+        if p.members.is_empty() {
+            return Err(RpcError::BadParams(
+                "a collaboration needs at least one member to invite".into(),
+            ));
+        }
+        let host_chat_id = self.collaboration_caller(p.from_chat_id.as_deref())?;
+        let host_chat = self
+            .workspace
+            .chat(&host_chat_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| refused(format!("no such chat: {host_chat_id}")))?;
+        let host = self.bot_of_conversation(&host_chat_id)?;
+        if host_chat.archived {
+            return Err(refused(format!(
+                "{}'s conversation is archived: it starts nothing",
+                host.id
+            )));
+        }
+        let store = self.collaboration_store()?;
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(refused("the turn queue is not wired here"));
+        };
+        // Members are resolved and checked before the thread exists: a thread
+        // opened with half its guests would be a transcript nobody joined.
+        let mut invited: Vec<(String, String)> = Vec::new();
+        for member in &p.members {
+            let bot = self.resolve_bot(
+                member.bot.as_deref(),
+                member.bot_id.as_deref(),
+                member.name.as_deref(),
+            )?;
+            if bot.id == host.id {
+                continue; // the host is a member by construction
+            }
+            if bot.is_archived() {
+                return Err(refused(format!(
+                    "bot {} is archived: it takes no turns",
+                    bot.id
+                )));
+            }
+            let chat_id = bot.conversation_chat_id.clone().ok_or_else(|| {
+                refused(format!("bot {} has no conversation yet", bot.id))
+            })?;
+            let chat = self
+                .workspace
+                .chat(&chat_id)
+                .map_err(|error| RpcError::Failed(error.to_string()))?
+                .ok_or_else(|| refused(format!("bot {}'s conversation is missing", bot.id)))?;
+            if chat.archived {
+                return Err(refused(format!(
+                    "bot {}'s conversation is archived: it takes no turns",
+                    bot.id
+                )));
+            }
+            if chat.device_id != self.doc_host.device_id() {
+                return Err(refused(format!(
+                    "bot {} runs on {} — its turns are not delivered here",
+                    bot.id, chat.device_id
+                )));
+            }
+            if invited.iter().any(|(id, _)| id == &bot.id) {
+                continue; // invited once, however many times it was named
+            }
+            invited.push((bot.id.clone(), display_name(&bot)));
+        }
+        if invited.is_empty() {
+            return Err(RpcError::BadParams(
+                "a collaboration needs a member other than you".into(),
+            ));
+        }
+        let id = store.next_id();
+        let chat_id = crate::new_id();
+        // The shared thread inherits the host conversation's device, project
+        // and folder: it is where that bot already works, one transcript
+        // further out. Its config is the host bot's binding, the same default
+        // a thread of it would run.
+        self.workspace
+            .create_chat_hosted(
+                &chat_id,
+                host_chat.space_id.as_deref(),
+                Some(&host_chat.device_id),
+                Some(&host_chat.device_id),
+                Some(crate::bots::conversation_config(&host.backend)),
+                host_chat.cwd.clone(),
+                Some(host_chat_id.clone()),
+                Some(ChildKind::Collaboration),
+            )
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        self.workspace
+            .set_chat_bot(&chat_id, &host.id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        self.workspace
+            .rename_chat(&chat_id, &title)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let row = store.open_thread(
+            &id,
+            NewCollaboration {
+                chat_id: chat_id.clone(),
+                host_bot_id: host.id.clone(),
+                host_chat_id: host_chat_id.clone(),
+                title: title.clone(),
+                brief: p.brief.clone(),
+                invited: invited.clone(),
+            },
+        );
+        store.name_host(&id, &display_name(&host));
+        let host_name = display_name(&host);
+        let brief = if p.brief.trim().is_empty() {
+            format!("{host_name} opened this thread to work on \"{title}\" with you.")
+        } else {
+            format!("{host_name} opened this thread to work on \"{title}\".\n\n{}", p.brief.trim())
+        };
+        let mut invited_turns = Vec::new();
+        for (bot_id, _) in &invited {
+            let turn = turns.enqueue(crate::bot_turns::NewTurn {
+                bot_id: bot_id.clone(),
+                chat_id: chat_id.clone(),
+                label: zeron_proto::TurnLabel::Invitation {
+                    from: host_name.clone(),
+                },
+                body: format!(
+                    "{brief}\n\nTake the turn to join, or decline with `collaboration_decline` \
+                     and say why."
+                ),
+                reply_to: None,
+                expectation_id: None,
+            });
+            invited_turns.push(turn.id);
+        }
+        tracing::info!(collaboration = %row.id, chat = %chat_id, host = %host.id,
+            members = invited.len(), "a collaboration thread opened");
+        RpcReply::value(&json!({
+            "id": row.id,
+            "chatId": chat_id,
+            "collaboration": row,
+            "invited": invited_turns,
+        }))
+    }
+
+    /// `CollaborationSay {collaborationId?, to, text, reply?, expectsReply?,
+    /// expectationId?}` → `{turnId, chatId, botId, botTurns, turnBudget,
+    /// expectationId?, expectationClosed?, alreadyClosed?}`: one member
+    /// addresses another in the shared thread.
+    ///
+    /// Only the chat that is the collaboration speaks here, and it speaks as
+    /// the member whose turn the queue stamped — a call cannot claim another
+    /// bot's name. A turn wakes exactly one addressee, which is the structural
+    /// reason two bots cannot talk past each other: an unaddressed message does
+    /// not exist.
+    ///
+    /// A turn can also ask for an answer or give one (ADR 0027 inside a thread,
+    /// issue #159): `message_bot` writes into a bot's own conversation, which is
+    /// exactly the crossing a collaboration exists to avoid, so the expectation
+    /// travels with the addressed turn instead. Both sides of a row carry this
+    /// chat and the pair of bot ids is what names it.
+    pub(super) fn collaboration_say(&self, params: Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            collaboration_id: Option<String>,
+            /// The member to address: id, unique prefix, or exact name.
+            to: String,
+            text: String,
+            /// This turn asks the addressee for an answer: the wait becomes a
+            /// durable row the person sees.
+            #[serde(default)]
+            expects_reply: bool,
+            /// This turn is the answer to a `[reply requested: …]` the
+            /// addressee sent: it closes that wait.
+            #[serde(default)]
+            reply: bool,
+            /// The wait `reply` closes, when the caller knows its id.
+            #[serde(default)]
+            expectation_id: Option<String>,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        if p.expects_reply && p.reply {
+            return Err(RpcError::BadParams(
+                "a reply answers a wait; it cannot also ask for one (put `expectsReply` on the \
+                 question)"
+                    .into(),
+            ));
+        }
+        if p.expectation_id.is_some() && !p.reply {
+            return Err(RpcError::BadParams(
+                "`expectationId` names the wait an answer closes: pass `reply: true` with it"
+                    .into(),
+            ));
+        }
+        if p.text.trim().is_empty() {
+            return Err(RpcError::BadParams("a collaboration turn needs text".into()));
+        }
+        let caller_chat = self.collaboration_caller(p.from_chat_id.as_deref())?;
+        let store = self.collaboration_store()?;
+        let row = self.collaboration_here(&store, &caller_chat)?;
+        if let Some(id) = p.collaboration_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            let named = store
+                .resolve(id)
+                .map_err(RpcError::BadParams)?
+                .ok_or_else(|| refused(format!("no such collaboration: {id}")))?;
+            if named.id != row.id {
+                return Err(refused(format!(
+                    "this chat is collaboration {}; {id} is a different thread",
+                    row.id
+                )));
+            }
+        }
+        let Some(sender_id) = row.speaker_bot_id.clone() else {
+            return Err(refused(
+                "Nobody's turn is open in this thread yet: take your invitation first",
+            ));
+        };
+        let sender = self
+            .workspace
+            .bot(&sender_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| refused(format!("no such bot: {sender_id}")))?;
+        if !row.speaks(&sender_id) {
+            return Err(refused(format!(
+                "{} is not in this collaboration",
+                display_name(&sender)
+            )));
+        }
+        let to = p.to.trim();
+        if to.is_empty() {
+            return Err(RpcError::BadParams(
+                "name the member this turn is for".into(),
+            ));
+        }
+        let (target_id, target_name) = self.resolve_collaboration_member(&row, to)?;
+        if target_id == sender_id {
+            return Err(RpcError::Failed(
+                "a collaboration turn is for another member, not yourself".into(),
+            ));
+        }
+        // The breaker is checked before anything is queued: a thread past its
+        // budget pauses, the host is told once in its own conversation, and
+        // this turn is refused rather than silently dropped.
+        if crate::collaborations::budget(&row) == Budget::Refused {
+            self.pause_collaboration_if_new(&store, &row);
+            return Err(refused(format!(
+                "The collaboration \"{}\" paused after {} bot turns without the person. It wakes \
+                 again when they write in it; tell them what is finished and what is left, in your \
+                 own conversation.",
+                row.title, row.bot_turns
+            )));
+        }
+        // Speaking is what joins a guest to the thread: an invitation the bot
+        // never answered leaves it invited (and readable as such).
+        store.accept(&row.id, &sender_id);
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(refused("the turn queue is not wired here"));
+        };
+        let expectations = self.doc_host.reply_expectations();
+        if p.expects_reply && expectations.is_none() {
+            return Err(refused(
+                "the reply-expectation ledger is not wired here: this turn cannot ask for an answer",
+            ));
+        }
+        // The wait this turn answers is settled before anything is queued, so a
+        // stale or ambiguous id refuses the turn whole: a turn that closed the
+        // wrong row would be worse than one not delivered.
+        let waiting = if p.reply {
+            self.collaboration_reply_wait(
+                p.expectation_id.as_deref(),
+                &sender.id,
+                &target_id,
+                &row.chat_id,
+            )?
+        } else {
+            None
+        };
+        let expectation_id = if p.expects_reply {
+            expectations.as_ref().map(|store| store.next_id())
+        } else {
+            None
+        };
+        let counted = store
+            .record_bot_turn(&row.id)
+            .ok_or_else(|| refused(format!("no such collaboration: {}", row.id)))?;
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: target_id.clone(),
+            chat_id: row.chat_id.clone(),
+            label: zeron_proto::TurnLabel::Collaboration {
+                from: display_name(&sender),
+            },
+            body: p.text,
+            reply_to: None,
+            expectation_id: expectation_id.clone(),
+        });
+        if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.as_ref()) {
+            if let Err(error) = store.create_with_id(
+                id.clone(),
+                crate::reply_expectations::NewExpectation {
+                    sender_bot_id: sender.id.clone(),
+                    sender_chat_id: row.chat_id.clone(),
+                    recipient_bot_id: target_id.clone(),
+                    recipient_chat_id: row.chat_id.clone(),
+                    message_turn_id: turn.id.clone(),
+                    subject: turn.body.clone(),
+                },
+                chrono::Utc::now(),
+            ) {
+                return Err(RpcError::Failed(error));
+            }
+        }
+        // Answering closes the wait once; a second answer to the same row is
+        // harmless and says so rather than rewriting it.
+        let mut answered = None;
+        let mut already_closed = false;
+        if let (Some(store), Some(wait)) = (expectations.as_ref(), waiting.as_ref()) {
+            match store.close(
+                &wait.id,
+                zeron_proto::reply_expectation::ReplyResolution::Answered,
+                None,
+                Some(turn.id.clone()),
+                chrono::Utc::now(),
+            ) {
+                Ok(outcome) => {
+                    already_closed = !outcome.changed();
+                    answered = Some(wait.id.clone());
+                }
+                Err(error) => return Err(RpcError::Failed(error)),
+            }
+        }
+        tracing::info!(collaboration = %row.id, turn = %turn.id, from = %sender_id,
+            to = %target_id, "a collaboration turn was addressed");
+        RpcReply::value(&json!({
+            "turnId": turn.id,
+            "chatId": row.chat_id,
+            "botId": target_id,
+            "botName": target_name,
+            "botTurns": counted.bot_turns,
+            "turnBudget": counted.turn_budget,
+            "expectationId": expectation_id,
+            "expectationClosed": answered,
+            "alreadyClosed": already_closed,
+        }))
+    }
+
+    /// `DeclineCollaboration {collaborationId?, reason?}` → `{collaboration,
+    /// hostTold}`: an invited member says it will not join, and the host reads
+    /// that as a turn rather than as silence.
+    pub(super) fn decline_collaboration(
+        &self,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            collaboration_id: Option<String>,
+            #[serde(default)]
+            reason: String,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let caller_chat = self.collaboration_caller(p.from_chat_id.as_deref())?;
+        let store = self.collaboration_store()?;
+        let row = self.collaboration_here(&store, &caller_chat)?;
+        if let Some(id) = p.collaboration_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            let named = store
+                .resolve(id)
+                .map_err(RpcError::BadParams)?
+                .ok_or_else(|| refused(format!("no such collaboration: {id}")))?;
+            if named.id != row.id {
+                return Err(refused(format!(
+                    "this chat is collaboration {}; {id} is a different thread",
+                    row.id
+                )));
+            }
+        }
+        let speaker = match row.speaker_bot_id.clone() {
+            Some(speaker) => speaker,
+            None => {
+                return Err(refused(
+                    "Nobody's turn is open in this thread: decline the invitation you were given",
+                ));
+            }
+        };
+        let Some(mine) = row.member(&speaker) else {
+            return Err(refused(format!("{speaker} is not in this collaboration")));
+        };
+        if mine.status != MemberStatus::Invited {
+            return Err(RpcError::Failed(format!(
+                "{} is already {} this thread",
+                mine.name,
+                mine.status.as_str()
+            )));
+        }
+        let declined = store
+            .decline(&row.id, &speaker)
+            .ok_or_else(|| refused("the invitation could not be declined"))?;
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return Err(refused("the turn queue is not wired here"));
+        };
+        let name = declined
+            .member(&speaker)
+            .map(|member| member.name.clone())
+            .unwrap_or_else(|| speaker.clone());
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: declined.host_bot_id.clone(),
+            chat_id: declined.chat_id.clone(),
+            label: zeron_proto::TurnLabel::InviteDeclined { from: name },
+            body: zeron_proto::collaboration::decline_body(&p.reason),
+            reply_to: None,
+            expectation_id: None,
+        });
+        tracing::info!(collaboration = %declined.id, bot = %speaker,
+            "an invited bot declined a collaboration and its host is told");
+        RpcReply::value(&json!({
+            "collaboration": declined,
+            "hostTold": turn.id,
+        }))
+    }
+
+    /// `CloseCollaboration {collaborationId?}` → `{collaboration}`: the host
+    /// ends the thread. It is archived, so no further turn is delivered, and
+    /// the ledger keeps who was in it — a closed thread is history, not a
+    /// deletion.
+    pub(super) fn close_collaboration(&self, params: Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            collaboration_id: Option<String>,
+            #[serde(default)]
+            from_chat_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let caller_chat = self.collaboration_caller(p.from_chat_id.as_deref())?;
+        let store = self.collaboration_store()?;
+        let row = self.collaboration_here(&store, &caller_chat)?;
+        let closer = row.speaker_bot_id.clone().unwrap_or_else(|| row.host_bot_id.clone());
+        if closer != row.host_bot_id {
+            return Err(refused(format!(
+                "Only the host ({}) closes a collaboration thread",
+                row.host_bot_id
+            )));
+        }
+        if let Some(id) = p.collaboration_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            let named = store
+                .resolve(id)
+                .map_err(RpcError::BadParams)?
+                .ok_or_else(|| refused(format!("no such collaboration: {id}")))?;
+            if named.id != row.id {
+                return Err(refused(format!(
+                    "this chat is collaboration {}; {id} is a different thread",
+                    row.id
+                )));
+            }
+        }
+        let closed = store
+            .close(&row.id, chrono::Utc::now())
+            .ok_or_else(|| refused(format!("no such collaboration: {}", row.id)))?;
+        // Archived, not deleted: the transcript stays readable, and the turn
+        // queue refuses to wake it (a turn queued for an archived chat is
+        // dropped with the sender told).
+        if let Err(error) = self.workspace.set_chat_archived(&row.chat_id, true) {
+            tracing::warn!(%error, collaboration = %row.id,
+                "a closed collaboration's chat could not be archived");
+        }
+        tracing::info!(collaboration = %row.id, "a collaboration thread closed");
+        RpcReply::value(&json!({ "collaboration": closed }))
+    }
+
+    /// `ListCollaborations {botId?, chatId?, openOnly?}` → `{collaborations}`:
+    /// the shared threads this device knows, newest first.
+    pub(super) fn list_collaborations(&self, params: Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot_id: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            open_only: bool,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.collaboration_store()?;
+        let mut rows = match p.chat_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(chat_id) => store.by_chat(chat_id).into_iter().collect(),
+            None => store.all(),
+        };
+        if p.open_only {
+            rows.retain(|row| row.is_open());
+        }
+        if let Some(bot_id) = p.bot_id.as_deref().filter(|id| !id.is_empty()) {
+            rows.retain(|row| row.member(bot_id).is_some());
+        }
+        RpcReply::value(&json!({ "collaborations": rows }))
+    }
+
+    /// The member a turn names, as `(id, name)`. Id, unique id prefix, or exact
+    /// name among the addressable members; never a declined one, and an
+    /// ambiguous name is refused rather than guessed.
+    fn resolve_collaboration_member(
+        &self,
+        row: &zeron_proto::Collaboration,
+        key: &str,
+    ) -> Result<(String, String), RpcError> {
+        let key = key.trim().trim_start_matches('@');
+        let members: Vec<&Member> = row
+            .members
+            .iter()
+            .filter(|member| member.status != MemberStatus::Declined)
+            .collect();
+        if let Some(member) = members
+            .iter()
+            .find(|member| member.bot_id == key)
+        {
+            return Ok((member.bot_id.clone(), member.name.clone()));
+        }
+        let by_prefix: Vec<&&Member> = members
+            .iter()
+            .filter(|member| member.bot_id.starts_with(key))
+            .collect();
+        match by_prefix.as_slice() {
+            [one] => return Ok((one.bot_id.clone(), one.name.clone())),
+            [] => {}
+            several => {
+                return Err(RpcError::BadParams(format!(
+                    "{key} fits {} members: {} — name one by its full id",
+                    several.len(),
+                    several
+                        .iter()
+                        .map(|member| member.bot_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+        let by_name: Vec<&&Member> = members
+            .iter()
+            .filter(|member| member.name.eq_ignore_ascii_case(key))
+            .collect();
+        match by_name.as_slice() {
+            [one] => Ok((one.bot_id.clone(), one.name.clone())),
+            [] => Err(refused(format!(
+                "no member of this collaboration is called {key}: it has {}",
+                members
+                    .iter()
+                    .map(|member| member.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+            several => Err(RpcError::BadParams(format!(
+                "{key} fits {} members: {} — name one by its id",
+                several.len(),
+                several
+                    .iter()
+                    .map(|member| member.bot_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// Pause a thread the breaker caught, and tell its host once, in the host's
+    /// own conversation. A second refused turn finds the thread already paused
+    /// and says nothing more: one pause, one notice.
+    fn pause_collaboration_if_new(
+        &self,
+        store: &CollaborationStore,
+        row: &zeron_proto::Collaboration,
+    ) {
+        if !store.pause(&row.id) {
+            return;
+        }
+        let Some(turns) = self.doc_host.bot_turns() else {
+            return;
+        };
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: row.host_bot_id.clone(),
+            chat_id: row.host_chat_id.clone(),
+            label: zeron_proto::TurnLabel::OverBudget {
+                thread: row.title.clone(),
+            },
+            body: crate::collaborations::over_budget_body(row),
+            reply_to: None,
+            expectation_id: None,
+        });
+        tracing::warn!(collaboration = %row.id, turn = %turn.id, budget = row.turn_budget,
+            "a collaboration ran past its turn budget: it is paused and its host told");
+    }
+
+    /// The person wrote in a collaboration thread: whoever they named takes the
+    /// next turn (the host when they named nobody), and the breaker's count
+    /// starts over because the thread is a conversation with them again.
+    ///
+    /// Called by `QueueMessage` for a person's message only — an agent's own
+    /// `queue_message` would otherwise look like the person speaking and reset
+    /// the budget a bot just spent.
+    pub(super) fn note_collaboration_person_message(&self, chat_id: &str, text: &str) {
+        let Some(store) = self.doc_host.collaborations() else {
+            return;
+        };
+        let Some(row) = store.by_chat(chat_id).filter(zeron_proto::Collaboration::is_open) else {
+            return;
+        };
+        let speaker = self
+            .mentioned_collaboration_member(&row, text)
+            .unwrap_or_else(|| row.host_bot_id.clone());
+        store.person_spoke(&row.id);
+        store.set_speaker(&row.id, &speaker);
+    }
+
+    /// The member a person's message names with `@`: a bot's name, its id, or
+    /// the id's first segment. Only the thread's own members count, so an `@`
+    /// for someone not in it does not silently wake nobody.
+    fn mentioned_collaboration_member(
+        &self,
+        row: &zeron_proto::Collaboration,
+        text: &str,
+    ) -> Option<String> {
+        let mut best: Option<(usize, String)> = None;
+        for member in row.members.iter().filter(|member| member.status != MemberStatus::Declined) {
+            for handle in [member.name.as_str(), member.bot_id.as_str()] {
+                let handle = handle.trim();
+                if handle.is_empty() {
+                    continue;
+                }
+                let needle = format!("@{handle}");
+                if let Some(at) = text.to_lowercase().find(&needle.to_lowercase())
+                    && best.as_ref().is_none_or(|(seen, _)| at < *seen)
+                {
+                    best = Some((at, member.bot_id.clone()));
+                }
+            }
+        }
+        best.map(|(_, bot_id)| bot_id)
+    }
+}

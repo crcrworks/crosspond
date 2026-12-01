@@ -222,6 +222,7 @@ fn seed(core: &EngineCore) {
             .doc()
             .push_message(&SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: format!("m-{i}"),
                 role: if i % 2 == 0 {

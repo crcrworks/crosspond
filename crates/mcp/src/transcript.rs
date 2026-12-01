@@ -263,6 +263,7 @@ mod tests {
     fn entry(id: &str, role: MessageRole, parts: Vec<MessagePart>) -> SessionMessageEntry {
         SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             duration_ms: None,
             id: id.into(),

@@ -1387,6 +1387,17 @@ impl SessionsEngine {
             .get()
             .cloned()
             .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"));
+        // A collaboration thread's run stands in the speaking bot's home (issue
+        // #159, ADR 0036): the shared chat's row keeps the host's folder, but
+        // the work is the member's, so its file tools read and write its own
+        // home — its memory, its instructions, what it leaves for later turns.
+        if let Some(bot) = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.collaboration_speaker(&chat_id))
+        {
+            request.cwd = crate::bots::BotStore::home_cwd(&bot.id);
+        }
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
         // Native-only catalog entries have no portable file fallback. Reject
@@ -3722,6 +3733,15 @@ impl Inner {
     /// 0023). [`zeron_mcp::offered`] turns the same origin into the tool
     /// surface the session is handed, which is what `run_once` records and
     /// compares (issue #99).
+    /// The open collaboration thread this chat is, if it is one (issue #159):
+    /// its ledger row says who hosts it and whose turn it is.
+    fn collaboration_of(&self, chat_id: &str) -> Option<zeron_proto::Collaboration> {
+        self.doc_host()
+            .and_then(|host| host.collaborations())
+            .and_then(|store| store.by_chat(chat_id))
+            .filter(zeron_proto::Collaboration::is_open)
+    }
+
     fn mcp_origin(
         &self,
         chat_id: &str,
@@ -3729,14 +3749,23 @@ impl Inner {
         waits: bool,
         harness: HarnessId,
     ) -> zeron_mcp::Origin {
+        // A collaboration thread's run speaks for the member whose turn it is
+        // (issue #159): identity follows the bot, not the chat, so the chat's
+        // own `botId` (its host) is not what stamps `ZERON_BOT_ID` here. The
+        // thread grants a voice, not a bot's own authority: the origin carries
+        // the collaboration so the tools that need a bot's own conversation
+        // are not offered.
+        let collaboration = self.collaboration_of(chat_id);
+        let speaker = collaboration.as_ref().and_then(|row| row.speaker_bot_id.clone());
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
             side_chats_only,
             waits_on_background: waits,
             delegation: self.delegation(chat_id),
-            bot_id: self.bot_of_conversation(chat_id).map(|bot| bot.id),
-            bot_workspace: self.bot_of_chat(chat_id).is_some(),
+            bot_id: speaker.or_else(|| self.bot_of_conversation(chat_id).map(|bot| bot.id)),
+            collaboration: collaboration.as_ref().map(|row| row.id.clone()),
+            bot_workspace: collaboration.is_none() && self.bot_of_chat(chat_id).is_some(),
             workflow_judge: self.workflow_judged_by(chat_id),
             workflow_child: self.workflow_child_of(chat_id),
             harness: Some(harness),
@@ -3803,6 +3832,19 @@ impl Inner {
             env.insert(
                 zeron_proto::McpServer::BOT_ID_ENV.to_owned(),
                 bot.clone(),
+            );
+        }
+        // A collaboration thread marks itself (issue #159): the shared chat's
+        // id, so the session is offered its addressing tools, and `1` so the
+        // tools that are not the thread's are filtered out.
+        if let Some(collaboration) = origin.collaboration.as_deref() {
+            env.insert(
+                zeron_proto::McpServer::COLLABORATION_ID_ENV.to_owned(),
+                collaboration.to_owned(),
+            );
+            env.insert(
+                zeron_proto::McpServer::COLLABORATION_ENV.to_owned(),
+                "1".to_owned(),
             );
         }
         // Where a bot's work happens — its own conversation and the threads it
@@ -3954,7 +3996,18 @@ impl Inner {
     /// (the chat its row names) or a thread it started (the row carries the
     /// bot's id). What it decides is capability — which MCP servers, which
     /// shared skills — and that follows the bot, not its archive flag.
+    ///
+    /// In a collaboration thread it is the member whose turn it is (issue
+    /// #159, ADR 0036): the shared chat's row names the host, but the run is
+    /// the member's, so its attached skills and MCP servers are the ones that
+    /// follow it — never the host's.
     pub(super) fn capability_bot(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        if let Some(bot) = self
+            .doc_host()
+            .and_then(|host| host.collaboration_speaker(chat_id))
+        {
+            return Some(bot);
+        }
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         workspace.bot(chat.bot_id.as_deref()?).ok().flatten()
@@ -5122,6 +5175,7 @@ impl SubagentSink {
         }
         let entry = SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: new_id(),
             role: MessageRole::User,
@@ -5265,6 +5319,18 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
         .collect()
 }
 
+/// The member a collaboration thread's current turn is for (issue #159): the
+/// ledger's speaker, which is whose words the run's entries are. `None` in a
+/// chat that is not an open collaboration (its speaker is the chat's bot).
+fn collaboration_speaker(inner: &Inner, chat_id: &str) -> Option<String> {
+    lock(&inner.doc_host)
+        .as_ref()
+        .and_then(|host| host.collaborations())
+        .and_then(|store| store.by_chat(chat_id))
+        .filter(zeron_proto::Collaboration::is_open)
+        .and_then(|row| row.speaker_bot_id)
+}
+
 /// The persisted assistant text of a folded segment (workspace preview source).
 fn folded_text(parts: &[MessagePart]) -> String {
     parts
@@ -5277,11 +5343,13 @@ fn folded_text(parts: &[MessagePart]) -> String {
         .join("\n")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_segment<'a>(
     doc: &'a SessionDoc,
     writer: &mut Option<SegmentWriter<'a>>,
     entry_id: &str,
     answers: &str,
+    speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5296,6 +5364,11 @@ fn sync_segment<'a>(
         // names the user message it came from, so the transcript can show which
         // reply it answers.
         w.set_answers(answers)?;
+        // Whose words these are (issue #159): in a collaboration thread several
+        // bots answer in one chat, so the entry itself says who spoke.
+        if let Some(speaker) = speaker {
+            w.set_speaker_bot(speaker)?;
+        }
         *writer = Some(w);
     }
     if let Some(w) = writer.as_mut() {
@@ -5304,11 +5377,13 @@ fn sync_segment<'a>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
     answers: &str,
+    speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
@@ -5320,6 +5395,9 @@ fn finish_segment<'a>(
         None if !folded.is_empty() => {
             let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
             w.set_answers(answers)?;
+            if let Some(speaker) = speaker {
+                w.set_speaker_bot(speaker)?;
+            }
             w.finish(&rendered, status)
         }
         None => Ok(()),
@@ -5779,6 +5857,9 @@ async fn drive_run(
     // every assistant entry the run writes, so a bot's answer can name the reply
     // it came from (a steer boundary starts a new entry, still this turn's).
     let answers = resume_state.user_message_id.clone();
+    // Whose words the segments are, when this chat is a collaboration thread
+    // (issue #159): the member it addressed, stamped on each entry it writes.
+    let speaker = collaboration_speaker(&inner, &chat_id);
     // A Cloud session machine's own setup (started or woke, cloning,
     // checked out) opens its first answer after it boots, as tool chips
     // under the message that brought it up, updated live while the clone
@@ -5806,6 +5887,7 @@ async fn drive_run(
                 &mut writer,
                 &entry_id,
                 &answers,
+                speaker.as_deref(),
                 &device_id,
                 segment_started,
                 &folded,
@@ -6034,6 +6116,7 @@ async fn drive_run(
                     writer.take(),
                     &entry_id,
                     &answers,
+                    speaker.as_deref(),
                     &device_id,
                     segment_started,
                     &folded,
@@ -6131,6 +6214,7 @@ async fn drive_run(
                 writer.take(),
                 &entry_id,
                 &answers,
+                speaker.as_deref(),
                 &device_id,
                 started_at,
                 &parts,
@@ -6621,7 +6705,7 @@ async fn drive_run(
                     if dirty {
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &answers, &device_id,
+                            doc_ref, &mut writer, &entry_id, &answers, speaker.as_deref(), &device_id,
                             segment_started, &folded,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
@@ -6683,6 +6767,7 @@ async fn drive_run(
                             writer.take(),
                             &entry_id,
                             &answers,
+                            speaker.as_deref(),
                             &device_id,
                             segment_started,
                             &folded,
@@ -7286,6 +7371,7 @@ async fn drive_run(
                 writer.take(),
                 &entry_id,
                 &answers,
+                speaker.as_deref(),
                 &device_id,
                 segment_started,
                 &folded,
@@ -7426,6 +7512,7 @@ async fn drive_run(
                     writer.take(),
                     &entry_id,
                     &answers,
+                    speaker.as_deref(),
                     &device_id,
                     segment_started,
                     &folded,
@@ -7809,6 +7896,7 @@ mod tests {
         let previous = format!("Previous {skill}\nSecond line with \\ and \"quotes\"");
         doc.push_message(&zeron_doc::SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: "u1".into(),
             role: zeron_doc::MessageRole::User,
@@ -7852,6 +7940,7 @@ mod tests {
         ] {
             doc.push_message(&zeron_doc::SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: id.into(),
                 role,
@@ -8974,6 +9063,7 @@ mod tests {
     fn answered_in_needs_content_after_the_message() {
         let entry = |id: &str, role: MessageRole, text: &str| SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role,

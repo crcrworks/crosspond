@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use zeron_proto::commitment::CommitmentWake;
 use zeron_proto::reply_expectation::{
     DEFAULT_CHECK_MINUTES, ReplyExpectation, ReplyExpectationClosing, ReplyExpectationStatus,
-    ReplyResolution, owed_body,
+    ReplyResolution, collaboration_owed_body, owed_body,
 };
 use zeron_proto::view::session_stale;
 use zeron_proto::{SessionStatus, TurnLabel};
@@ -555,10 +555,34 @@ impl Supervisor {
         if bot.is_archived() {
             return false;
         }
-        let Some(chat_id) = bot.conversation_chat_id.clone() else {
-            tracing::warn!(expectation = %row.id, bot = %row.sender_bot_id,
-                "the wait's owner has no conversation to wake");
-            return false;
+        // Where the wait is raised: the chat it was asked in (issue #159). Mail
+        // asks in the asker's own conversation, so there the two coincide; a
+        // question asked in a collaboration thread is raised *in that thread*,
+        // where the answer will arrive and where `collaboration_say` is
+        // offered. Raising it in the asker's own conversation instead would
+        // copy the thread's words out of the shared transcript — the one thing
+        // a collaboration exists to prevent.
+        let thread = self
+            .doc_host
+            .collaborations()
+            .and_then(|store| store.by_chat(&row.sender_chat_id));
+        let chat_id = match thread.as_ref() {
+            Some(thread) if thread.is_open() => row.sender_chat_id.clone(),
+            Some(thread) => {
+                // A closed thread takes no turns and its words are history: the
+                // wait is raised nowhere rather than leaked out of it.
+                tracing::info!(expectation = %row.id, collaboration = %thread.id,
+                    "a thread wait outlived its thread; not raised in the owner's conversation");
+                return false;
+            }
+            None => match bot.conversation_chat_id.clone() {
+                Some(chat_id) => chat_id,
+                None => {
+                    tracing::warn!(expectation = %row.id, bot = %row.sender_bot_id,
+                        "the wait's owner has no conversation to wake");
+                    return false;
+                }
+            },
         };
         let recipient = self
             .workspace
@@ -574,7 +598,10 @@ impl Supervisor {
                 }
             })
             .unwrap_or_else(|| row.recipient_bot_id.clone());
-        let body = owed_body(row, &recipient, now);
+        let body = match thread.as_ref() {
+            Some(_) => collaboration_owed_body(row, &recipient, now),
+            None => owed_body(row, &recipient, now),
+        };
         let turn = turns.enqueue(NewTurn::plain(
             row.sender_bot_id.clone(),
             chat_id,

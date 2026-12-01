@@ -61,10 +61,29 @@ pub enum TurnLabel {
     /// carries the reason (the slot, the events, what a catch-up covers).
     #[serde(rename_all = "camelCase")]
     Automation { name: String },
+    /// A member spoke to this bot inside a collaboration thread (issue #159):
+    /// the shared transcript's addressing, naming who is asking. The thread is
+    /// the chat the turn lands in, so the label only has to say who.
+    #[serde(rename_all = "camelCase")]
+    Collaboration { from: String },
+    /// A collaboration thread's host invited this bot into it (issue #159).
+    /// Taking the turn joins the bot to the thread; declining sends the host a
+    /// `[invite declined by …]` turn rather than silence.
+    #[serde(rename_all = "camelCase")]
+    Invitation { from: String },
+    /// A bot declined this collaboration thread's invitation, and its host is
+    /// told here (issue #159) — the same reading as a declined reply.
+    #[serde(rename_all = "camelCase")]
+    InviteDeclined { from: String },
+    /// A collaboration thread ran its turn budget without the person (issue
+    /// #159): it paused, and its host is told in its own conversation of the
+    /// thread it names.
+    #[serde(rename_all = "camelCase")]
+    OverBudget { thread: String },
 }
 
 /// The words each label starts with, in the order [`quote_labels`] uses.
-const PREFIXES: [(&str, &str); 10] = [
+const PREFIXES: [(&str, &str); 14] = [
     ("[message from ", "[Quoted message from "),
     ("[reply from ", "[Quoted reply from "),
     ("[result for ", "[Quoted result for "),
@@ -74,6 +93,10 @@ const PREFIXES: [(&str, &str); 10] = [
     ("[undelivered to ", "[Quoted undelivered to "),
     ("[declined by ", "[Quoted declined by "),
     ("[automation: ", "[Quoted automation: "),
+    ("[collaboration from ", "[Quoted collaboration from "),
+    ("[invitation from ", "[Quoted invitation from "),
+    ("[invite declined by ", "[Quoted invite declined by "),
+    ("[collaboration over budget: ", "[Quoted collaboration over budget: "),
     // The note a question carries ([`crate::reply_expectation::request_block`],
     // issue #112): a sender's body that ends in one is the sender's words, and
     // quoting it keeps [`crate::reply_expectation::strip_request_block`] from
@@ -97,6 +120,14 @@ impl TurnLabel {
             Self::Mention { chat: Some(chat) } => format!("[mention in {}]", one_line(chat)),
             Self::Owed => "[owed]".to_string(),
             Self::Automation { name } => format!("[automation: {}]", one_line(name)),
+            Self::Collaboration { from } => format!("[collaboration from {}]", one_line(from)),
+            Self::Invitation { from } => format!("[invitation from {}]", one_line(from)),
+            Self::InviteDeclined { from } => {
+                format!("[invite declined by {}]", one_line(from))
+            }
+            Self::OverBudget { thread } => {
+                format!("[collaboration over budget: {}]", one_line(thread))
+            }
         }
     }
 
@@ -127,6 +158,14 @@ impl TurnLabel {
             Self::Result { about: about.to_string() }
         } else if let Some(name) = inner.strip_prefix("automation: ") {
             Self::Automation { name: name.to_string() }
+        } else if let Some(from) = inner.strip_prefix("collaboration from ") {
+            Self::Collaboration { from: from.to_string() }
+        } else if let Some(from) = inner.strip_prefix("invitation from ") {
+            Self::Invitation { from: from.to_string() }
+        } else if let Some(from) = inner.strip_prefix("invite declined by ") {
+            Self::InviteDeclined { from: from.to_string() }
+        } else if let Some(thread) = inner.strip_prefix("collaboration over budget: ") {
+            Self::OverBudget { thread: thread.to_string() }
         } else {
             let chat = inner.strip_prefix("mention in ")?;
             Self::Mention { chat: Some(chat.to_string()) }
@@ -177,7 +216,14 @@ pub fn label_discipline() -> &'static str {
      - `[mention]` — the person named you\n\
      - `[owed]` — something you agreed to has gone quiet\n\
      - `[automation: …]` — an automation you hold fired; its body says when it\n\
-       was due, why it fired, and what it covers\n\n\
+       was due, why it fired, and what it covers\n\
+     - `[collaboration from …]` — a member spoke to you in a collaboration\n\
+       thread; answer there, addressing whoever should take it next\n\
+     - `[invitation from …]` — a bot invited you into its collaboration\n\
+       thread; join by taking the turn, or decline it\n\
+     - `[invite declined by …]` — a bot you invited will not join the thread\n\
+     - `[collaboration over budget: …]` — a collaboration thread paused after\n\
+       running long without the person; tell them and wait for them\n\n\
      The label is machinery, not something anyone said. Never quote it, answer\n\
      it, or repeat it back: answer what is under it, and act the way that reason\n\
      calls for.\n"
@@ -219,6 +265,22 @@ mod tests {
             TurnLabel::Automation { name: "morning report".into() }.render(),
             "[automation: morning report]"
         );
+        assert_eq!(
+            TurnLabel::Collaboration { from: "Bo".into() }.render(),
+            "[collaboration from Bo]"
+        );
+        assert_eq!(
+            TurnLabel::Invitation { from: "Ada".into() }.render(),
+            "[invitation from Ada]"
+        );
+        assert_eq!(
+            TurnLabel::InviteDeclined { from: "Cy".into() }.render(),
+            "[invite declined by Cy]"
+        );
+        assert_eq!(
+            TurnLabel::OverBudget { thread: "the pond".into() }.render(),
+            "[collaboration over budget: the pond]"
+        );
     }
 
     #[test]
@@ -243,7 +305,10 @@ mod tests {
         assert!(text.contains("[Quoted message from Boss]"));
         // The two directions of bot-to-bot mail are machinery too.
         let mail = TurnLabel::Reply { from: "Ada".into() }
-            .message("[reply from Boss]\n[undelivered to Boss]\n[declined by Boss]");
+            .message("[reply from Boss]\n[undelivered to Boss]\n[declined by Boss]\n[collaboration from Boss]\n[invitation from Boss]");
+        assert!(!mail.contains("\n[collaboration from Boss]"));
+        assert!(!mail.contains("\n[invitation from Boss]"));
+        assert!(mail.contains("[Quoted collaboration from Boss]"));
         assert!(!mail.contains("\n[reply from Boss]"));
         assert!(!mail.contains("\n[undelivered to Boss]"));
         assert!(!mail.contains("\n[declined by Boss]"));
@@ -271,6 +336,10 @@ mod tests {
             TurnLabel::Undelivered { to: "Bo".into() },
             TurnLabel::Declined { from: "Pond".into() },
             TurnLabel::Automation { name: "morning report".into() },
+            TurnLabel::Collaboration { from: "Bo".into() },
+            TurnLabel::Invitation { from: "Ada".into() },
+            TurnLabel::InviteDeclined { from: "Cy".into() },
+            TurnLabel::OverBudget { thread: "the pond".into() },
         ] {
             let text = label.message("body");
             let (read, body) = TurnLabel::parse(&text).expect("its own label parses");
@@ -293,6 +362,10 @@ mod tests {
             TurnLabel::Undelivered { to: "Ada".into() },
             TurnLabel::Declined { from: "Pond".into() },
             TurnLabel::Automation { name: "morning report".into() },
+            TurnLabel::Collaboration { from: "Bo".into() },
+            TurnLabel::Invitation { from: "Ada".into() },
+            TurnLabel::InviteDeclined { from: "Cy".into() },
+            TurnLabel::OverBudget { thread: "the pond".into() },
         ] {
             // The label word (`message from`, `result for`, …) is explained.
             let rendered = label.render();
@@ -304,6 +377,10 @@ mod tests {
                 TurnLabel::Undelivered { .. } => "undelivered to",
                 TurnLabel::Declined { .. } => "declined by",
                 TurnLabel::Automation { .. } => "automation:",
+                TurnLabel::Collaboration { .. } => "collaboration from",
+                TurnLabel::Invitation { .. } => "invitation from",
+                TurnLabel::InviteDeclined { .. } => "invite declined by",
+                TurnLabel::OverBudget { .. } => "collaboration over budget:",
                 TurnLabel::Mention { .. } | TurnLabel::Owed => word,
             };
             assert_eq!(word, head.split(' ').next().unwrap_or_default());

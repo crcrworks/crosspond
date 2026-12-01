@@ -63,6 +63,7 @@ mod agent_gate;
 mod automations;
 mod bot_threads;
 mod bots;
+mod collaborations;
 mod commitments;
 mod device_stats;
 mod model_registry;
@@ -4267,6 +4268,7 @@ impl RpcService for EngineRpc {
                         .doc()
                         .push_message(&zeron_doc::SessionMessageEntry {
                             answers: None,
+                            speaker_bot_id: None,
                             reply_to: None,
                             duration_ms: None,
                             id: marker_id.clone(),
@@ -4448,6 +4450,13 @@ impl RpcService for EngineRpc {
                         p.config,
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // A collaboration thread's next turn is the member the person
+                // names, and their message is what starts the breaker's count
+                // over (issue #159). An agent's own `queue_message` is not the
+                // person speaking, so it never resets the budget.
+                if !matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                    self.note_collaboration_person_message(&p.chat_id, &p.text);
+                }
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::UPDATE_QUEUED_MESSAGE => {
@@ -4896,6 +4905,11 @@ impl RpcService for EngineRpc {
                 self.bot_settings(params)
             }
             methods::MESSAGE_BOT => self.message_bot(params),
+            methods::START_COLLABORATION => self.start_collaboration(params),
+            methods::COLLABORATION_SAY => self.collaboration_say(params),
+            methods::DECLINE_COLLABORATION => self.decline_collaboration(params),
+            methods::CLOSE_COLLABORATION => self.close_collaboration(params),
+            methods::LIST_COLLABORATIONS => self.list_collaborations(params),
             methods::LIST_REPLY_EXPECTATIONS => self.list_reply_expectations(params),
             methods::DECLINE_REPLY => self.decline_reply(params),
             methods::CANCEL_REPLY => self.cancel_reply(params),
@@ -7297,6 +7311,7 @@ mod tests {
             .doc()
             .push_message(&zeron_doc::SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: "turn".into(),
                 role: zeron_doc::MessageRole::Assistant,
@@ -7791,6 +7806,7 @@ mod context_usage_tests {
             source
                 .push_message(&zeron_doc::SessionMessageEntry {
                     answers: None,
+                    speaker_bot_id: None,
                     reply_to: None,
                     id: id.into(),
                     role: zeron_doc::MessageRole::Assistant,
@@ -7914,6 +7930,7 @@ mod context_usage_tests {
             .unwrap();
         let entry = |id: &str| zeron_doc::SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id: id.into(),
             role: zeron_doc::MessageRole::Assistant,
@@ -8276,6 +8293,7 @@ mod cold_open_tests {
         if i.is_multiple_of(2) {
             return SessionMessageEntry {
                 answers: None,
+                speaker_bot_id: None,
                 reply_to: None,
                 id: id.clone(),
                 role: MessageRole::User,
@@ -8304,6 +8322,7 @@ mod cold_open_tests {
         parts.push(MessagePart::Text { id: format!("{id}-t1"), text: words.text(800) });
         SessionMessageEntry {
             answers: None,
+            speaker_bot_id: None,
             reply_to: None,
             id,
             role: MessageRole::Assistant,

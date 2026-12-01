@@ -572,6 +572,11 @@ pub enum ChildKind {
     Side,
     /// Delegated work: shown under the parent's subagents.
     Subagent,
+    /// A collaboration thread (issue #159): a shared transcript the host bot
+    /// invited other bots into, read and joined by the person. Shown under the
+    /// conversation that hosts it, marked as a collaboration rather than a
+    /// subagent.
+    Collaboration,
 }
 
 impl ChildKind {
@@ -579,6 +584,7 @@ impl ChildKind {
         match self {
             ChildKind::Side => "side",
             ChildKind::Subagent => "subagent",
+            ChildKind::Collaboration => "collaboration",
         }
     }
 
@@ -587,6 +593,7 @@ impl ChildKind {
         match value {
             "side" => Some(ChildKind::Side),
             "subagent" => Some(ChildKind::Subagent),
+            "collaboration" => Some(ChildKind::Collaboration),
             _ => None,
         }
     }

@@ -9,6 +9,11 @@
 //!   put to it (its conversation is the recipient), and cancels only a wait of
 //!   its own. A chat that is not a bot's own conversation has no identity here
 //!   and is refused by name.
+//!
+//! In a collaboration thread both bots call from the *same* chat, so the chat
+//! no longer tells them apart: the identity is the member whose turn it is
+//! (issue #159), and every check below compares the asking/answering *bot* as
+//! well as the chat.
 //! - **The app reads every row.** That is what the sender's waiting surface
 //!   shows, and what a person asks when they want to know who is waiting on
 //!   whom.
@@ -49,17 +54,31 @@ impl EngineRpc {
         let mut p: Params = super::parse_params(params)?;
         // An agent reads what its own conversation is waiting on, whatever it
         // named: one bot cannot inventory another's waits. The chat is the
-        // scope — rows are keyed by the asking *conversation* — and
-        // `bot_conversation` is only the identity check (a chat that is not a
-        // bot's own conversation has no waits to read).
+        // scope — rows are keyed by the asking *conversation* — and the bot is
+        // the identity check.
+        //
+        // A collaboration thread is the exception, and it is what a shared
+        // transcript means: every member reads every turn there, so the waits
+        // the thread is holding are all of them, whoever asked (issue #159).
+        let mut caller_bot = None;
         if let Some(calling) = super::bot_threads::calling_chat() {
-            self.bot_conversation(&calling)?;
+            let shared = self
+                .doc_host
+                .collaborations()
+                .and_then(|store| store.by_chat(&calling))
+                .is_some();
+            if !shared {
+                caller_bot = Some(self.caller_bot(&calling)?.id);
+            }
             p.chat_id = Some(calling);
         }
         let mut rows: Vec<ReplyExpectation> = match p.chat_id.as_deref() {
             Some(chat_id) => store.of_chat(chat_id),
             None => store.all(),
         };
+        if let Some(bot) = caller_bot.as_deref() {
+            rows.retain(|row| row.sender_bot_id == bot);
+        }
         rows.retain(|row| p.include_closed || row.is_open());
         rows.sort_by_key(|row| (row.created_at, row.id.clone()));
         rows.reverse();
@@ -86,9 +105,10 @@ impl EngineRpc {
         }
         let p: Params = super::parse_params(params)?;
         let caller_chat = self.caller_chat(p.from_chat_id)?;
+        let caller = self.caller_bot(&caller_chat)?;
         let store = self.reply_expectation_store()?;
         let row = self.resolve_reply_expectation(&p.expectation_id)?;
-        if row.recipient_chat_id != caller_chat {
+        if row.recipient_chat_id != caller_chat || row.recipient_bot_id != caller.id {
             return Err(RpcError::Failed(format!(
                 "reply expectation {} was put to another conversation; only the bot it asked can \
                  decline it",
@@ -131,9 +151,10 @@ impl EngineRpc {
         }
         let p: Params = super::parse_params(params)?;
         let caller_chat = self.caller_chat(p.from_chat_id)?;
+        let caller = self.caller_bot(&caller_chat)?;
         let store = self.reply_expectation_store()?;
         let row = self.resolve_reply_expectation(&p.expectation_id)?;
-        if row.sender_chat_id != caller_chat {
+        if row.sender_chat_id != caller_chat || row.sender_bot_id != caller.id {
             return Err(RpcError::Failed(format!(
                 "reply expectation {} belongs to another conversation; only the bot that asked can \
                  cancel it",
@@ -246,6 +267,63 @@ impl EngineRpc {
                     )
                 }),
         }
+    }
+
+    /// The bot a calling chat speaks as: its own conversation's bot, or the
+    /// member whose turn it is in a collaboration thread (issue #159). The
+    /// second is what keeps two members of one shared chat apart — the chat
+    /// id alone cannot.
+    fn caller_bot(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
+        if let Some(bot) = self.doc_host.collaboration_speaker(chat_id) {
+            return Ok(bot);
+        }
+        let id = self.bot_conversation(chat_id)?;
+        self.workspace
+            .bot(&id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {id}")))
+    }
+
+    /// The wait an answer in a collaboration thread closes (issue #159):
+    /// named, or the one open question from the answering member's addressee to
+    /// it. Both sides of a collaboration row carry the shared chat, so the two
+    /// bot ids are what name a pair there.
+    pub(super) fn collaboration_reply_wait(
+        &self,
+        named: Option<&str>,
+        answerer: &str,
+        asker: &str,
+        chat_id: &str,
+    ) -> Result<Option<ReplyExpectation>, RpcError> {
+        let Some(store) = self.doc_host.reply_expectations() else {
+            return Ok(None);
+        };
+        let in_pair = |row: &ReplyExpectation| {
+            row.sender_chat_id == chat_id
+                && row.recipient_chat_id == chat_id
+                && row.sender_bot_id == asker
+                && row.recipient_bot_id == answerer
+        };
+        let Some(named) = named else {
+            let mut open: Vec<ReplyExpectation> = store.all().into_iter().filter(|row| row.is_open() && in_pair(row)).collect();
+            return match open.len() {
+                0 => Ok(None),
+                1 => Ok(open.pop()),
+                _ => Err(RpcError::BadParams(format!(
+                    "{} open questions from that member — name the one you are answering with \
+                     `expectationId`",
+                    open.len()
+                ))),
+            };
+        };
+        let row = self.resolve_reply_expectation(named)?;
+        if !in_pair(&row) {
+            return Err(RpcError::Failed(format!(
+                "reply expectation {} is not that member's open question to you in this thread",
+                row.id
+            )));
+        }
+        Ok(Some(row))
     }
 
     /// One `[declined by …]` turn in the asking bot's conversation. `false`
