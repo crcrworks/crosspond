@@ -3757,8 +3757,7 @@
       "model": {
         "none": "未指定",
         "failed": "模型没有改变",
-        "bot_row": "模型",
-        "bot_note": "这个机器人自己的会话使用的模型。它的会话的模型在下面。"
+        "bot_row": "模型"
       },
       "model_part": {
         "bot": "机器人",
@@ -3785,18 +3784,14 @@
       "threads": {
         "default": "默认",
         "default_unset": "未设置",
-        "default_own": "这个机器人自己的默认——优先于共享默认。",
-        "default_shared": "继承的共享默认：{model}。",
-        "default_binding": "没有设置默认：没有指定用途的会话用它自己的模型。",
         "default_failed": "默认没有改变",
-        "precedence": "带用途标签启动的会话运行那个预设。没有标签时，依次是它自己的默认、共享默认、这个机器人自己的模型。没有对应条目的标签仍然会被拒绝。",
         "presets": "用途标签",
-        "empty": "还没有用途标签：没有指定用途的会话按上面的默认启动。",
+        "empty": "无",
         "scope_bot": "这个机器人",
         "scope_shared": "所有机器人",
         "scope_this_bot": "仅 {name}",
         "scope": "给谁的",
-        "overridden": "这里被覆盖：它的会话运行的是这个机器人自己的同名条目。",
+        "overridden": "已覆盖",
         "preset_none": "代理默认",
         "preset_model": "预设模型",
         "preset_choose": "选择模型",

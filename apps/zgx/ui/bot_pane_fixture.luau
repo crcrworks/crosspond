@@ -110,6 +110,28 @@ ui.command {
 	end,
 }
 
+-- No default anywhere (issue #158): the pane's Default row says the bot's own
+-- model answers, as the value it is.
+ui.command {
+	id = "test.bot_pane_no_default",
+	title = "No default anywhere",
+	run = function()
+		models.seed({})
+	end,
+}
+
+-- The shared default and no purpose labels (issue #158): the empty row stays a
+-- value, not a sentence about what a thread without a purpose runs.
+ui.command {
+	id = "test.bot_pane_no_presets",
+	title = "No purpose labels",
+	run = function()
+		models.seed({
+			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
+		})
+	end,
+}
+
 -- Ada's two open threads (the strip's own rows, as the engine lists them).
 --
 -- Created in an order that is not their titles' (bt2 before bt1), so a list
