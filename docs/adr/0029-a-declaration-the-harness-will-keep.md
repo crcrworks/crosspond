@@ -22,10 +22,10 @@ the call arrived with.
 The compaction this decision introduced then lost a tool of its own: in issue
 #174 a Settings bot, restarted rather than freshly started, was handed every
 tool by the engine and still had no `create_bot` in the table it read — with
-`show_visual` (2038), `workflow_fanout` (2027), `automation` (2014) and
-`create_theme` (1975) gone with it. Those are the declarations that had been
-sitting just under this decision's budget, so the budget, not the compaction,
-was the thing to move.
+`show_visual` (2038), `create_bot` (2038), `workflow_fanout` (2027),
+`automation` (2014) and `create_theme` (1975) gone with it. Those are the
+declarations that had been sitting just under this decision's budget, so the
+budget, not the compaction, was the thing to move.
 
 ## Decision
 
@@ -70,18 +70,21 @@ compact form, and only that harness.**
 - The budget is conservative on purpose, and issue #174 showed 2048 was not
   conservative enough. The 2048 of this decision sat ~13% below the largest
   declaration Antigravity had been seen to *keep* (2340); a live Settings bot
-  then lost `create_bot` (2038 bytes) and `automation` (2014) after a session
-  restart, so the harness's real limit is at most 2038 and the earlier reading
-  was measuring the wrong end of the evidence. 1536 sits 25% below the smallest
-  declaration seen *dropped*, and 34% below the one seen kept. Nothing still
+  then lost `create_bot` (2038 bytes), `automation` (2014) and `create_theme`
+  (1975) after a session restart, so the harness's real limit is at most 1975
+  and the earlier reading was measuring the wrong end of the evidence. 1536
+  sits 22% (439 bytes) below the smallest declaration seen *dropped*
+  (`create_theme`, 1975), and 34% below the one seen kept. Nothing still
   says what the harness counts — bytes, characters, tokens or schema complexity
   — so the margin is sized to absorb a measure that is not bytes, and the
   budget is the number we can defend, not a guess at its limit.
-- A test holds every declaration Antigravity is offered, over ten origin
-  shapes, to the budget — including the settings bot's own conversation, its
-  thread and its thinking, which is the only place `create_bot` and the other
-  settings tools are offered, so the guard measures the shape issue #174 lost
-  the tool in. Another test fails if no shape offers those tools any more, and
+- A test holds every declaration Antigravity is offered, over nine origin
+  shapes, to the budget — including the settings bot's own conversation (and
+  the same bot as a delegating parent), which is the only place `create_bot`
+  and the other settings tools are offered, so the guard measures the shape
+  issue #174 lost the tool in. That test finds the settings-only tools by
+  difference rather than by list, so one added to the settings bot later is
+  measured too. Another test fails if no shape offers those tools any more, and
   another holds that compaction by words alone is enough (the last-resort form,
   which drops property descriptions entirely, is never reached with the catalog
   as it stands — and strips only descriptions when it is).

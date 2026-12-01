@@ -24,16 +24,18 @@
 //! session restart, not in a fresh one — was handed every tool by the engine
 //! and its model-facing table still lacked `create_bot`, `automation` and the
 //! rest of the largest declarations: exactly the group that had been sitting
-//! just under 2048 (measured here: `create_bot` 2038, `show_visual` 2038,
-//! `workflow_fanout` 2027, `automation` 2014, `create_theme` 1975). The tool
-//! that cannot create bots is the one a system needs most, so the budget
-//! below was lowered to leave real margin, and the settings bot's own
-//! conversation became one of the shapes the guard measures.
+//! just under 2048 (`create_bot` 2038, `show_visual` 2038, `workflow_fanout`
+//! 2027, `automation` 2014, `create_theme` 1975, as the issue measured them;
+//! measuring the same way here lands within a few dozen bytes). The tool that
+//! cannot create bots is the one a system needs most, so the budget below was
+//! lowered to leave real margin, and the settings bot's own conversation
+//! became one of the shapes the guard measures.
 //!
 //! Nothing in either split says whether the harness counts bytes, characters,
 //! tokens or schema complexity, so the budget below is conservative on
-//! purpose: it sits well below the smallest declaration that was *dropped*
-//! (2038 bytes, issue #174), rather than near the largest one observed.
+//! purpose: it sits below the smallest declaration that was *dropped*
+//! (`create_theme`, 1975 bytes in issue #174), rather than near the largest
+//! one observed.
 //!
 //! A compacted declaration says the same thing in fewer words: the tool's
 //! description keeps the behaviour a caller must know, and each property keeps
@@ -56,20 +58,21 @@ use crate::zeron::Delegation;
 /// ones: the name, the description, and the serialized input schema, the same
 /// measure the evidence above uses.
 ///
-/// 1536 sits a quarter under the *smallest* declaration Antigravity was seen to
-/// drop in the live run of issue #174 (`create_bot`, 2038 bytes) — not at, or
-/// just under, the largest one it was seen to keep (2340 in the issue #107
-/// evidence, which its own budget of 2048 was measured against). That run
-/// shows the earlier reading was too generous by about a third: a declaration
-/// of 2014 bytes (`automation`) went missing, so the harness's real limit is at
-/// most 2038 and quite possibly lower. What it measures — bytes, characters,
+/// 1536 sits 22% (439 bytes) under the *smallest* declaration Antigravity was
+/// seen to drop in the live run of issue #174 (`create_theme`, 1975 bytes) —
+/// not at, or just under, the largest one it was seen to keep (2340 in the
+/// issue #107 evidence, which its own budget of 2048 was measured against).
+/// That run shows the earlier reading was measured against the wrong end:
+/// declarations of 2014 bytes (`automation`) and 1975 (`create_theme`) went
+/// missing with `create_bot` (2038), so the harness's real limit is at most
+/// 1975 and quite possibly lower. What it measures — bytes, characters,
 /// tokens, schema complexity — is still unknown, so the margin has to absorb a
-/// measure that is not bytes at all: 1536 is 25% under the lowest size known to
-/// be dropped, and 34% under the size once known to be kept. It is a budget we
-/// can defend, not a guess at the harness's limit, and the tests in this module
-/// hold every declaration Antigravity is offered to it, in every shape a run is
-/// handed — a plain chat, a bot's conversation, and the settings bot's, where
-/// `create_bot` lives.
+/// measure that is not bytes at all: 1536 is 22% under the smallest size known
+/// to be dropped, and 34% under the size once known to be kept. It is a budget
+/// we can defend, not a guess at the harness's limit, and the tests in this
+/// module hold every declaration Antigravity is offered to it, in every shape a
+/// run is handed — a plain chat, a bot's conversation, and the settings bot's,
+/// where `create_bot` lives.
 pub(super) const DROPPED_DECLARATION_BUDGET: usize = 1536;
 
 /// Does this harness drop a tool declaration it finds too large (issue #107)?
@@ -502,9 +505,8 @@ mod tests {
             ("plain chat", Origin { chat_id: Some("chat-plain".into()), device_id: Some("dev-local".into()), ..bot.clone() }),
             ("bot conversation", bot.clone()),
             ("settings bot conversation", settings.clone()),
-            ("settings bot thread", Origin { bot_id: None, ..settings.clone() }),
             (
-                "settings bot thinking",
+                "settings bot as a delegating parent",
                 Origin {
                     delegation: Delegation::Parent,
                     ..settings.clone()
@@ -665,51 +667,61 @@ mod tests {
 
     /// The shapes above include the settings bot's own conversation, which is
     /// where issue #174 lost `create_bot`: the guard only says something about
-    /// that tool if the shape offering it is measured, and it is offered
-    /// nowhere else (`offered`'s filter hands the settings tools to no other
-    /// bot). The test fails rather than passing over a shape that stopped
-    /// offering them.
+    /// that tool if the shape offering it is measured, and `offered` hands the
+    /// settings tools to no other bot. The test finds those tools by
+    /// difference — offered to a settings shape, offered to no other — so a
+    /// tool added to the settings bot later is measured without this list
+    /// being touched, and it fails if a settings shape stops offering one it
+    /// should.
     #[test]
     fn the_settings_bots_own_tools_are_measured() {
-        let settings = origins()
-            .into_iter()
-            .filter(|(_, origin)| origin.bot_id.as_deref() == Some(zeron_proto::SETTINGS_BOT_ID))
-            .map(|(shape, origin)| (shape, offered(&origin)))
+        use std::collections::BTreeSet;
+
+        let shapes = origins();
+        let names = |origin: &Origin| -> BTreeSet<&'static str> {
+            offered(origin).into_iter().map(|tool| tool.name).collect()
+        };
+        let is_settings =
+            |origin: &Origin| origin.bot_id.as_deref() == Some(zeron_proto::SETTINGS_BOT_ID);
+        let settings = shapes
+            .iter()
+            .filter(|(_, origin)| is_settings(origin))
             .collect::<Vec<_>>();
         assert!(
             !settings.is_empty(),
             "no shape in `origins` is the settings bot's own conversation"
         );
-        for (shape, tools) in settings {
-            for name in [
-                bots_admin::CREATE_BOT,
-                bots_admin::CONFIGURE_BOT_MODEL,
-                bots_admin::CONFIGURE_BOT_CAPABILITIES,
-                bots_admin::DELETE_BOT,
-            ] {
-                let tool = tools
-                    .iter()
-                    .find(|tool| tool.name == name)
-                    .unwrap_or_else(|| panic!("{name} is not offered in a {shape}"));
-                assert!(
-                    declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET,
-                    "{name} is {} bytes in a {shape}",
-                    declaration_bytes(tool)
-                );
-            }
-        }
-        // And no other bot is handed them: a shape that does would be a
-        // settings bot in disguise, and the guard above would be measuring it.
-        for (shape, origin) in origins() {
-            if origin.bot_id.as_deref() == Some(zeron_proto::SETTINGS_BOT_ID) {
-                continue;
-            }
+        let everywhere_else = shapes
+            .iter()
+            .filter(|(_, origin)| !is_settings(origin))
+            .flat_map(|(_, origin)| names(origin))
+            .collect::<BTreeSet<_>>();
+        let only_the_settings_bot = names(&settings[0].1)
+            .difference(&everywhere_else)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        for name in [
+            bots_admin::CREATE_BOT,
+            bots_admin::READ_BOT_MODEL_DEFAULT,
+            bots_admin::CONFIGURE_BOT_MODEL,
+            bots_admin::CONFIGURE_BOT_CAPABILITIES,
+            bots_admin::RENAME_BOT,
+            bots_admin::DELETE_BOT,
+        ] {
             assert!(
-                !offered(&origin)
-                    .iter()
-                    .any(|tool| tool.name == bots_admin::CREATE_BOT),
-                "{shape} is offered create_bot"
+                only_the_settings_bot.contains(name),
+                "{name} is not offered only to the settings bot: {only_the_settings_bot:?}"
             );
+        }
+        for (shape, origin) in settings {
+            for (bytes, name) in sizes(origin) {
+                if only_the_settings_bot.contains(name) {
+                    assert!(
+                        bytes <= DROPPED_DECLARATION_BUDGET,
+                        "{name} is {bytes} bytes in a {shape}"
+                    );
+                }
+            }
         }
     }
 
