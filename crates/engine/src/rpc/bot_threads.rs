@@ -65,7 +65,9 @@ impl EngineRpc {
     /// workspace. With no project the child inherits the parent's folder — the
     /// bot's home — and the row records none. A project the bot is not linked
     /// to is refused by name (widening where a bot may work is the person's
-    /// call, `LinkBotProject`).
+    /// call, `LinkBotProject`). The project has to be reachable from the
+    /// placement: a named project on another device is refused, and so is an
+    /// inherited one, since a thread's checkout is on the machine it runs on.
     pub(super) async fn spawn_bot_thread(
         &self,
         params: serde_json::Value,
@@ -340,6 +342,22 @@ impl EngineRpc {
             },
             false => None,
         };
+        // An inherited project is a placement decision too (ADR 0030): a
+        // thread's checkout is on the machine it runs on, so a parent working in
+        // a project on another device cannot hand it on. Refused by name, like a
+        // named one — quietly dropping it would start the work in a home the bot
+        // never chose, and the caller would not know which.
+        if let Some(space) = &inherited
+            && space.device_id != placement
+        {
+            return Err(RpcError::Failed(format!(
+                "{} is a project on {} — a thread placed on {placement} cannot inherit it: \
+                 name a project on {placement}, or leave `device` out so the thread runs where \
+                 its parent does",
+                space.display_name(),
+                space.device_id
+            )));
+        }
         let child_space_id = match &project {
             Some(space) => Some(space.id.clone()),
             None => parent.space_id.clone(),

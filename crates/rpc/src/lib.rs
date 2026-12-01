@@ -292,7 +292,11 @@ pub mod methods {
     /// supervision and the `[result for …]` turn stay here. Placement is
     /// birth-only — a running thread is never moved — and a device that is
     /// unknown, Cloud, a phone or offline is refused by name before anything is
-    /// written. Omitted, the thread runs where the bot's conversation does.
+    /// written. The project follows the placement: a named project, and the one
+    /// an unnamed spawn would inherit from the parent, must both live on the
+    /// device the thread runs on, or the spawn is refused by name rather than
+    /// started in a checkout that machine cannot see. Omitted, the thread runs
+    /// where the bot's conversation does.
     /// Written down before it is sent, so an engine that stops in between sends
     /// the brief once on its next start, and its result comes back as a
     /// `[result for …]` turn. Bounded: a few per turn, a few open.

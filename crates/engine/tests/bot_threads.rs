@@ -637,6 +637,75 @@ async fn a_spawn_places_a_thread_on_a_computer_that_can_run_it() {
     rig.core.shutdown().await;
 }
 
+/// A placement cannot inherit a project that lives elsewhere (ADR 0030): a
+/// thread's checkout is on the machine it runs on, so a spawn placed on another
+/// computer must name a project there — or stay where its parent is. The
+/// parent's project is not quietly dropped: the caller hears which one it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_placement_refuses_to_inherit_a_project_that_lives_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let project_path = project.to_string_lossy().into_owned();
+    rig.space("pond-space", "pond", &project_path).await;
+    rig.device_row(
+        "device-b",
+        "build-machine",
+        "linux",
+        Some(chrono::Duration::seconds(60)),
+    );
+
+    // The bot's conversation is a chat of that project on this device.
+    let chat_id = "ada-chat".to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": chat_id,
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat in the project");
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({
+            "botId": "ada",
+            "name": "Ada",
+            "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+            "conversationChatId": chat_id,
+        }),
+    )
+    .await
+    .expect("createBot");
+
+    let refused = rig
+        .spawn_placed("ada", "fix the parser", "build-machine")
+        .await
+        .expect_err("the inherited project lives on another device");
+    assert!(refused.contains("cannot inherit it"), "{refused}");
+    assert!(refused.contains("pond"), "names the project: {refused}");
+    assert!(
+        rig.threads(&chat_id).await.is_empty(),
+        "a refused placement writes nothing"
+    );
+
+    // Unplaced, the same spawn still inherits the parent's project.
+    let local = rig.spawn("ada", "fix the parser").await;
+    let child = local["childChatId"].as_str().expect("child chat");
+    let row = rig
+        .core
+        .workspace
+        .chat(child)
+        .expect("chat read")
+        .expect("the child chat's row");
+    assert_eq!(row.space_id.as_deref(), Some("pond-space"));
+    rig.core.shutdown().await;
+}
+
 /// The path production takes: a bot's own run calls `create_thread`, which
 /// reaches `SpawnBotThread` through the agent-scoped guard
 /// (`zeron_rpc::agent_service`, what a run's MCP server is built on). Before
