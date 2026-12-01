@@ -49,11 +49,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         if args.contains("-lab") {
             window.rootViewController = MainTabController.nav(TranscriptLabViewController())
+        } else if args.contains("-bot-preview") {
+            window.rootViewController = MainTabController.nav(BotActivityPreviewController())
         } else {
             showRoot(animated: false)
         }
         window.makeKeyAndVisible()
-        if !args.contains("-lab") { shellShown() }
+        if !args.contains("-lab"), !args.contains("-bot-preview") { shellShown() }
 
         #if DEBUG
         if args.contains("-voice-preview") {

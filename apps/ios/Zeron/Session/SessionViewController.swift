@@ -19,6 +19,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     /// The session's ⋯ menu as its own button (horizontal bars).
     private var menuItem: UIBarButtonItem!
     private var companionTokens: [AnyObject] = []
+    /// A bot's own conversation: its ledger above the transcript.
+    private var botStore: BotActivityStore?
+    private var botBar: BotActivityBar?
+    private var botHeight: NSLayoutConstraint?
+    private var botTokens: [AnyObject] = []
+    private var botForeground: NSObjectProtocol?
+    private var botRefresh: Task<Void, Never>?
     /// Shown beside another session (the inspector holds a side chat): it
     /// isn't the split's current session.
     var isCompanion = false
@@ -109,17 +116,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             self.app.setAutomation(id, paused: act == "pause", chatId: self.chatId)
         }
-        list.onOpenChat = { [weak self] id in
-            guard let self, id != self.chatId else { return }
-            // On the phone the sender's chat pushes over this one, so Back
-            // returns here; beside the iPad sidebar it takes the detail.
-            if self.mainShell != nil, let nav = self.navigationController {
-                guard let session = SessionViewController(app: self.app, chatId: id) else { return }
-                nav.pushViewController(session, animated: true)
-            } else {
-                self.router?.openSession(id)
-            }
-        }
+        list.onOpenChat = { [weak self] id in self?.openChat(id) }
         list.onDistanceFromBottom = { [weak self] d in
             guard let self else { return }
             self.setJumpVisible(d > 140 && !self.list.following)
@@ -295,6 +292,103 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             },
         ]
         syncCompanions(animated: false)
+        setUpBotActivity()
+    }
+
+    // MARK: Bot activity (tasks and running child threads)
+
+    /// A bot's own conversation carries its ledger above the transcript: what
+    /// it owes (task chips) and what it is running (child threads). The rows
+    /// are #135's typed host calls; nothing here writes a task — the phone
+    /// reads, taps through, and says when the host is away.
+    private func setUpBotActivity() {
+        guard let row = app.row(chatId), row.isBotConversation, let botId = row.botId,
+              let bot = app.client?.bots().first(where: { $0.botId == botId }) else { return }
+        let store = BotActivityStore(app: app, bot: bot, chatId: chatId)
+        let bar = BotActivityBar()
+        bar.onTask = { [weak self] task in self?.showTask(task) }
+        bar.onThread = { [weak self] thread in self?.openChat(thread.childChatId) }
+        bar.isHidden = true
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(bar, aboveSubview: list)
+        let height = bar.heightAnchor.constraint(equalToConstant: BotActivityBar.stripHeight + 10)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            height,
+        ])
+        botStore = store
+        botBar = bar
+        botHeight = height
+        store.onChange = { [weak self] in self?.applyBotActivity() }
+        botTokens = [
+            // The ledgers are the host's, and a turn that files a task or
+            // settles a thread moves the workspace revision.
+            app.observeSession(chatId) { [weak self] in self?.scheduleBotActivity() },
+            app.observeWorkspace { [weak self] in self?.scheduleBotActivity() },
+        ]
+        // A foreground can have missed every revision in between.
+        botForeground = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.botStore?.refresh(force: true)
+        }
+        store.refresh(force: true)
+    }
+
+    /// A streaming turn reports a change per frame: read once the burst ends.
+    private func scheduleBotActivity() {
+        guard botStore != nil, botRefresh == nil else { return }
+        botRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.botRefresh = nil
+            self.botStore?.refresh()
+        }
+    }
+
+    private func applyBotActivity() {
+        guard let store = botStore, let bar = botBar else { return }
+        let threads = store.openThreads
+        bar.apply(tasks: store.openTasks, threads: threads, online: store.deviceOnline, loaded: store.snapshot.loaded)
+        // A bot with nothing running on a reachable host is an ordinary
+        // conversation: no chrome at all. Nothing running because the host is
+        // away is worth one line, so the quiet doesn't read as "all done".
+        let shows = store.snapshot.loaded && (!store.openTasks.isEmpty || !threads.isEmpty || !store.deviceOnline)
+        if bar.isHidden != !shows {
+            bar.isHidden = !shows
+            view.setNeedsLayout()
+        }
+        botHeight?.constant = bar.wantedHeight
+    }
+
+    private func showTask(_ task: TaskSummary) {
+        guard let store = botStore else { return }
+        let detail = TaskDetailViewController(task: task, run: store.run(for: task), threads: store.threads(for: task))
+        detail.onOpenThread = { [weak self, weak detail] threadChatId in
+            detail?.dismiss(animated: true) { self?.openChat(threadChatId) }
+        }
+        let nav = UINavigationController(rootViewController: detail)
+        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+        }
+        present(nav, animated: true)
+    }
+
+    /// Open a chat over this one: a bot thread's transcript, or a transcript
+    /// row that names another chat. On the phone it pushes over this page (so
+    /// Back returns here); beside the iPad sidebar it takes the detail.
+    func openChat(_ id: String) {
+        guard id != chatId else { return }
+        if mainShell != nil, let nav = navigationController {
+            guard let session = SessionViewController(app: app, chatId: id) else { return }
+            nav.pushViewController(session, animated: true)
+        } else {
+            router?.openSession(id)
+        }
     }
 
     // MARK: Companions (subagents, side chats, terminals)
@@ -458,6 +552,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     deinit {
         if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+        if let botForeground { NotificationCenter.default.removeObserver(botForeground) }
     }
 
     // MARK: Opening (loader, then the transcript)
@@ -724,6 +819,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // The bot ledger floats over the transcript; the transcript starts
+        // below it, so no row is ever hidden under the chips.
+        if let bar = botBar {
+            let top = bar.isHidden ? 0 : botHeight?.constant ?? 0
+            if abs(list.contentInset.top - top) > 0.5 {
+                let following = list.following
+                list.contentInset.top = top
+                list.verticalScrollIndicatorInsets.top = top
+                if following { list.contentOffset.y = list.maxOffsetY }
+            }
+        }
         let covered = view.bounds.maxY - bottom.frame.minY + 8
         let inset = max(0, covered - view.safeAreaInsets.bottom)
         if abs(list.contentInset.bottom - inset) > 0.5 {
