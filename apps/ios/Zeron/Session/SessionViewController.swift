@@ -16,6 +16,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     /// What's working alongside: subagents, side chats, terminals.
     private let strip = CompanionStrip()
     private var companionsItem: UIBarButtonItem!
+    /// The bot's information sheet (issue #140). Only bot conversations show
+    /// it; other rows have nothing behind it.
+    private var infoItem: UIBarButtonItem!
     /// The session's ⋯ menu as its own button (horizontal bars).
     private var menuItem: UIBarButtonItem!
     private var companionTokens: [AnyObject] = []
@@ -63,6 +66,15 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         // How it reads if the bar runs out of room and folds it into ⋯.
         companionsItem.menuRepresentation = UIAction(title: "Agents, Side Chats & Terminals", image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
             self?.showCompanions(section: nil)
+        }
+        infoItem = UIBarButtonItem(image: UIImage(systemName: "info.circle"), primaryAction: UIAction { [weak self] _ in
+            self?.showBotInfo()
+        })
+        infoItem.accessibilityLabel = "Bot info"
+        infoItem.accessibilityIdentifier = "session-bot-info"
+        // How it reads if the bar runs out of room and folds it into ⋯.
+        infoItem.menuRepresentation = UIAction(title: "Bot Info", image: UIImage(systemName: "info.circle")) { [weak self] _ in
+            self?.showBotInfo()
         }
         // The session has its own composer, so the tab bar's voice control
         // steps aside with the accessory; the call stays a tap away up here.
@@ -428,6 +440,51 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     func openTerminal() {
         let tabs = app.terminals.tabs(for: chatId)
         presentCompanion(TerminalViewController(app: app, chatId: chatId, tab: tabs.first(where: \.isLive)))
+    }
+
+    /// The bot whose conversation this chat is. Viewer surfaces (the info
+    /// sheet) belong to it; every chat a person started has none.
+    private var botId: String? {
+        guard let row = app.row(chatId), row.isBotConversation else { return nil }
+        return row.botId
+    }
+
+    /// What this bot is doing, what it owes, what it runs, what it waits on,
+    /// and what it finished — the mobile face of the desktop's right sidebar.
+    /// A sheet, like the companions panel; the rows it opens (a thread's
+    /// transcript, a task's detail) push inside it, so Back returns to the
+    /// bot without losing this session.
+    private func showBotInfo() {
+        guard let botId else { return }
+        let info = BotInfoViewController(app: app, botId: botId, chatId: chatId)
+        let nav = UINavigationController(rootViewController: info)
+        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            #if DEBUG
+            // Screenshots: `-bot-info-large` opens it at full height.
+            if ProcessInfo.processInfo.arguments.contains("-bot-info-large") { sheet.selectedDetentIdentifier = .large }
+            #endif
+        }
+        info.openChat = { [weak self, weak nav] id in
+            nav?.dismiss(animated: true) { [weak self] in self?.openBotThread(id) }
+        }
+        present(nav, animated: true)
+    }
+
+    /// A row in the info sheet: the sender's chat pushes over this one, so
+    /// Back returns here; beside the iPad sidebar it takes the detail.
+    private func openBotThread(_ id: String) {
+        guard id != chatId else { return }
+        if mainShell != nil, let nav = navigationController {
+            guard let session = SessionViewController(app: app, chatId: id) else { return }
+            nav.pushViewController(session, animated: true)
+        } else {
+            router?.openSession(id)
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -929,6 +986,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         guard let voiceBar else { return }
         let vertical = onVerticalBar
         var items: [UIBarButtonItem] = vertical ? [companionsItem] : [menuItem, companionsItem]
+        if botId != nil, let infoItem { items.append(infoItem) }
         if voiceBar.visible { items.append(voiceBar.item) }
         if vertical != (navigationItem.additionalOverflowItems != nil) {
             navigationItem.additionalOverflowItems = vertical ? UIDeferredMenuElement.uncached { [weak self] done in
