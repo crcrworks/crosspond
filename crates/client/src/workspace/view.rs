@@ -310,6 +310,13 @@ pub struct WorkspaceSnapshot {
 }
 
 impl WorkspaceSnapshot {
+    /// A snapshot carrying just `bots`: the layout's own tests render a bot's
+    /// conversation without a registry behind it (`#[doc(hidden)]`).
+    #[doc(hidden)]
+    pub fn for_tests_with_bots(bots: Vec<BotView>) -> Self {
+        Self { bots, ..Self::default() }
+    }
+
     pub fn session(&self, chat_id: &str) -> Option<&Arc<SessionRow>> {
         self.sessions.get(chat_id)
     }

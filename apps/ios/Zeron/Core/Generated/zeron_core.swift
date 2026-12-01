@@ -3370,6 +3370,13 @@ public protocol LayoutFrameProtocol: AnyObject, Sendable {
     func indexOf(key: UInt64)  -> UInt32?
     
     /**
+     * The first row of the entry `entry_id`, when this frame holds it: what a
+     * reply reference jumps to (its target, which may have been loaded since
+     * the reply was written).
+     */
+    func indexOfEntry(entryId: String)  -> UInt32?
+    
+    /**
      * Copyable text of the whole message owning `index` (context menus).
      */
     func messageText(index: UInt32)  -> String?
@@ -3498,6 +3505,21 @@ open func indexOf(key: UInt64) -> UInt32?  {
     uniffi_zeron_mobile_fn_method_layoutframe_index_of(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(key),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The first row of the entry `entry_id`, when this frame holds it: what a
+     * reply reference jumps to (its target, which may have been loaded since
+     * the reply was written).
+     */
+open func indexOfEntry(entryId: String) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_layoutframe_index_of_entry(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(entryId),uniffiCallStatus
     )
 })
 }
@@ -19231,6 +19253,22 @@ public enum RowKind: Equatable, Hashable {
     case image
     case working
     case visual
+    /**
+     * A quoted reference to the entry this one answers (`replyTo`).
+     */
+    case reply
+    /**
+     * A bot's answer to a mention, as an attributed card.
+     */
+    case botReply
+    /**
+     * An automation's card, said in the conversation it was made from.
+     */
+    case automation
+    /**
+     * A bot conversation's machinery, folded to one openable line.
+     */
+    case backstage
 
 
 
@@ -19267,6 +19305,14 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         case 7: return .working
         
         case 8: return .visual
+        
+        case 9: return .reply
+        
+        case 10: return .botReply
+        
+        case 11: return .automation
+        
+        case 12: return .backstage
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -19306,6 +19352,22 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         
         case .visual:
             writeInt(&buf, Int32(8))
+        
+        
+        case .reply:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .botReply:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .automation:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .backstage:
+            writeInt(&buf, Int32(12))
         
         }
     }
@@ -24930,6 +24992,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_index_of() != 52386) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_layoutframe_index_of_entry() != 15551) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_message_text() != 60311) {

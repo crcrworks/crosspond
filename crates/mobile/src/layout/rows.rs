@@ -18,7 +18,7 @@ use zeron_doc::schema::{MessageRole, SessionMessageEntry};
 use zeron_markdown::parser::{IncrementalParser, TopBlock};
 use zeron_text::WhiteSpace;
 
-use super::display::{ColorRole, DisplayBuilder, FadeEdge, TextRun, WidgetKind};
+use super::display::{ColorRole, Decoration, DisplayBuilder, FadeEdge, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
 use super::markdown::{Ctx, PBlock, PText, Px, place, place_text, prepare_block, prepare_plain};
 use super::style::{Family, TYPE, Weight};
@@ -35,6 +35,14 @@ pub enum RowKind {
     Image,
     Working,
     Visual,
+    /// A quoted reference to the entry this one answers (`replyTo`).
+    Reply,
+    /// A bot's answer to a mention, as an attributed card.
+    BotReply,
+    /// An automation's card, said in the conversation it was made from.
+    Automation,
+    /// A bot conversation's machinery, folded to one openable line.
+    Backstage,
 }
 
 /// A user message awaiting its host echo (client-minted id = the echo's id).
@@ -56,10 +64,30 @@ pub struct TranscriptInput {
     /// The chats this workspace lists, for an agent message's sender: its
     /// live title and provider, and whether it opens.
     pub workspace: Option<Arc<zeron_client::workspace::WorkspaceSnapshot>>,
+    /// The bot whose own conversation this is (the chat row's bot id): `Some`
+    /// only there, where machinery folds backstage and turns group by speaker.
+    pub bot_id: Option<String>,
 }
 
 /// The link an agent message's sender caption opens: that chat.
 pub const OPEN_CHAT_SCHEME: &str = "zeron-chat";
+
+/// The link a reply reference opens: the entry it answers (issue #136). The
+/// host jumps to it when the target is in the loaded transcript.
+pub const REPLY_SCHEME: &str = "zeron-entry";
+
+/// The link an automation card's action opens: pause (`/pause`) or resume
+/// (`/resume`) that automation over the host's typed ledger RPC.
+pub const AUTOMATION_SCHEME: &str = "zeron-automation";
+
+/// The bot whose own conversation the transcript is: its name and handle as
+/// the workspace lists them, and its conversation (which a bot reply's card
+/// opens), when it has one.
+#[derive(Clone)]
+struct BotConv {
+    name: String,
+    handle: String,
+}
 
 pub(crate) fn row_key(id: &str) -> u64 {
     // FNV-1a: stable across launches so platform caches may persist keys.
@@ -102,6 +130,61 @@ pub(crate) struct Notice {
     pub action: Option<(&'static str, &'static str)>,
 }
 
+/// The entry this one answers, as a compact quoted reference: who was
+/// answered, one line of what they said, and the link that jumps back to it
+/// (the target entry's id, which the frame resolves when it is loaded).
+pub(crate) struct ReplyRef {
+    pub head: PText,
+    pub excerpt: PText,
+}
+
+/// A bot's answer to a mention, in the conversation that named it: the part's
+/// attribution (which bot, under which handle) over its words.
+pub(crate) struct BotReplyCard {
+    /// The bot's initials, in the card's avatar tile.
+    pub initials: PText,
+    /// Name and handle, one line, name first (`Hermes  @hermes`).
+    pub who: PText,
+    /// `BOT REPLY`.
+    pub label: PText,
+    pub body: PText,
+    /// `Open Hermes ›`, when the workspace lists the bot's conversation.
+    pub open: Option<PText>,
+    /// `Answering @hermes`.
+    pub footer: PText,
+}
+
+/// An automation, as a compact card: what fires when, how it stands, whose it
+/// is, and, while it can still be acted on, one action (`Pause` / `Resume`)
+/// that the host performs over the typed ledger RPC.
+pub(crate) struct AutomationCard {
+    pub name: PText,
+    /// `every day at 07:00 (Asia/Tokyo)`.
+    pub trigger: PText,
+    /// `automation`, `ran`, `paused` or `deleted`, as it reads.
+    pub state: PText,
+    pub state_color: ColorRole,
+    /// The bot that holds it, and the automation's own id (`the card's
+    /// pause and delete act on the row itself`).
+    pub bot: PText,
+    /// `Some((act, label))` where `act` is `pause` or `resume`.
+    pub action: Option<(&'static str, PText)>,
+}
+
+/// Routine machinery in a bot's conversation (a wake, mail, a labelled turn),
+/// folded to one line with a count: opened, it shows the underlying rows.
+pub(crate) struct Backstage {
+    pub summary: PText,
+    pub expanded: bool,
+    pub items: Vec<BackstageItem>,
+}
+
+pub(crate) struct BackstageItem {
+    pub icon: &'static str,
+    pub color: ColorRole,
+    pub text: PText,
+}
+
 // Cores are built once and shared behind Arc; boxing variants only adds a hop.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Content {
@@ -117,6 +200,10 @@ pub(crate) enum Content {
     Working { since_ms: Option<i64>, streaming: bool },
     /// An agent visual: its height comes from its worker.
     Visual(Arc<crate::visual::VisualSlot>),
+    Reply(ReplyRef),
+    BotReply(BotReplyCard),
+    Automation(AutomationCard),
+    Backstage(Backstage),
 }
 
 /// A width-independent row: identity, top gap class and prepared content.
@@ -173,6 +260,22 @@ pub(crate) mod geom {
     pub const IMAGE: f32 = 260.0;
     pub const WORKING: f32 = 36.0;
     pub const VISUAL_LOADING: f32 = 18.0;
+    // Cards (a reply reference, a bot's answer, an automation): inner
+    // padding, the accent bar down the left edge, and the avatar tile.
+    pub const CARD_PAD_X: f32 = 12.0;
+    pub const CARD_PAD_Y: f32 = 10.0;
+    pub const CARD_RADIUS: f32 = 16.0;
+    pub const CARD_BAR: f32 = 2.0;
+    pub const CARD_AVATAR: f32 = 22.0;
+    pub const CARD_ICON: f32 = 16.0;
+    /// Quoted reply reference: its own tighter padding and accent bar.
+    pub const REPLY_PAD_X: f32 = 10.0;
+    pub const REPLY_PAD_Y: f32 = 8.0;
+    pub const REPLY_RADIUS: f32 = 14.0;
+    /// Backstage: the chevron, the items' rail and their icons.
+    pub const BACKSTAGE_CHEVRON: f32 = 10.0;
+    pub const BACKSTAGE_RAIL: f32 = 5.0;
+    pub const BACKSTAGE_ICON: f32 = 12.0;
 }
 
 impl Gap {
@@ -235,6 +338,14 @@ impl RowBuilder {
     /// Rows for `input`, reusing every row whose source is unchanged.
     pub fn build(&mut self, ctx: &mut Ctx, input: &TranscriptInput) -> Vec<Placed> {
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
+        let loaded: HashSet<&str> = input.entries.iter().map(|e| e.id.as_str()).collect();
+        // A bot's own conversation: its turns group by speaker and its
+        // machinery folds backstage. Read from the workspace, which names the
+        // bot the chat row carries.
+        let bot = input.bot_id.as_deref().and_then(|id| {
+            let row = input.workspace.as_deref()?.bot(id)?;
+            Some(BotConv { name: row.name.clone(), handle: row.handle.clone() })
+        });
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
@@ -257,7 +368,7 @@ impl RowBuilder {
                     rows
                 }
                 None => {
-                    let rows = self.entry_rows(ctx, entry, first, prev_role, input.workspace.as_deref(), &mut live_parts);
+                    let rows = self.entry_rows(ctx, entry, first, prev_role, bot.as_ref(), input.workspace.as_deref(), &loaded, &mut live_parts);
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
@@ -376,13 +487,16 @@ impl RowBuilder {
         h.finish()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn entry_rows(
         &mut self,
         ctx: &mut Ctx,
         entry: &SessionMessageEntry,
         first: bool,
         prev: Option<MessageRole>,
+        bot: Option<&BotConv>,
         workspace: Option<&WorkspaceSnapshot>,
+        loaded: &HashSet<&str>,
         live_parts: &mut HashSet<String>,
     ) -> Vec<Placed> {
         let mut rows: Vec<Placed> = Vec::new();
@@ -411,15 +525,64 @@ impl RowBuilder {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let gap = if first { Gap::First } else { Gap::Turn };
-            // Crosspond waking it with what its subagents came to: nobody's words,
-            // and nothing to show (the agent goes on, as after a native
-            // subagent's return).
-            if zeron_proto::delegation::wake_notice(&text).is_some() {
+            // What it answers rides directly above what it says (a person's
+            // bubble: the reference is attached to the bubble, not inside it).
+            if let Some(reply) = &entry.reply_to {
+                let gap = gap_for(&rows, false);
+                let missing = !loaded.contains(reply.id.as_str());
+                rows.push(Placed { core: Arc::new(reply_row(ctx, &entry.id, reply, missing)), gap });
+            }
+            let gap = if rows.is_empty() {
+                if first { Gap::First } else { Gap::Turn }
+            } else {
+                Gap::Block
+            };
+            // Crosspond waking it with what its subagents came to: nobody's
+            // words, and nothing to show as speech (the agent goes on, as
+            // after a native subagent's return). In a bot's conversation it is
+            // coordination the reader can open (issue #136).
+            if let Some((wake, body)) = zeron_proto::delegation::wake_notice(&text) {
+                if bot.is_some() {
+                    let items = wake_items(ctx, &wake, body);
+                    let core = self.backstage_row(ctx, &entry.id, "wake", &wake_summary(&wake), wake_attention(&wake), items);
+                    rows.push(Placed { core: Arc::new(core), gap });
+                }
                 return rows;
+            }
+            // A bot's conversation reads Crosspond's turn labels: mail from
+            // another bot is coordination, every other label is machinery.
+            // Both fold to one openable backstage line; the person's own words
+            // carry no label and stay theirs.
+            if bot.is_some() {
+                if let Some((label, body)) = zeron_proto::bot_turn::TurnLabel::parse(&text) {
+                    let core = self.backstage_row(
+                        ctx,
+                        &entry.id,
+                        "turn",
+                        &turn_summary(&label),
+                        turn_attention(&label, body),
+                        turn_items(&label, body),
+                    );
+                    rows.push(Placed { core: Arc::new(core), gap });
+                    return rows;
+                }
             }
             rows.push(Placed { core: Arc::new(self.user_row(ctx, &entry.id, &text, false, workspace)), gap });
             return rows;
+        }
+        // What it answers, over the turn it belongs to.
+        if let Some(reply) = &entry.reply_to {
+            let gap = gap_for(&rows, false);
+            let missing = !loaded.contains(reply.id.as_str());
+            rows.push(Placed { core: Arc::new(reply_row(ctx, &entry.id, reply, missing)), gap });
+        }
+        // A bot's conversation groups consecutive turns by speaker: the bot's
+        // name rides over the first turn of its run (the workspace names it).
+        if let Some(bot) = bot {
+            if prev != Some(MessageRole::Assistant) {
+                let gap = gap_for(&rows, false);
+                rows.push(Placed { core: Arc::new(speaker_row(ctx, &entry.id, bot)), gap });
+            }
         }
         let streaming = entry.status == Some(MessageStatus::Streaming);
         let mut tools: Vec<&MessagePart> = Vec::new();
@@ -556,6 +719,16 @@ impl RowBuilder {
                         MessagePart::Error { id, message } => {
                             let gap = gap_for(&rows, false);
                             rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message)), gap });
+                        }
+                        MessagePart::BotReply { id, bot_id, bot_name, handle, text } => {
+                            let gap = gap_for(&rows, false);
+                            let core = bot_reply_row(ctx, &entry.id, id, bot_id, bot_name, handle, text, workspace);
+                            rows.push(Placed { core: Arc::new(core), gap });
+                        }
+                        MessagePart::Automation { id, automation_id, bot_id, name, trigger, card } => {
+                            let gap = gap_for(&rows, false);
+                            let core = automation_row(ctx, &entry.id, id, automation_id, bot_id, name, trigger, card, workspace);
+                            rows.push(Placed { core: Arc::new(core), gap });
                         }
                         MessagePart::Fork { id, source_title, .. } => {
                             let gap = gap_for(&rows, false);
@@ -726,6 +899,52 @@ impl RowBuilder {
         }
     }
 
+    /// One backstage row for a run of machinery in a bot's conversation: a
+    /// single line naming what happened, opened by tap into the events under
+    /// it. A row that needs the person (a question, a failure) starts open.
+    fn backstage_row(
+        &mut self,
+        ctx: &mut Ctx,
+        entry_id: &str,
+        part_id: &str,
+        summary: &str,
+        attention: bool,
+        items: Vec<(&'static str, ColorRole, String)>,
+    ) -> RowCore {
+        let key = row_key(&format!("{entry_id}#{part_id}"));
+        let expanded = if self.expanded.contains(&key) {
+            true
+        } else if self.collapsed.contains(&key) {
+            false
+        } else {
+            attention
+        };
+        let (size, lh) = TYPE.small;
+        let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
+        let lh = ctx.typo.px(lh);
+        let mut copy = summary.to_owned();
+        let items: Vec<BackstageItem> = items
+            .into_iter()
+            .map(|(icon, color, text)| {
+                copy.push('\n');
+                copy.push_str(&text);
+                let ink = if color == ColorRole::DangerSoft { ColorRole::DangerSoft } else { ColorRole::TextSecondary };
+                BackstageItem { icon, color, text: prepare_plain(ctx, &text, style, lh, ink, WhiteSpace::Normal) }
+            })
+            .collect();
+        RowCore {
+            key,
+            version: next_version(),
+            kind: RowKind::Backstage,
+            entry_id: Arc::from(entry_id),
+            content: Content::Backstage(Backstage {
+                summary: prepare_plain(ctx, summary, style, lh, if attention { ColorRole::DangerSoft } else { ColorRole::TextTertiary }, WhiteSpace::Normal),
+                expanded,
+                items,
+            }),
+            copy_text: copy,
+        }
+    }
 }
 
 /// One chip in a sent prompt: its source range, label and icon, and for an
@@ -906,6 +1125,370 @@ fn notice_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, message: &str) -> Ro
         }),
         copy_text: message.to_owned(),
     }
+}
+
+/// One line of styled pieces, all linked to `link` when given: a card's head,
+/// its label or its footer.
+fn line_text(ctx: &mut Ctx, pieces: &[(&str, Weight, f32, ColorRole)], lh_pt: f32, link: Option<&str>) -> PText {
+    let mut text = String::new();
+    let mut spans = Vec::with_capacity(pieces.len());
+    let mut paints = Vec::with_capacity(pieces.len());
+    let mut base = 0.0;
+    for (i, (piece, weight, size, color)) in pieces.iter().enumerate() {
+        let style = ctx.typo.style(Family::Sans, *weight, false, *size);
+        if i == 0 {
+            base = super::style::baseline(ctx.typo.px(lh_pt), style);
+        }
+        let start = text.len();
+        text.push_str(piece);
+        spans.push(zeron_text::Span {
+            range: start..text.len(),
+            style: style.id,
+            pad_start: 0.0,
+            pad_end: 0.0,
+            atomic: false,
+            inline_box: None,
+        });
+        paints.push(super::markdown::SpanPaint {
+            color: *color,
+            decoration: Decoration::None,
+            link: link.map(|_| 0u16),
+            chip: false,
+        });
+    }
+    let lh = ctx.typo.px(lh_pt);
+    let p = zeron_text::prepare(
+        &ctx.typo.book,
+        ctx.cache,
+        &text,
+        &spans,
+        &zeron_text::PrepareOptions {
+            white_space: WhiteSpace::PreWrap,
+            overflow_wrap: zeron_text::OverflowWrap::Anywhere,
+            ..Default::default()
+        },
+    );
+    PText {
+        p,
+        lh,
+        base,
+        paints,
+        links: link.map(|l| vec![l.to_owned()]).unwrap_or_default(),
+        chip: (0.0, 0.0),
+        badges: Vec::new(),
+        marks: Vec::new(),
+        math: Vec::new(),
+    }
+}
+
+/// `id` percent-encoded for a link's query (ids are usually plain ASCII).
+fn link_id(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// A bot's name over the first turn of its run, in its own conversation
+/// (`Hermes  @hermes`): consecutive turns of one speaker group under it.
+fn speaker_row(ctx: &mut Ctx, entry_id: &str, bot: &BotConv) -> RowCore {
+    let (size, lh) = TYPE.small;
+    let name = if bot.name.trim().is_empty() { bot.handle.trim_start_matches('@').to_owned() } else { bot.name.clone() };
+    let handle = match bot.handle.trim() {
+        "" => String::new(),
+        h if h.starts_with('@') => format!("  {h}"),
+        h => format!("  @{h}"),
+    };
+    let mut pieces: Vec<(&str, Weight, f32, ColorRole)> = vec![(&name, Weight::Semibold, size, ColorRole::Text)];
+    if !handle.is_empty() {
+        pieces.push((&handle, Weight::Regular, size, ColorRole::TextTertiary));
+    }
+    let lh_px = ctx.typo.px(lh);
+    let _ = lh_px;
+    let mut copy = name.clone();
+    copy.push_str(&handle);
+    RowCore {
+        key: row_key(&format!("{entry_id}#speaker")),
+        version: next_version(),
+        kind: RowKind::Chip,
+        entry_id: Arc::from(entry_id),
+        content: Content::Caption { text: line_text(ctx, &pieces, lh, None), pending: false },
+        copy_text: copy,
+    }
+}
+
+/// The entry this one answers, as the reader sees it: who was answered, one
+/// line of what they said (from the snapshot the reply carries, so a target
+/// that is no longer loaded still reads), and, when it is loaded, the link
+/// that jumps back to it.
+fn reply_row(ctx: &mut Ctx, entry_id: &str, target: &zeron_proto::ReplyTarget, missing: bool) -> RowCore {
+    let who = match target.role.as_str() {
+        "assistant" => target.name.clone().unwrap_or_else(|| "the assistant".to_owned()),
+        "system" => "a system notice".to_owned(),
+        _ => target.name.clone().unwrap_or_else(|| "you".to_owned()),
+    };
+    let link = (!missing).then(|| format!("{REPLY_SCHEME}://jump?id={}", link_id(&target.id)));
+    let excerpt = target.excerpt.trim();
+    let excerpt = if excerpt.is_empty() { "\u{2026}" } else { excerpt };
+    let excerpt: String = excerpt.chars().take(160).collect();
+    let head = line_text(
+        ctx,
+        &[("Replying to ", Weight::Regular, 12.5, ColorRole::TextTertiary), (&who, Weight::Medium, 12.5, ColorRole::TextSecondary)],
+        17.0,
+        link.as_deref(),
+    );
+    let body = line_text(
+        ctx,
+        &[(excerpt.as_str(), Weight::Regular, 13.0, if missing { ColorRole::TextTertiary } else { ColorRole::Text })],
+        18.0,
+        link.as_deref(),
+    );
+    RowCore {
+        key: row_key(&format!("{entry_id}#reply")),
+        version: next_version(),
+        kind: RowKind::Reply,
+        entry_id: Arc::from(entry_id),
+        content: Content::Reply(ReplyRef { head, excerpt: body }),
+        copy_text: format!("Replying to {who}: {excerpt}"),
+    }
+}
+
+/// A bot's answer to a mention, in the conversation that named it, as an
+/// attributed card: which bot answered, under which handle, and its words.
+#[allow(clippy::too_many_arguments)]
+fn bot_reply_row(
+    ctx: &mut Ctx,
+    entry_id: &str,
+    part_id: &str,
+    bot_id: &str,
+    bot_name: &str,
+    handle: &str,
+    text: &str,
+    workspace: Option<&WorkspaceSnapshot>,
+) -> RowCore {
+    let row = workspace.and_then(|w| w.bot(bot_id));
+    let name = match bot_name.trim() {
+        "" => row.map(|r| r.name.clone()).unwrap_or_else(|| bot_id.to_owned()),
+        n => n.to_owned(),
+    };
+    let handle = match handle.trim() {
+        "" => row.map(|r| r.handle.clone()).unwrap_or_default(),
+        h => h.to_owned(),
+    };
+    let handle = handle.trim_start_matches('@').to_owned();
+    let initials: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase();
+    let who_handle = if handle.is_empty() { String::new() } else { format!("  @{handle}") };
+    let (bsize, blh) = TYPE.body;
+    let (ssize, slh) = TYPE.small;
+    let body_style = ctx.typo.style(Family::Sans, Weight::Regular, false, bsize);
+    let body_lh = ctx.typo.px(blh);
+    let body_text = if text.trim().is_empty() { "\u{2026}" } else { text.trim() };
+    let body = prepare_plain(ctx, body_text, body_style, body_lh, ColorRole::Text, WhiteSpace::Normal);
+    let footer = line_text(
+        ctx,
+        &[(if handle.is_empty() { "Answered here" } else { "Answering @" }, Weight::Regular, ssize, ColorRole::TextTertiary), (if handle.is_empty() { "" } else { handle.as_str() }, Weight::Regular, ssize, ColorRole::TextTertiary)],
+        slh,
+        None,
+    );
+    let conversation = row.and_then(|r| r.conversation_chat_id.clone());
+    let open_link = conversation.map(|id| format!("zeron-chat://open?id={}", link_id(&id)));
+    let open = open_link.as_ref().map(|_| {
+        line_text(ctx, &[("Open ", Weight::Medium, ssize, ColorRole::Accent), (&name, Weight::Medium, ssize, ColorRole::Accent), (" \u{203a}", Weight::Medium, ssize, ColorRole::Accent)], slh, open_link.as_deref())
+    });
+    let mut copy = format!("{name}" );
+    copy.push_str(&who_handle);
+    copy.push_str(" (bot reply)\n");
+    copy.push_str(body_text);
+    RowCore {
+        key: row_key(&format!("{entry_id}#{part_id}")),
+        version: next_version(),
+        kind: RowKind::BotReply,
+        entry_id: Arc::from(entry_id),
+        content: Content::BotReply(BotReplyCard {
+            initials: line_text(ctx, &[(&initials, Weight::Semibold, 10.5, ColorRole::Accent)], 13.0, None),
+            who: line_text(ctx, &[(&name, Weight::Semibold, ssize, ColorRole::Text), (&who_handle, Weight::Regular, 12.0, ColorRole::TextTertiary)], slh, None),
+            label: line_text(ctx, &[("BOT REPLY", Weight::Bold, 10.5, ColorRole::Accent)], 13.0, None),
+            body,
+            open,
+            footer,
+        }),
+        copy_text: copy,
+    }
+}
+
+/// An automation, as a compact card in the conversation it was made from:
+/// what fires when, how it stands, whose it is, and — while it can still be
+/// acted on — one action the host performs over the typed ledger RPC.
+#[allow(clippy::too_many_arguments)]
+fn automation_row(
+    ctx: &mut Ctx,
+    entry_id: &str,
+    part_id: &str,
+    automation_id: &str,
+    bot_id: &str,
+    name: &str,
+    trigger: &str,
+    card: &str,
+    workspace: Option<&WorkspaceSnapshot>,
+) -> RowCore {
+    let (state_label, state_color) = match card {
+        "paused" => ("Paused", ColorRole::Warning),
+        "deleted" => ("Deleted", ColorRole::TextTertiary),
+        "ran" => ("Ran", ColorRole::TextTertiary),
+        _ => ("Automation", ColorRole::Accent),
+    };
+    let action: Option<(&'static str, &'static str)> = match card {
+        "automation" => Some(("pause", "Pause")),
+        "paused" => Some(("resume", "Resume")),
+        _ => None,
+    };
+    let action_link = action.map(|(act, _)| format!("{AUTOMATION_SCHEME}://{act}?id={}", link_id(automation_id)));
+    let bot = workspace.and_then(|w| w.bot(bot_id)).map(|r| r.name.clone()).unwrap_or_else(|| bot_id.to_owned());
+    let (ssize, slh) = TYPE.small;
+    let name = if name.trim().is_empty() { "Automation" } else { name.trim() };
+    let trigger = if trigger.trim().is_empty() { "On demand" } else { trigger.trim() };
+    let trigger_style = ctx.typo.style(Family::Sans, Weight::Regular, false, ssize);
+    let trigger_lh = ctx.typo.px(slh);
+    let mut copy = format!("Automation: {name}\n{trigger}\n{state_label}\nby {bot}");
+    if let Some((_, label)) = action {
+        copy.push_str("\n");
+        copy.push_str(label);
+    }
+    RowCore {
+        key: row_key(&format!("{entry_id}#{part_id}")),
+        version: next_version(),
+        kind: RowKind::Automation,
+        entry_id: Arc::from(entry_id),
+        content: Content::Automation(AutomationCard {
+            name: line_text(ctx, &[(name, Weight::Semibold, 14.5, ColorRole::Text)], 20.0, None),
+            trigger: prepare_plain(ctx, trigger, trigger_style, trigger_lh, ColorRole::TextSecondary, WhiteSpace::Normal),
+            state: line_text(ctx, &[(state_label, Weight::Medium, 11.5, state_color)], 15.0, None),
+            state_color,
+            bot: line_text(ctx, &[("by ", Weight::Regular, 12.0, ColorRole::TextTertiary), (&bot, Weight::Regular, 12.0, ColorRole::TextTertiary)], 16.0, None),
+            action: action.map(|(act, label)| (act, line_text(ctx, &[(label, Weight::Medium, 12.5, ColorRole::Accent)], 17.0, action_link.as_deref()))),
+        }),
+        copy_text: copy,
+    }
+}
+
+/// A wake, folded: what settled (or what is asked), and which children.
+fn wake_summary(wake: &zeron_proto::delegation::WakeNotice) -> String {
+    use zeron_proto::delegation::{DelegatedStatus, WakeKind};
+    let n = wake.tasks.len();
+    let mut line = match wake.kind {
+        WakeKind::Question => {
+            if n == 1 {
+                "A child asks something".to_owned()
+            } else {
+                format!("{n} children ask something")
+            }
+        }
+        WakeKind::Results => {
+            if n == 1 {
+                "A child finished".to_owned()
+            } else {
+                format!("{n} children finished")
+            }
+        }
+    };
+    if wake.tasks.iter().any(|t| matches!(t.status, DelegatedStatus::Failed)) {
+        line.push_str(" \u{00b7} one failed");
+    }
+    if wake.open > 0 {
+        line.push_str(&format!(" \u{00b7} {} still running", wake.open));
+    }
+    let titles: Vec<&str> = wake.tasks.iter().map(|t| t.title.trim()).filter(|t| !t.is_empty()).collect();
+    if !titles.is_empty() {
+        line.push_str(": ");
+        line.push_str(&titles.join(", "));
+    }
+    line
+}
+
+/// A question waits on the person, and a failure needs them: neither hides.
+fn wake_attention(wake: &zeron_proto::delegation::WakeNotice) -> bool {
+    use zeron_proto::delegation::{DelegatedStatus, WakeKind};
+    matches!(wake.kind, WakeKind::Question) || wake.tasks.iter().any(|t| matches!(t.status, DelegatedStatus::Failed))
+}
+
+fn wake_state(status: zeron_proto::delegation::DelegatedStatus) -> &'static str {
+    use zeron_proto::delegation::DelegatedStatus;
+    match status {
+        DelegatedStatus::Queued => "queued",
+        DelegatedStatus::Running => "running",
+        DelegatedStatus::AwaitingInput => "waiting on you",
+        DelegatedStatus::Completed => "done",
+        DelegatedStatus::Failed => "failed",
+        DelegatedStatus::Cancelled => "cancelled",
+    }
+}
+
+/// A wake, opened: each child's title and state, then the words it came with.
+fn wake_items(ctx: &mut Ctx, wake: &zeron_proto::delegation::WakeNotice, body: &str) -> Vec<(&'static str, ColorRole, String)> {
+    let _ = ctx;
+    use zeron_proto::delegation::DelegatedStatus;
+    let mut items: Vec<(&'static str, ColorRole, String)> = wake
+        .tasks
+        .iter()
+        .map(|task| match task.status {
+            DelegatedStatus::Failed => ("xmark.circle.fill", ColorRole::DangerSoft, format!("{} \u{2014} {}", task.title.trim(), wake_state(task.status))),
+            DelegatedStatus::AwaitingInput => ("questionmark.circle.fill", ColorRole::Warning, format!("{} \u{2014} {}", task.title.trim(), wake_state(task.status))),
+            DelegatedStatus::Completed => ("checkmark.circle.fill", ColorRole::Success, format!("{} \u{2014} {}", task.title.trim(), wake_state(task.status))),
+            _ => ("clock", ColorRole::TextTertiary, format!("{} \u{2014} {}", task.title.trim(), wake_state(task.status))),
+        })
+        .collect();
+    for line in body_lines(body) {
+        items.push(("text.alignleft", ColorRole::TextSecondary, line));
+    }
+    items
+}
+
+/// A labelled turn, folded to what started it.
+fn turn_summary(label: &zeron_proto::bot_turn::TurnLabel) -> String {
+    use zeron_proto::bot_turn::TurnLabel;
+    match label {
+        TurnLabel::Message { from } => format!("Mail from {from}"),
+        TurnLabel::Reply { from } => format!("Reply from {from}"),
+        TurnLabel::Result { about } => format!("A thread's result: {about}"),
+        TurnLabel::Mention { chat: Some(chat) } => format!("Named in {chat}"),
+        TurnLabel::Mention { chat: None } => "Named in a conversation".to_owned(),
+        TurnLabel::Owed => "Owed a turn".to_owned(),
+        TurnLabel::Undelivered { to } => format!("Undelivered to {to}"),
+        TurnLabel::Declined { from } => format!("{from} declined"),
+        TurnLabel::Automation { name } => format!("Automation: {name}"),
+    }
+}
+
+/// An undelivered message needs the person; a failed provider call (a sign-in)
+/// does too. Everything else can fold.
+fn turn_attention(label: &zeron_proto::bot_turn::TurnLabel, body: &str) -> bool {
+    use zeron_proto::bot_turn::TurnLabel;
+    matches!(label, TurnLabel::Undelivered { .. }) || zeron_proto::run_errors::provider_problem(body).is_some()
+}
+
+/// The body lines of a labelled turn, as its opened items.
+fn turn_items(label: &zeron_proto::bot_turn::TurnLabel, body: &str) -> Vec<(&'static str, ColorRole, String)> {
+    use zeron_proto::bot_turn::TurnLabel;
+    let (icon, color) = match label {
+        TurnLabel::Message { .. } | TurnLabel::Reply { .. } => ("envelope", ColorRole::TextSecondary),
+        TurnLabel::Result { .. } => ("arrow.turn.down.right", ColorRole::TextSecondary),
+        TurnLabel::Mention { .. } => ("at", ColorRole::TextSecondary),
+        TurnLabel::Owed => ("clock", ColorRole::TextTertiary),
+        TurnLabel::Undelivered { .. } => ("exclamationmark.triangle.fill", ColorRole::DangerSoft),
+        TurnLabel::Declined { .. } => ("hand.raised", ColorRole::TextSecondary),
+        TurnLabel::Automation { .. } => ("bolt", ColorRole::Accent),
+    };
+    body_lines(body).into_iter().map(|line| (icon, color, line)).collect()
+}
+
+/// A body's non-empty lines, capped: a folded row never grows without bound.
+fn body_lines(body: &str) -> Vec<String> {
+    body.lines().map(str::trim).filter(|l| !l.is_empty()).take(8).map(|l| l.chars().take(240).collect()).collect()
 }
 
 fn delegated_lead(kind: zeron_proto::delegation::DelegatingKind, failed: bool) -> &'static str {
@@ -1220,6 +1803,10 @@ pub(crate) fn place_row(
             }
             h
         }
+        Content::Reply(r) => place_reply(r, px, x, top, cw, out),
+        Content::BotReply(c) => place_bot_reply(c, px, x, top, cw, out),
+        Content::Automation(a) => place_automation(a, px, x, top, cw, out),
+        Content::Backstage(b) => place_backstage(b, px, x, top, cw, out),
         Content::Image { reference } => {
             let side = px.v(IMAGE).min(cw);
             if let Some(out) = out {
@@ -1258,6 +1845,150 @@ pub(crate) fn place_row(
 /// fades instead of cutting: a one-line slot keeps the line unwrapped and
 /// fades it out at the slot's right edge; a multi-line slot fades its last
 /// visible line downward.
+/// A reply reference: a soft card with the accent bar, who was answered over
+/// one line of what they said. Both lines open the target entry.
+fn place_reply(r: &ReplyRef, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
+    use geom::*;
+    let pad_y = px.v(REPLY_PAD_Y);
+    let pad_x = px.v(REPLY_PAD_X);
+    let bar = px.v(CARD_BAR);
+    let text_x = x + bar * 2.0 + pad_x;
+    let text_w = (cw - bar * 2.0 - pad_x * 2.0).max(px.v(60.0));
+    let gap = px.v(2.0);
+    let h = pad_y * 2.0 + r.head.lh + gap + r.excerpt.lh;
+    if let Some(out) = out.as_deref_mut() {
+        out.fill(x, top, cw, h, px.v(REPLY_RADIUS), ColorRole::ChipBackground);
+        out.hairline(x, top, cw, h, px.v(REPLY_RADIUS), ColorRole::Rule);
+        out.fill(x + px.v(1.0), top + pad_y * 0.5, bar, h - pad_y, bar, ColorRole::Accent);
+        place_text_lines(&r.head, text_x, top + pad_y, text_w, 1, px, out);
+        place_text_lines(&r.excerpt, text_x, top + pad_y + r.head.lh + gap, text_w, 1, px, out);
+    }
+    h
+}
+
+/// A bot's answer, as a card: the avatar tile and who answered over the words,
+/// with the accent bar and the footer that opens the bot's conversation.
+fn place_bot_reply(c: &BotReplyCard, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
+    use geom::*;
+    let pad_x = px.v(CARD_PAD_X);
+    let pad_y = px.v(CARD_PAD_Y);
+    let bar = px.v(CARD_BAR);
+    let avatar = px.v(CARD_AVATAR);
+    let text_x = x + bar * 2.0 + pad_x;
+    let text_w = (cw - bar * 2.0 - pad_x * 2.0).max(px.v(80.0));
+    let head_h = avatar.max(c.who.lh).max(c.label.lh);
+    let gap = px.v(8.0);
+    let body_h = place_text(&c.body, text_x, top, text_w, None);
+    let foot_h = c.footer.lh.max(c.open.as_ref().map_or(0.0, |o| o.lh));
+    let h = pad_y * 2.0 + head_h + gap + body_h + gap + foot_h;
+    if let Some(out) = out.as_deref_mut() {
+        out.fill(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::AgentCard);
+        out.hairline(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::AgentCardBorder);
+        out.fill(x + px.v(1.0), top + pad_y * 0.5, bar, h - pad_y, bar, ColorRole::Accent);
+        let ay = top + pad_y;
+        out.fill(text_x, ay, avatar, avatar, px.v(7.0), ColorRole::AgentTile);
+        let iw = c.initials.p.max_content_width().min(avatar);
+        place_text_lines(&c.initials, text_x + (avatar - iw) / 2.0, ay + (avatar - c.initials.lh) / 2.0, avatar, 1, px, out);
+        let lw = c.label.p.max_content_width().ceil().min(text_w * 0.4);
+        let who_x = text_x + avatar + px.v(8.0);
+        let who_w = (text_x + text_w - px.v(8.0) - lw - who_x).max(px.v(30.0));
+        place_text_lines(&c.who, who_x, ay + (head_h - c.who.lh) / 2.0, who_w, 1, px, out);
+        place_text_lines(&c.label, text_x + text_w - lw, ay + (head_h - c.label.lh) / 2.0, lw, 1, px, out);
+        let by = ay + head_h + gap;
+        place_text(&c.body, text_x, by, text_w, Some(&mut *out));
+        let fy = by + body_h + gap;
+        let mut foot_w = text_w;
+        if let Some(open) = &c.open {
+            let ow = open.p.max_content_width().ceil().min(text_w * 0.6);
+            place_text_lines(open, text_x + text_w - ow, fy + (foot_h - open.lh) / 2.0, ow, 1, px, out);
+            foot_w = (text_w - ow - px.v(8.0)).max(px.v(30.0));
+        }
+        place_text_lines(&c.footer, text_x, fy + (foot_h - c.footer.lh) / 2.0, foot_w, 1, px, out);
+    }
+    h
+}
+
+/// An automation, as a compact card: its glyph and name, its state trailing,
+/// what fires it, and whose it is with the one action it still allows.
+fn place_automation(a: &AutomationCard, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
+    use geom::*;
+    let pad = px.v(CARD_PAD_X);
+    let pad_y = px.v(CARD_PAD_Y);
+    let bar = px.v(CARD_BAR);
+    let icon = px.v(CARD_ICON);
+    let text_x = x + bar * 2.0 + pad;
+    let text_w = (cw - bar * 2.0 - pad * 2.0).max(px.v(80.0));
+    let head_h = a.name.lh.max(a.state.lh).max(icon);
+    let gap = px.v(4.0);
+    let trig_w = text_w;
+    let trig_h = place_text(&a.trigger, text_x, top, trig_w, None).min(a.trigger.lh * 2.0);
+    let meta_h = a.bot.lh.max(a.action.as_ref().map_or(0.0, |(_, l)| l.lh));
+    let h = pad_y * 2.0 + head_h + gap + trig_h + gap + meta_h;
+    if let Some(out) = out.as_deref_mut() {
+        out.fill(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::AgentCard);
+        out.hairline(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::AgentCardBorder);
+        let ink = if a.state_color == ColorRole::Warning { ColorRole::Warning } else { ColorRole::Accent };
+        out.fill(x + px.v(1.0), top + pad_y * 0.5, bar, h - pad_y, bar, ink);
+        let ay = top + pad_y;
+        out.widget(WidgetKind::Icon { name: "bolt.badge.clock".into(), color: ink }, (text_x, ay + (head_h - icon) / 2.0, icon, icon), None);
+        let sw = a.state.p.max_content_width().ceil().min(text_w * 0.4);
+        let name_x = text_x + icon + px.v(8.0);
+        let name_w = (text_x + text_w - px.v(8.0) - sw - name_x).max(px.v(40.0));
+        place_text_lines(&a.name, name_x, ay + (head_h - a.name.lh) / 2.0, name_w, 1, px, out);
+        place_text_lines(&a.state, text_x + text_w - sw, ay + (head_h - a.state.lh) / 2.0, sw, 1, px, out);
+        let ty = ay + head_h + gap;
+        place_text_lines(&a.trigger, text_x, ty, trig_w, 2, px, out);
+        let my = ty + trig_h + gap;
+        let mut bot_w = text_w;
+        if let Some((_, label)) = &a.action {
+            let lw = label.p.max_content_width().ceil().min(text_w * 0.5);
+            place_text_lines(label, text_x + text_w - lw, my + (meta_h - label.lh) / 2.0, lw, 1, px, out);
+            bot_w = (text_w - lw - px.v(8.0)).max(px.v(30.0));
+        }
+        place_text_lines(&a.bot, text_x, my + (meta_h - a.bot.lh) / 2.0, bot_w, 1, px, out);
+    }
+    h
+}
+
+/// Backstage machinery, folded to one line: the chevron and what happened.
+/// Open, the events sit under a hairline rail, each with its glyph.
+fn place_backstage(b: &Backstage, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
+    use geom::*;
+    let chevron = px.v(BACKSTAGE_CHEVRON);
+    let gap = px.v(7.0);
+    let text_x = x + chevron + gap;
+    let text_w = (cw - chevron - gap).max(px.v(80.0));
+    let summary_h = place_text(&b.summary, text_x, top, text_w, None).min(b.summary.lh * 2.0);
+    if let Some(out) = out.as_deref_mut() {
+        out.widget(WidgetKind::Chevron { expanded: b.expanded }, (x, top + (b.summary.lh.min(summary_h) - chevron) / 2.0, chevron, chevron), None);
+        out.widget(WidgetKind::Disclosure { expanded: b.expanded }, (x, top, cw, summary_h), None);
+        place_text(&b.summary, text_x, top, text_w, Some(&mut *out));
+    }
+    if !b.expanded || b.items.is_empty() {
+        return summary_h;
+    }
+    let icon = px.v(BACKSTAGE_ICON);
+    let rail_x = x + px.v(BACKSTAGE_RAIL);
+    let ix = rail_x + px.v(3.0);
+    let tx = ix + icon + px.v(6.0);
+    let tw = (cw - (tx - x)).max(px.v(60.0));
+    let first = summary_h + px.v(6.0);
+    let mut y = first;
+    for item in &b.items {
+        let ih = place_text(&item.text, tx, y, tw, None);
+        if let Some(out) = out.as_deref_mut() {
+            out.widget(WidgetKind::Icon { name: item.icon.into(), color: item.color }, (ix, y + (item.text.lh - icon) / 2.0, icon, icon), None);
+            place_text(&item.text, tx, y, tw, Some(&mut *out));
+        }
+        y += ih + px.v(4.0);
+    }
+    let bottom = (y - px.v(4.0)).max(first);
+    if let Some(out) = out.as_deref_mut() {
+        out.fill(rail_x, first - px.v(6.0) + px.v(8.0), px.v(1.0), (bottom - first).max(0.0), px.v(0.5), ColorRole::Rule);
+    }
+    bottom
+}
+
 pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines: usize, px: Px, out: &mut DisplayBuilder) -> f32 {
     let runs_before = out.runs.len();
     if max_lines == 1 && t.p.max_content_width() > width {
@@ -1394,6 +2125,19 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Chip(c) => c.text.p.heap_bytes(),
         Content::Caption { text, .. } => text.p.heap_bytes(),
         Content::Notice(n) => n.text.p.heap_bytes(),
+        Content::Reply(r) => r.head.p.heap_bytes() + r.excerpt.p.heap_bytes(),
+        Content::BotReply(c) => {
+            c.initials.p.heap_bytes()
+                + c.who.p.heap_bytes()
+                + c.label.p.heap_bytes()
+                + c.body.p.heap_bytes()
+                + c.open.as_ref().map_or(0, |o| o.p.heap_bytes())
+                + c.footer.p.heap_bytes()
+        }
+        Content::Automation(a) => {
+            a.name.p.heap_bytes() + a.trigger.p.heap_bytes() + a.state.p.heap_bytes() + a.bot.p.heap_bytes() + a.action.as_ref().map_or(0, |(_, l)| l.p.heap_bytes())
+        }
+        Content::Backstage(b) => b.summary.p.heap_bytes() + b.items.iter().map(|i| i.text.p.heap_bytes()).sum::<usize>(),
         Content::Image { reference } => reference.len(),
         Content::Working { .. } | Content::Visual(_) => 0,
     }

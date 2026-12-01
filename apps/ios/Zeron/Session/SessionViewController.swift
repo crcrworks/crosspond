@@ -104,6 +104,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             self.presentCompanion(SubagentViewController(app: self.app, parentId: self.chatId, docId: doc, title: title, running: running))
         }
+        // An automation card's Pause / Resume: the host's ledger, not this phone.
+        list.onAutomation = { [weak self] act, id in
+            guard let self else { return }
+            self.app.setAutomation(id, paused: act == "pause", chatId: self.chatId)
+        }
         list.onOpenChat = { [weak self] id in
             guard let self, id != self.chatId else { return }
             // On the phone the sender's chat pushes over this one, so Back
