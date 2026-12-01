@@ -1,4 +1,4 @@
-# 0032 — The phone lists bots above the chats
+# 0033 — The phone lists bots above the chats
 
 - Status: accepted
 - Date: 2026-12-01

@@ -1126,7 +1126,7 @@ See [`apps/ios/README.md`](apps/ios/README.md), [`apps/android/README.md`](apps/
 - Rust owns sync, incremental session-doc projection, markdown parsing (`zeron-markdown`), analytic text measurement (`zeron-text`), prefix-sum virtualization, display lists, and terminal emulation (`zeron-term` + `zeron-term-link`); native platform code paints, scrolls, and handles gestures.
 - Phones act as peer devices on the mesh: they browse spaces/sessions, stream transcripts, queue runs/steers/answers into the session doc, inspect subagents and side chats, and attach to host terminals.
 - **Bots (ADR 0030):** bots and bot-aware chat rows are registry state (`WorkspaceSnapshot::bots`, `SessionRow::bot_id` / `is_bot_conversation` / `is_bot_child_thread`); a bot's threads, tasks, automations, reply expectations, and workflow runs are device-local host state, read through typed host RPC wrappers (`zeron-client::host_ledger` → `CoreClient::list_tasks` etc.) from the bot's own device, with no realtime ledger stream in the MVP (`bot_ledger_scope` says which device to ask).
-- **Bots on the home page (ADR 0032):** iOS lists one row per bot above the chats — its conversation's state and its threads' count, from the synced rows and a pulled thread ledger — and keeps a bot's conversation and child threads out of the Chats lists.
+- **Bots on the home page (ADR 0033):** iOS lists one row per bot above the chats — its conversation's state and its threads' count, from the synced rows and a pulled thread ledger — and keeps a bot's conversation and child threads out of the Chats lists.
 
 
 ## 6. Engine (`crates/engine`, `crates/harness`, `crates/mcp`)
