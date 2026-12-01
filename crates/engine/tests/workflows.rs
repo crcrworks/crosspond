@@ -1358,3 +1358,204 @@ async fn a_fanout_survives_a_restart_without_duplicating_completed_children() {
         assert_eq!(content, child.label.eq("verifier-a").then(|| "no findings").unwrap_or("1400 passed"));
     }
 }
+
+/// A judgment that scored its rubric and a child that listed findings
+/// (issue #144): the rows are written through the tool and the RPC, read back
+/// through `workflow_state`, and still there after a restart — the ledger can
+/// show what was scored instead of a sentence claiming it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scored_criteria_and_findings_round_trip_through_the_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (chat_id, run_id);
+    {
+        let rig = Rig::at(&path);
+        chat_id = rig.chat("ada").await;
+        let tools = rig.tools(&chat_id);
+        let started = call(
+            &tools,
+            "workflow_state",
+            json!({
+                "action": "start",
+                "criteria": ["tests pass", "the issue's list is covered"],
+            }),
+        )
+        .await;
+        run_id = started["run"]["id"].as_str().expect("an id").to_string();
+        call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "implementation-report", "content": "the diff, in full" }),
+        )
+        .await;
+        call(
+            &tools,
+            "advance",
+            json!({ "stage": "review", "edge": "implement-review" }),
+        )
+        .await;
+
+        // Two independent verifiers, one of which reports findings.
+        let fanned = call(
+            &tools,
+            "workflow_fanout",
+            json!({
+                "action": "start",
+                "join": "all",
+                "children": [
+                    { "label": "verifier-a", "brief": "read the diff for a missing test" },
+                    { "label": "verifier-b", "brief": "run the suite" },
+                ],
+            }),
+        )
+        .await;
+        let children = fanned["fanout"]["children"].as_array().expect("the children");
+        let child_chats: Vec<String> = children
+            .iter()
+            .map(|child| child["chatId"].as_str().unwrap().to_string())
+            .collect();
+        let child_tools = |rig: &Rig, index: usize| {
+            Tools::new(Arc::new(Crosspond::with_client(
+                zeron_rpc::memory_client(zeron_rpc::agent_service(
+                    rig.core.rpc_service(),
+                    child_chats[index].clone(),
+                )),
+                Origin {
+                    chat_id: Some(child_chats[index].clone()),
+                    device_id: Some(rig.core.device_id.clone()),
+                    workflow_child: Some(children[index]["id"].as_str().unwrap().to_string()),
+                    ..Default::default()
+                },
+            )))
+        };
+
+        // A child reports the structured half of its report: a status and the
+        // findings, next to the prose and the content it hands over.
+        let reported = call(
+            &child_tools(&rig, 0),
+            "workflow_child_report",
+            json!({
+                "outcome": "succeeded",
+                "status": "issues",
+                "findings": [
+                    "the guard is missing a test",
+                    "the error path is untested",
+                ],
+                "reason": "read the diff: two findings",
+                "content": "the findings, in full",
+            }),
+        )
+        .await;
+        assert_eq!(reported["child"]["outcome"]["status"], "issues");
+        assert_eq!(
+            reported["child"]["outcome"]["findings"],
+            json!(["the guard is missing a test", "the error path is untested"])
+        );
+        // A status is one of three, refused by name otherwise.
+        let refusal = refused(
+            &child_tools(&rig, 1),
+            "workflow_child_report",
+            json!({ "outcome": "succeeded", "status": "maybe", "reason": "x" }),
+        )
+        .await;
+        assert!(refusal.contains("pass") && refusal.contains("blocked"), "{refusal}");
+        // The other child reports without the structured half: still valid.
+        let plain = call(
+            &child_tools(&rig, 1),
+            "workflow_child_report",
+            json!({ "outcome": "succeeded", "reason": "suite green", "content": "1400 passed" }),
+        )
+        .await;
+        assert!(plain["child"]["outcome"]["status"].is_null(), "{plain}");
+        assert_eq!(plain["child"]["outcome"]["findings"], json!([]));
+        let joined = call(&tools, "workflow_fanout", json!({ "action": "join" })).await;
+        assert_eq!(joined["joined"], true, "{joined}");
+
+        // The person's verdict scores the rubric, one row per criterion: a
+        // pass for one, a grade for the other.
+        rig_verdict_with_scores(
+            &rig,
+            &run_id,
+            "loopBack",
+            "one criterion is only partly covered",
+            json!([
+                { "criterion": "tests pass", "pass": true, "note": "the suite is green" },
+                { "criterion": "the issue's list is covered", "score": 40, "note": "1 of 4 items" },
+            ]),
+        )
+        .await;
+        let state = call(&tools, "workflow_state", json!({})).await;
+        let run = &state["run"];
+        let verdict = run["verdicts"]
+            .as_array()
+            .and_then(|verdicts| verdicts.last())
+            .expect("the verdict");
+        assert_eq!(verdict["scores"][0]["criterion"], "tests pass");
+        assert_eq!(verdict["scores"][0]["pass"], true);
+        assert_eq!(verdict["scores"][1]["score"], 40);
+        assert_eq!(verdict["scores"][1]["note"], "1 of 4 items");
+        let outcome = &run["fanouts"][0]["children"][0]["outcome"];
+        assert_eq!(outcome["status"], "issues");
+        assert_eq!(
+            outcome["findings"].as_array().map(Vec::len),
+            Some(2),
+            "the findings are in the state view: {outcome}"
+        );
+        // A malformed score row is refused by name, not read as agreement.
+        let refusal = rig
+            .rpc(
+                methods::RECORD_WORKFLOW_VERDICT,
+                json!({
+                    "run": run_id,
+                    "verdict": "advance",
+                    "reason": "trust me",
+                    "judge": "person",
+                    "scores": [{ "criterion": "tests pass", "note": "no result" }],
+                }),
+            )
+            .await
+            .expect_err("a score row without pass or score is refused")
+            .to_string();
+        assert!(refusal.contains("tests pass"), "{refusal}");
+    }
+
+    // Restarted on the same profile: both rows are the ledger's, not the
+    // process's.
+    let rig = Rig::at(&path);
+    let tools = rig.tools(&chat_id);
+    let state = call(&tools, "workflow_state", json!({})).await;
+    let run = &state["run"];
+    assert_eq!(run["id"], run_id.as_str());
+    assert_eq!(run["verdicts"][0]["scores"][1]["score"], 40, "{run}");
+    assert_eq!(
+        run["fanouts"][0]["children"][0]["outcome"]["status"],
+        "issues",
+        "{run}"
+    );
+    assert_eq!(
+        run["fanouts"][0]["children"][0]["outcome"]["findings"],
+        json!(["the guard is missing a test", "the error path is untested"])
+    );
+}
+
+/// The person's verdict with per-criterion scores, through the app's RPC.
+async fn rig_verdict_with_scores(
+    rig: &Rig,
+    run: &str,
+    verdict: &str,
+    reason: &str,
+    scores: Value,
+) -> Value {
+    rig.rpc(
+        methods::RECORD_WORKFLOW_VERDICT,
+        json!({
+            "run": run,
+            "verdict": verdict,
+            "reason": reason,
+            "judge": "person",
+            "scores": scores,
+        }),
+    )
+    .await
+    .expect("recordWorkflowVerdict with scores")
+}

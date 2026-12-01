@@ -32,8 +32,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::workflow::{
-    ChildOutcome, JoinRule, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
-    WorkflowFanOut, WorkflowJudgment, WorkflowRun, WorkflowStep, WorkflowVerdict,
+    ChildOutcome, ChildStatus, JoinRule, Verdict, WorkflowArtifact, WorkflowChild,
+    WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowJudgment, WorkflowRun, WorkflowScore,
+    WorkflowStep, WorkflowVerdict,
 };
 
 /// The bundled `development` procedure, as data: the bot reads it with the
@@ -51,6 +52,16 @@ const KEEP_FINISHED: usize = 500;
 /// Verdicts one run keeps. A verdict is spent by the move it allowed, so older
 /// ones are the audit trail rather than state anything reads.
 const KEEP_VERDICTS: usize = 100;
+
+/// Scored criteria one verdict keeps, and findings one child outcome keeps
+/// (issue #144). A rubric has a handful of criteria; the cap is so a
+/// pathological report cannot grow the ledger without bound.
+const KEEP_SCORES: usize = 32;
+const KEEP_FINDINGS: usize = 32;
+
+/// How much one scored criterion's note, and one finding, may hold.
+const SCORE_NOTE_LIMIT: usize = 1_000;
+const FINDING_LIMIT: usize = 1_000;
 
 /// Deliverables one run keeps. A run that loops a handful of times has a
 /// handful; the cap is so a pathological ledger cannot grow without bound.
@@ -754,6 +765,7 @@ impl WorkflowStore {
         verdict: Verdict,
         reason: &str,
         inputs: &[String],
+        scores: &[WorkflowScore],
         judge: &str,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
@@ -768,6 +780,47 @@ impl WorkflowStore {
         let judge = judge.trim().to_string();
         if judge.is_empty() {
             return Err("a verdict needs the context that produced it".into());
+        }
+        // The rubric's rows are optional, and when given each one has to be a
+        // score: a criterion to score, and a pass or a grade for it (issue
+        // #144). Scores never decide the move — `advance` validates shape, not
+        // judgement — so a malformed row is refused here rather than read as
+        // agreement.
+        let mut cleaned_scores: Vec<WorkflowScore> = Vec::new();
+        for score in scores.iter().take(KEEP_SCORES) {
+            let criterion = score.criterion.trim().to_string();
+            if criterion.is_empty() {
+                return Err(
+                    "a scored criterion needs its `criterion`: which acceptance criterion this \
+                     row is about"
+                        .into(),
+                );
+            }
+            if score.pass.is_none() && score.score.is_none() {
+                return Err(format!(
+                    "the score for `{criterion}` needs a `pass` (true/false) or a `score` \
+                     (0-100): a row with neither says nothing a reader can check"
+                ));
+            }
+            if let Some(value) = score.score
+                && value > 100
+            {
+                return Err(format!(
+                    "`{criterion}` scores {value}: a score is 0-100"
+                ));
+            }
+            let note: String = score
+                .note
+                .trim()
+                .chars()
+                .take(SCORE_NOTE_LIMIT)
+                .collect();
+            cleaned_scores.push(WorkflowScore {
+                criterion,
+                pass: score.pass,
+                score: score.score,
+                note,
+            });
         }
         let id = id.to_string();
         let inputs: Vec<String> = inputs.iter().map(|input| input.trim().to_string()).collect();
@@ -842,6 +895,7 @@ impl WorkflowStore {
                 verdict,
                 reason,
                 inputs,
+                scores: cleaned_scores,
                 judge,
                 at: now,
             });
@@ -1146,6 +1200,8 @@ impl WorkflowStore {
         outcome: ChildOutcome,
         reason: Option<&str>,
         content: Option<&str>,
+        status: Option<ChildStatus>,
+        findings: &[String],
         by: &str,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
@@ -1156,6 +1212,15 @@ impl WorkflowStore {
             return Err("a child outcome needs the context that recorded it".into());
         }
         let reason = clean_note(reason.map(str::to_string)).unwrap_or_default();
+        // The structured half of a report (issue #144): a status a join reads
+        // without re-reading the prose, and the findings it names. Both are
+        // optional, so a child that only says what it did stays valid.
+        let findings: Vec<String> = findings
+            .iter()
+            .map(|finding| finding.trim().chars().take(FINDING_LIMIT).collect::<String>())
+            .filter(|finding| !finding.is_empty())
+            .take(KEEP_FINDINGS)
+            .collect();
         let content = content
             .map(str::trim)
             .filter(|content| !content.is_empty())
@@ -1241,6 +1306,8 @@ impl WorkflowStore {
             slot.outcome = Some(WorkflowChildOutcomeRow {
                 outcome,
                 reason,
+                status,
+                findings,
                 file,
                 bytes,
                 by,
@@ -1350,6 +1417,8 @@ impl WorkflowStore {
                 child.outcome = Some(WorkflowChildOutcomeRow {
                     outcome: ChildOutcome::Cancelled,
                     reason: note.clone(),
+                    status: None,
+                    findings: Vec::new(),
                     file: None,
                     bytes: 0,
                     by: by.clone(),
@@ -1410,6 +1479,8 @@ impl WorkflowStore {
                 child.outcome = Some(WorkflowChildOutcomeRow {
                     outcome: ChildOutcome::Cancelled,
                     reason: format!("the fan-out was abandoned: {reason}"),
+                    status: None,
+                    findings: Vec::new(),
                     file: None,
                     bytes: 0,
                     by: by.clone(),
@@ -1829,6 +1900,7 @@ mod tests {
                 Verdict::Advance,
                 "checked every frozen criterion",
                 &[],
+                &[],
                 "judge-chat",
                 now,
             )
@@ -1946,6 +2018,7 @@ mod tests {
                 Verdict::LoopBack,
                 "the same finding is still open",
                 &[],
+                &[],
                 "judge-chat",
                 now,
             )
@@ -1988,7 +2061,7 @@ mod tests {
         // A fourth round: the verdict is recorded (the judge spelled the edge
         // the caller's way) and the cap still refuses the crossing.
         store
-            .record_verdict(&run.id, Verdict::LoopBack, "still open", &[], "judge-chat", now)
+            .record_verdict(&run.id, Verdict::LoopBack, "still open", &[], &[], "judge-chat", now)
             .unwrap();
         let refused = store
             .advance(&run.id, "fix", Some("REVIEW-FIX"), None, now)
@@ -2248,12 +2321,12 @@ mod tests {
         // The context that did the work cannot produce it — not by instruction,
         // by identity.
         let refused = store
-            .record_verdict(&run.id, Verdict::Advance, "looks good to me", &[], "t1", now)
+            .record_verdict(&run.id, Verdict::Advance, "looks good to me", &[], &[], "t1", now)
             .unwrap_err();
         assert!(refused.contains("cannot judge it"), "{refused}");
         assert!(store.get(&run.id).unwrap().verdicts.is_empty());
         let judged = store
-            .record_verdict(&run.id, Verdict::Advance, "every criterion checked", &[], "judge-chat", now)
+            .record_verdict(&run.id, Verdict::Advance, "every criterion checked", &[], &[], "judge-chat", now)
             .unwrap();
         let verdict = judged.verdicts.last().unwrap();
         assert_eq!(verdict.stage, "review");
@@ -2297,6 +2370,7 @@ mod tests {
                 Verdict::Escalate,
                 "the criterion about data loss cannot be checked here",
                 &[],
+                &[],
                 "judge-chat",
                 now,
             )
@@ -2317,6 +2391,7 @@ mod tests {
                 &run.id,
                 Verdict::Advance,
                 "I read the report and accept it",
+                &[],
                 &[],
                 "person",
                 now,
@@ -2417,6 +2492,8 @@ mod tests {
                 ChildOutcome::Succeeded,
                 Some("checked the diff"),
                 Some("no findings"),
+                None,
+                &[],
                 "chat-verifier-a",
                 now,
             )
@@ -2432,6 +2509,8 @@ mod tests {
                 ChildOutcome::Succeeded,
                 Some("ran the suite"),
                 Some("green"),
+                None,
+                &[],
                 "chat-verifier-b",
                 now,
             )
@@ -2461,6 +2540,8 @@ mod tests {
                 ChildOutcome::Succeeded,
                 Some("done"),
                 Some("findings"),
+                None,
+                &[],
                 "chat-verifier-a",
                 now,
             )
@@ -2514,6 +2595,8 @@ mod tests {
                 ChildOutcome::Failed,
                 Some("the sandbox refused the migration"),
                 None,
+                None,
+                &[],
                 "chat-verifier-a",
                 now,
             )
@@ -2526,6 +2609,8 @@ mod tests {
                 ChildOutcome::Succeeded,
                 Some("actually fine"),
                 None,
+                None,
+                &[],
                 "chat-verifier-a",
                 now,
             )
@@ -2539,6 +2624,8 @@ mod tests {
                 ChildOutcome::Failed,
                 Some("?"),
                 None,
+                None,
+                &[],
                 "t1",
                 now,
             )
@@ -2569,6 +2656,8 @@ mod tests {
                 ChildOutcome::Cancelled,
                 Some("its session died"),
                 None,
+                None,
+                &[],
                 "t1",
                 now,
             )
@@ -2613,5 +2702,171 @@ mod tests {
             .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("verdict"), "{refused}");
+    }
+
+    #[test]
+    fn a_verdicts_scored_criteria_and_a_childs_findings_survive_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let (run_id, verdict_id);
+        {
+            let store = store(dir.path());
+            let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+            let run = step(&store, &run, "review", Some("implement-review"), now);
+            let scored = store
+                .record_verdict(
+                    &run.id,
+                    Verdict::LoopBack,
+                    "one criterion fails and one is only partly met",
+                    &[],
+                    &[
+                        WorkflowScore {
+                            criterion: "tests pass".into(),
+                            pass: Some(true),
+                            score: None,
+                            note: "the suite is green".into(),
+                        },
+                        WorkflowScore {
+                            criterion: "the issue's list is covered".into(),
+                            pass: Some(false),
+                            score: Some(40),
+                            note: "1 of 4 items".into(),
+                        },
+                    ],
+                    "judge-chat",
+                    now,
+                )
+                .unwrap();
+            let verdict = scored.verdicts.last().unwrap();
+            assert_eq!(verdict.scores.len(), 2);
+            verdict_id = verdict.id.clone();
+            run_id = run.id.clone();
+        }
+        // Reopened from disk: the rows are the ledger's, not this process's.
+        let store = store(dir.path());
+        let run = store.get(&run_id).expect("the run survives");
+        let verdict = run
+            .verdicts
+            .iter()
+            .find(|verdict| verdict.id == verdict_id)
+            .expect("the verdict survives");
+        assert_eq!(verdict.scores.len(), 2);
+        assert_eq!(verdict.scores[0].criterion, "tests pass");
+        assert_eq!(verdict.scores[0].pass, Some(true));
+        assert_eq!(verdict.scores[0].score, None);
+        assert_eq!(verdict.scores[0].note, "the suite is green");
+        assert_eq!(verdict.scores[1].score, Some(40));
+        assert_eq!(verdict.scores[1].pass, Some(false));
+    }
+
+    #[test]
+    fn a_childs_status_and_findings_survive_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let run_id;
+        {
+            let store = store(dir.path());
+            let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+            let run = step(&store, &run, "review", Some("implement-review"), now);
+            store
+                .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
+                .unwrap();
+            store
+                .record_child_outcome(
+                    &run.id,
+                    "verifier-a",
+                    ChildOutcome::Succeeded,
+                    Some("read the diff"),
+                    Some("the diff, in full"),
+                    Some(ChildStatus::Issues),
+                    &[
+                        "the guard is missing a test".into(),
+                        "  ".into(),
+                        "the error path is untested".into(),
+                    ],
+                    "chat-verifier-a",
+                    now,
+                )
+                .unwrap();
+            run_id = run.id.clone();
+        }
+        let store = store(dir.path());
+        let run = store.get(&run_id).expect("the run survives");
+        let outcome = run.fanouts[0].children[0]
+            .outcome
+            .as_ref()
+            .expect("the outcome survives");
+        assert_eq!(outcome.outcome, ChildOutcome::Succeeded);
+        assert_eq!(outcome.status, Some(ChildStatus::Issues));
+        assert_eq!(
+            outcome.findings,
+            vec![
+                "the guard is missing a test".to_string(),
+                "the error path is untested".to_string(),
+            ],
+            "empty findings are dropped, the real ones kept in order"
+        );
+    }
+
+    #[test]
+    fn a_score_row_without_a_result_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "scored it",
+                &[],
+                &[WorkflowScore {
+                    criterion: "tests pass".into(),
+                    pass: None,
+                    score: None,
+                    note: "trust me".into(),
+                }],
+                "judge-chat",
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("tests pass"), "{refused}");
+        assert!(refused.contains("pass") && refused.contains("score"), "{refused}");
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "scored it",
+                &[],
+                &[WorkflowScore {
+                    criterion: "tests pass".into(),
+                    pass: None,
+                    score: Some(120),
+                    note: "above the scale".into(),
+                }],
+                "judge-chat",
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("0-100"), "{refused}");
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "scored it",
+                &[],
+                &[WorkflowScore {
+                    criterion: "  ".into(),
+                    pass: Some(true),
+                    score: None,
+                    note: String::new(),
+                }],
+                "judge-chat",
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("criterion"), "{refused}");
+        assert!(store.get(&run.id).unwrap().verdicts.is_empty(), "nothing was recorded");
     }
 }
