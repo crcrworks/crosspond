@@ -1,4 +1,4 @@
--- A collaboration thread (issue #159, ADR 0034) is a chat more than one bot
+-- A collaboration thread (issue #159, ADR 0036) is a chat more than one bot
 -- and the person speak in, opened by the bot that hosts it: where the person
 -- finds it — among that chat's child chats — its row says what it is, apart
 -- from the chats started for one agent. On ui/chat_fixture.luau

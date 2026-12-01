@@ -523,7 +523,7 @@ do
 			sessions.now:set(now)
 		end,
 	}
-	-- A collaboration thread (issue #159, ADR 0034) under s2: a chat two bots
+	-- A collaboration thread (issue #159, ADR 0036) under s2: a chat two bots
 	-- and the person speak in, so its tray row says what it is — apart from
 	-- the chats s2 started for one agent.
 	ui.command {

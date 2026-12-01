@@ -212,7 +212,7 @@ function M.tasks(session: string?): { any }
 				kind = "agent",
 				name = c.title,
 				-- (A collaboration thread is a child chat too, but not the host's
-				-- own work on one agent: it says what it is in the list, ADR 0034,
+				-- own work on one agent: it says what it is in the list, ADR 0036,
 				-- issue #159.)
 				detail = if c.child_kind == "collaboration"
 					then locale.s("ds.chat.collaboration_child")

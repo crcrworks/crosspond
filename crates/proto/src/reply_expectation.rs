@@ -302,9 +302,8 @@ pub fn decline_label(sender_name: &str) -> String {
     )
 }
 
-/// The `[owed]` turn's body when a wait has gone quiet: the facts the sender
-/// needs, and the two things it can do about them.
-pub fn owed_body(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc>) -> String {
+/// The facts an `[owed]` body starts with, whichever chat it is raised in.
+fn owed_facts(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc>) -> String {
     let waited = row.age_minutes(now);
     let mut body = format!(
         "Reply expectation {}: waiting for {}'s answer.\n",
@@ -327,11 +326,39 @@ pub fn owed_body(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc
         "This is wake {} for this wait.\n\n",
         row.wake.count.saturating_add(1)
     ));
+    body
+}
+
+/// The `[owed]` turn's body when a wait has gone quiet: the facts the sender
+/// needs, and the two things it can do about them.
+pub fn owed_body(row: &ReplyExpectation, recipient_name: &str, now: DateTime<Utc>) -> String {
+    let mut body = owed_facts(row, recipient_name, now);
     body.push_str(
         "It has not answered, and silence is not a decline. Do not wait inside your turn: carry \
          on with your own work. Either it answers later as `[reply from …]`, or you no longer \
          need it — then close the wait with `cancel_reply` (its id is above) so the person's \
          waiting row goes.",
+    );
+    body
+}
+
+/// The `[owed]` body for a wait asked in a collaboration thread (issue #159):
+/// the same facts, but the answer arrives *in the thread* as `[collaboration
+/// from …]`, and the way to press the member is the thread's own tool —
+/// `collaboration_say` is what a collaboration run is offered, not
+/// `message_bot`.
+pub fn collaboration_owed_body(
+    row: &ReplyExpectation,
+    recipient_name: &str,
+    now: DateTime<Utc>,
+) -> String {
+    let mut body = owed_facts(row, recipient_name, now);
+    body.push_str(
+        "It has not answered, and silence is not a decline. Do not wait inside your turn: carry \
+         on with your own work. Either it answers later in this thread as `[collaboration from …]`, \
+         or you no longer need it — then close the wait with `cancel_reply` (its id is above) so \
+         the person's waiting row goes. To press it, address that member again here with \
+         `collaboration_say`.",
     );
     body
 }
@@ -545,5 +572,21 @@ mod tests {
         // The wake being written is the one after the recorded count.
         assert!(body.contains("This is wake 2 for this wait"), "{body}");
         assert!(body.contains("Do not wait inside your turn"), "{body}");
+    }
+
+    #[test]
+    fn a_thread_wait_is_pressed_with_the_threads_own_tool() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 2, 9, 12, 0).unwrap();
+        let body = collaboration_owed_body(&row(), "Pond", now);
+        // The facts are the same ones mail raises with.
+        assert!(body.contains("reply-expectation-1"), "{body}");
+        assert!(body.contains("waiting for Pond's answer"), "{body}");
+        assert!(body.contains("the parser fix"), "{body}");
+        // But the answer and the way to press it belong to the thread.
+        assert!(body.contains("in this thread as `[collaboration from …]`"), "{body}");
+        assert!(body.contains("`collaboration_say`"), "{body}");
+        assert!(body.contains("cancel_reply"), "{body}");
+        assert!(!body.contains("`message_bot`"), "{body}");
+        assert!(!body.contains("[reply from"), "{body}");
     }
 }

@@ -106,7 +106,15 @@ each run in it speaks as the member whose turn it is.**
    and declining stay in the thread — `message_bot` would write into a member's
    own conversation, the crossing the thread exists to avoid. Both bots call
    from one chat, so every check names the *bot* as well as the chat, and the
-   row still closes once.
+   row still closes once. A wait that goes quiet is raised where it was asked:
+   the watchdog queues its `[owed]` turn into `sender_chat_id`, so a thread wait
+   wakes the asking member *in the thread* (whose body names
+   `collaboration_say` to press it) and a mail wait still wakes it in its own
+   conversation, because that is where mail was asked. Raising a thread wait in
+   the asker's conversation would copy the thread's words out of the shared
+   transcript, and neither the thread's answer tool nor its transcript would be
+   there. A wait whose thread has closed is not raised anywhere: its words are
+   history, not a reason to open the bot's conversation.
 
 5. **The person is a participant.** A message the person sends in the shared
    chat is a normal `QueueMessage`: the engine reads the handle they typed

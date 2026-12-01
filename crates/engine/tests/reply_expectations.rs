@@ -248,6 +248,24 @@ impl Rig {
         self.prompts.lock().unwrap().clone()
     }
 
+    /// The transcript a chat holds, as the client reads it.
+    fn entries(&self, chat_id: &str) -> Vec<zeron_doc::SessionMessageEntry> {
+        self.core
+            .doc_host
+            .open(chat_id)
+            .expect("open chat")
+            .doc()
+            .read_entries()
+            .unwrap_or_default()
+    }
+
+    /// Whether a run is in flight in `chat_id`, by the watchdog's own reading.
+    fn chat_working(&self, chat_id: &str) -> bool {
+        self.sessions().iter().any(|row| {
+            row.chat_id == chat_id && matches!(row.activity_status(), SessionStatus::Working)
+        })
+    }
+
     fn ran_containing(&self, needle: &str) -> usize {
         self.ran()
             .iter()
@@ -683,6 +701,123 @@ async fn a_question_that_can_never_be_delivered_closes_its_own_wait() {
     rig.store().defer_until(&id, due());
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(rig.woken_with("[owed]").is_empty(), "{:?}", rig.ran());
+
+    rig.core.shutdown().await;
+}
+
+/// A wait asked in a collaboration is raised in the thread (issue #159, ADR
+/// 0036): the `[owed]` turn goes to the shared chat, where the answer will
+/// arrive and where `collaboration_say` is offered. Raising it in the asker's
+/// own conversation would copy the thread's words out of the shared transcript
+/// — the one thing the thread exists to prevent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_wait_is_raised_in_the_thread() {
+    let rig = Rig::new();
+    let ada = rig.bot("ada", "Ada").await;
+    rig.bot("bo", "Bo").await;
+
+    // Ada opens a collaboration from its own conversation and invites Bo.
+    let started = rig
+        .as_agent(
+            &ada,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Fix the pond parser",
+                "brief": "the fuzz target is red; find the failing input",
+                "members": [{ "bot": "bo" }],
+            }),
+        )
+        .await
+        .expect("the host opens a collaboration");
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+
+    // Bo reads the invitation, then asks Ada a question in the thread.
+    rig.wait_for("the invitation ran", |rig| {
+        rig.ran_containing("[invitation from Ada]") > 0
+    })
+    .await;
+    rig.wait_for("the invitation's turn ended", |rig| {
+        !rig.chat_working(&collab_chat)
+    })
+    .await;
+    let asked = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({
+                "to": "Ada",
+                "text": "which seed should I reproduce against?",
+                "expectsReply": true,
+            }),
+        )
+        .await
+        .expect("a member asks a question in the thread");
+    let id = asked["expectationId"]
+        .as_str()
+        .expect("the question opened a wait")
+        .to_string();
+    // The wait is the thread's: it names the chat that holds the exchange.
+    assert_eq!(
+        rig.store().get(&id).expect("the wait is on the ledger").sender_chat_id,
+        collab_chat
+    );
+
+    // Ada is woken with the wait, answers nothing, and its turn ends.
+    rig.wait_for("Ada's turn carries the wait", |rig| {
+        rig.ran_containing(&format!("[reply requested: {id}]")) > 0
+    })
+    .await;
+    rig.wait_for("Ada's turn ended", |rig| {
+        !rig.chat_working(&collab_chat)
+    })
+    .await;
+
+    // The window passes: the wait comes due.
+    rig.store().defer_until(&id, due());
+    let raised = format!("Reply expectation {id}: waiting for");
+    rig.wait_for("the thread wait is raised", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains(&raised))
+    })
+    .await;
+    let owed = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains(&raised))
+        .expect("the wake");
+    // It ran in the thread — the collaboration prompt, not the bot's own
+    // conversation — carrying the thread's question and its own answer path.
+    assert!(owed.starts_with("You are Bo"), "{owed}");
+    assert!(
+        owed.contains("This is a collaboration thread"),
+        "the wake is in the shared thread: {owed}"
+    );
+    assert!(
+        owed.contains("which seed should I reproduce against?"),
+        "the wake carries the thread's question: {owed}"
+    );
+    assert!(
+        owed.contains("`collaboration_say`"),
+        "the wake names the thread's own answer path: {owed}"
+    );
+
+    // The `[owed]` turn was queued in the thread itself...
+    rig.wait_for("the owed turn landed in the thread", |rig| {
+        rig.entries(&collab_chat).iter().any(|entry| {
+            entry.parts.iter().any(|part| matches!(
+                part,
+                zeron_doc::MessagePart::Text { text, .. }
+                    if text.starts_with(&format!("[owed]\n\nReply expectation {id}"))
+            ))
+        })
+    })
+    .await;
+    // ...and nothing of the thread was raised in the asker's own conversation.
+    assert!(
+        !rig.ran().iter().any(|prompt| prompt.contains(&raised)
+            && prompt.contains("This is your own conversation")),
+        "{:?}",
+        rig.ran()
+    );
 
     rig.core.shutdown().await;
 }
