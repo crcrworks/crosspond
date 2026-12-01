@@ -55,6 +55,9 @@ final class BotActivityPreviewController: UIViewController {
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40),
         ])
         bar.apply(tasks: Self.tasks, threads: Self.threads, online: !args.contains("-bot-preview-offline"), loaded: true)
+        // The height follows the contents, as the conversation does it: the chips
+        // row folds away, so `wantedHeight` only answers after `apply`.
+        height.constant = bar.wantedHeight
         scroll.contentInset.top = bar.wantedHeight
         if args.contains("-bot-preview-sheet") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.show(Self.tasks[0]) }

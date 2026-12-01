@@ -62,7 +62,9 @@ enum BotActivityStatus: Equatable {
     var glyph: StatusGlyph.Kind {
         switch self {
         case .working: .spinner
-        case .waiting: .dot(Palette.warning)
+        // A dot reads as "still nothing"; the mock draws a question mark, which
+        // is the one state that is waiting on the reader.
+        case .waiting: .symbol("questionmark", Palette.warning)
         case .done: .check(Palette.success)
         case .failed: .dot(Palette.danger)
         case .owed, .cancelled: .dot(Palette.tertiary)
