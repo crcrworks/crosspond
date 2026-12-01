@@ -9,6 +9,15 @@ around it.
 
 Stages: `implement` → `review` → `fix` (loop) → `merge-proposal` → `done`.
 
+This procedure is one of the workflows you can walk, not the only one: the
+engine holds templates as data, so a method is a file. `workflow_templates`
+lists what you offer — the bundled `development` plus every
+`<your home>/workflows/<id>.yaml` you (or your person) wrote — with its stages,
+edges and contracts, and names any file that did not load and why. Pick the one
+that fits the task before you start it, and read its procedure with
+`workflow_skill`; a template you write is the same data the bundled one is, so
+no release is needed to run a new method.
+
 Two stages are **judged**: `review` and `merge-proposal`. Their move needs a
 verdict from a context that did not do the work — a separate chat the engine
 builds for it, read-only, with the frozen criteria and your deliverables in
