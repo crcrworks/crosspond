@@ -124,6 +124,18 @@ pub struct SessionRow {
     /// agent said it waits on: one the person may stop waiting on
     /// (`StopWaiting`). A background agent's wait isn't theirs to end.
     pub waits_on_process: bool,
+    /// The bot whose conversation this chat is, or whose thread it is
+    /// ([`Chat::bot_id`]). `None` on every chat a person started, and on rows
+    /// written before bots existed (they read as the person's own).
+    pub bot_id: Option<String>,
+    /// This row is that bot's one persistent conversation
+    /// (`Bot::conversation_chat_id` — where its results and turns land).
+    pub is_bot_conversation: bool,
+    /// This row is a thread the bot started: a child chat carrying its id,
+    /// parented by its conversation ([`zeron_proto::bot_thread`]).
+    /// Device-local thread ledgers are *not* folded in here — the app reads
+    /// them through `ListBotThreads`.
+    pub is_bot_child_thread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,6 +209,60 @@ pub struct DeviceView {
     pub session_count: u32,
 }
 
+/// One persistent bot as the app lists it: the registry row ([`zeron_proto::Bot`],
+/// which syncs) plus the `@handle` derived from its name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BotView {
+    pub id: String,
+    pub name: String,
+    /// The `@handle` a mention resolves through — derived from the name, never
+    /// stored ([`zeron_proto::bot_mention::handle_of`]).
+    pub handle: String,
+    /// The device that holds the bot's home and runs its turns.
+    pub device_id: String,
+    /// Absolute path of the home on `device_id`; `None` on a row whose home has
+    /// not been made on this device yet.
+    pub home: Option<String>,
+    /// The bot's one persistent conversation (a chat carrying its id as
+    /// `bot_id`); `None` until it has been made.
+    pub conversation_chat_id: Option<String>,
+    /// Wire harness id it runs on (`claude-code`).
+    pub harness: String,
+    pub model: Option<String>,
+    /// Wire effort (`xhigh`).
+    pub reasoning: Option<String>,
+    /// It steps aside: its conversation keeps working, its turns run without
+    /// its identity, instructions or memory.
+    pub archived: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: Option<i64>,
+}
+
+impl BotView {
+    pub(crate) fn from_bot(bot: &zeron_proto::Bot) -> Self {
+        Self {
+            id: bot.id.clone(),
+            name: bot.name.clone(),
+            handle: zeron_proto::bot_mention::handle_of(&bot.name, &bot.id),
+            device_id: bot.device_id.clone(),
+            home: bot.home.clone(),
+            conversation_chat_id: bot.conversation_chat_id.clone(),
+            harness: serde_json::to_value(bot.backend.harness)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            model: bot.backend.model.clone(),
+            reasoning: bot
+                .backend
+                .reasoning
+                .and_then(|r| serde_json::to_value(r).ok()?.as_str().map(str::to_owned)),
+            archived: bot.is_archived(),
+            created_at_ms: bot.created_at.timestamp_millis(),
+            updated_at_ms: bot.updated_at.map(|t| t.timestamp_millis()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchField {
     Title,
@@ -231,6 +297,9 @@ pub struct WorkspaceSnapshot {
     pub pull_requests: PullRequestGroups,
     pub archived: Vec<Arc<SessionRow>>,
     pub devices: Vec<DeviceView>,
+    /// The account's persistent bots, registry order (creation order): who the
+    /// app lists, and the `@handle` each answers to.
+    pub bots: Vec<BotView>,
     /// Cloud's per-session machines: never listed, but a chat hosted on one
     /// still needs its version and capabilities.
     cloud_machines: Vec<DeviceView>,
@@ -255,6 +324,11 @@ impl WorkspaceSnapshot {
             .iter()
             .chain(&self.cloud_machines)
             .find(|d| d.id == device_id)
+    }
+
+    /// A bot by id.
+    pub fn bot(&self, bot_id: &str) -> Option<&BotView> {
+        self.bots.iter().find(|b| b.id == bot_id)
     }
 
     /// Execution hosts (new-session / new-project pickers).
@@ -464,6 +538,9 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.waiting_on.hash(&mut h);
     row.waiting_since_ms.hash(&mut h);
     row.child_asks.hash(&mut h);
+    row.bot_id.hash(&mut h);
+    row.is_bot_conversation.hash(&mut h);
+    row.is_bot_child_thread.hash(&mut h);
     h.finish()
 }
 
@@ -476,6 +553,9 @@ struct RowContext<'a> {
     section_of: HashMap<&'a str, &'a str>,
     /// Chats a delegated child of which asks the person something.
     asking_under: HashSet<&'a str>,
+    /// Each bot's conversation chat id, by bot id: what tells a bot's own
+    /// conversation from a thread it started (both carry `bot_id`).
+    bot_conversations: HashMap<&'a str, &'a str>,
 }
 
 /// One thing a chat waits on: a child chat's agent, its device where that's
@@ -516,6 +596,11 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         SleepState::Asleep { until } => (Some(until.timestamp_millis()), None),
         SleepState::Woke { at } => (None, Some(at.timestamp_millis())),
     };
+    let is_bot_conversation = chat.bot_id.as_deref().is_some_and(|bot_id| {
+        rc.bot_conversations
+            .get(chat.id.as_str())
+            .is_some_and(|at| *at == bot_id)
+    });
     let waits_on_process = indicator == ChatIndicator::Waiting
         && zeron_proto::view::waiting(session, cx.now)
             .is_some_and(|w| w.on.iter().any(|on| on.kind == WaitingKind::Process));
@@ -618,6 +703,9 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         sleep_until_ms,
         woke_at_ms,
         waits_on_process,
+        is_bot_conversation,
+        is_bot_child_thread: chat.bot_id.is_some() && !is_bot_conversation,
+        bot_id: chat.bot_id.clone(),
     };
     row.revision = hash_row(&row);
     // Unchanged rows keep their Arc across snapshots (pointer-equal diffing).
@@ -657,6 +745,15 @@ pub(crate) fn derive(
         pinned: pinned_order.iter().map(String::as_str).collect(),
         section_of,
         asking_under: HashSet::new(),
+        bot_conversations: state
+            .bots
+            .iter()
+            .filter_map(|bot| {
+                bot.conversation_chat_id
+                    .as_deref()
+                    .map(|chat_id| (chat_id, bot.id.as_str()))
+            })
+            .collect(),
     };
     let rc = RowContext {
         asking_under: state
@@ -845,6 +942,14 @@ pub(crate) fn derive(
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    let mut bots: Vec<&zeron_proto::Bot> = state.bots.iter().collect();
+    bots.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let bots: Vec<BotView> = bots.iter().map(|bot| BotView::from_bot(bot)).collect();
+
     let mut snapshot = WorkspaceSnapshot {
         revision: 0,
         computed_at_ms: now_ms,
@@ -860,6 +965,7 @@ pub(crate) fn derive(
         pull_requests,
         archived,
         devices,
+        bots,
         cloud_machines,
         sessions: rows,
         children,
@@ -906,6 +1012,7 @@ fn snapshot_hash(s: &WorkspaceSnapshot) -> u64 {
     for device in s.devices.iter().chain(&s.cloud_machines) {
         device.hash(&mut h);
     }
+    s.bots.hash(&mut h);
     let mut all: Vec<(&String, u64)> = s.sessions.iter().map(|(k, v)| (k, v.revision)).collect();
     all.sort();
     all.hash(&mut h);
@@ -937,6 +1044,83 @@ mod tests {
         assert_eq!(relative_time_label(now - 34 * 60_000, now), "34m");
         assert_eq!(relative_time_label(now - 4 * 3_600_000 - 1, now), "4h");
         assert_eq!(relative_time_label(now - 2 * 86_400_000, now), "2d");
+    }
+
+    #[test]
+    fn bots_list_with_their_handle_and_mark_their_conversation_and_threads() {
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+            "spaces": [],
+            "bots": [
+                {"id": "ada", "name": "Ada Lovelace", "deviceId": "mac",
+                 "home": "/Users/wing/bots/ada",
+                 "backend": {"harness": "claude-code", "model": "opus-4", "reasoning": "high"},
+                 "conversationChatId": "chat-ada",
+                 "createdAt": "2026-11-01T00:00:00Z"},
+                {"id": "old", "name": "Retired", "deviceId": "mac",
+                 "backend": {"harness": "codex"},
+                 "createdAt": "2026-10-01T00:00:00Z",
+                 "archivedAt": "2026-10-02T00:00:00Z"}
+            ],
+            "chats": [
+                // The bot's own conversation.
+                {"id": "chat-ada", "deviceId": "mac", "title": "Ada", "archived": false,
+                 "botId": "ada", "createdAt": "2026-11-02T00:00:00Z"},
+                // A thread it started: carries the id, parented by the conversation.
+                {"id": "chat-work", "deviceId": "mac", "title": "Fix the parser",
+                 "archived": false, "botId": "ada", "parentChatId": "chat-ada",
+                 "createdAt": "2026-11-03T00:00:00Z"},
+                // A person's own chat.
+                {"id": "chat-mine", "deviceId": "mac", "title": "Mine", "archived": false,
+                 "createdAt": "2026-11-04T00:00:00Z"}
+            ],
+            "sessions": []
+        }))
+        .unwrap();
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "phone",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        // Creation order, with the handle derived (never stored).
+        let bots: Vec<(&str, &str)> = snapshot
+            .bots
+            .iter()
+            .map(|b| (b.id.as_str(), b.handle.as_str()))
+            .collect();
+        assert_eq!(bots, [("old", "retired"), ("ada", "ada-lovelace")]);
+        let ada = snapshot.bot("ada").unwrap();
+        assert_eq!(ada.home.as_deref(), Some("/Users/wing/bots/ada"));
+        assert_eq!(ada.conversation_chat_id.as_deref(), Some("chat-ada"));
+        assert_eq!(ada.harness, "claude-code");
+        assert_eq!(ada.model.as_deref(), Some("opus-4"));
+        assert_eq!(ada.reasoning.as_deref(), Some("high"));
+        assert!(!ada.archived);
+        assert!(snapshot.bot("old").unwrap().archived, "archivedAt reads as archived");
+
+        let conversation = snapshot.session("chat-ada").unwrap();
+        assert_eq!(conversation.bot_id.as_deref(), Some("ada"));
+        assert!(conversation.is_bot_conversation);
+        assert!(!conversation.is_bot_child_thread);
+
+        let thread = snapshot.session("chat-work").unwrap();
+        assert_eq!(thread.bot_id.as_deref(), Some("ada"));
+        assert!(thread.is_bot_child_thread, "a bot's child thread is classified by metadata");
+        assert!(!thread.is_bot_conversation);
+        assert_eq!(thread.parent_chat_id.as_deref(), Some("chat-ada"));
+
+        let mine = snapshot.session("chat-mine").unwrap();
+        assert_eq!(mine.bot_id, None);
+        assert!(!mine.is_bot_conversation && !mine.is_bot_child_thread);
     }
 
     #[test]
