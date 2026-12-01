@@ -56,7 +56,7 @@ use workflows::{
     WORKFLOW_JUDGMENT, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES, WORKFLOW_VERDICT,
     WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs, WorkflowCriteriaArgs,
     WorkflowFanoutArgs, WorkflowJudgmentArgs, WorkflowSkillArgs, WorkflowStateArgs,
-    WorkflowTemplatesArgs, WorkflowVerdictArgs,
+    WorkflowVerdictArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
 

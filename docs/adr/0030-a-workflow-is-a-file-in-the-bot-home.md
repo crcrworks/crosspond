@@ -65,7 +65,12 @@ halves name stages, contracts on declared stages, no duplicate stage, edge or
 contract. No reachability, no dead-stage analysis, no opinion about whether the
 procedure makes sense. An edge's halves may be the skill's short word for a
 stage (`review-merge` is `review` → `merge-proposal`, `merge-done` the step
-after it), so "the endpoints exist" does not cost the bundled template.
+after it), so "the endpoints exist" does not cost the bundled template: a half
+is a declared stage or a prefix of one at least three characters long, which is
+how the bundled skill's short words pass while a typo (`review-nowhere`,
+`implement-reveiw`) still names nothing. A counted edge's `limit` must be at
+least one, so `limit: 0` is refused as a file that cannot be walked rather than
+a loop that may never move.
 
 **The procedure is a sibling document.** `skill:` names it; `<id>.md` is the
 default. Only a file name is accepted (no path), so a template cannot read

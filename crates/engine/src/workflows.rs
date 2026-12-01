@@ -187,6 +187,10 @@ pub struct TemplateEntry {
     /// The markdown's file name as it was named (`development.md`,
     /// `procedure.md`): what a refusal names when the file is missing.
     pub skill_file: Option<String>,
+    /// Whether this is the compiled-in template rather than a file: recorded
+    /// where the entry is made, so a bot's own `development.yaml` is not called
+    /// bundled just because it took that id and the default procedure name.
+    pub bundled: bool,
 }
 
 impl TemplateEntry {
@@ -282,6 +286,7 @@ impl TemplateLibrary {
                 template: development_template(),
                 skill: Some(DEVELOPMENT_SKILL.to_string()),
                 skill_file: Some("development.md".to_string()),
+                bundled: true,
             }],
             rejected: Vec::new(),
         }
@@ -366,7 +371,7 @@ impl TemplateLibrary {
                 if let Some(object) = view.as_object_mut() {
                     object.insert("skillFile".into(), entry.skill_file.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert("hasSkill".into(), entry.skill.is_some().into());
-                    object.insert("bundled".into(), (entry.template.id == DEFAULT_WORKFLOW && entry.skill_file.as_deref() == Some("development.md")).into());
+                    object.insert("bundled".into(), entry.bundled.into());
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -497,6 +502,7 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
         template,
         skill,
         skill_file: Some(skill_file),
+        bundled: false,
     })
 }
 
@@ -2737,7 +2743,14 @@ skill: procedure.md
         // said by name rather than served as the bundled prose.
         assert!(entry.skill.is_none());
         assert_eq!(entry.skill_file.as_deref(), Some("development.md"));
+        // Provenance is where the entry was made, not what it is called: a file
+        // that took the bundled id and its default procedure name is still the
+        // bot's file, and the list must not call it the compiled-in one.
+        assert!(!entry.bundled);
+        let listed = library.view();
+        assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(false));
         assert_eq!(library.ids(), ["development"]);
+        assert!(TemplateLibrary::bundled().entries[0].bundled);
     }
 
     /// The structural checks a template has to pass (issue #145): each one
