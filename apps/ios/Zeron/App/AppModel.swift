@@ -93,10 +93,19 @@ final class AppModel {
     private(set) var client: CoreClient?
     private(set) var frontPage = FrontPage()
     private(set) var archived: [SessionRowVM] = []
+    /// The account's bots, as the home page's Bots section lists them (ADR
+    /// 0033): each with its conversation's state and what its host's thread
+    /// ledger last said.
+    private(set) var bots: [BotRowVM] = []
     private(set) var connectivity: Connectivity?
     /// Front-page sessions that are working / waiting on the user.
     private(set) var live = LiveCounts()
     private var rows: [String: SessionRow] = [:]
+    /// Bot thread ledgers last read, by bot id (device-local host state,
+    /// pulled — never synced).
+    private var botThreads: [String: [BotThreadSummary]] = [:]
+    private var botLedgerSignature = ""
+    private var botLedgerTask: Task<Void, Never>?
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
     private var workspaceRevision: UInt64 = 0
@@ -398,6 +407,9 @@ final class AppModel {
         endDeliveryBackgroundTask()
         client?.onForeground()
         refreshWorkspace()
+        // The bot ledgers are pulled, not streamed (ADR 0030): coming forward
+        // is when they are worth asking for again.
+        pullBotLedgers(force: true)
     }
 
     /// Pull to refresh: redial the registry and rooms and re-probe health (the
@@ -490,30 +502,38 @@ final class AppModel {
         guard let client else { return }
         let ws = client.workspace()
         workspaceRevision = ws.revision
+        // Every row the snapshot carries, bot chats included: the Bots
+        // section reads its conversations and threads from here, while the
+        // Chats lists below leave them out (a bot's conversation is its bot's
+        // row, and a thread it started is that row's count — ADR 0033).
         var all: [String: SessionRow] = [:]
-        func vm(_ r: SessionRow) -> SessionRowVM {
-            all[r.id] = r
-            return Self.vm(r)
+        for r in ws.front.pinned { all[r.id] = r }
+        for s in ws.front.sections {
+            for r in s.sessions { all[r.id] = r }
         }
+        for r in ws.front.recent { all[r.id] = r }
+        // Sessions reachable only through their project still resolve by id.
+        for p in ws.projects {
+            for r in p.sessions where all[r.id] == nil { all[r.id] = r }
+        }
+        let pinned = ws.front.pinned.filter(Self.listsAmongChats).map(Self.vm)
         var page = FrontPage()
-        let pinned = ws.front.pinned.map(vm)
         if !pinned.isEmpty {
             page.folders.append(FolderRowVM(id: "pinned", name: "Pinned", count: pinned.count, symbol: "pin"))
         }
         page.sectionSessions["pinned"] = pinned
         for s in ws.front.sections {
-            let list = s.sessions.map(vm)
+            let list = s.sessions.filter(Self.listsAmongChats).map(Self.vm)
             page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: "folder"))
             page.sectionSessions[s.id] = list
         }
-        page.sessions = ws.front.recent.map(vm)
-        page.projectGroups = Self.projectGroups(ws.front.recent, page.sessions, projects: ws.projects)
+        let chats = ws.front.recent.filter(Self.listsAmongChats)
+        page.sessions = chats.map(Self.vm)
+        page.projectGroups = Self.projectGroups(chats, page.sessions, projects: ws.projects)
         rawProjects = ws.projects
-        // Sessions reachable only through their project still resolve by id.
-        for p in ws.projects {
-            for r in p.sessions where all[r.id] == nil { all[r.id] = r }
-        }
-        let archivedVMs = ws.archived.map(vm)
+        for r in ws.archived where all[r.id] == nil { all[r.id] = r }
+        let archivedVMs = ws.archived.filter(Self.listsAmongChats).map(Self.vm)
+        let botVMs = Self.botRows(ws.bots, devices: ws.devices, rows: all, ledgers: botThreads)
         var counts = LiveCounts()
         var seen = Set<String>()
         for row in page.sessions + page.sectionSessions.values.flatMap({ $0 }) where seen.insert(row.id).inserted {
@@ -524,9 +544,11 @@ final class AppModel {
         // don't show it: open sessions read their chips from it.
         let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
         rows = all
+        let botsChanged = botVMs != bots
+        bots = botVMs
         // Devices coming and going (Settings, host pickers) count as changes.
         let hosts = hostOptions
-        let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
+        let changed = rowsChanged || botsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
         lastHosts = hosts
         live = counts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
@@ -535,7 +557,125 @@ final class AppModel {
         if changed { observers.values.forEach { $0() } }
         workspaceObservers.values.forEach { $0() }
         sweepIdle(pinsReady: ws.pinsReady)
+        // Its ledgers are the host's; ask again when what it would answer
+        // about changes.
+        pullBotLedgers()
     }
+
+    // MARK: Bots
+
+    /// The home page's Bots rows: each bot with the synced chat that carries
+    /// its conversation, the chats it started, and the last ledger its host
+    /// answered with. Nothing here needs the desktop: a bot's identity and
+    /// chats are registry state, its thread rows are the host's own.
+    static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]]) -> [BotRowVM] {
+        let byDevice = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let inputs = bots.map { bot -> BotRowInput in
+            let device = byDevice[bot.deviceId]
+            let conversationRow = bot.conversationChatId.flatMap { rows[$0] }
+            let conversation = conversationRow.map {
+                BotRows.activity(indicator: $0.indicator, unseen: $0.unseen, lastActivity: TimeInterval($0.lastActivityMs) / 1000)
+            }
+            // Its own child chats first (synced rows carry the engine's
+            // reading), then whatever its ledger names that this device has
+            // not seen (a child chat gone from the lists, an older host).
+            var threads: [BotThreadSignal] = []
+            var known = Set<String>()
+            for row in rows.values where row.isBotChildThread && row.botId == bot.botId {
+                known.insert(row.id)
+                threads.append(BotThreadSignal(
+                    chatId: row.id,
+                    activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000)
+                ))
+            }
+            for thread in ledgers[bot.botId] ?? [] where !known.contains(thread.childChatId) {
+                let synced = rows[thread.childChatId].map {
+                    BotRows.activity(indicator: $0.indicator, unseen: $0.unseen, lastActivity: TimeInterval($0.lastActivityMs) / 1000)
+                }
+                threads.append(BotThreadSignal(
+                    chatId: thread.childChatId,
+                    activity: BotRows.activity(status: thread.status, synced: synced)
+                ))
+            }
+            return BotRowInput(
+                botId: bot.botId,
+                name: bot.name,
+                handle: bot.handle,
+                harness: bot.harness,
+                deviceId: bot.deviceId,
+                deviceName: device?.name,
+                deviceOnline: device.map(\.online) ?? true,
+                archived: bot.archived,
+                conversationChatId: bot.conversationChatId,
+                conversation: conversation,
+                threads: threads
+            )
+        }
+        return BotRows.rows(inputs)
+    }
+
+    /// Whether a chat is listed under Chats: a bot's conversation is its
+    /// bot's row, and a thread it started is that row's, not one of the
+    /// person's own chats.
+    static func listsAmongChats(_ row: SessionRow) -> Bool {
+        BotRows.listsAmongChats(isBotConversation: row.isBotConversation, isBotChildThread: row.isBotChildThread)
+    }
+
+    /// Ask each online bot's device for its threads. Ledgers are device-local
+    /// and pulled, never synced (ADR 0030); `force` re-asks on coming forward,
+    /// otherwise only a change in what it would answer about costs a call.
+    private func pullBotLedgers(force: Bool = false) {
+        guard let client, !isDemo else { return }
+        let ws = client.workspace()
+        let online = Set(ws.devices.filter(\.online).map(\.id))
+        let asks = ws.bots.filter { online.contains($0.deviceId) }
+        let signature = asks.map { bot in
+            "\(bot.botId):\(bot.conversationChatId ?? "-"):\(bot.conversationChatId.flatMap { rows[$0]?.revision } ?? 0)"
+        }.joined(separator: "|")
+        guard force || signature != botLedgerSignature else { return }
+        botLedgerSignature = signature
+        botLedgerTask?.cancel()
+        botLedgerTask = Task { [weak self] in
+            var ledgers: [String: [BotThreadSummary]] = [:]
+            for bot in asks {
+                guard let list = try? await client.listBotThreads(deviceId: bot.deviceId, botId: bot.botId, chatId: nil) else { continue }
+                ledgers[bot.botId] = list
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, !Task.isCancelled else { return }
+                self.botThreads = ledgers
+                self.refreshWorkspace()
+            }
+        }
+    }
+
+    /// The bot's conversation: the one it has, or the one its host makes now
+    /// (`OpenBotConversation`). A conversation made by this call lands here
+    /// with the next registry frame, so the answer waits for its row rather
+    /// than failing the open on the first look.
+    func openBotConversation(botId: String, completion: @escaping (String?) -> Void) {
+        guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
+        if let chatId = bot.conversationChatId, client.sessionRow(chatId: chatId) != nil {
+            return completion(chatId)
+        }
+        Task { @MainActor in
+            do {
+                let conversation = try await client.openBotConversation(deviceId: bot.deviceId, botId: bot.id)
+                self.refreshWorkspace()
+                for _ in 0..<12 {
+                    if self.client?.sessionRow(chatId: conversation.chatId) != nil { break }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    self.refreshWorkspace()
+                }
+                completion(conversation.chatId)
+            } catch {
+                NSLog("open bot conversation failed: \(error)")
+                completion(nil)
+            }
+        }
+    }
+
 
     /// Activity's auto-archive, at most once a minute: each chat idle longer
     /// than the days set goes to Archived. Never one that's pinned, open now,

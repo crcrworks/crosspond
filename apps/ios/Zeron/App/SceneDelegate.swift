@@ -47,13 +47,22 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
            let effect = WallpaperStore.allEffects.first(where: { WallpaperStore.key($0) == args[i + 1] }) {
             WallpaperStore.effect = effect
         }
+        // `-bot-preview`: the bot ledger rig, which only Debug builds compile.
+        var botPreview = false
+        #if DEBUG
+        botPreview = args.contains("-bot-preview")
+        #endif
         if args.contains("-lab") {
             window.rootViewController = MainTabController.nav(TranscriptLabViewController())
+        } else if botPreview {
+            #if DEBUG
+            window.rootViewController = MainTabController.nav(BotActivityPreviewController())
+            #endif
         } else {
             showRoot(animated: false)
         }
         window.makeKeyAndVisible()
-        if !args.contains("-lab") { shellShown() }
+        if !args.contains("-lab"), !botPreview { shellShown() }
 
         #if DEBUG
         if args.contains("-voice-preview") {

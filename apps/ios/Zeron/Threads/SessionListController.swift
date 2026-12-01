@@ -7,17 +7,24 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     enum Item: Hashable {
         case folder(String)
         case session(String)
+        /// A bot's home row: the bot's own section, above the chats.
+        case bot(String)
         case header(String)
         /// "Show N more" at a section's foot (Activity's Archived).
         case more(String)
+        /// A one-line note where a section has nothing to list.
+        case note(String)
     }
 
     let app: AppModel
     var collectionView: UICollectionView!
     var dataSource: UICollectionViewDiffableDataSource<String, Item>!
     private(set) var sessions: [String: SessionRowVM] = [:]
+    private(set) var botRows: [String: BotRowVM] = [:]
     private(set) var folders: [String: FolderRowVM] = [:]
     private var headers: [String: String] = [:]
+    /// One-line notes drawn in place of a section's rows.
+    private var notes: [String: (title: String, detail: String)] = [:]
     private var token: AnyObject?
     /// Show drag handles in edit mode (Pinned).
     var reorderable = false
@@ -35,6 +42,11 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
     /// Headers are disclosure rows that fold their section (front page).
     var collapsible = false
+    /// The bots' section at the top of the list (the front page's home,
+    /// ADR 0033): each bot one row, above the person's own chats.
+    var showsBots = false
+    /// The front page's live search is showing matches: no bots' section.
+    var filtering = false
     /// Long-press drags a session between the list's sections (front page);
     /// `dropTarget` names what each section means as a destination.
     var movesAcrossSections = false
@@ -77,6 +89,14 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             cell.isCurrent = id == self.currentChatId
             cell.accessories = self.reorderable ? [.reorder(displayed: .whenEditing)] : []
         }
+        let botReg = UICollectionView.CellRegistration<BotCell, String> { [weak self] cell, _, id in
+            guard let vm = self?.botRows[id] else { return }
+            cell.configure(vm)
+        }
+        let noteReg = UICollectionView.CellRegistration<ListNoteCell, String> { [weak self] cell, _, id in
+            guard let note = self?.notes[id] else { return }
+            cell.configure(note.title, detail: note.detail)
+        }
         let folderReg = UICollectionView.CellRegistration<FolderCell, String> { [weak self] cell, _, id in
             guard let vm = self?.folders[id] else { return }
             cell.configure(vm)
@@ -112,6 +132,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] cv, path, item in
             switch item {
             case let .session(id): cv.dequeueConfiguredReusableCell(using: sessionReg, for: path, item: id)
+            case let .bot(id): cv.dequeueConfiguredReusableCell(using: botReg, for: path, item: id)
+            case let .note(id): cv.dequeueConfiguredReusableCell(using: noteReg, for: path, item: id)
             case let .folder(id): cv.dequeueConfiguredReusableCell(using: folderReg, for: path, item: id)
             case let .header(id) where self?.collapsible == true: cv.dequeueConfiguredReusableCell(using: sectionReg, for: path, item: id)
             case let .header(id): cv.dequeueConfiguredReusableCell(using: headerReg, for: path, item: id)
@@ -143,24 +165,34 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] { [] }
 
     func reload(animated: Bool) {
-        let sections = buildSections()
+        var sections = buildSections()
+        // The Bots section is the front page's own: above the chats, one row
+        // per bot (ADR 0033). Folders and search results list chats only.
+        if showsBots, !filtering {
+            sections.insert((id: "bots", header: "Bots", folders: [], sessions: []), at: 0)
+        }
         var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
         var nextSessions: [String: SessionRowVM] = [:]
         var nextFolders: [String: FolderRowVM] = [:]
+        var nextBots: [String: BotRowVM] = [:]
+        var nextNotes: [String: (title: String, detail: String)] = [:]
         var changed: [Item] = []
         for s in sections {
             snapshot.appendSections([s.id])
             var items: [Item] = []
+            let botsHere = s.id == "bots" ? app.bots : []
             if let header = s.header {
                 headers[s.id] = header
                 items.append(.header(s.id))
                 if collapsible {
+                    let working = botsHere.contains { $0.state == .working } || s.sessions.contains { $0.status == .working }
+                    let asking = botsHere.contains { $0.needsYou } || s.sessions.contains { $0.status == .awaiting }
                     let state = SectionHeaderCell.State(
                         id: s.id,
                         title: header,
-                        count: s.sessions.count,
+                        count: botsHere.isEmpty ? s.sessions.count : botsHere.count,
                         collapsed: isCollapsed(s.id),
-                        live: s.sessions.contains { $0.status == .working } ? .spinner : s.sessions.contains { $0.status == .awaiting } ? .dot(StatusTone.input) : nil
+                        live: working ? .spinner : asking ? .dot(StatusTone.input) : nil
                     )
                     if let old = headerStates[s.id], old != state { changed.append(.header(s.id)) }
                     headerStates[s.id] = state
@@ -169,6 +201,11 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                         continue
                     }
                 }
+            }
+            for b in botsHere {
+                if let old = botRows[b.id], old != b { changed.append(.bot(b.id)) }
+                nextBots[b.id] = b
+                items.append(.bot(b.id))
             }
             for f in s.folders {
                 if folders[f.id] != nil, folders[f.id] != f { changed.append(.folder(f.id)) }
@@ -184,14 +221,26 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 items.append(.more(s.id))
                 changed.append(.more(s.id))
             }
+            if let note = note(s.id) {
+                if notes[s.id] == nil || notes[s.id]!.title != note.title || notes[s.id]!.detail != note.detail {
+                    changed.append(.note(s.id))
+                }
+                nextNotes[s.id] = note
+                items.append(.note(s.id))
+            }
             snapshot.appendItems(items, toSection: s.id)
         }
         sessions = nextSessions
         folders = nextFolders
+        botRows = nextBots
+        notes = nextNotes
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
         dataSource.apply(snapshot, animatingDifferences: animated && view.window != nil)
     }
+
+    /// A one-line note under section `id` when it has nothing worth listing.
+    func note(_ id: String) -> (title: String, detail: String)? { nil }
 
     /// Subclasses follow the scroll (the front page fades its wallpaper).
     func listDidScroll(_ scrollView: UIScrollView) {}
@@ -207,6 +256,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         switch dataSource.itemIdentifier(for: indexPath) {
         case let .session(id):
             openSession(id)
+        case let .bot(id):
+            openBot(id)
         case let .folder(id):
             openFolder(id)
         case let .header(id) where collapsible:
@@ -274,6 +325,34 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     func openFolder(_ id: String) {
         guard let f = folders[id] ?? app.frontPage.folders.first(where: { $0.id == id }) else { return }
         navigationController?.pushViewController(FolderViewController(app: app, folder: f), animated: true)
+    }
+
+    /// A bot row opens its conversation: the one it has, or the one its host
+    /// makes now (the desktop sidebar's `open_bot`). A bot whose host cannot
+    /// be reached has nothing here to open.
+    func openBot(_ id: String) {
+        guard let bot = botRows[id] ?? app.bots.first(where: { $0.id == id }) else { return }
+        guard bot.deviceOnline else {
+            let alert = UIAlertController(
+                title: "\(bot.name) is offline",
+                message: "Its host (\(bot.deviceName ?? bot.deviceId)) can't be reached right now. Its chats open here when it is.",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        if let chatId = bot.conversationChatId, app.row(chatId) != nil {
+            return openSession(chatId)
+        }
+        app.openBotConversation(botId: id) { [weak self] chatId in
+            guard let self else { return }
+            if let chatId {
+                self.openSession(chatId)
+            } else {
+                self.mainShell?.showSessionOpenError()
+            }
+        }
     }
 
     // MARK: Actions
@@ -595,7 +674,13 @@ extension SessionListController: UICollectionViewDragDelegate, UICollectionViewD
 /// Fold state persists; long-press a header for its actions.
 class SessionsViewController: SessionListController {
     /// Search from the iPad sidebar: non-empty shows matches instead of sections.
-    var query = "" { didSet { if query != oldValue { reload(animated: true) } } }
+    var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty
+            reload(animated: true)
+        }
+    }
 
     /// The chat wallpaper behind the top of the front page. Fixed behind the
     /// list, fading out as the list scrolls up over it.
@@ -603,6 +688,7 @@ class SessionsViewController: SessionListController {
 
     override func viewDidLoad() {
         collapsible = true
+        showsBots = true
         movesAcrossSections = true
         super.viewDidLoad()
         let backdrop = UIView()
@@ -651,7 +737,9 @@ class SessionsViewController: SessionListController {
             }
             return out
         }
-        out.append(("recent", out.isEmpty ? nil : "Recent", [], app.frontPage.sessions))
+        // The chats under the Bots section: the mock's "Chats" (the id stays
+        // `recent`, which is the drop target and the section's storage key).
+        out.append(("recent", "Chats", [], app.frontPage.sessions))
         return out
     }
 
@@ -688,6 +776,22 @@ class SessionsViewController: SessionListController {
     override func moreCount(_ id: String) -> Int {
         guard id == ActivityList.Section.archived, app.activityOn, !isCollapsed(id) else { return 0 }
         return max(0, archivedTotal - archivedShown)
+    }
+
+    /// The home page's two empty states: no bots on the account, and no chats
+    /// of the person's own under them (the mock's, less a create CTA — a
+    /// phone has no host to make either on).
+    override func note(_ id: String) -> (title: String, detail: String)? {
+        switch id {
+        case "bots" where app.bots.isEmpty:
+            return ("No bots yet", "Bots made on a host show up here with what they're doing.")
+        case "recent" where app.frontPage.sessions.isEmpty:
+            let foldersEmpty = app.frontPage.sectionSessions.values.allSatisfy(\.isEmpty)
+            guard foldersEmpty, app.frontPage.projectGroups.isEmpty else { return nil }
+            return ("No chats yet", "Start one with New session.")
+        default:
+            return nil
+        }
     }
 
     override func showMore(_ id: String) {
