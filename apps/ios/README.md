@@ -47,6 +47,8 @@ Zeron/
                painter + key bar over the core's emulator)
   Composer/    ComposerBar (glass capsule ⇄ card with inline context chips;
                send/queue/steer/stop), question and queue panels, attachments
+  Home/        The home page's Bots section above the chats: BotRowModel
+               (state, badge priority, which chats are a bot's), BotCell
   Threads/     Sessions (foldable sidebar sections)/folder/search lists,
                cells, new-project folder browser
   Shell/       Tab bar (Sessions, Settings, search; "New session" accessory
