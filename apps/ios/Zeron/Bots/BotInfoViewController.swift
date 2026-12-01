@@ -51,9 +51,6 @@ final class BotInfoViewController: UIViewController, UICollectionViewDelegate {
     private let app: AppModel
     let chatId: String
     private let botId: String
-    /// Settled threads the archive lists before it says how many more there
-    /// are (the MVP has no filtering; this is just a first screenful).
-    private static let archiveLimit = 40
 
     /// Dismiss the sheet, then open a chat's transcript the way the app does
     /// everywhere else.
@@ -301,9 +298,8 @@ final class BotInfoViewController: UIViewController, UICollectionViewDelegate {
                 items += waits.map { .wait($0.id) }
                 if waits.isEmpty { items.append(.empty(section)) }
             case .archive:
-                let settled = settledThreads
-                items += settled.prefix(Self.archiveLimit).map { .thread($0.threadId) }
-                if settled.isEmpty { items.append(.empty(section)) }
+                items += settledThreads.map { .thread($0.threadId) }
+                if settledThreads.isEmpty { items.append(.empty(section)) }
             }
             snapshot.appendItems(items, toSection: section)
         }
