@@ -194,10 +194,29 @@ pub(super) struct WorkflowFanoutArgs {
 pub(super) struct WorkflowChildReportArgs {
     /// `succeeded`, `failed` or `cancelled`.
     outcome: String,
+    /// `pass`, `issues` or `blocked`: the structured verdict on your own work.
+    status: Option<String>,
+    /// What you found, one item each: the parent joins these without
+    /// re-reading your prose.
+    findings: Option<Vec<String>>,
     /// What you did, or what stopped you.
     reason: Option<String>,
     /// What you produced: the work itself, not a promise to write it.
     content: Option<String>,
+}
+
+/// One criterion's result in a judgment (issue #144).
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowScoreArgs {
+    /// The acceptance criterion this row scores.
+    criterion: String,
+    /// Pass or fail, for a criterion that is a condition.
+    pass: Option<bool>,
+    /// A grade from 0 to 100, for a rubric that scores rather than passes.
+    score: Option<u32>,
+    /// What you found for this criterion.
+    note: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -209,6 +228,8 @@ pub(super) struct WorkflowVerdictArgs {
     reason: String,
     /// The deliverable names this verdict rests on.
     inputs: Option<Vec<String>>,
+    /// One row per acceptance criterion you judged.
+    scores: Option<Vec<WorkflowScoreArgs>>,
 }
 
 impl Tools {
@@ -721,12 +742,34 @@ impl Tools {
             "workflow_child_report needs `reason` when you did not succeed: say what you hit. Your \
              parent joins it with the other children's reports"
         );
+        let status = match args
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|status| !status.is_empty())
+        {
+            None => None,
+            Some(status) => Some(
+                ["pass", "issues", "blocked"]
+                    .into_iter()
+                    .find(|known| known.eq_ignore_ascii_case(status))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "`{status}` is not a child status: use `pass` (nothing outstanding), \
+                             `issues` (you found things the parent has to read) or `blocked` (you \
+                             could not finish)"
+                        )
+                    })?,
+            ),
+        };
         let reply = self
             .zeron
             .call(
                 methods::RECORD_WORKFLOW_CHILD_OUTCOME,
                 json!({
                     "outcome": outcome,
+                    "status": status,
+                    "findings": args.findings.unwrap_or_default(),
                     "reason": args.reason,
                     "content": args.content,
                 }),
@@ -754,6 +797,28 @@ impl Tools {
             "workflow_verdict needs `reason`: what you checked and what you found. A verdict without \
              one is a claim, and this tool exists so the judgment can be read afterwards"
         );
+        let scores: Vec<Value> = args
+            .scores
+            .unwrap_or_default()
+            .into_iter()
+            .map(|score| {
+                let criterion = score.criterion.trim().to_string();
+                anyhow::ensure!(
+                    !criterion.is_empty(),
+                    "a score needs `criterion`: which acceptance criterion it is about"
+                );
+                anyhow::ensure!(
+                    score.pass.is_some() || score.score.is_some(),
+                    "the score for `{criterion}` needs `pass` (true/false) or `score` (0-100)"
+                );
+                Ok(json!({
+                    "criterion": criterion,
+                    "pass": score.pass,
+                    "score": score.score,
+                    "note": score.note.unwrap_or_default(),
+                }))
+            })
+            .collect::<anyhow::Result<_>>()?;
         let reply = self
             .zeron
             .call(
@@ -762,6 +827,7 @@ impl Tools {
                     "verdict": verdict,
                     "reason": args.reason,
                     "inputs": args.inputs.unwrap_or_default(),
+                    "scores": scores,
                 }),
             )
             .await?;

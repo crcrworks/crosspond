@@ -307,6 +307,32 @@ fn one_visit() -> u32 {
     1
 }
 
+/// One criterion's result inside a judgment (issue #144): the criterion, what
+/// the judge found for it, and — because a rubric either passes/fails or grades
+/// — either a pass flag or a score.
+///
+/// A verdict's prose lets a judge say it scored the work without the ledger
+/// being able to show a score; this row is what makes the claim checkable, and
+/// what arena's per-criterion rubric, interrogate's agreement map and swarm's
+/// rank-all read back. It is optional on the verdict, so every verdict written
+/// before this row existed still reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowScore {
+    /// The criterion, in the judge's words (a frozen criterion, or its short
+    /// name when the judge restated it).
+    pub criterion: String,
+    /// Pass or fail, for a criterion that is a condition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass: Option<bool>,
+    /// A grade from 0 to 100, for a rubric that scores rather than passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
+    /// What the judge found for this criterion, in its own words.
+    #[serde(default)]
+    pub note: String,
+}
+
 /// A judgment of one stage's completion, recorded in the ledger with the
 /// context that produced it, why, and which deliverables it rested on.
 ///
@@ -326,6 +352,11 @@ pub struct WorkflowVerdict {
     /// the artifact bodies themselves.
     #[serde(default)]
     pub inputs: Vec<String>,
+    /// The per-criterion results, when the judge scored a rubric (issue #144).
+    /// Empty for a verdict given as one line, which stays valid: scores are
+    /// optional, never a condition of the move.
+    #[serde(default)]
+    pub scores: Vec<WorkflowScore>,
     /// The judging context's identity: the judge chat the engine built, or
     /// `person` for a verdict the person recorded.
     pub judge: String,
@@ -451,6 +482,40 @@ impl ChildOutcome {
     }
 }
 
+/// What a child's report says about its own work, beyond whether it ran to the
+/// end (issue #144): the structured status a join reads without re-reading the
+/// prose — swarm's `PASS`/`ISSUES`/`BLOCKED`, interrogate's findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChildStatus {
+    /// The work is done and nothing is outstanding.
+    Pass,
+    /// The work was handed over, with findings the parent has to read.
+    Issues,
+    /// It could not finish the work: what blocked it is in the reason or the
+    /// findings.
+    Blocked,
+}
+
+impl ChildStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChildStatus::Pass => "pass",
+            ChildStatus::Issues => "issues",
+            ChildStatus::Blocked => "blocked",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ChildStatus> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "pass" | "passed" | "ok" | "clean" => Some(ChildStatus::Pass),
+            "issues" | "issue" | "findings" => Some(ChildStatus::Issues),
+            "blocked" | "block" | "blocker" | "stuck" => Some(ChildStatus::Blocked),
+            _ => None,
+        }
+    }
+}
+
 /// What one child handed back, recorded in the parent's run: the outcome, why,
 /// and where its content lives (a file in the run's own directory — an
 /// immutable reference once the join has read it).
@@ -461,6 +526,16 @@ pub struct WorkflowChildOutcomeRow {
     /// The child's own words about what it produced or what it hit.
     #[serde(default)]
     pub reason: String,
+    /// The structured verdict on the work, when the child gave one (issue
+    /// #144). `None` for an outcome reported as `succeeded`/`failed`/
+    /// `cancelled` plus prose, which stays valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ChildStatus>,
+    /// What the child found, one item each, so the parent reads the findings
+    /// rather than re-reading the prose (issue #144). Empty when it reported
+    /// none.
+    #[serde(default)]
+    pub findings: Vec<String>,
     /// The content it handed over, relative to the profile's `workflow-artifacts`
     /// directory. `None` when it produced nothing (a failure, a cancellation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -870,6 +945,7 @@ mod tests {
             verdict: Verdict::Advance,
             reason: "every criterion checked".into(),
             inputs: vec!["implementation-report".into()],
+            scores: Vec::new(),
             judge: "judge-chat".into(),
             at: now,
         });
@@ -909,6 +985,7 @@ mod tests {
             verdict: Verdict::Escalate,
             reason: "the person has to decide this one".into(),
             inputs: Vec::new(),
+            scores: Vec::new(),
             judge: "judge-chat".into(),
             at: now,
         });
@@ -924,6 +1001,7 @@ mod tests {
             verdict: Verdict::Advance,
             reason: "I read the report and accept it".into(),
             inputs: vec!["implementation-report".into()],
+            scores: Vec::new(),
             judge: "person".into(),
             at: now,
         });
@@ -1009,6 +1087,8 @@ mod tests {
             outcome: outcome.map(|outcome| WorkflowChildOutcomeRow {
                 outcome,
                 reason: "what it found".into(),
+                status: None,
+                findings: Vec::new(),
                 file: None,
                 bytes: 0,
                 by: format!("chat-{label}"),
@@ -1100,5 +1180,85 @@ mod tests {
             "a joined fan-out's children stay readable as identities"
         );
         assert_eq!(row.child_of_chat("chat-nobody"), None);
+    }
+
+    #[test]
+    fn a_verdict_without_scores_and_an_outcome_without_findings_still_read() {
+        // Rows written before issue #144 carry neither field: they are valid
+        // rows, not a migration.
+        let verdict: WorkflowVerdict = serde_json::from_value(serde_json::json!({
+            "id": "verdict-1",
+            "stage": "review",
+            "verdict": "advance",
+            "reason": "every criterion checked",
+            "inputs": ["implementation-report"],
+            "judge": "judge-chat",
+            "at": "2026-01-01T00:00:00Z",
+        }))
+        .expect("an old verdict reads");
+        assert!(verdict.scores.is_empty());
+        let outcome: WorkflowChildOutcomeRow = serde_json::from_value(serde_json::json!({
+            "outcome": "succeeded",
+            "reason": "checked the diff",
+            "bytes": 0,
+            "by": "chat-verifier-a",
+            "at": "2026-01-01T00:00:00Z",
+        }))
+        .expect("an old outcome reads");
+        assert_eq!(outcome.status, None);
+        assert!(outcome.findings.is_empty());
+    }
+
+    #[test]
+    fn scored_criteria_and_findings_round_trip_as_camel_case() {
+        let verdict = WorkflowVerdict {
+            id: "verdict-1".into(),
+            stage: "review".into(),
+            verdict: Verdict::LoopBack,
+            reason: "one criterion fails".into(),
+            inputs: vec!["implementation-report".into()],
+            scores: vec![
+                WorkflowScore {
+                    criterion: "tests pass".into(),
+                    pass: Some(true),
+                    score: None,
+                    note: "green".into(),
+                },
+                WorkflowScore {
+                    criterion: "the issue's list is covered".into(),
+                    pass: None,
+                    score: Some(40),
+                    note: "1 of 4".into(),
+                },
+            ],
+            judge: "judge-chat".into(),
+            at: Utc::now(),
+        };
+        let value = serde_json::to_value(&verdict).unwrap();
+        assert_eq!(value["scores"][0]["criterion"], "tests pass");
+        assert_eq!(value["scores"][0]["pass"], true);
+        assert_eq!(value["scores"][0].get("score"), None, "an absent grade is not a null");
+        assert_eq!(value["scores"][1]["score"], 40);
+        let back: WorkflowVerdict = serde_json::from_value(value).unwrap();
+        assert_eq!(back, verdict);
+
+        let outcome = WorkflowChildOutcomeRow {
+            outcome: ChildOutcome::Succeeded,
+            reason: "read the diff".into(),
+            status: Some(ChildStatus::Issues),
+            findings: vec!["the guard has no test".into()],
+            file: None,
+            bytes: 0,
+            by: "chat-verifier-a".into(),
+            at: Utc::now(),
+        };
+        let value = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(value["status"], "issues");
+        assert_eq!(value["findings"], serde_json::json!(["the guard has no test"]));
+        let back: WorkflowChildOutcomeRow = serde_json::from_value(value).unwrap();
+        assert_eq!(back, outcome);
+        assert_eq!(ChildStatus::parse("PASS"), Some(ChildStatus::Pass));
+        assert_eq!(ChildStatus::parse("blocked"), Some(ChildStatus::Blocked));
+        assert_eq!(ChildStatus::parse("maybe"), None);
     }
 }

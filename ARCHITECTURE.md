@@ -710,10 +710,17 @@ move.
   over its own report rather than rewriting the first, and `visit` is derived
   from the history, not counted separately.
 - **A judgment is a separate context, not a second opinion in the same chat.**
-  `WorkflowVerdict` (`id, stage, verdict, reason, inputs, judge, at`) records the
+  `WorkflowVerdict` (`id, stage, verdict, reason, inputs, scores, judge, at`)
+  records the
   outcome (`advance` or `loopBack` allow a move; `escalate` stops the walk), and
   the step that consumed it names it — so a verdict is spent by the move it
-  allowed. `StartWorkflowJudgment` builds the judging chat itself: a child of the
+  allowed. `scores` is the rubric (issue #144): one `WorkflowScore`
+  (`criterion, pass?, score?, note`) per acceptance criterion the judge could
+  judge, so "the judge scored it" is a row the ledger shows rather than a claim
+  in the prose. Scores are optional and never a condition of the move — a
+  verdict given as one line stays valid — and a malformed row (no criterion,
+  neither `pass` nor `score`, a score above 100) is refused by name.
+  `StartWorkflowJudgment` builds the judging chat itself: a child of the
   chat that did the work, read-only sandbox, supervised access, no bot, stamped
   with `ZERON_WORKFLOW_JUDGE=<run id>`. That marker offers the session the read
   tools and `workflow_verdict` and nothing that writes; the work chat is offered
@@ -811,7 +818,11 @@ prose.
   nothing that advances, hands over deliverables, judges or fans out — and the
   ledger resolves a child's call to its own row, so it cannot report for a
   sibling. `ChildOutcome::{Succeeded, Failed, Cancelled}` with the reason and
-  the work itself; the content is written to
+  the work itself; a report may also carry a `status`
+  (`ChildStatus::{Pass, Issues, Blocked}`) and `findings`, one item each (issue
+  #144) — the structured half a join reads without re-reading the prose, and
+  what several children's findings are compared on. Both are optional, so a
+  child that only says what it did stays valid. The content is written to
   `<store root>/workflow-artifacts/<run id>/<fanout id>-s<slot>-<label>.md`
   before the row, like an artifact, and one outcome per child is final.
 - **The parent may record a child's failure, never its success.** A session that
