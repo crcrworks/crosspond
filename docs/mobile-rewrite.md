@@ -78,6 +78,11 @@ Reference numbers (M-series Mac, iPhone 17 Pro simulator): cold layout of
 token 0.19 ms; display-link flings through 3,300 rows — 0 hitches idle
 (671 frames) and while streaming (536 frames).
 
+## See also
+
+- [mobile-mvp-audit.md](mobile-mvp-audit.md) — the end-to-end audit of this product against a real
+  host connection (#141): per-scenario results, what is device evidence and what is not.
+
 ## Build
 
 `scripts/ios/build-core.sh` (run by the Xcode "Rust core" phase) builds
