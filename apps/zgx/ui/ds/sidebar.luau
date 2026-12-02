@@ -5290,8 +5290,12 @@ fn layer(input:LayerInput)->vec4<f32> {
 						return (props.bot_selected :: any)(cur())
 					end
 					else nil,
+				-- (Followed, not peeked: a row's wash is its own, so the row has
+				-- to hear the choice move. Peeked, a chat kept the wash it was
+				-- built with and every chat the person opened went on looking
+				-- chosen, issue #202.)
 				open = function(id: string): boolean
-					return selected:peek() == id
+					return selected:get() == id
 				end,
 				on_click = if props.on_bot
 					then function()
