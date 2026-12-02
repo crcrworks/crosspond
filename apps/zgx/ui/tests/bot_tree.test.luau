@@ -2,8 +2,11 @@
 -- main conversation first, and any chat made under it next — chats only, never
 -- a thread of theirs (issue #211: a thread is an execution internal, read in
 -- the chat that started it). The `+` on a bot's row makes one more chat and
--- opens it. On the shell in ui/shell_fixture.luau, whose `fixture.bot_chats`
--- gives Umi a second chat and seeds threads under both bots.
+-- opens it, or opens the chat that already has nothing said in it (issue
+-- #212: `+` cannot be spammed into empty chats). On the shell in
+-- ui/shell_fixture.luau, whose `fixture.bot_chats` gives Umi a second chat and
+-- seeds threads under both bots, and whose `fixture.bot_tree_shapes` gives a
+-- bot with no chat, one with a single one and one with several (issue #212).
 
 local SIDE = "#shell-sidebar"
 
@@ -12,6 +15,16 @@ local function open(): any
 	app:resize(1200, 1000)
 	app:frames(30)
 	app:command("fixture.bot_chats")
+	app:frames(30)
+	return app
+end
+
+-- The same, with a bot of each chat count (issue #212): none, one, several.
+local function shapes(): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 1000)
+	app:frames(30)
+	app:command("fixture.bot_tree_shapes")
 	app:frames(30)
 	return app
 end
@@ -69,6 +82,29 @@ end
 -- Where a row's own glyph stands: the first image inside it (a chat's icon).
 local function glyph_x(app: any, row: string): number
 	return tonumber(app:tree(row):match(" img ([%-%d.]+),") :: string) :: number
+end
+-- Where an image of a given size stands vertically inside a node: a row's
+-- glyph, the state beside its words, or its unread badge.
+local function image_y(app: any, target: string, size: number): number?
+	for line in app:tree(target):gmatch("[^\n]+") do
+		local y = line:match(" img %-?%d+,(%-?%d+) " .. size .. "x" .. size .. "$")
+		if y then
+			return tonumber(y)
+		end
+	end
+	return nil
+end
+-- How many times a word stands in the fixture's calls.
+local function times(calls: string, word: string): number
+	local n, at = 0, 1
+	while true do
+		local found = calls:find(word, at, true)
+		if not found then
+			return n
+		end
+		n += 1
+		at = found + #word
+	end
 end
 
 test("a bot's row carries its chats, its main conversation first, and no thread is a row of the tree", function()
@@ -135,5 +171,103 @@ test("a row's branch in a bot's tree ends at the row's own mark", function()
 	-- (A bot's main conversation, and the chat made under it.)
 	one_row("#bot-chat-bot-umi", "#bot-chat-bot-umi-line", glyph_x(app, "#bot-chat-bot-umi"))
 	one_row("#bot-chat-bot-umi-2", "#bot-chat-bot-umi-2-line", glyph_x(app, "#bot-chat-bot-umi-2"))
+	expect(app:error()).to_be(nil)
+end)
+
+test("a bot's chats stand on the tree's one indent grid, where a project's sessions stand", function()
+	local app = shapes()
+	-- (One step in from the bot's row: a chat's glyph and words stand at the
+	-- same offsets a session row's under a project do, at every depth the
+	-- tree is read at (issue #212) — bots with no chat, one chat and several.)
+	local session = row(app, "Fix the build")
+	expect(session ~= nil).to_be(true)
+	local want = (session :: Row).lead
+	for _, label in { "Sora's conversation", "Umi's conversation", "Wiki articles", "Changelog draft" } do
+		local r = row(app, label)
+		expect(r ~= nil).to_be(true)
+		expect((r :: Row).lead).to_be(want)
+	end
+	-- (And the step is the row's own: the glyph 29 points in from the row's
+	-- left edge — the 21-point gutter off the bot's trunk and the 8 to the
+	-- glyph — however many chats hang there.)
+	for _, target in { "#bot-chat-bot-sora", "#bot-chat-bot-umi", "#bot-chat-bot-umi-2", "#bot-chat-bot-umi-3" } do
+		expect(glyph_x(app, target) - box(app, target).x).to_be(29)
+	end
+	expect(app:error()).to_be(nil)
+end)
+
+test("a row's words and marks cross its middle, so no row's text sits above another's", function()
+	local app = shapes()
+	-- (A chat's glyph (14 points), its state (12) and its unread count (16) all
+	-- centre on the row's own middle, as the bot's words do above them: no
+	-- row's text jitters off the baseline of the row beside it (issue #212).)
+	local function centred(target: string, size: number)
+		local r = box(app, target)
+		local y = image_y(app, target, size)
+		expect(y ~= nil).to_be(true)
+		expect((y :: number) + size / 2).to_be(r.y + r.h / 2)
+	end
+	centred("#bot-chat-bot-umi", 14)
+	centred("#bot-chat-bot-umi", 12)
+	centred("#bot-chat-bot-umi-2", 14)
+	-- (The unread count is a badge, not an image: its box centres on the row
+	-- too, and the numeral rides it.)
+	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
+	expect(badge.y + badge.h / 2).to_be(box(app, "#bot-chat-bot-umi-2").y + 15)
+	-- (And the bot's own words ride its row's middle.)
+	local branch = box(app, "#bot-branch-nova")
+	local handle = box(app, '#bot-branch-nova >> ~"@nova"')
+	expect(handle.y + handle.h / 2).to_be(branch.y + 15)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a bot with no chats is its row alone: no branch under it and no empty state", function()
+	local app = shapes()
+	-- (Nova's conversation is on another device and has not arrived: the
+	-- sidebar has its row — one row tall, its `+` beside it — and nothing
+	-- under it, neither a chat row nor a line where one would hang, nor an
+	-- empty state standing for the chats it has not got.)
+	expect(box(app, "#bot-branch-nova").h).to_be(30)
+	expect(app:count("#bot-branch-nova >> .bot-chat-row")).to_be(0)
+	expect(app:has("#bot-chat-bot-nova")).to_be(false)
+	expect(app:has("#bot-chat-bot-nova-line")).to_be(false)
+	expect(app:has("#bot-new-chat-nova")).to_be(true)
+	-- (The bots beside it, which have chats, draw theirs: the empty branch is
+	-- not a closed one.)
+	expect(app:count("#bot-branch-sora >> .bot-chat-row")).to_be(1)
+	expect(app:count("#bot-branch-umi >> .bot-chat-row")).to_be(3)
+	expect(app:error()).to_be(nil)
+end)
+
+test("pressing `+` again opens the bot's empty chat instead of making another", function()
+	local app = open()
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	-- (The chat the first press made has nothing said in it yet: the second
+	-- press opens it rather than making a second — one empty chat, however
+	-- often `+` is pressed.)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(times(app:state("calls"), "new_bot_chat:umi")).to_be(1)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:has("#bot-chat-bot-umi-new-1")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-new-2")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a chat with a message counts as used: `+` then makes a fresh one", function()
+	local app = open()
+	app:click("#bot-new-chat-umi")
+	app:frames(20)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	-- (A message in it: it is a chat the person has used, so the next `+` must
+	-- make another rather than reopen this one (issue #212).)
+	app:command("fixture.bot_chat_used")
+	app:frames(20)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(times(app:state("calls"), "new_bot_chat:umi")).to_be(2)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-2")
 	expect(app:error()).to_be(nil)
 end)

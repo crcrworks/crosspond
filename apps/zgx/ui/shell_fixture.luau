@@ -520,6 +520,9 @@ stub.new_bot_chat = function(bot: string, title: string?): any
 		agent = "claude",
 		bot = bot,
 		bot_kind = "chat",
+		-- (Nothing said in it yet, as the host reads it off a chat row with
+		-- no `lastMessageAt` (issue #212): a `+` pressed again opens this one.)
+		empty = true,
 	})
 	publish()
 	return { after = function(_, ok: any)
@@ -668,6 +671,53 @@ ui.command {
 			["bot-sora"] = { threads[1] },
 			["bot-umi-2"] = { threads[2] },
 		}
+		publish()
+	end,
+}
+-- A bot with no chat this device knows (issue #212): its conversation lives
+-- elsewhere and has not arrived, so the sidebar has its row and nothing under
+-- it — no branch, no line, no empty state. Beside it, a bot with one chat and
+-- one with several, so the rows' grid can be read at every depth.
+ui.command {
+	id = "fixture.bot_tree_shapes",
+	title = "Fixture: bots with no chat, one chat and several",
+	run = function()
+		model.bots = {
+			{ id = "nova", name = "Nova", handle = "nova", device = "box", here = false, conversation = "bot-nova" },
+			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora" },
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+		}
+		local chats = {
+			{ id = "bot-sora", title = "Sora's conversation", status = "working" },
+			{ id = "bot-umi", title = "Umi's conversation", status = "input" },
+			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
+			{ id = "bot-umi-3", title = "Changelog draft", bot = "umi", bot_kind = "chat" },
+		}
+		for _, c in chats do
+			if not find(c.id) then
+				c.project = "atlas"
+				c.device = "mac"
+				c.updated = NOW
+				c.created = NOW
+				c.agent = "claude"
+				table.insert(model.chats, c)
+			end
+		end
+		publish()
+	end,
+}
+-- The empty chat a `+` made has a message now (issue #212): it counts as
+-- used, so the next `+` makes a fresh chat rather than reopening it.
+ui.command {
+	id = "fixture.bot_chat_used",
+	title = "Fixture: the empty chat a `+` made has a message",
+	run = function()
+		for _, c in model.chats do
+			if c.empty then
+				c.empty = nil
+				c.updated = NOW + 1
+			end
+		end
 		publish()
 	end,
 }

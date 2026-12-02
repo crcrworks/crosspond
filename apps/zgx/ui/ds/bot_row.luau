@@ -30,6 +30,12 @@
 -- internals and hang under no row of the sidebar (issue #211): their work is
 -- read where it was asked for, in the chat that started them.
 --
+-- A bot with no chat this device knows draws its row alone (issue #212): no
+-- empty branch, no line under it. Its chats sit on the sidebar's one indent
+-- grid — a step in from the bot, their glyph where a session row's under a
+-- project stands — and every row's words cross the row's own middle, so no
+-- row's text sits above another's (issue #212).
+--
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
 -- sidebar already knows it ("working", "waiting", "input", "approval",
@@ -178,8 +184,14 @@ function M.BotRow(props: Props): Node
 	local function strong(): boolean
 		return props.selected ~= nil and props.selected()
 	end
+	-- (Its words across the row's middle (issue #212): one line, centred in
+	-- the row whatever the glyph beside it is tall. The leading slot is as
+	-- tall as the row, so a block that merely starts at its top would sit
+	-- above the text of every other row.)
 	local words = ui.column {
 		w_full = true,
+		h_full = true,
+		justify = "center",
 		gap = "$zeron.space.hair",
 		ui.row {
 			w_full = true,
@@ -288,9 +300,11 @@ function M.BotRow(props: Props): Node
 	}
 end
 
--- Where the bots' rows start their branches: the centre of a row's leading
--- slot (a 22-point avatar in the row's 30).
-local BOT_TRUNK = 15
+-- Where the bots' rows start their branches: the centre of the row's leading
+-- slot (a 22-point avatar in the row's 30). A branch's gutter is this plus the
+-- elbow, 21 — the one indent step the sidebar's tree uses, so a chat's glyph
+-- and words stand where a session row's under a project do (issue #212).
+local BOT_TRUNK = SessionRow.SLOT / 2
 -- (Where a row's elbow ends, a little before what starts the row — the break
 -- a session row under its group keeps between the branch's tip and its mark
 -- (ds/session_row's `on_tree`, `lead_at`): at a chat's 14-point glyph, centred
@@ -341,27 +355,35 @@ function M.BotBranch(props: BranchProps): Node
 				return true
 			end,
 			lead = Icon { name = "chat-round-line", size = 14, color = "$text.secondary" },
-			words = ui.row {
+			-- (Its words on the tree's one baseline, as the bot's row above: a
+			-- line centred in the row, not left at its top (issue #212).)
+			words = ui.column {
 				w_full = true,
-				items = "center",
-				gap = "$zeron.space.tight",
-				SessionRow.label(function(): string
-					return current(c).title or ""
-				end, function(): boolean
-					return current(c).status ~= nil
-				end),
-				ui.div { grow = 1, min_w = 0 },
-				SessionRow.unread(function(): number
-					return current(c).unread or 0
-				end),
-				ui.show(function(): boolean
-					return current(c).status ~= nil
-				end, status.StatusIcon {
-					kind = function(): status.Kind
-						return current(c).status or "idle"
-					end,
-					size = 12,
-				}),
+				h_full = true,
+				justify = "center",
+				gap = 0,
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$zeron.space.tight",
+					SessionRow.label(function(): string
+						return current(c).title or ""
+					end, function(): boolean
+						return current(c).status ~= nil
+					end),
+					ui.div { grow = 1, min_w = 0 },
+					SessionRow.unread(function(): number
+						return current(c).unread or 0
+					end),
+					ui.show(function(): boolean
+						return current(c).status ~= nil
+					end, status.StatusIcon {
+						kind = function(): status.Kind
+							return current(c).status or "idle"
+						end,
+						size = 12,
+					}),
+				},
 			},
 			h = SessionRow.SLOT,
 			center = true,
