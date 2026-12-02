@@ -207,3 +207,32 @@ backstage notice row, not speech (ADR 0032).
   the label on each turn; a session record read from the row alone cannot say
   who is speaking without the ledger, which is why the tools that act as a bot
   are filtered by `ZERON_COLLABORATION` rather than by `bot_id`.
+
+## Errata (issue #184)
+
+- **The stamp is an id, so every surface that draws the entry has to name it.**
+  Decision 2 settled the attribution and left the naming to the app: the entry
+  carries the member's id, and the name comes from the bot rows. One surface
+  did that (`screens/chat/session`, the chat page) and the rule was written
+  down as if it were the whole job — but a transcript is also drawn in a lane
+  tab (`screens/chat/lane_tab`: a side chat, a subagent, and the composer's
+  Threads tray, which is where a collaboration thread is opened from), and a
+  lane passed no speaker lookup at all. Every answer a member wrote there fell
+  back to the speaker card's unnamed "A bot", which is the symptom issue #184
+  was filed for. The lookup is now part of the transcript's props in every
+  lane (`sessions.speaker_by_id`), and the "the chat's own bot, else nothing"
+  fallback is one helper (`sessions.bot_speaker`) rather than a copy per
+  screen, so a new surface that draws a transcript inherits both.
+- **Turn output is the member's speech; the failure note is turn output.** The
+  rows a collaboration run writes are that member speaking — not backstage, so
+  no `notice`/`system` row — including the note `DocHost::note_turn_failure`
+  writes when a run was interrupted or lost. That note is an assistant entry,
+  and it was the one such entry written with no `speakerBotId`: after an engine
+  restart inside a thread, the person read an unattributed card while the
+  ledger still said whose turn it was. It is stamped with the collaboration's
+  speaker like the run's own entries.
+- **The id outlives the thread.** Attribution is read when the entry is
+  written, not when it is read, so a closed thread's history keeps each
+  member's name: the app resolves the stored id from the bot rows it holds and
+  never needs the ledger (which is device-local and gatekept by `is_open`) to
+  draw a transcript.

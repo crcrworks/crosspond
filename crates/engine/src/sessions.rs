@@ -2680,7 +2680,12 @@ impl SessionsEngine {
             // a turn that had finished.
             if stamped == 0 && pickup != Pickup::Resume && !stopped && !(crashed && tail.finished) {
                 if let Some(last) = entries.last().filter(|e| e.role == MessageRole::User) {
-                    handle.note_turn_failure(&last.id, &note)?;
+                    // (Attributed to the collaboration member whose turn it
+                    // was, when this chat is a thread: issue #159.)
+                    match self.inner.doc_host() {
+                        Some(host) => host.note_turn_failure(&chat_id, &last.id, &note)?,
+                        None => handle.push_turn_failure_note(&last.id, &note, None)?,
+                    }
                 }
             }
             if pickup == Pickup::Resume {
@@ -2774,7 +2779,7 @@ impl SessionsEngine {
                             "Run interrupted by engine restart, and couldn't be resumed ({err}). \
                              Send a message to continue."
                         );
-                        if let Err(err) = handle.note_turn_failure(&user_id, &note) {
+                        if let Err(err) = host.note_turn_failure(&chat_id, &user_id, &note) {
                             tracing::warn!(chat = %chat_id, error = %err, "noting a failed resume failed");
                         }
                         // It's over after all.
