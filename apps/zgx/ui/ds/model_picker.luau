@@ -28,10 +28,12 @@ local PrivateText = require("@self/private_text")
 local context_usage = require("@self/context_usage")
 local locale = require("@self/locale")
 
--- An agent: a tab of its own.
+-- An agent: a tab of its own, with its models, or — none listed — why
+-- (`note`: "missing", "signed_out", "failed": the host's word, said in
+-- the language shown).
 -- (`icon`: an agent from the ACP registry's one-ink SVG, in its mark's
 -- place.)
-export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean? }
+export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean?, note: string? }
 -- One of a model option's choices.
 export type Choice = { id: string, label: string }
 -- An option of a model (Devin Fusion's lead and sidekick): its choices and
@@ -164,6 +166,22 @@ local function ordered(m: Model): { Option }
 end
 -- The starred tab's id (no agent's).
 local STARRED = "*starred"
+
+-- What a tab with no models says: why, when the host knows why (an agent
+-- configured here but signed out, or whose command isn't installed: its tab
+-- stays, saying this, rather than vanishing as if it were never set up),
+-- else that it has none to offer.
+local function none_to_offer(agent: Harness): string
+	local why = agent.note
+	if why == "missing" then
+		return locale.s("ds.model_picker.why_missing", { agent = agent.label })
+	elseif why == "signed_out" then
+		return locale.s("ds.model_picker.why_signed_out", { agent = agent.label })
+	elseif why == "failed" then
+		return locale.s("ds.model_picker.why_failed", { agent = agent.label })
+	end
+	return locale.s("ds.model_picker.none_to_offer", { agent = agent.label })
+end
 
 -- The models starred (by value), kept across launches: one set every
 -- picker shares (a star given in one shows in the rest), unless a picker
@@ -921,7 +939,7 @@ return ui.component(function(props: Props): Node
 				end
 				return {
 					title = locale.s("ds.model_picker.no_models"),
-					hint = if agent then locale.s("ds.model_picker.none_to_offer", { agent = agent.label }) else nil,
+					hint = if agent then none_to_offer(agent) else nil,
 				}
 			end
 			local where = if viewed() == STARRED

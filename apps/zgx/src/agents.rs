@@ -1555,6 +1555,8 @@ impl Agents {
                 remember_icons(&list);
                 *self.harnesses.borrow_mut() = list;
                 self.publish();
+                // (The picker's tabs: a provider switched on is there now.)
+                crate::chat::harnesses_changed();
                 Ok(Value::Nil)
             }
             Ok(_) => Ok(Value::Nil),
@@ -1726,6 +1728,8 @@ impl Agents {
                 remember_icons(&list);
                 *self.harnesses.borrow_mut() = list;
                 self.publish();
+                // (Just installed: its models are the picker's to offer.)
+                crate::chat::harnesses_changed();
                 Ok(Value::Nil)
             }
             Ok(_) => {

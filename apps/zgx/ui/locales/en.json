@@ -954,7 +954,10 @@
       "not_found_hint": "Nothing in {where} matches “{q}”",
       "where_starred": "starred models",
       "where_models": "models",
-      "add_key": "Add {name} API key"
+      "add_key": "Add {name} API key",
+      "why_missing": "{agent} isn’t installed",
+      "why_signed_out": "Sign in to {agent} to see its models",
+      "why_failed": "{agent} didn’t list its models"
     },
     "effort_slider": {
       "reasoning": "Reasoning"
