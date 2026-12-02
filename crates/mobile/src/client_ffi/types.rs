@@ -93,6 +93,7 @@ impl From<CoreConfig> for zc::ClientConfig {
             device_name: c.device_name,
             platform: c.platform,
             app_version: c.app_version,
+            direct: None,
             relay_layer: c.relay_layer,
         }
     }

@@ -306,6 +306,15 @@ local BEND = 6
 -- (How far a chat's own lead sits from its row's start: the slot its glyph
 -- occupies, which is where its threads' trunk stands.)
 local LEAD = SessionRow.SLOT
+-- (Where a row's elbow ends, a little before what starts the row — the break
+-- a session row under its group keeps between the branch's tip and its mark
+-- (ds/session_row's `on_tree`, `lead_at`): at a chat's 14-point glyph, centred
+-- in the row's slot, and at a thread's words, which start at their own inset
+-- since a thread leads with no glyph.)
+local MARK_LEAD = (SessionRow.SLOT - 14) / 2
+local function words_lead(): number
+	return (ui.theme.get("space.2") :: number?) or 8
+end
 
 -- A chat's row, hung off the bot's trunk; the threads it started hang off
 -- its own (issue #180).
@@ -368,6 +377,9 @@ function M.BotBranch(props: BranchProps): Node
 				return false
 			end,
 			words = ui.row {
+				-- (Where its words start: what its branch ends before, and
+				-- what a test reads the depth of a thread by.)
+				id = `bot-thread-{t.id}-words`,
 				w_full = true,
 				items = "center",
 				gap = "$zeron.space.tight",
@@ -406,9 +418,7 @@ function M.BotBranch(props: BranchProps): Node
 		}
 		return SessionRow.on_tree(body, function(): SessionRow.Tree
 			return tree
-		end, function(): number
-			return SessionRow.SLOT
-		end, 0)
+		end, words_lead, 0, `bot-thread-{t.id}-line`)
 	end
 	local function chat_row(c: Chat, last: () -> boolean): Node
 		local tree = chat_tree(last)
@@ -467,8 +477,8 @@ function M.BotBranch(props: BranchProps): Node
 		return SessionRow.on_tree(body, function(): SessionRow.Tree
 			return tree
 		end, function(): number
-			return LEAD
-		end, 0)
+			return MARK_LEAD
+		end, 0, `bot-chat-{c.id}-line`)
 	end
 	local function chat_branch(c: Chat): Node
 		local function is_last(): boolean

@@ -22,6 +22,10 @@ pub struct ClientConfig {
     pub platform: String,
     /// App version string (diagnostics only).
     pub app_version: String,
+    /// Direct sync (ADR 0038): a paired host instead of the public edge —
+    /// this device dials that machine with its pinned certificate and the
+    /// bearer the pairing string carried. `None` = the public edge.
+    pub direct: Option<DirectLink>,
     /// Run the relay layer (docs/design/relay-mobile.md): say so to the rooms, and
     /// take relayed chats. Off, every byte on the wire is what a shipped phone sends,
     /// and this device holds its account's chats on stored rows. The room's answer
@@ -38,13 +42,50 @@ impl ClientConfig {
             device_name: "iPhone".into(),
             platform: "ios".into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
+            direct: None,
             relay_layer: false,
         }
+    }
+
+    /// Both halves of a pairing string (`crosspond-sync://host:port?token=…&pin=…`,
+    /// the host engine's log line or `direct/pairing.txt`): the config that
+    /// dials it, and the credential its bearer came with.
+    ///
+    /// Nothing else changes: rooms, frames, reconnect and resync are the edge
+    /// path, and this device cannot tell the two apart past the address.
+    pub fn from_pairing(
+        pairing: &str,
+        data_dir: impl Into<PathBuf>,
+    ) -> Result<(Self, Credentials), String> {
+        let paired = zeron_sync::direct::Pairing::parse(pairing.trim())?;
+        let mut config = Self::new(paired.base_url(), data_dir);
+        config.direct = Some(DirectLink {
+            fingerprint: paired.fingerprint.clone(),
+        });
+        Ok((config, Credentials::Direct { token: paired.token }))
+    }
+
+    /// This config pairs with a host rather than the edge.
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some()
     }
 
     pub(crate) fn edge_base(&self) -> &str {
         self.edge_url.trim_end_matches('/')
     }
+}
+
+/// The org segment a direct host's room paths carry. A host serves one
+/// workspace and ignores it; the edge path's shape needs some word there.
+pub const DIRECT_ORG: &str = "local";
+
+/// A host this device paired with (ADR 0038). Trust is one hash: the pinned
+/// SHA-256 of the host's self-signed certificate. No CA, no hostname match,
+/// no expiry — the pin is the identity, and it is fixed at pairing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectLink {
+    /// Lowercase hex SHA-256 of the host's certificate (`pin=`).
+    pub fingerprint: String,
 }
 
 /// WorkOS access/refresh pair. Refresh tokens are SINGLE-USE (rotated per
@@ -69,6 +110,10 @@ pub enum Credentials {
     },
     /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
     Dev { user_id: String, org_id: String },
+    /// A paired host (ADR 0038): the bearer its pairing string carried.
+    /// Static for the pairing's life — there is no account to refresh, and no
+    /// org: the host answers for its one workspace.
+    Direct { token: String },
     /// Fully offline, deterministic dataset with a simulated host.
     Demo(DemoOptions),
 }
@@ -81,6 +126,7 @@ impl Credentials {
     pub fn org_id(&self) -> &str {
         match self {
             Credentials::WorkOs { org_id, .. } | Credentials::Dev { org_id, .. } => org_id,
+            Credentials::Direct { .. } => crate::config::DIRECT_ORG,
             Credentials::Demo(_) => "demo",
         }
     }
@@ -88,7 +134,16 @@ impl Credentials {
     pub fn user_id(&self) -> &str {
         match self {
             Credentials::WorkOs { user_id, .. } | Credentials::Dev { user_id, .. } => user_id,
+            Credentials::Direct { .. } => crate::config::DIRECT_ORG,
             Credentials::Demo(_) => "demo",
+        }
+    }
+
+    /// The static bearer a paired host takes, if this is one.
+    pub fn direct_token(&self) -> Option<&str> {
+        match self {
+            Credentials::Direct { token } => Some(token),
+            _ => None,
         }
     }
 }

@@ -406,8 +406,9 @@ end
 -- A row under its group's header: the branch off the trunk in the gutter
 -- at its start, drawn over its wash. `lead_at`: where the row's mark (or
 -- its words) starts past the gutter; `gap`: the list's gap under it, the
--- trunk running through it to the next row unbroken.
-function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?): Node
+-- trunk running through it to the next row unbroken; `id`: the line's own,
+-- for what reads where it ends.
+function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?, id: string?): Node
 	-- (A tree with no trunk now draws nothing: a row out of its group.)
 	local none: Tree = { trunk = function(): number
 		return 0
@@ -437,6 +438,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 		ui.canvas {
 			absolute = true,
 			left = 0,
+			id = id,
 			hidden = function(): boolean
 				return now_tree() == nil
 			end,

@@ -40,14 +40,33 @@ pub async fn connect_ws(url: &str) -> Result<WsStream, WsError> {
     connect_ws_with_headers(url).await.map(|(ws, _)| ws)
 }
 
+/// [`connect_ws`] with a caller-supplied TLS config (direct sync pins the
+/// host's certificate instead of trusting a root store).
+pub async fn connect_ws_pinned(
+    url: &str,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+) -> Result<WsStream, WsError> {
+    connect_ws_with_headers_pinned(url, tls)
+        .await
+        .map(|(ws, _)| ws)
+}
+
 /// [`connect_ws`], with the upgrade response's headers (what the server
 /// said about the connection, e.g. the device room's verified caller).
 pub async fn connect_ws_with_headers(
     url: &str,
 ) -> Result<(WsStream, tokio_tungstenite::tungstenite::http::HeaderMap), WsError> {
+    connect_ws_with_headers_pinned(url, None).await
+}
+
+/// [`connect_ws_with_headers`] with an explicit TLS config.
+pub async fn connect_ws_with_headers_pinned(
+    url: &str,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+) -> Result<(WsStream, tokio_tungstenite::tungstenite::http::HeaderMap), WsError> {
     // Bound DNS, all TCP attempts, TLS and HTTP upgrade together. Some
     // callers (notably the host relay) have no outer connection deadline.
-    tokio::time::timeout(Duration::from_secs(20), connect_ws_inner(url))
+    tokio::time::timeout(Duration::from_secs(20), connect_ws_inner(url, tls))
         .await
         .map_err(|_| {
             WsError::Io(io::Error::new(
@@ -72,6 +91,7 @@ fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
 
 async fn connect_ws_inner(
     url: &str,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 ) -> Result<(WsStream, tokio_tungstenite::tungstenite::http::HeaderMap), WsError> {
     let request = url.into_client_request()?;
     let uri = request.uri();
@@ -94,9 +114,14 @@ async fn connect_ws_inner(
     // Best-effort: a socket that works without NODELAY beats no socket.
     let _ = stream.set_nodelay(true);
     let (stream, progress) = crate::socket::ProgressIo::new(stream);
-    let (ws, response) =
-        tokio_tungstenite::client_async_tls_with_config(request, stream, Some(ws_config()), None)
-            .await?;
+    let connector = tls.map(tokio_tungstenite::Connector::Rustls);
+    let (ws, response) = tokio_tungstenite::client_async_tls_with_config(
+        request,
+        stream,
+        Some(ws_config()),
+        connector,
+    )
+    .await?;
     crate::wake::notify_online();
     Ok((
         crate::socket::Connection {

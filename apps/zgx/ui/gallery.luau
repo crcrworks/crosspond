@@ -704,9 +704,27 @@ local GROUPS: { Group } = {
 							projects = projects_for(lots == true),
 							user = MARA,
 							-- (The bots above the sessions: ADR 0009's section,
-							-- shown here so a change to its row is seen.)
+							-- shown here so a change to its row is seen — and under
+							-- each, the chats of it with their threads (ADR 0037), so
+							-- the tree's rows and their lines are seen too.)
 							bots = {
-								{ id = "ada", name = "Ada Lovelace", handle = "ada-lovelace", here = true, status = "working", context = { tokens = 96000, window = 200000 } },
+								{
+									id = "ada",
+									name = "Ada Lovelace",
+									handle = "ada-lovelace",
+									here = true,
+									status = "working",
+									context = { tokens = 96000, window = 200000 },
+									conversation = "ada-main",
+									chats = {
+										{ id = "ada-main", title = "Ada's conversation", status = "working", threads = {
+											{ id = "ada-audit", title = "Audit the parser", status = "working" },
+										} },
+										{ id = "ada-wiki", title = "Wiki articles", unread = 2, threads = {
+											{ id = "ada-ingest", title = "Ingest the wiki" },
+										} },
+									},
+								},
 								{ id = "pond", name = "Pond", handle = "pond", here = true, status = "input" },
 							},
 							on_bot = function()
