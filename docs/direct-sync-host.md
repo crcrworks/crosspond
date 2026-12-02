@@ -11,7 +11,8 @@ and what the engine says when it is not assembling.
 
 ```sh
 export ZERON_DIRECT_SYNC=1
-export ZERON_DIRECT_SYNC_HOST=mac-studio.tail1234.ts.net   # address the pairing string advertises
+# the address a pairing string advertises (a tailnet name or LAN IP devices can reach)
+export ZERON_DIRECT_SYNC_HOST=mac-studio.tail1234.ts.net
 # optional, default 47821
 export ZERON_DIRECT_SYNC_PORT=47821
 ```
@@ -20,19 +21,28 @@ export ZERON_DIRECT_SYNC_PORT=47821
 | --- | --- |
 | `ZERON_DIRECT_SYNC=1` | Serve the sync rooms from this engine. `0` / `false` turns it off. |
 | `ZERON_DIRECT_SYNC_PORT=<port>` | The listener's port (also enables direct sync on its own). Fixed across restarts so a pairing string stays valid. |
-| `ZERON_DIRECT_SYNC_HOST=<name>` | What a pairing string advertises, and — because a paired device has to reach it — binds every interface. Without it the listener binds loopback and advertises `127.0.0.1`: only this machine can pair. |
+| `ZERON_DIRECT_SYNC_HOST=<name>` | The address a pairing string advertises: a tailnet name, LAN IP or DNS name the paired devices can reach. Unset, the engine advertises this machine's hostname (`gethostname`), which is often not a name another device can resolve — set it. |
+
+There is no loopback-only mode through these variables: with direct sync on, the
+listener binds every interface whether or not `ZERON_DIRECT_SYNC_HOST` is set
+(only the advertised name changes). It serves TLS with its own pinned,
+self-signed certificate and requires the pairing token, but it is reachable from
+anything that can route to the host's port — enable it on a machine you mean to
+be a sync host.
 
 The variables are read by the **engine process** at startup. Packaged builds run
 the engine as a separate process (`zeron-engine`, started detached by the app, or
-`zeron headless`), so export them before launching that process. Setting them in
-a shell whose engine is already running changes nothing until that engine
-restarts.
+`zeron headless`), so for a permanent host prefer `zeron headless` run with these
+variables in its environment. (An engine the desktop app started carries the
+app's environment, not a shell's: set them where the app gets its environment, or
+start that engine yourself, and restart it — setting them in a shell whose engine
+is already running changes nothing.)
 
 The listener starts as part of runtime assembly, beside the stores, plugins and
 rooms — not before it. When it starts, the log says so:
 
 ```
-INFO zeron_engine: direct sync listening port=47821 host=mac-studio.tail1234.ts.net pin=… pairing_file=/Users/you/.zeron/direct/pairing.txt
+INFO zeron_engine: direct sync listening (the pairing string is in the file named here) port=47821 host=mac-studio.tail1234.ts.net pin=… pairing_file=/Users/you/.zeron/direct/pairing.txt
 ```
 
 `<data dir>/direct/pairing.txt` (mode 0600) holds the whole pairing string
@@ -83,7 +93,7 @@ as it stays parked (nobody can see the log of a host that has been waiting since
 yesterday otherwise):
 
 ```
-WARN zeron_engine::deferred: engine assembly deferred: nothing is served until a workspace is chosen data_dir=/Users/you/.zeron workspace_scope=Synced reason="signed in as you@example.com but no workspace is selected: run `zeron login` on this machine to pick one, or turn on “Keep chats on this device” to run the local profile instead"
+WARN zeron_engine::deferred: engine assembly deferred: nothing is served until a workspace is chosen data_dir=/Users/you/.zeron workspace_scope=Synced reason=signed in as you@example.com but no workspace is selected: run `zeron login` on this machine to pick one, or turn on “Keep chats on this device” to run the local profile instead
 WARN zeron_engine::deferred: direct sync is configured but not served until the engine assembles: no listener, no port, and no <data dir>/direct/pairing.txt until then
 ```
 
