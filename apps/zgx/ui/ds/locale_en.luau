@@ -631,6 +631,7 @@ return {
 	["ds.transcript.notice.declined"] = "{from} declined to answer",
 	["ds.transcript.notice.invite_declined"] = "{from} declined the collaboration",
 	["ds.transcript.notice.over_budget"] = "The collaboration \"{thread}\" paused after its bot turns",
+	["ds.transcript.notice.collab_closed"] = "The collaboration \"{thread}\" closed, and its outcome came back here",
 	["ds.user_message.open_named"] = "Open {name}",
 	["ds.user_message.appshot_label"] = "{app} Appshot: {title}",
 	["ds.user_message.appshot"] = "{app} · Appshot",

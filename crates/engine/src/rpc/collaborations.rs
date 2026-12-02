@@ -529,16 +529,24 @@ impl EngineRpc {
         }))
     }
 
-    /// `CloseCollaboration {collaborationId?}` → `{collaboration}`: the host
-    /// ends the thread. It is archived, so no further turn is delivered, and
-    /// the ledger keeps who was in it — a closed thread is history, not a
-    /// deletion.
+    /// `CloseCollaboration {collaborationId?, reason?}` → `{collaboration,
+    /// hostTold}`: the host ends the thread, saying why. It is archived, so no
+    /// further turn is delivered, and the ledger keeps who was in it — a closed
+    /// thread is history, not a deletion.
+    ///
+    /// The host's own conversation is handed the outcome (issue #185), so the
+    /// report to the person happens where they are reading rather than inside
+    /// the thread. Called from the host's turn *in* the thread — the normal
+    /// case — the words to carry are still being written, so the tell waits
+    /// for that turn's end (its last words are then the synthesis).
     pub(super) fn close_collaboration(&self, params: Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
             #[serde(default)]
             collaboration_id: Option<String>,
+            #[serde(default)]
+            reason: String,
             #[serde(default)]
             from_chat_id: Option<String>,
         }
@@ -566,7 +574,7 @@ impl EngineRpc {
             }
         }
         let closed = store
-            .close(&row.id, chrono::Utc::now())
+            .close(&row.id, chrono::Utc::now(), Some(&closer), &p.reason)
             .ok_or_else(|| refused(format!("no such collaboration: {}", row.id)))?;
         // Archived, not deleted: the transcript stays readable, and the turn
         // queue refuses to wake it (a turn queued for an archived chat is
@@ -576,7 +584,30 @@ impl EngineRpc {
                 "a closed collaboration's chat could not be archived");
         }
         tracing::info!(collaboration = %row.id, "a collaboration thread closed");
-        RpcReply::value(&json!({ "collaboration": closed }))
+        // The integrate step ADR 0036 promised and nothing woke (issue #185):
+        // the host's own conversation gets the outcome and the thread's last
+        // words. Deferred to the turn's end when the closer *is* that turn.
+        let host_told = self.doc_host.tell_host_of_closed_collaboration(&row.id);
+        RpcReply::value(&json!({ "collaboration": closed, "hostTold": host_told }))
+    }
+
+    /// The person put a collaboration thread's chat away (archived or deleted
+    /// it): the thread is over, and its host is told as for any ending (issue
+    /// #185). A chat that is not an open collaboration changes nothing.
+    pub(super) fn close_collaboration_chat_ended(&self, chat_id: &str, reason: &str) {
+        let Some(store) = self.doc_host.collaborations() else {
+            return;
+        };
+        let Some(row) = store
+            .by_chat(chat_id)
+            .filter(zeron_proto::Collaboration::is_open)
+        else {
+            return;
+        };
+        store.close(&row.id, chrono::Utc::now(), None, reason);
+        tracing::info!(collaboration = %row.id, %reason,
+            "a collaboration thread ended with its chat");
+        self.doc_host.tell_host_of_closed_collaboration(&row.id);
     }
 
     /// `ListCollaborations {botId?, chatId?, openOnly?}` → `{collaborations}`:

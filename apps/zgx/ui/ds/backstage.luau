@@ -127,6 +127,10 @@ local function words(m: Message): string
 		return locale.s("ds.transcript.notice.over_budget", {
 			thread = if (n.thread or "") ~= "" then n.thread else locale.s("ds.backstage.a_thread"),
 		})
+	elseif n.kind == "collab_closed" then
+		return locale.s("ds.transcript.notice.collab_closed", {
+			thread = if (n.thread or "") ~= "" then n.thread else locale.s("ds.backstage.a_thread"),
+		})
 	elseif n.kind == "waiting" then
 		return locale.s("ds.backstage.waiting", {
 			to = if (n.to or "") ~= "" then n.to else locale.s("ds.backstage.a_bot"),
@@ -164,6 +168,8 @@ local function glyph(m: Message): string
 		return "close-circle"
 	elseif kind == "over_budget" then
 		return "clock-circle"
+	elseif kind == "collab_closed" then
+		return "check-circle"
 	elseif kind == "waiting" then
 		return "chat-round-line"
 	elseif kind == "delegation" or kind == "results" or kind == "question" then

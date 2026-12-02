@@ -2488,11 +2488,20 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
-            MutateParams::SetChatArchived { chat_id, archived } => self
-                .workspace
-                .set_chat_archived(&chat_id, archived)
-                .map_err(failed)
-                .map(drop),
+            MutateParams::SetChatArchived { chat_id, archived } => {
+                // A collaboration thread's chat put away is the thread ending:
+                // its host is owed the outcome (issue #185).
+                if archived {
+                    self.close_collaboration_chat_ended(
+                        &chat_id,
+                        "the person archived the thread",
+                    );
+                }
+                self.workspace
+                    .set_chat_archived(&chat_id, archived)
+                    .map_err(failed)
+                    .map(drop)
+            }
             MutateParams::ChangeSidebarPin { change } => {
                 self.workspace.change_sidebar_pin(&change).map_err(failed)
             }
@@ -2527,6 +2536,11 @@ impl EngineRpc {
                     .map(drop)
             }
             MutateParams::DeleteChat { chat_id } => {
+                // Removing a collaboration thread's chat ends the thread, and
+                // its host is told the same way (issue #185): a ledger row left
+                // open on a chat that is gone waits for a thread nobody can
+                // read.
+                self.close_collaboration_chat_ended(&chat_id, "the person deleted the thread");
                 let on_cloud = self
                     .workspace
                     .chat(&chat_id)

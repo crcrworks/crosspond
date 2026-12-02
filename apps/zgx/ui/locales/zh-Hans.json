@@ -795,7 +795,8 @@
         "other": "一个机器事件",
         "declined": "{from} 拒绝回答",
         "invite_declined": "{from} 拒绝了这个协作",
-        "over_budget": "协作「{thread}」在多个机器人回合后暂停了"
+        "over_budget": "协作「{thread}」在多个机器人回合后暂停了",
+        "collab_closed": "协作「{thread}」已结束，结果回到了这里"
       }
     },
     "user_message": {
