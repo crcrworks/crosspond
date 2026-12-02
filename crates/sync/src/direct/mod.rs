@@ -1,6 +1,6 @@
 //! Direct sync transport: the engine serves the chat2/relay protocol itself,
 //! on its own TLS port, and `zeron-client` dials it by pairing string
-//! (ADR 0017, `docs/decisions/0017-direct-sync-transport.md`).
+//! (ADR 0038, `docs/adr/0038-direct-sync-the-engine-is-the-edge-for-paired-devices.md`).
 //!
 //! The edge stays exactly as it is. A direct host is another address that
 //! speaks the same frames — nothing here forks the wire protocol, the sync

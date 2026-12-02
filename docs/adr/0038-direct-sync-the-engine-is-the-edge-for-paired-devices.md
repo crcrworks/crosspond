@@ -1,9 +1,11 @@
-# ADR 0037 — Direct sync: the engine is the edge for the devices paired with it
+# ADR 0038 — Direct sync: the engine is the edge for the devices paired with it
 
 - Status: accepted (slice 1 of 3)
 - Date: 2026-12-02
 - Issue: #190, parent design #189
 - Builds on: 0003 (keep the edge and account machinery, off by default)
+- Number: 0037 was taken by `0037-a-bot-is-an-identity-a-chat-a-conversation-a-thread-work.md`
+  while this slice was in review; this decision is 0038.
 - Revises: `docs/EDGE-AND-ACCOUNTS.md`'s "we deliberately do not build
   self-hosting" — see [the reversal recorded there](../EDGE-AND-ACCOUNTS.md)
 
@@ -59,9 +61,13 @@ listener exists precisely because they can.
 
 Rooms are memory-resident. The durable copy of every chat is the host's
 `DocsStore`; a restarted engine re-seeds each room from the checkpoints the host
-uploads as it joins, exactly as an edge room would after eviction. Pruning
-(4096 rows / 32 MiB per room) raises the room's `seqFloor` rather than dropping
-history silently, so a device behind the floor asks for a checkpoint.
+uploads as it joins, exactly as an edge room would after eviction. Pruning is
+bounded (4096 rows / 32 MiB per room) but **only rows a stored checkpoint
+already covers** may be dropped: a device that pairs tomorrow imports the
+checkpoint and then asks for the rows above it, so a room that dropped an
+uncovered row would leave a hole nothing could fill. Rows above the last
+checkpoint are kept even past the cap (with a warning) until the host posts the
+next one — the listener never invents a `seqFloor` past its own checkpoint.
 
 ### 2. TLS everywhere, pinned at pairing
 
@@ -83,7 +89,10 @@ design depends on them.
 crosspond-sync://host:port?token=<bearer>&pin=<sha256-hex>
 ```
 
-The engine writes it to `<data dir>/direct/pairing.txt` and logs it at startup.
+The engine writes it to `<data dir>/direct/pairing.txt` (mode 0600), which is
+the only place it is published. The startup log names the host, the port, the
+pin and that file: the bearer is a credential, so it does not go to a log that
+may be shipped, pasted into an issue, or attached to a crash report.
 It is the whole of pairing: URL, bearer, and pin. `ClientConfig::from_pairing`
 turns it into a config and a `Credentials::Direct`, and nothing else about the
 client changes.
@@ -149,9 +158,17 @@ past the address, which is the property that keeps this from becoming a fork.
 - `crates/sync` unit tests: self-signed identity persistence and pairing
   round-trip, registry fan-out (rows ordered before the pusher's ack), chat
   frames (hello/state, push/broadcast, rows replay), checkpoint upload with
-  `Range` resume, and rejection of a bad token and a foreign certificate.
+  `Range` resume, rows kept past the room's cap when no checkpoint covers them,
+  and rejection of a bad token and a foreign certificate.
+- `crates/engine` unit tests: the registry's HTTPS pull/push half trusts a
+  direct host's pin (and fails without it), which is the seam an engine serving
+  itself would otherwise break.
 - `crates/engine/tests/direct_sync.rs`: a local-profile engine with no account
   and a dead edge URL serves a real client: registry sync, a hosted chat opening
   with the host's turn, a send from the client landing in the host's doc and
   answering back, a forced socket drop followed by reconnect and resync with no
-  duplicated row, and a wrong token or wrong pin never syncing.
+  duplicated row, the host posting its own checkpoint through the pinned client
+  (a device that pairs afterwards still sees the whole transcript), a restart on
+  the same data dir and port keeping the same pairing string and re-seeding the
+  empty room from the host's checkpoint, and a wrong token or wrong pin never
+  syncing.

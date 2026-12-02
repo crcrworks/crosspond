@@ -29,7 +29,7 @@ Durable Object is hosted, no Crosspond-operated service is created, and nothing
 here becomes a compatibility surface. But "no self-hosting" is no longer the whole
 answer to *"how do two of my machines sync without an account?"*.
 
-ADR 0037 has the engine itself serve the rooms the edge would — the same `hello` /
+ADR 0038 has the engine itself serve the rooms the edge would — the same `hello` /
 `relay` / `announce` / `syncReq` / `syncData` framing, the same checkpoint and rows
 calls — on its own TLS port, to devices paired by a string (`crosspond-sync://
 host:port?token=…&pin=…`). It works on the local profile with no sign-in and with

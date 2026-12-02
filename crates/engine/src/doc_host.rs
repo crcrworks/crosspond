@@ -179,7 +179,7 @@ pub struct EdgeConfig {
     /// socket meant reverse-engineering devices from rotating IPv6 privacy
     /// addresses; never again. Empty = omitted (tests).
     pub device_id: String,
-    /// Direct sync (ADR 0017): the host's pinned certificate, used for every
+    /// Direct sync (ADR 0038): the host's pinned certificate, used for every
     /// room dial. `None` = the public edge, which uses the system roots.
     tls: Option<std::sync::Arc<rustls::ClientConfig>>,
     /// Direct sync's HTTPS client: same pin, for checkpoints/rows/registry.
@@ -208,7 +208,7 @@ impl EdgeConfig {
         }
     }
 
-    /// The engine as its own edge (ADR 0017): a direct listener's URL and
+    /// The engine as its own edge (ADR 0038): a direct listener's URL and
     /// bearer token, with its self-signed certificate pinned by fingerprint.
     /// Everything above this seam — room dials, checkpoint fetches, rows
     /// pulls/pushes — is byte-for-byte the edge path.
@@ -4393,7 +4393,7 @@ impl DocHost {
         .ok()
         .flatten();
         if let Some(body) = body {
-            let http = self.inner.http.clone();
+            let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
             let edge_tail = edge.clone();
             let chat = chat_id.clone();
             self.spawn_worker(async move {
@@ -4486,7 +4486,7 @@ impl DocHost {
         let at_floor = relay_era;
         let seq_covered = if at_floor { stats.seq_floor } else { stats.cursor };
         let mode_epoch = relay_state.as_ref().map_or(0, |state| state.mode_epoch());
-        let http = self.inner.http.clone();
+        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
         let weak_note = Arc::downgrade(handle);
         let relay_host = self.clone();
         let reset = ResetFlag(in_flight);
@@ -4736,7 +4736,7 @@ impl DocHost {
             return;
         };
         let url = format!("{}/health", edge.url.trim_end_matches('/'));
-        let http = self.inner.http.clone();
+        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
         self.spawn_worker_on(&runtime, async move {
             let res = http
                 .get(&url)
@@ -6720,7 +6720,7 @@ impl DocHost {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return; // bare sync callers (unit tests) skip rather than panic
         };
-        let http = self.inner.http.clone();
+        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
         let base = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),

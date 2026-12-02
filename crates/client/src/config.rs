@@ -22,7 +22,7 @@ pub struct ClientConfig {
     pub platform: String,
     /// App version string (diagnostics only).
     pub app_version: String,
-    /// Direct sync (ADR 0017): a paired host instead of the public edge —
+    /// Direct sync (ADR 0038): a paired host instead of the public edge —
     /// this device dials that machine with its pinned certificate and the
     /// bearer the pairing string carried. `None` = the public edge.
     pub direct: Option<DirectLink>,
@@ -79,7 +79,7 @@ impl ClientConfig {
 /// workspace and ignores it; the edge path's shape needs some word there.
 pub const DIRECT_ORG: &str = "local";
 
-/// A host this device paired with (ADR 0017). Trust is one hash: the pinned
+/// A host this device paired with (ADR 0038). Trust is one hash: the pinned
 /// SHA-256 of the host's self-signed certificate. No CA, no hostname match,
 /// no expiry — the pin is the identity, and it is fixed at pairing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +110,7 @@ pub enum Credentials {
     },
     /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
     Dev { user_id: String, org_id: String },
-    /// A paired host (ADR 0017): the bearer its pairing string carried.
+    /// A paired host (ADR 0038): the bearer its pairing string carried.
     /// Static for the pairing's life — there is no account to refresh, and no
     /// org: the host answers for its one workspace.
     Direct { token: String },

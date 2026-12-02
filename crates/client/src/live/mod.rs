@@ -304,7 +304,7 @@ impl LiveBackend {
                 _ = path.ready() => {}
             }
             let Some(inner) = weak.upgrade() else { return };
-            // A paired host (ADR 0017) runs no signaling: WebRTC terminals
+            // A paired host (ADR 0038) runs no signaling: WebRTC terminals
             // stay on the relay, which direct mode does not offer either.
             if inner.config.direct.is_some() {
                 return;

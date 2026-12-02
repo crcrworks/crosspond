@@ -55,7 +55,7 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
     }
 }
 
-/// Direct sync (ADR 0017), opt-in: `ZERON_DIRECT_SYNC=1` (or an explicit
+/// Direct sync (ADR 0038), opt-in: `ZERON_DIRECT_SYNC=1` (or an explicit
 /// `ZERON_DIRECT_SYNC_PORT`) makes this engine serve the sync rooms itself.
 /// `ZERON_DIRECT_SYNC_HOST` is the address a pairing string advertises — a
 /// tailnet name reaches every device that can see this machine.

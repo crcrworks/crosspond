@@ -35,7 +35,7 @@ pub trait UrlProvider: Send + Sync + 'static {
     fn url(&self) -> BoxFuture<'static, Result<String, SyncError>>;
 
     /// TLS the dial must use for this URL, if any. The direct transport
-    /// (ADR 0017) returns a config that trusts exactly the host's pinned
+    /// (ADR 0038) returns a config that trusts exactly the host's pinned
     /// certificate; `None` (the edge transport) uses the system roots.
     fn tls(&self) -> Option<std::sync::Arc<rustls::ClientConfig>> {
         None

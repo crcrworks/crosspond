@@ -1,4 +1,4 @@
-//! Direct sync, end to end and in process (ADR 0017): this engine serves the
+//! Direct sync, end to end and in process (ADR 0038): this engine serves the
 //! sync rooms itself — no account, no org, no edge — and a client pairs with
 //! it by string alone, then lives exactly as it does against the edge.
 //!
@@ -19,7 +19,9 @@ use zeron_client::{
     Client, ClientConfig, Credentials, MessagePart, SendOutcome, SendRequest,
 };
 use zeron_doc::{MessageRole, SessionMessageEntry, SessionCommandPayload};
-use zeron_engine::{DirectServeConfig, Engine, EngineConfig, EngineRuntime, HarnessId};
+use zeron_engine::{
+    DirectServeConfig, Engine, EngineConfig, EngineRuntime, HarnessId, WorkspaceScope,
+};
 use zeron_proto::{RunRequest, SandboxLevel};
 
 const CHAT: &str = "chat-direct";
@@ -40,12 +42,18 @@ fn host_config(dir: &std::path::Path, direct: Option<DirectServeConfig>) -> Engi
 }
 
 async fn assemble_host(dir: &std::path::Path) -> EngineRuntime {
-    let config = host_config(dir, Some(DirectServeConfig { port: 0, host: None }));
+    assemble_host_on(dir, 0).await
+}
+
+/// The local profile, explicitly: a person who never signed in. No account,
+/// no org, no edge — and the same sync rooms.
+async fn assemble_host_on(dir: &std::path::Path, port: u16) -> EngineRuntime {
+    let config = host_config(dir, Some(DirectServeConfig { port, host: None }));
     let auth = Engine::build_auth(&config).await;
-    let scope = Engine::initial_workspace_scope(&auth);
-    let profile = Engine::resolve_profile(&config, &auth, scope)
-        .expect("profile resolves")
+    let profile = Engine::resolve_profile(&config, &auth, WorkspaceScope::Local)
+        .expect("local profile resolves")
         .expect("a local profile");
+    assert_eq!(profile.scope(), WorkspaceScope::Local, "local, not dev");
     Engine::assemble_runtime(&config, auth, profile)
         .await
         .expect("engine assembles with a direct listener")
@@ -243,6 +251,131 @@ async fn a_client_pairs_with_this_engine_and_syncs_both_ways() {
         handle.snapshot().hydrated,
         "the session rehydrated after the drop"
     );
+
+    // The host posted its own checkpoint to this room (a default HTTP client
+    // cannot verify the listener's self-signed certificate, so this is the
+    // pinned path working end to end).
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host's checkpoint on its own listener",
+    )
+    .await;
+
+    // A device that pairs *after* all of that sees the whole transcript: the
+    // room's floor never jumps past history no checkpoint covers.
+    let late_dir = tempfile::tempdir().unwrap();
+    let (late_config, late_credentials) =
+        ClientConfig::from_pairing(&pairing, late_dir.path()).expect("pairing parses");
+    let late = Client::new(late_config, late_credentials, Arc::new(NullListener))
+        .expect("late client starts");
+    wait_for(
+        || late.workspace().session(CHAT).is_some(),
+        "the registry row on the late device",
+    )
+    .await;
+    late.open_session(CHAT).expect("open the hosted chat");
+    wait_for(
+        || {
+            client_has_text(&late, CHAT, "hello from the host")
+                && client_has_text(&late, CHAT, "after the drop")
+        },
+        "the whole transcript on a late-paired device",
+    )
+    .await;
+    let late_ids: Vec<String> = client_entries(&late, CHAT)
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+    for id in &host_ids {
+        assert!(late_ids.contains(id), "a late device is missing {id}");
+    }
+    late.shutdown();
+
+    client.shutdown();
+    runtime.shutdown().await;
+}
+
+/// The same host, restarted: the rooms were memory-only, so the listener comes
+/// back empty and the host owes a checkpoint. A device that pairs afterwards
+/// must still see the whole transcript — which is only true if the host's own
+/// checkpoint POST survives the listener's self-signed certificate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_host_rebuilds_its_room_from_its_own_checkpoint() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let runtime = assemble_host(host_dir.path()).await;
+    let server = runtime.direct_server().expect("direct listener runs");
+    let port = server.port();
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    {
+        let core = runtime.core();
+        zeron_rpc::memory_client(core.rpc_service())
+            .call(
+                zeron_rpc::methods::MUTATE,
+                json!({ "op": "createChat", "chatId": CHAT, "deviceId": core.device_id }),
+            )
+            .await
+            .expect("createChat");
+        core.doc_host
+            .queue_command(CHAT, run_request("before the restart", "msg-host-1"))
+            .expect("queue the host's run");
+    }
+    wait_for(
+        || has_text(&host_entries(&runtime), "before the restart"),
+        "the host's own turn",
+    )
+    .await;
+
+    // The host owes its room a checkpoint (the room starts empty), and the
+    // only way to post it is the pinned client: a default one cannot verify
+    // the listener's own certificate.
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host's checkpoint on its own listener",
+    )
+    .await;
+
+    // Restart: same data dir, same port — so the pairing string a person
+    // copied yesterday is still the one that works. The instance lock is the
+    // runtime's, so the old runtime must be dropped, not merely stopped.
+    runtime.shutdown().await;
+    drop(runtime);
+    let runtime = assemble_host_on(host_dir.path(), port).await;
+    let server = runtime.direct_server().expect("direct listener runs again");
+    assert_eq!(
+        server.pairing("127.0.0.1").to_string(),
+        pairing,
+        "the pairing string survived the restart"
+    );
+
+    // The listener's rooms did not survive the restart: the host reseeds them
+    // from its own doc (its warm start, or the app opening the chat below).
+    runtime
+        .core()
+        .doc_host
+        .open(CHAT)
+        .expect("the host reopens the chat");
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host's re-seeded checkpoint",
+    )
+    .await;
+
+    let phone_dir = tempfile::tempdir().unwrap();
+    let (config, credentials) =
+        ClientConfig::from_pairing(&pairing, phone_dir.path()).expect("pairing parses");
+    let client = Client::new(config, credentials, Arc::new(NullListener)).expect("client starts");
+    wait_for(
+        || client.workspace().session(CHAT).is_some(),
+        "the registry row after the restart",
+    )
+    .await;
+    client.open_session(CHAT).expect("open the hosted chat");
+    wait_for(
+        || client_has_text(&client, CHAT, "before the restart"),
+        "the pre-restart turn on a device paired afterwards",
+    )
+    .await;
 
     client.shutdown();
     runtime.shutdown().await;

@@ -8,7 +8,7 @@
 //! checkpoint), because a direct host takes the edge's place, not its
 //! protocol.
 //!
-//! State is memory-only on purpose (ADR 0017): the durable copy is the host's
+//! State is memory-only on purpose (ADR 0038): the durable copy is the host's
 //! own `DocsStore`, and a restart re-seeds from the checkpoints the host
 //! posts. The caps below only stop runaway memory in a long session.
 
@@ -30,11 +30,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Rows kept per chat before the oldest are pruned (the checkpoint that
-/// covers them is the host's to post; this only bounds memory).
-const MAX_STORED_ROWS: usize = 4096;
-/// Bytes of stored rows per chat before pruning.
-const MAX_STORED_BYTES: usize = 32 * 1024 * 1024;
+/// Rows kept per chat before the oldest **checkpoint-covered** rows are
+/// pruned (the checkpoint that covers them is the host's to post; this only
+/// bounds memory). Rows above the last checkpoint are never dropped: a device
+/// that pairs later imports the checkpoint and asks for the rows above it.
+pub(crate) const MAX_STORED_ROWS: usize = 4096;
+/// Bytes of stored rows per chat before pruning (same coverage rule).
+pub(crate) const MAX_STORED_BYTES: usize = 32 * 1024 * 1024;
 
 // ── registry room ───────────────────────────────────────────────────────────
 
@@ -50,7 +52,7 @@ struct RegistryState {
 }
 
 /// The workspace registry, one per direct host. The org segment of a path is
-/// ignored: v1 is one host and one workspace (ADR 0017), and every device
+/// ignored: v1 is one host and one workspace (ADR 0038), and every device
 /// that paired with this host is in it.
 pub struct RegistryRoom {
     state: Mutex<RegistryState>,
@@ -384,7 +386,7 @@ impl ChatRoom {
     }
 
     /// The hello answer: `state` header + the checkpoint's frontier as payload.
-    fn state_frame(&self, cursor: u64) -> (Vec<u8>, u64, u64) {
+    pub(crate) fn state_frame(&self, _cursor: u64) -> (Vec<u8>, u64, u64) {
         let state = lock(&self.state);
         let (checkpoint_seq, checkpoint_size, frontier) = match &state.checkpoint {
             Some(checkpoint) => (
@@ -396,15 +398,9 @@ impl ChatRoom {
         };
         let row_count = state.rows.len() as u64;
         let row_bytes: u64 = state.rows.values().map(|row| row.bytes.len() as u64).sum();
-        let seq_floor = state.floor.max(cursor.min(state.floor)).max(
-            // A cursor the room can no longer serve (rows pruned by a
-            // checkpoint) resyncs from the checkpoint instead of hanging.
-            if cursor > 0 && cursor < state.floor {
-                state.floor
-            } else {
-                0
-            },
-        );
+        // Everything at or below the floor is in the checkpoint: a reader
+        // below it resyncs from the checkpoint instead of hanging.
+        let seq_floor = state.floor;
         let header = json!({
             "headSeq": state.head,
             "seqFloor": seq_floor,
@@ -645,15 +641,33 @@ impl ChatRoom {
 
 fn prune(state: &mut ChatState) {
     let mut bytes: usize = state.rows.values().map(|row| row.bytes.len()).sum();
+    // Only rows a stored checkpoint already covers may be dropped: a device
+    // that pairs tomorrow imports the checkpoint and then asks for the rows
+    // above it, so dropping an uncovered row leaves a hole nothing can fill
+    // (the pre-checkpoint `seqFloor` jump made a late reader skip history).
+    let covered = state.checkpoint.as_ref().map_or(0, |checkpoint| checkpoint.seq);
     while state.rows.len() > MAX_STORED_ROWS || bytes > MAX_STORED_BYTES {
-        let Some((seq, row)) = state.rows.pop_first() else {
+        let Some((seq, _)) = state.rows.first_key_value() else {
+            break;
+        };
+        let seq = *seq;
+        if seq > covered {
+            // Over the cap with rows no checkpoint covers: keeping them is
+            // what keeps a late reader whole. The host posts a checkpoint at
+            // its regular thresholds, and the next prune retires them.
+            tracing::warn!(
+                seq,
+                rows = state.rows.len(),
+                bytes,
+                "direct chat room is over its cap with rows no checkpoint covers; keeping them"
+            );
+            break;
+        }
+        let Some(row) = state.rows.remove(&seq) else {
             break;
         };
         bytes = bytes.saturating_sub(row.bytes.len());
-        // The pruned rows are gone: a reader below this must take the
-        // checkpoint. The host posts one at the regular thresholds.
         state.floor = state.floor.max(seq);
-        tracing::warn!(seq, "direct chat room pruned a row; checkpoint needed");
     }
 }
 

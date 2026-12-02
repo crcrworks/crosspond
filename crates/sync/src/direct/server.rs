@@ -1,5 +1,5 @@
 //! The direct listener: one TLS port speaking both WebSocket rooms and the
-//! HTTPS calls that go with them (ADR 0017).
+//! HTTPS calls that go with them (ADR 0038).
 //!
 //! ```text
 //! wss  /registry/{org}/ws            workspace registry room
@@ -618,6 +618,50 @@ mod tests {
             .unwrap();
         assert_eq!(res.status().as_u16(), 206);
         assert_eq!(res.bytes().await.unwrap().as_ref(), b"bytes");
+    }
+
+    #[test]
+    fn rows_no_checkpoint_covers_are_kept_past_the_cap() {
+        // A room at its row cap with no checkpoint must keep its rows: the
+        // device that pairs tomorrow imports the checkpoint and asks for the
+        // rows above it, so a row dropped here is history nobody can serve.
+        let rooms = DirectRooms::new();
+        let room = rooms.chat("c");
+        let pushed = crate::direct::rooms::MAX_STORED_ROWS + 32;
+        for n in 1..=pushed {
+            room.rows_push("host", &format!("b{n}"), vec![7; 8]);
+        }
+        assert_eq!(room.head_seq(), pushed as u64);
+        assert_eq!(
+            room.row_count(),
+            pushed,
+            "an uncovered row was dropped, and the room cannot hand it back"
+        );
+        assert_eq!(room.checkpoint(), None);
+        // A late reader starts at zero, not past history it cannot get.
+        let (state, _, _) = room.state_frame(0);
+        let frame = decode(&state).unwrap();
+        assert_eq!(frame.header["seqFloor"], 0);
+        assert_eq!(frame.header["headSeq"], pushed as u64);
+        assert_eq!(frame.header["rowCount"], pushed as u64);
+
+        // The host's checkpoint retires exactly what it covers.
+        let res = room.checkpoint_post(pushed as u64, b"frontier".to_vec(), None, b"snap".to_vec());
+        assert_eq!(res.status, 200);
+        assert_eq!(room.row_count(), 0);
+        assert_eq!(room.checkpoint(), Some((pushed as u64, 4)));
+        let (state, _, _) = room.state_frame(0);
+        let frame = decode(&state).unwrap();
+        assert_eq!(frame.header["seqFloor"], pushed as u64);
+        assert_eq!(frame.header["checkpointSeq"], pushed as u64);
+
+        // New rows above that floor are kept whole, cap or no cap.
+        for n in 1..=8 {
+            room.rows_push("host", &format!("n{n}"), vec![7; 8]);
+        }
+        assert_eq!(room.row_count(), 8);
+        let (state, _, _) = room.state_frame(pushed as u64 + 8);
+        assert_eq!(decode(&state).unwrap().header["seqFloor"], pushed as u64);
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-//! Pairing material for the direct sync transport (ADR 0017).
+//! Pairing material for the direct sync transport (ADR 0038).
 //!
 //! A host's direct listener is pinned by a self-signed certificate and a
 //! bearer token, both generated on first boot and persisted in the profile's

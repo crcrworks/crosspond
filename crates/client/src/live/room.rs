@@ -760,7 +760,7 @@ pub(crate) struct RoomDeps {
     pub bearer: Bearer,
     pub edge: String,
     pub device_id: String,
-    /// Direct sync (ADR 0017): the paired host's pinned certificate and its
+    /// Direct sync (ADR 0038): the paired host's pinned certificate and its
     /// HTTPS client. `None` = the public edge.
     pub tls: Option<Arc<rustls::ClientConfig>>,
     pub http: Option<reqwest::Client>,

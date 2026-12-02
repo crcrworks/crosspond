@@ -2427,10 +2427,18 @@ struct WsDerivedRegistryTransport {
 
 impl WsDerivedRegistryTransport {
     fn new(url: Arc<dyn zeron_sync::UrlProvider>) -> Self {
-        Self {
-            url,
-            client: reqwest::Client::new(),
-        }
+        // Direct sync (ADR 0038): the provider carries the pin its dial uses,
+        // so the HTTPS pull/push half trusts the same self-signed host. The
+        // edge path has no pin and gets a default client (system roots).
+        let client = match url.tls() {
+            // reqwest downcasts an owned `rustls::ClientConfig` from this value.
+            Some(tls) => reqwest::Client::builder()
+                .use_preconfigured_tls((*tls).clone())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
+            None => reqwest::Client::new(),
+        };
+        Self { url, client }
     }
 
     async fn leaf_url(
@@ -2552,6 +2560,64 @@ mod tests {
         );
     }
     use super::{device_name_on_boot, linked_worktree_root, relay_probe_every};
+
+    #[tokio::test]
+    async fn the_registry_https_half_trusts_a_direct_hosts_pin() {
+        use super::*;
+        use zeron_sync::RegistryTransport;
+
+        // A real direct listener: self-signed, so a default client cannot
+        // verify it. The provider's `tls()` is the pin its dial uses.
+        let dir = tempfile::tempdir().unwrap();
+        let identity = zeron_sync::direct::DirectIdentity::load_or_create(dir.path()).unwrap();
+        let server = zeron_sync::direct::DirectServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            identity,
+        )
+        .await
+        .unwrap();
+        let ws = format!(
+            "wss://127.0.0.1:{}/registry/local/ws?token={}",
+            server.port(),
+            server.token()
+        );
+
+        struct Provider {
+            url: String,
+            tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+        }
+        impl zeron_sync::UrlProvider for Provider {
+            fn url(
+                &self,
+            ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+                let url = self.url.clone();
+                Box::pin(async move { Ok(url) })
+            }
+            fn tls(&self) -> Option<std::sync::Arc<rustls::ClientConfig>> {
+                self.tls.clone()
+            }
+        }
+
+        let pinned = WsDerivedRegistryTransport::new(Arc::new(Provider {
+            url: ws.clone(),
+            tls: Some(zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap()),
+        }));
+        let rows = pinned.fetch(0).await.expect("the pinned pull reaches the host");
+        assert!(rows.contains("rows"), "registry pull body: {rows}");
+        pinned
+            .push("{\"batch\":\"b1\",\"ops\":[]}".into())
+            .await
+            .expect("the pinned push reaches the host");
+
+        // Without the pin the same HTTPS half fails the handshake: this is
+        // what the review reproduced from an engine that served itself.
+        let unpinned = WsDerivedRegistryTransport::new(Arc::new(Provider { url: ws, tls: None }));
+        assert!(
+            unpinned.fetch(0).await.is_err(),
+            "an unpinned client must not trust the host's own certificate"
+        );
+        server.shutdown().await;
+    }
 
     #[tokio::test]
     async fn registry_http_sync_retains_dns_cause() {

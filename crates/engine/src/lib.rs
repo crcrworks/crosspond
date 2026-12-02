@@ -195,7 +195,7 @@ pub struct EngineConfig {
     pub org_id: Option<String>,
     /// WorkOS client id — enables real auth; `None` = dev mode (bearer = `edge_token`).
     pub workos_client_id: Option<String>,
-    /// Serve the chat2/relay protocol from this engine (ADR 0017). `None` =
+    /// Serve the chat2/relay protocol from this engine (ADR 0038). `None` =
     /// the engine is a client of the public edge (or offline), as before.
     pub direct: Option<DirectServeConfig>,
 }
@@ -1086,11 +1086,14 @@ async fn start_direct_listener(
     if let Err(error) = write_pairing_file(data_dir, &pairing) {
         tracing::warn!(%error, "direct sync: pairing string could not be written");
     }
+    // The pairing string carries the bearer: it goes to the file a person
+    // copies from, never to a log line that may be shipped or shared.
     tracing::info!(
         port = server.port(),
+        host = %host,
         pin = server.fingerprint(),
-        pairing = %pairing,
-        "direct sync listening (paste the pairing string into another device)"
+        pairing_file = %zeron_sync::direct::pairing::material_dir(data_dir).join("pairing.txt").display(),
+        "direct sync listening (the pairing string is in the file named here)"
     );
     Ok(server)
 }
@@ -1407,7 +1410,7 @@ impl Engine {
                 .is_some_and(|token| !token.trim().is_empty()),
         };
         let device_id = load_or_create_device_id(profile.device_root())?;
-        // Direct sync (ADR 0017): this engine stands where the edge stood.
+        // Direct sync (ADR 0038): this engine stands where the edge stood.
         // Independent of sign-in — a local profile serves the same rooms.
         let direct = match config.direct.as_ref() {
             Some(direct) => Some(Arc::new(

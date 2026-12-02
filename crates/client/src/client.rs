@@ -97,7 +97,7 @@ pub(crate) struct ClientInner {
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     /// Wakes terminal streams waiting to reconnect (foreground, network back).
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
-    /// Direct sync (ADR 0017): the paired host's certificate, pinned, for
+    /// Direct sync (ADR 0038): the paired host's certificate, pinned, for
     /// every room dial. `None` = the public edge (system roots).
     direct_tls: Option<Arc<rustls::ClientConfig>>,
     /// Direct sync's HTTPS client — checkpoints, rows, registry — on the
@@ -126,7 +126,7 @@ impl ClientInner {
         }
     }
 
-    /// Direct sync (ADR 0017): the paired host's pinned certificate.
+    /// Direct sync (ADR 0038): the paired host's pinned certificate.
     pub(crate) fn direct_tls(&self) -> Option<Arc<rustls::ClientConfig>> {
         self.direct_tls.clone()
     }
@@ -786,7 +786,7 @@ impl Client {
             let (store, registry) = LiveBackend::open(&config.data_dir, &config.device_id)?;
             (registry, Some(store))
         };
-        // A paired host (ADR 0017): one pin serves both halves of the host's
+        // A paired host (ADR 0038): one pin serves both halves of the host's
         // surface — the room sockets and the HTTPS pulls.
         let (direct_tls, direct_http) = match &config.direct {
             Some(link) => (
