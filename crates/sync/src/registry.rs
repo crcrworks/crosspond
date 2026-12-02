@@ -173,7 +173,7 @@ impl TextConnector for WsTextConnector {
         let provider = self.url.clone();
         Box::pin(async move {
             let url = provider.url().await?;
-            let ws = crate::dial::connect_ws(&url)
+            let ws = crate::dial::connect_ws_pinned(&url, provider.tls())
                 .await
                 .map_err(|e| SyncError::WebSocket(e.to_string()))?;
             let (out_tx, out_rx) = mpsc::channel(64);

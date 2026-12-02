@@ -283,7 +283,7 @@ impl BinConnector for WsBinConnector {
             tracing::debug!("chat2 dial: slots held; getting the token");
             let url = provider.url().await?;
             tracing::debug!("chat2 dial: connecting");
-            let ws = crate::dial::connect_ws(&url).await.map_err(|e| {
+            let ws = crate::dial::connect_ws_pinned(&url, provider.tls()).await.map_err(|e| {
                 crate::budget::shared().observe_error(&e);
                 SyncError::WebSocket(e.to_string())
             })?;

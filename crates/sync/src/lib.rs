@@ -16,6 +16,7 @@ pub mod chat_client;
 pub mod chat_relay;
 pub mod chat_frames;
 pub mod dial;
+pub mod direct;
 mod held_sends;
 pub mod net_path;
 pub mod registry;
