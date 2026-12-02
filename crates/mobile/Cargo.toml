@@ -45,3 +45,6 @@ zeron-term.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
+futures.workspace = true
+tempfile.workspace = true
+zeron-sync.workspace = true

@@ -509,6 +509,10 @@ local bots = ui.computed(function(): { any }
 				-- issue #211.)
 				subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 				created = c.created,
+				-- (Nothing said in it yet — the host reads it off the chat row's
+				-- `lastMessageAt` — so the row can be one the bot's `+` opens
+				-- instead of making another, issue #212.)
+				empty = c.empty == true,
 			})
 		end
 		-- (Its main conversation first, then the chats made under it, in the
@@ -545,12 +549,41 @@ end)
 -- One more chat of a bot, then open it: the sidebar's `+` on the bot's row
 -- (issue #180). `NewBotChat` answers its id; the chat runs the bot's own
 -- identity, so there is nothing else to choose.
+--
+-- A chat with nothing said in it yet is a chat the person has not used: `+`
+-- on a bot that already has one opens that chat instead of making another,
+-- however often it is pressed (issue #212). Once a chat has a message it
+-- counts as used, and the next `+` makes a fresh chat. While the engine is
+-- making a chat, a further press opens nothing: its row is not here yet, so
+-- asking twice would make two (`NewBotChat` is idempotent only when the
+-- caller names the id).
+local making: { [string]: boolean } = {}
 local function new_bot_chat(b: any)
+	if making[b.id] then
+		return
+	end
+	-- (The newest chat with nothing said in it: the one `+` pressed twice in
+	-- a row would have made, had it not been kept.)
+	local empty: any = nil
+	for _, c in b.chats or {} do
+		if c.empty and (empty == nil or (c.created or 0) > (empty.created or 0)) then
+			empty = c
+		end
+	end
+	if empty then
+		route.open_session(empty.id)
+		return
+	end
+	making[b.id] = true
+	local function done()
+		making[b.id] = nil
+	end
 	sessions.new_bot_chat(b.id):after(function(chat: any)
+		done()
 		if type(chat) == "string" and chat ~= "" then
 			route.open_session(chat)
 		end
-	end, function() end)
+	end, done)
 end
 
 -- A bot's row clicked: its conversation, made first if it hasn't one yet

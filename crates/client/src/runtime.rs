@@ -9,6 +9,15 @@
 //! Every public `async fn` in this crate spawns its work onto this runtime and
 //! awaits the join handle, so the returned futures are executor-agnostic:
 //! UniFFI's Swift/Kotlin executors (or any other) can poll them directly.
+//!
+//! That is a rule, not a description: a future here is polled on the platform's
+//! thread (Swift concurrency, an Android dispatcher), which has never entered a
+//! Tokio runtime, so it must never do Tokio work on its poller. `reqwest` asks
+//! the ambient `Handle::current()` for its request timeout and DNS and panics
+//! "there is no reactor running, must be called from the context of a Tokio 1.x
+//! runtime" when there is none (issue #215: the pairing probe). Put the work
+//! inside [`run`] (or [`handle`]`().spawn`), as the `auth` and `pairing`
+//! helpers do.
 
 use std::future::Future;
 use std::sync::OnceLock;

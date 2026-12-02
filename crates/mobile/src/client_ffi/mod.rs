@@ -946,3 +946,50 @@ pub fn parse_user_message(content: String) -> ParsedUserMessage {
 pub fn max_attachment_bytes() -> u64 {
     zc::attachments::MAX_ATTACHMENT_BYTES as u64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The phone's executor is the platform's, not ours: UniFFI polls the
+    /// exported future on a Swift concurrency task / Kotlin coroutine, on a
+    /// thread that never entered a Tokio runtime. This test is that thread —
+    /// the host serves on its own runtime in its own thread, and the probe is
+    /// polled here with no reactor of any kind. Issue #215 was exactly this
+    /// situation on a device ("there is no reactor running, must be called
+    /// from the context of a Tokio 1.x runtime"), so it is covered here.
+    #[test]
+    fn a_pairing_probe_polled_outside_any_runtime_reaches_the_host() {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let host = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let identity =
+                    zeron_sync::direct::DirectIdentity::load_or_create(dir.path()).unwrap();
+                let bind = "127.0.0.1:0".parse().unwrap();
+                let server = zeron_sync::direct::DirectServer::start(bind, identity)
+                    .await
+                    .unwrap();
+                ready_tx
+                    .send(server.pairing("127.0.0.1").to_string())
+                    .unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while done_rx.try_recv().is_err() && std::time::Instant::now() < deadline {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                server.shutdown().await;
+            });
+        });
+        let pairing = ready_rx.recv().unwrap();
+        let paired = parse_pairing(pairing).unwrap();
+        futures::executor::block_on(probe_paired_host(paired)).unwrap();
+        done_tx.send(()).unwrap();
+        host.join().unwrap();
+    }
+}
