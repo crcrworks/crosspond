@@ -841,6 +841,11 @@ async fn a_retried_create_still_marks_the_conversation() {
     let row = rig.core.workspace.chat("ada-chat").unwrap().unwrap();
     assert_eq!(row.bot_id.as_deref(), Some("ada"));
     assert_eq!(
+        row.bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Chat),
+        "the chat the row names as its conversation is a user-facing chat"
+    );
+    assert_eq!(
         row.config.as_ref().and_then(|config| config.model.as_deref()),
         Some("mock-1")
     );
@@ -868,6 +873,60 @@ async fn a_retried_create_still_marks_the_conversation() {
     assert!(
         refused.as_ref().is_err_and(|error| error.contains("already has the conversation")),
         "a second conversation is refused: {refused:?}"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #180 (review): a bot's main conversation is a *user-facing chat*,
+/// whichever of the two creation paths minted it. Both write the chat before
+/// the bot row names it as the conversation, so the kind has to be said
+/// outright — reading it back from the row then would stamp `thread` and the
+/// engine would stop accepting the chat as the bot's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_made_without_a_conversation_opens_one_it_is_itself_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let made = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({ "botId": "ada", "name": "Ada", "backend": Rig::binding() }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(made["conversationChatId"], json!(null), "no conversation yet");
+
+    let opened = rig
+        .rpc(methods::OPEN_BOT_CONVERSATION, json!({ "botId": "ada" }))
+        .await
+        .unwrap();
+    assert_eq!(opened["created"], json!(true));
+    let chat_id = opened["chatId"].as_str().expect("a chat").to_string();
+    let row = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        row.bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Chat),
+        "the conversation a bot opens for itself is a chat, not a thread"
+    );
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert_eq!(bot.conversation_chat_id.as_deref(), Some(chat_id.as_str()));
+    assert!(row.is_bot_user_chat(bot.conversation_chat_id.as_deref()));
+
+    // What the kind buys: the engine takes this chat as the bot's own — work
+    // can start from it, and the thread nests under it rather than beside it.
+    let thread = rig
+        .as_agent(
+            &chat_id,
+            methods::SPAWN_BOT_THREAD,
+            json!({ "brief": "look at the pond", "title": "Look at the pond" }),
+        )
+        .await
+        .expect("spawnBotThread from the conversation it opened");
+    let child = thread["childChatId"].as_str().expect("a child chat");
+    let child_row = rig.core.workspace.chat(child).unwrap().unwrap();
+    assert_eq!(
+        child_row.parent_chat_id.as_deref(),
+        Some(chat_id.as_str())
     );
     rig.core.shutdown().await;
 }
@@ -1407,6 +1466,47 @@ async fn a_second_chat_of_a_bot_runs_as_the_bot_with_its_own_transcript() {
         .await
         .expect_err("an archived bot takes no new chat");
     assert!(refused.contains("archived"), "{refused}");
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": false }))
+        .await
+        .expect("setBotArchived");
+
+    // A named id is a retry only when it is a chat this bot talks in: handing
+    // back the bot's worker thread (or the person's own chat) would say the
+    // press did something it did not.
+    let thread = rig
+        .as_agent(&second, methods::SPAWN_BOT_THREAD, json!({ "brief": "sweep" }))
+        .await
+        .expect("spawnBotThread");
+    let child = thread["childChatId"].as_str().expect("a child chat").to_string();
+    let refused = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada", "chatId": child }))
+        .await
+        .expect_err("a thread is not a user-facing chat");
+    assert!(refused.contains("is not a chat of ada"), "{refused}");
+    let mine = rig.core.device_id.clone();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "mine",
+            "deviceId": mine,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    let refused = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada", "chatId": "mine" }))
+        .await
+        .expect_err("a person's chat is not a chat of the bot");
+    assert!(refused.contains("is not a chat of ada"), "{refused}");
+
+    // The chat it did make is handed back to a retry that names it.
+    let again = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada", "chatId": second }))
+        .await
+        .expect("a retry naming the chat it made");
+    assert_eq!(again["chatId"], json!(second));
 
     rig.core.shutdown().await;
 }

@@ -1387,10 +1387,12 @@ impl WorkspaceHost {
     /// Mark a chat as a bot's conversation (`botId` on the row). `false` when no
     /// such row.
     ///
-    /// What the chat is to the bot goes with the marker: a bot's main
-    /// conversation is a user-facing chat, and every other chat it owns is an
-    /// execution thread it started (an additional user-facing chat says so
-    /// with [`Self::set_chat_bot_as`]).
+    /// What the chat is to the bot goes with the marker, read from the bot row
+    /// *now*: a bot's main conversation is a user-facing chat, and every other
+    /// chat it owns is an execution thread it started. Call it once the row
+    /// names this chat — a caller that is writing both (a new bot, a bot's
+    /// conversation opened for the first time) says so outright with
+    /// [`Self::set_chat_bot_as`], and an additional user-facing chat does too.
     pub fn set_chat_bot(&self, chat_id: &str, bot_id: &str) -> Result<bool, EngineError> {
         let kind = match self.bot(bot_id)? {
             Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => {

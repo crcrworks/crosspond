@@ -100,6 +100,9 @@ export type BranchProps = {
 	bot: () -> Bot,
 	chats: (() -> { Chat })?,
 	selected: (() -> boolean)?,
+	-- (Which session is open, by id: a chat of the bot or a thread it started
+	-- is picked out like any other row, not only the main conversation.)
+	open: ((id: string) -> boolean)?,
 	on_click: (() -> ())?,
 	compact: boolean?,
 	on_new_chat: (() -> ())?,
@@ -388,6 +391,11 @@ function M.BotBranch(props: BranchProps): Node
 			indent = function(): number
 				return SessionRow.gutter(tree)
 			end,
+			selected = if props.open
+				then function(): boolean
+					return (props.open :: any)(t.id)
+				end
+				else nil,
 			on_click = if props.on_thread
 				then function()
 					(props.on_thread :: any)(t)
@@ -439,11 +447,15 @@ function M.BotBranch(props: BranchProps): Node
 			indent = function(): number
 				return SessionRow.gutter(tree)
 			end,
-			selected = if props.selected
+			selected = if props.open
 				then function(): boolean
-					return bot().conversation == c.id and (props.selected :: any)()
+					return (props.open :: any)(c.id)
 				end
-				else nil,
+				elseif props.selected
+					then function(): boolean
+						return bot().conversation == c.id and (props.selected :: any)()
+					end
+					else nil,
 			on_click = if props.on_chat
 				then function()
 					(props.on_chat :: any)(current(c))

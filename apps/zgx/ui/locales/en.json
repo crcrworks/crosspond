@@ -1185,9 +1185,7 @@
       "bots": "Bots",
       "a_bot": "A bot",
       "context": "Context used",
-      "new_chat": "New chat with this bot",
-      "chat": "Chat",
-      "thread": "Thread"
+      "new_chat": "New chat with this bot"
     },
     "speaker_card": {
       "label": "{name}'s message",

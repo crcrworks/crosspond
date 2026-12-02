@@ -5290,6 +5290,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 						return (props.bot_selected :: any)(cur())
 					end
 					else nil,
+				open = function(id: string): boolean
+					return selected:peek() == id
+				end,
 				on_click = if props.on_bot
 					then function()
 						(props.on_bot :: any)(cur())

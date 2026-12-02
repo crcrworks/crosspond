@@ -191,7 +191,14 @@ impl EngineRpc {
         if self.workspace.chat(chat_id).map_err(failed)?.is_none() {
             return Ok(());
         }
-        self.workspace.set_chat_bot(chat_id, &bot.id).map_err(failed)?;
+        // (The kind is said outright, not read back from the bot row: this is
+        // the chat the row names as its conversation, and a caller that has
+        // just written that name must not depend on the order of the two
+        // writes — issue #180's review caught a main conversation being
+        // stamped `thread` that way.)
+        self.workspace
+            .set_chat_bot_as(chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
+            .map_err(failed)?;
         // The bot row is the source of truth for its conversation's backend: a
         // chat that exists already (made by a client before the bot's row
         // landed, or on another device) is pointed at the same binding, so the
@@ -709,7 +716,7 @@ impl EngineRpc {
                     )
                     .map_err(failed)?;
                 self.workspace
-                    .set_chat_bot(&chat_id, &bot.id)
+                    .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
                     .map_err(failed)?;
                 self.workspace
                     .rename_chat(&chat_id, &bot.name)
@@ -764,7 +771,18 @@ impl EngineRpc {
             )));
         }
         let chat_id = p.chat_id.unwrap_or_else(crate::new_id);
-        if self.workspace.chat(&chat_id).map_err(failed)?.is_some() {
+        if let Some(existing) = self.workspace.chat(&chat_id).map_err(failed)? {
+            // A retry names the chat it made. One that is not this bot's own
+            // user-facing chat is not a retry — it is a different chat, and
+            // handing it back would say the `+` did something it did not.
+            if existing.bot_id.as_deref() != Some(bot.id.as_str())
+                || !existing.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+            {
+                return Err(RpcError::Failed(format!(
+                    "chat {chat_id} is not a chat of {}",
+                    bot.id
+                )));
+            }
             return RpcReply::value(&serde_json::json!({ "chatId": chat_id }));
         }
         self.workspace

@@ -92,9 +92,13 @@ test("a chat of a bot opens that chat, and a thread of it opens the thread", fun
 	app:click("#bot-chat-bot-umi-2")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-2")
+	-- (Opening a chat of the bot is opening a session like any other: its row
+	-- is the one picked out, not only the main conversation's.)
+	expect(app:state("shell_selected")).to_be("bot-umi-2")
 	app:click("#bot-thread-bot-umi-2-t1")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-2-t1")
+	expect(app:state("shell_selected")).to_be("bot-umi-2-t1")
 	expect(app:error()).to_be(nil)
 end)
 

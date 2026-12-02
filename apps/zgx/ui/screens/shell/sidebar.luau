@@ -527,7 +527,11 @@ local bots = ui.computed(function(): { any }
 			end
 		end
 		for _, c in now.chats do
-			if c.bot == b.id and c.bot_kind ~= "thread" then
+			-- (A bot-owned chat is user-facing by its kind; with no kind — a row
+			-- written before a bot could have more than one chat — only its main
+			-- conversation is, and that is added above. Reading "not thread" as
+			-- a chat here would list a legacy thread.)
+			if c.bot == b.id and c.bot_kind == "chat" then
 				add(c)
 			end
 		end
