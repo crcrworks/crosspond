@@ -216,6 +216,8 @@ fun Composer(
                     draft.images.map { it.outgoing },
                     null,
                     if (running && delivery == Delivery.Steer) BusyPolicy.STEER else BusyPolicy.QUEUE,
+                    // (Answering an entry is iOS-only for now: Android sends a fresh turn.)
+                    null,
                 ),
             )
             model.noteDeliveryActivity()

@@ -191,7 +191,14 @@ impl EngineRpc {
         if self.workspace.chat(chat_id).map_err(failed)?.is_none() {
             return Ok(());
         }
-        self.workspace.set_chat_bot(chat_id, &bot.id).map_err(failed)?;
+        // (The kind is said outright, not read back from the bot row: this is
+        // the chat the row names as its conversation, and a caller that has
+        // just written that name must not depend on the order of the two
+        // writes — issue #180's review caught a main conversation being
+        // stamped `thread` that way.)
+        self.workspace
+            .set_chat_bot_as(chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
+            .map_err(failed)?;
         // The bot row is the source of truth for its conversation's backend: a
         // chat that exists already (made by a client before the bot's row
         // landed, or on another device) is pointed at the same binding, so the
@@ -709,7 +716,7 @@ impl EngineRpc {
                     )
                     .map_err(failed)?;
                 self.workspace
-                    .set_chat_bot(&chat_id, &bot.id)
+                    .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
                     .map_err(failed)?;
                 self.workspace
                     .rename_chat(&chat_id, &bot.name)
@@ -721,6 +728,94 @@ impl EngineRpc {
             }
         };
         RpcReply::value(&serde_json::json!({ "chatId": chat_id, "created": created }))
+    }
+
+    /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
+    /// user-facing chat of `bot` (issue #180).
+    ///
+    /// The chat belongs to the bot — its `botId`, and [`BotChatKind::Chat`] so
+    /// every device can tell it from a worker thread — and runs the bot's own
+    /// identity: its binding, its home, its instructions, memory, skills and
+    /// MCP servers, exactly as the main conversation does. It has its own
+    /// transcript, session and turn order; nothing is shared with the bot's
+    /// other chats but the bot itself.
+    ///
+    /// It is *not* the bot's main conversation: `Bot::conversation_chat_id`
+    /// stays where it was, and that chat remains the default address for
+    /// automations, notifications and work that did not come from a more
+    /// specific chat. The bot's device hosts it, as it hosts the conversation,
+    /// so its turns run where the bot lives.
+    ///
+    /// Idempotent only when the caller names the id (`chatId`): pressing `+`
+    /// twice makes two chats, which is what the control means.
+    pub(super) fn new_bot_chat(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self
+            .workspace
+            .bot(&p.bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+        if bot.is_archived() {
+            return Err(RpcError::Failed(format!(
+                "bot {} is archived: it takes no more chats",
+                bot.id
+            )));
+        }
+        let chat_id = p.chat_id.unwrap_or_else(crate::new_id);
+        if let Some(existing) = self.workspace.chat(&chat_id).map_err(failed)? {
+            // A retry names the chat it made. One that is not this bot's own
+            // user-facing chat is not a retry — it is a different chat, and
+            // handing it back would say the `+` did something it did not.
+            if existing.bot_id.as_deref() != Some(bot.id.as_str())
+                || !existing.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+            {
+                return Err(RpcError::Failed(format!(
+                    "chat {chat_id} is not a chat of {}",
+                    bot.id
+                )));
+            }
+            return RpcReply::value(&serde_json::json!({ "chatId": chat_id }));
+        }
+        self.workspace
+            .create_chat_hosted(
+                &chat_id,
+                None,
+                Some(&bot.device_id),
+                Some(&bot.device_id),
+                Some(Self::conversation_config(&bot.backend)),
+                Some(crate::bots::BotStore::home_cwd(&bot.id)),
+                None,
+                None,
+            )
+            .map_err(failed)?;
+        self.workspace
+            .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
+            .map_err(failed)?;
+        match p.title.map(|title| title.trim().to_string()) {
+            Some(title) if !title.is_empty() => {
+                self.workspace
+                    .rename_chat(&chat_id, &title)
+                    .map_err(failed)?;
+            }
+            _ => {
+                // Its own name, not the bot's: a chat titled after the bot would
+                // read as the bot's main conversation in a tree under it.
+                let nth = self.bot_user_chat_ids(&bot)?.len();
+                self.workspace
+                    .rename_chat(&chat_id, &format!("{} {}", bot.name, nth))
+                    .map_err(failed)?;
+            }
+        }
+        RpcReply::value(&serde_json::json!({ "chatId": chat_id }))
     }
 
     /// `SetBotInstructions {botId, text}` / `SetBotMemory {botId, text}`: write
@@ -847,17 +942,33 @@ impl EngineRpc {
             .set_bot_backend(&bot.id, &p.backend)
             .map_err(failed)?;
         // The bot's conversation runs the bot's backend: a change lands on the
-        // chat row too, so the next turn there is the new one.
-        if let Some(chat_id) = bot.conversation_chat_id.as_deref()
-            && self.workspace.chat(chat_id).map_err(failed)?.is_some()
-            && !self.sessions.turn_in_flight(chat_id)
-        {
+        // chat rows too, so the next turn in any of them is the new one. Every
+        // chat the person talks to the bot in inherits its binding — its main
+        // conversation and the additional ones alike (issue #180).
+        for chat_id in self.bot_user_chat_ids(&bot)? {
+            if self.sessions.turn_in_flight(&chat_id) {
+                continue;
+            }
             self.workspace
-                .set_chat_config(chat_id, &Self::conversation_config(&p.backend))
+                .set_chat_config(&chat_id, &Self::conversation_config(&p.backend))
                 .map_err(failed)?;
         }
         let updated = self.workspace.bot(&bot.id).map_err(failed)?;
         RpcReply::value(&updated)
+    }
+
+    /// The ids of the chats the person talks to `bot` in, as they exist on this
+    /// device: its main conversation and any additional chat made under it.
+    /// Execution threads the bot started are not among them.
+    pub(super) fn bot_user_chat_ids(&self, bot: &Bot) -> Result<Vec<String>, RpcError> {
+        Ok(self
+            .workspace
+            .read_chats()
+            .map_err(failed)?
+            .into_iter()
+            .filter(|chat| chat.is_bot_user_chat_of(bot))
+            .map(|chat| chat.id)
+            .collect())
     }
 
     /// `RenameBot {botId, name}` → the row as it now reads.
@@ -1151,29 +1262,6 @@ impl EngineRpc {
                 target.id
             )));
         }
-        let chat_id = target
-            .conversation_chat_id
-            .clone()
-            .ok_or_else(|| RpcError::Failed(format!("bot {} has no conversation yet", target.id)))?;
-        let chat = self
-            .workspace
-            .chat(&chat_id)
-            .map_err(failed)?
-            .ok_or_else(|| RpcError::Failed(format!("bot {}'s conversation is missing", target.id)))?;
-        if chat.archived {
-            return Err(RpcError::Failed(format!(
-                "bot {}'s conversation is archived: it takes no turns",
-                target.id
-            )));
-        }
-        if chat.device_id != self.doc_host.device_id() {
-            // The queue is this device's file: a message queued here for a
-            // chat another device hosts would never be delivered.
-            return Err(RpcError::Failed(format!(
-                "bot {} runs on {} — message it there",
-                target.id, chat.device_id
-            )));
-        }
         // A question that expects an answer reserves its wait's id first: the
         // turn carries it, and the ledger row is written under it with the turn
         // as the correlation (issue #79).
@@ -1193,10 +1281,49 @@ impl EngineRpc {
         // delivered, rather than an answer the recipient got and the tool
         // reports failed (a model retries, and the answer arrives twice).
         let wait = if p.reply {
-            self.reply_wait(p.expectation_id.as_deref(), &sender_chat, &chat_id)?
+            self.reply_wait(p.expectation_id.as_deref(), &sender_chat, &target.id)?
         } else {
             None
         };
+        // Where the message lands: the bot's main conversation, which is the
+        // address for anything that did not come from a more specific chat. An
+        // answer is the exception (issue #180): it goes back to the chat the
+        // question was asked in, so the person reads each exchange where they
+        // started it — and a bot's second chat does not have its answers
+        // collected in the first.
+        let asked_in = wait
+            .as_ref()
+            .and_then(|row| self.workspace.chat(&row.sender_chat_id).map_err(failed).ok().flatten())
+            .filter(|chat| chat.is_bot_user_chat_of(&target) && !chat.archived)
+            .map(|chat| chat.id);
+        let chat_id = match asked_in.or_else(|| target.conversation_chat_id.clone()) {
+            Some(chat_id) => chat_id,
+            None => {
+                return Err(RpcError::Failed(format!(
+                    "bot {} has no conversation yet",
+                    target.id
+                )));
+            }
+        };
+        let chat = self
+            .workspace
+            .chat(&chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("bot {}'s conversation is missing", target.id)))?;
+        if chat.archived {
+            return Err(RpcError::Failed(format!(
+                "bot {}'s conversation is archived: it takes no turns",
+                target.id
+            )));
+        }
+        if chat.device_id != self.doc_host.device_id() {
+            // The queue is this device's file: a message queued here for a
+            // chat another device hosts would never be delivered.
+            return Err(RpcError::Failed(format!(
+                "bot {} runs on {} — message it there",
+                target.id, chat.device_id
+            )));
+        }
         let subject = p.text.clone();
         let turn = turns.enqueue(crate::bot_turns::NewTurn {
             bot_id: target.id.clone(),
@@ -1279,13 +1406,31 @@ impl EngineRpc {
     /// The bot whose *own* conversation `chat_id` is. A chat the bot spawned
     /// (a worker thread) is not: mail from a worker would arrive signed as the
     /// bot, and its answer would land in a thread the person is not reading.
+    /// Every chat the person talks to the bot in is one (issue #180): the main
+    /// conversation and any additional chat made under it.
     pub(super) fn bot_of_conversation(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
-        let bot = self
-            .workspace
-            .read_bots()
-            .map_err(failed)?
-            .into_iter()
-            .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id));
+        let chat = self.workspace.chat(chat_id).map_err(failed)?;
+        let named = match chat.as_ref().and_then(|chat| chat.bot_id.as_deref()) {
+            Some(bot_id) => self.workspace.bot(bot_id).map_err(failed)?,
+            None => None,
+        };
+        // A row written before the marker (or a hand-made one) still reads as
+        // the bot's conversation when the bot row names it.
+        let bot = match named {
+            Some(bot)
+                if chat
+                    .as_ref()
+                    .is_some_and(|chat| chat.is_bot_user_chat_of(&bot)) =>
+            {
+                Some(bot)
+            }
+            _ => self
+                .workspace
+                .read_bots()
+                .map_err(failed)?
+                .into_iter()
+                .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id)),
+        };
         match bot {
             Some(bot) if !bot.is_archived() => Ok(bot),
             Some(bot) => Err(RpcError::Failed(format!(

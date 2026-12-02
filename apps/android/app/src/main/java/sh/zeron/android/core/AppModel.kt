@@ -733,7 +733,7 @@ class AppModel(private val app: Application) {
         val key = "$spaceId|${draft.branch.orEmpty()}|${draft.harness}|${draft.model.orEmpty()}"
         val chatId = unsentCloudChat?.takeIf { it.first == key && client.sessionRow(it.second) != null }?.second
             ?: client.createCloudSession(spaceId, config, draft.branch, null).also { unsentCloudChat = key to it }
-        client.openSession(chatId).send(SendRequest(text, attachments, null, BusyPolicy.QUEUE))
+        client.openSession(chatId).send(SendRequest(text, attachments, null, BusyPolicy.QUEUE, null))
         unsentCloudChat = null
         noteDeliveryActivity()
         refreshWorkspace()
@@ -754,7 +754,7 @@ class AppModel(private val app: Application) {
             val handle = client.openSession(chatId)
             val project = _workspace.value?.projects?.firstOrNull { it.id == draft.projectId }
             val worktree = if (draft.worktree && project != null) WorktreeSpec(project.path, draft.branch ?: "HEAD", project.id) else null
-            handle.send(SendRequest(text, attachments, worktree, BusyPolicy.QUEUE))
+            handle.send(SendRequest(text, attachments, worktree, BusyPolicy.QUEUE, null))
             noteDeliveryActivity()
             refreshWorkspace()
             chatId

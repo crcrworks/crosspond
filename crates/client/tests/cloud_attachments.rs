@@ -36,6 +36,7 @@ fn device(capabilities: Vec<String>) -> Device {
 fn chat() -> Chat {
     let now = Utc::now();
     Chat {
+        bot_chat_kind: None,
         id: CHAT.into(),
         device_id: HOST.into(),
         title: Some("Cloud chat".into()),

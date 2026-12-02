@@ -439,6 +439,15 @@ async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
     );
     let chat = rig.core.workspace.chat(&new_chat).unwrap().unwrap();
     assert_eq!(chat.bot_id.as_deref(), Some(new_id.as_str()));
+    // (The chat is made before the row names it as the conversation, so the
+    // kind cannot be read back: a bot Settings makes would otherwise spend its
+    // life as a thread of itself — issue #180's review.)
+    assert_eq!(
+        chat.bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Chat),
+        "NewBot's conversation is the bot's user-facing chat"
+    );
+    assert!(chat.is_bot_user_chat(ada.conversation_chat_id.as_deref()));
     assert_eq!(
         chat.config.as_ref().and_then(|config| config.model.clone()),
         Some("mock-1".to_string())

@@ -235,6 +235,18 @@ impl ReplyExpectationStore {
             .collect()
     }
 
+    /// Every open question delivered to `recipient_chat_id`, whoever asked it
+    /// and from whichever chat: a reply is matched against the bot it answers,
+    /// not against the chat that bot happened to ask from (issue #180).
+    pub fn open_for_recipient_chat(&self, recipient_chat_id: &str) -> Vec<ReplyExpectation> {
+        lock(&self.inner.state)
+            .expectations
+            .iter()
+            .filter(|row| row.is_open() && row.recipient_chat_id == recipient_chat_id)
+            .cloned()
+            .collect()
+    }
+
     /// The id the next row will be written under: a caller that has to name the
     /// expectation in the turn it is about to queue (the send path does) takes
     /// it first, then creates the row with [`Self::create_with_id`].

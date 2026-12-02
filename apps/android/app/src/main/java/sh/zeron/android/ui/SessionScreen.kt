@@ -165,7 +165,7 @@ fun SessionScreen(
     LaunchedEffect(chatId) { model.workspace.collect { runCatching { transcript.engine.workspaceChanged() } } }
     LaunchedEffect(chatId) {
         val text = sendOnOpen ?: return@LaunchedEffect
-        runCatching { handle.send(uniffi.zeron_core.SendRequest(text, emptyList(), null, uniffi.zeron_core.BusyPolicy.QUEUE)) }
+        runCatching { handle.send(uniffi.zeron_core.SendRequest(text, emptyList(), null, uniffi.zeron_core.BusyPolicy.QUEUE, null)) }
         model.noteDeliveryActivity()
     }
     // Upload rings on pending thumbnails follow the escort.

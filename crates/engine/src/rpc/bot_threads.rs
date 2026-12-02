@@ -623,9 +623,10 @@ impl EngineRpc {
     /// The same reading a run's identity applies
     /// (`crate::sessions::Sessions::bot_of_conversation`): the chat must name
     /// the bot *and*
-    /// be that bot's `conversation_chat_id`. A child thread carries the bot's id
-    /// so it can run as the bot, but it is not the conversation this feature
-    /// hands work out of — and it is not the place a result comes back to. So a
+    /// be one the person talks to that bot in (its main conversation, or
+    /// another chat made under it). A child thread carries the bot's id so it
+    /// can run as the bot, but it is not a conversation this feature hands
+    /// work out of — and it is not the place a result comes back to. So a
     /// child (or a side chat, or a chat of an archived bot) is refused by name
     /// rather than quietly treated as the bot talking.
     pub(super) fn bot_conversation(&self, chat_id: &str) -> Result<String, RpcError> {
@@ -642,10 +643,10 @@ impl EngineRpc {
                 "bot {} is archived: it starts no threads",
                 bot.id
             ))),
-            Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => Ok(bot.id),
+            Some(bot) if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) => Ok(bot.id),
             Some(bot) => Err(RpcError::Failed(format!(
-                "chat {chat_id} is not {}'s conversation: a thread starts work from the bot's \
-                 own conversation, and a child thread cannot start one",
+                "chat {chat_id} is not {}'s conversation: a thread starts work from a chat the \
+                 person talks to the bot in, and a child thread cannot start one",
                 bot.id
             ))),
             None => Err(RpcError::Failed(format!(
