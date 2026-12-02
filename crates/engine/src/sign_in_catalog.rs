@@ -145,6 +145,10 @@ pub fn home_env(harness: HarnessId, home: &Path) -> Vec<(String, OsString)> {
             ("GEMINI_HOME".into(), at(home.to_path_buf())),
             ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
             (
+                zeron_harness::acp::ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV.into(),
+                "1".into(),
+            ),
+            (
                 "SSH_CONNECTION".into(),
                 zeron_harness::acp::ANTIGRAVITY_SSH_FILE_STORAGE_VALUE.into(),
             ),

@@ -1077,6 +1077,10 @@ impl CredentialBroker {
                         request.env.entry("SSH_CONNECTION".into()).or_insert_with(|| {
                             zeron_harness::acp::ANTIGRAVITY_SSH_FILE_STORAGE_VALUE.into()
                         });
+                        request
+                            .env
+                            .entry(zeron_harness::acp::ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV.into())
+                            .or_insert_with(|| "1".into());
                     }
                     self.write_agent_file(harness, credential.vault, grant)
                         .await;
