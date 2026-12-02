@@ -22,6 +22,25 @@ We deliberately do **not** build self-hosting, and we do not delete the edge. Th
 point of the decision is to remove confusion about what Crosspond is, not to ship a
 backend for it.
 
+### Reversal, 2026-12-02 (issue #190): direct sync between paired devices
+
+The paragraph above still holds for the *edge*: no Worker runtime is shipped, no
+Durable Object is hosted, no Crosspond-operated service is created, and nothing
+here becomes a compatibility surface. But "no self-hosting" is no longer the whole
+answer to *"how do two of my machines sync without an account?"*.
+
+ADR 0037 has the engine itself serve the rooms the edge would — the same `hello` /
+`relay` / `announce` / `syncReq` / `syncData` framing, the same checkpoint and rows
+calls — on its own TLS port, to devices paired by a string (`crosspond-sync://
+host:port?token=…&pin=…`). It works on the local profile with no sign-in and with
+no edge URL, which is what ADR 0003's local default was missing. The pinning model
+is a self-signed certificate whose SHA-256 the pairing string carries; there is no
+CA and no hosted trust root.
+
+Limits, stated plainly: one host (a mesh is deferred), reachable only while that
+host runs, no push notifications, and no relay layer (that stays an edge feature).
+The hosted edge keeps working unchanged for anybody who signs in.
+
 ## Why not (b) compile out, or (c) feature-flag off
 
 - The sign-in path is also the multi-device sync path and the credential path for
