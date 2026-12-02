@@ -13994,10 +13994,16 @@ public struct SessionRow: Equatable, Hashable {
      */
     public var botId: String?
     /**
-     * This row is a bot's one persistent conversation (where its turns and
-     * results land).
+     * This row is a bot's one main conversation (the default address for
+     * automations, notifications and unattributed work).
      */
     public var isBotConversation: Bool
+    /**
+     * This row is one of the chats the person talks to the bot in: its main
+     * conversation, or another chat made under it (issue #180). Group these
+     * under the bot, main conversation first.
+     */
+    public var isBotUserChat: Bool
     /**
      * This row is a thread the bot started (a child chat of its
      * conversation). Its ledger row — status, brief, result — is device-local
@@ -14076,9 +14082,14 @@ public struct SessionRow: Equatable, Hashable {
          * rows by this, never by parsing titles or handles out of prose.
          */botId: String?, 
         /**
-         * This row is a bot's one persistent conversation (where its turns and
-         * results land).
+         * This row is a bot's one main conversation (the default address for
+         * automations, notifications and unattributed work).
          */isBotConversation: Bool, 
+        /**
+         * This row is one of the chats the person talks to the bot in: its main
+         * conversation, or another chat made under it (issue #180). Group these
+         * under the bot, main conversation first.
+         */isBotUserChat: Bool, 
         /**
          * This row is a thread the bot started (a child chat of its
          * conversation). Its ledger row — status, brief, result — is device-local
@@ -14124,6 +14135,7 @@ public struct SessionRow: Equatable, Hashable {
         self.waitsOnProcess = waitsOnProcess
         self.botId = botId
         self.isBotConversation = isBotConversation
+        self.isBotUserChat = isBotUserChat
         self.isBotChildThread = isBotChildThread
     }
 
@@ -14183,6 +14195,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 waitsOnProcess: FfiConverterBool.read(from: &buf), 
                 botId: FfiConverterOptionString.read(from: &buf), 
                 isBotConversation: FfiConverterBool.read(from: &buf), 
+                isBotUserChat: FfiConverterBool.read(from: &buf), 
                 isBotChildThread: FfiConverterBool.read(from: &buf)
         )
     }
@@ -14228,6 +14241,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterBool.write(value.waitsOnProcess, into: &buf)
         FfiConverterOptionString.write(value.botId, into: &buf)
         FfiConverterBool.write(value.isBotConversation, into: &buf)
+        FfiConverterBool.write(value.isBotUserChat, into: &buf)
         FfiConverterBool.write(value.isBotChildThread, into: &buf)
     }
 }
