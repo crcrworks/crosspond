@@ -1275,7 +1275,7 @@ impl Engine {
     /// A saved session only makes the workspace synced once its account has
     /// picked an organization: without one there is no store to open, and
     /// assembly — with it the direct-sync listener — must not wait for account
-    /// setup (ADR 0041). Such a start is the local profile; when the
+    /// setup (ADR 0042). Such a start is the local profile; when the
     /// organization is chosen the app restarts the engine, which captures
     /// `Synced` (the app's `engine::manager::needs_restart`).
     pub fn initial_workspace_scope(auth: &Auth) -> WorkspaceScope {
@@ -1767,7 +1767,7 @@ impl Engine {
         let auth = Self::build_auth(&config).await;
         let mut auth_state = auth.watch_state();
         let workspace_scope = Self::initial_workspace_scope(&auth);
-        // Every scope resolves (ADR 0041): a saved session without a chosen
+        // Every scope resolves (ADR 0042): a saved session without a chosen
         // organization is the local profile, so a daemon never waits on a
         // prompt nobody can see.
         let profile = Self::resolve_profile(&config, &auth, workspace_scope)?;

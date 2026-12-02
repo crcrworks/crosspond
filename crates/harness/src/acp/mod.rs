@@ -1428,8 +1428,18 @@ fn signs_in_to(env: &[(String, std::ffi::OsString)], live: Option<&Path>) -> Opt
 
 /// Value set on `SSH_CONNECTION` so the unified Antigravity CLI stores and
 /// reads OAuth tokens from `<gemini-dir>/antigravity-acp/antigravity-oauth-token`
-/// instead of the OS keyring.
+/// instead of the OS keyring. Newer builds no longer read it that way and need
+/// [`ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV`] as well; an older build that doesn't
+/// know that one ignores it, so both are set together.
 pub const ANTIGRAVITY_SSH_FILE_STORAGE_VALUE: &str = "127.0.0.1 0 127.0.0.1 0";
+
+/// Set alongside [`ANTIGRAVITY_SSH_FILE_STORAGE_VALUE`] wherever the CLI must
+/// use the token file: newer builds stopped reading `SSH_CONNECTION` as "keep
+/// the OAuth token in a file", and a pasted-code login then landed in the
+/// login Keychain while the throwaway home stayed empty — the sign-in reported
+/// success and there was nothing to save (#203). This variable is the one the
+/// CLI honours for storage; an older build that doesn't know it ignores it.
+pub const ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
 /// The Google OAuth token file Google's unified Antigravity CLI keeps under
 /// `home` when using file-backed credential storage.
@@ -2444,7 +2454,9 @@ impl AcpHarness {
     /// Start Google's unified Antigravity CLI OAuth sign-in in file-storage
     /// paste-code mode (`antigravity acp --login`), writing credentials to
     /// `<gemini_home>/antigravity-acp/antigravity-oauth-token` without touching
-    /// the OS keyring.
+    /// the OS keyring: `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is what asks for that
+    /// on builds that no longer read `SSH_CONNECTION` that way (a login that
+    /// landed in the login Keychain anyway is still the login it made, #203).
     pub async fn start_antigravity_paste_login(
         &self,
         gemini_home: &Path,
@@ -2462,6 +2474,7 @@ impl AcpHarness {
         }
         cmd.env("GEMINI_HOME", gemini_home)
             .env("SSH_CONNECTION", ANTIGRAVITY_SSH_FILE_STORAGE_VALUE)
+            .env(ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, "1")
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
         if let Ok(browser) = noop_browser() {
             cmd.env("BROWSER", browser);
@@ -2595,6 +2608,7 @@ impl AcpHarness {
             "SSH_CONNECTION".into(),
             ANTIGRAVITY_SSH_FILE_STORAGE_VALUE.into(),
         );
+        env.insert(ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV.into(), "1".into());
         env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
         env.insert("ZERON_ANTIGRAVITY_THOUGHTS_PROXY".into(), "0".into());
 
@@ -3612,6 +3626,7 @@ impl AcpHarness {
                     || antigravity_oauth_token_file(&effective_home).is_file()
                 {
                     cmd.env("SSH_CONNECTION", ANTIGRAVITY_SSH_FILE_STORAGE_VALUE);
+                    cmd.env(ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, "1");
                 }
             } else if antigravity_reads_token_file(&effective_home) {
                 cmd.env("AGY_ACP_FORCE_FILE_STORAGE", "1");

@@ -1,8 +1,10 @@
-# 0041 — The runtime assembles without an account: the local profile is the host
+# 0042 — The runtime assembles without an account: the local profile is the host
 
 - Status: accepted
 - Date: 2026-12-02
 - Issue: #206
+- Number: 0041 was taken twice (antigravity sign-in, Claude CLI minimum
+  version) while this was in review; this decision is 0042.
 - Builds on: 0038 (direct sync: the engine is the edge for paired devices),
   0039 (the phone pairs with a host by its string)
 - Revises: the `WorkspaceScope` capture table and the "nothing is assembled

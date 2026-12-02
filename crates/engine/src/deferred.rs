@@ -2,7 +2,7 @@
 //! the auth surface answer at once; every other call waits until the profile
 //! assembles — a store open, not an account step: the profile is resolved at
 //! startup and assembly never waits for sign-in or organization onboarding
-//! (ADR 0041). Existing subscriptions attach to the assembled service without
+//! (ADR 0042). Existing subscriptions attach to the assembled service without
 //! reconnecting.
 //!
 //! Both owners of a desktop engine use it: the app's background engine
@@ -112,7 +112,7 @@ impl DeferredEngine {
         let auth = Engine::build_auth(config).await;
         let workspace_scope = Engine::initial_workspace_scope(&auth);
         // Resolved here, never later: nothing about the account holds assembly
-        // (ADR 0041), so the only thing between this and a runtime is opening it.
+        // (ADR 0042), so the only thing between this and a runtime is opening it.
         let profile = Engine::resolve_profile(config, &auth, workspace_scope)?;
         tracing::info!(
             ?workspace_scope,
@@ -228,7 +228,7 @@ mod tests {
     }
 
     /// Identity answers at once; a data call waits for assembly and for nothing
-    /// else — no account step can hold it (ADR 0041).
+    /// else — no account step can hold it (ADR 0042).
     #[tokio::test]
     async fn data_calls_wait_for_assembly_only() {
         let (state_tx, state) = watch::channel(DeferredState::Waiting);

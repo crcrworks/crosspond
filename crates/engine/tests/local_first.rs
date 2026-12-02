@@ -304,7 +304,7 @@ async fn signed_out_workos_boot_serves_local_data_without_dev_identity() {
 
 /// A saved session whose account hasn't picked a workspace is the local
 /// profile: assembly — and the direct-sync listener beside it — never waits for
-/// sign-in or organization onboarding (ADR 0041, issue #206).
+/// sign-in or organization onboarding (ADR 0042, issue #206).
 #[tokio::test]
 async fn a_session_without_an_organization_assembles_the_local_profile() {
     let dir = tempfile::tempdir().unwrap();

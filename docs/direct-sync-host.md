@@ -68,7 +68,7 @@ serves are `{data dir}/profiles/local/`; the identity is
 `{data dir}/local-profile.json`.
 
 Signing in is optional for a host, and so is choosing a workspace: assembly
-never waits for either ([ADR 0041](adr/0041-the-runtime-assembles-without-an-account.md)),
+never waits for either ([ADR 0042](adr/0042-the-runtime-assembles-without-an-account.md)),
 so a host serves the local profile whether it has no saved session at all or a
 saved session whose account never picked an organization. The local profile is
 the case unless the account has an organization chosen and the
@@ -87,7 +87,7 @@ setting.
 ## 3. "The port answers, but nothing assembles"
 
 That state is gone (issue #206): assembly has no account step to wait for
-([ADR 0041](adr/0041-the-runtime-assembles-without-an-account.md)). The deferred
+([ADR 0042](adr/0042-the-runtime-assembles-without-an-account.md)). The deferred
 engine still answers identity and auth before the stores open, but the profile is
 resolved at startup, so the runtime — and with it the direct-sync listener —
 follows within seconds. The log says which profile it opened first:
@@ -105,7 +105,7 @@ ERROR zeron_engine: engine assembly failed error=…
 
 `zeron headless` behaves the same: it serves the local profile even when
 `session.json` names an account that has not chosen a workspace, instead of
-prompting for sign-in and exiting (what it did before ADR 0041). Sign in
+prompting for sign-in and exiting (what it did before ADR 0042). Sign in
 (`zeron login`, with the engine stopped) only when the host should serve the
 account's synced workspace instead.
 
