@@ -74,17 +74,27 @@ token is the credential — and `directHost` becomes the app's identity:
 - Onboarding (`shouldShow`) and push registration are skipped: there is no
   account to connect GitHub for, and no edge for a push token to register with.
 - Settings' Account row names the host, Devices gets the pairing row with its
-  live state, and the bottom row becomes **Remove Host** instead of **Sign Out**.
+  live state and **Remove Host** beside it, and the bottom row (Sign Out) is
+  gone: a direct phone has no account to sign out of. The same Devices section
+  keeps the sheet's entrance (§4), so a host that moved is still reachable.
 - The local store is claimed as `direct` — a different host starts from an
   empty store, exactly like a different account (ADR 0035's rule, one owner per
-  store).
+  store). Pairing from a live shell (an account, the demo, or "Pair Again…")
+  stops that client (and its voice/terminals/delivery) before the new one
+  claims the store, as unpair does; the probe runs before any of that, so a
+  wrong paste leaves the running workspace alone.
 
-### 4. Entering it: the welcome page, and one sheet
+### 4. Entering it: the welcome page, the sign-in page, and Settings
 
 `Connect to a Host` sits under the welcome tagline (above "Get started"), and
 opens a sheet: paste the string, Pair. The sheet probes (§2), shows the typed
 failure in place, and dismisses on success into the shell. Pasting is the whole
 of it — a QR scan is polish, not a requirement (#189).
+
+The sheet is not a first-run-only door: Settings' Devices section carries
+`Pair a Host…` (unpaired) / `Pair Again…` (paired), which opens the same sheet
+from the shell — an account, the demo, or a paired phone whose host moved — so
+nobody has to reinstall or relaunch to pair again (#216).
 
 ### 5. Unpair deletes this phone's half
 
