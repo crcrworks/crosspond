@@ -149,6 +149,10 @@ local function card(row: State<agents.Agent>): Node
 			-- does nothing.)
 			agents.complete(id, code):after(function() end, function(err: any)
 				local message = if type(err) == "table" then err.message else tostring(err)
+				-- (Given up by the person: nothing to say.)
+				if message == "cancelled" then
+					return
+				end
 				toast.show {
 					title = ui.t("settings.providers.couldnt_finish", { name = first.name }):get(),
 					body = if message == "offline" then nil else message,
