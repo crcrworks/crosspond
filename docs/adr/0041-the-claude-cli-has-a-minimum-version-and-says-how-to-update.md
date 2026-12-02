@@ -45,9 +45,14 @@ with the binary it resolved, its version, the requirement, and how to update.**
 - An unreadable version (a wrapper, a dev build, a timed-out probe) is not
   refused; the crash mapping still explains a rejected flag if it happens. A
   pre-release counts as its release, so `2.1.0-beta.2` is the 2.1.0 line.
-- The resolution order and the minimum are written down in
+- The resolution rule and the minimum are written down in
   [`docs/claude-cli.md`](../claude-cli.md), including why a shell's
-  `which claude` can disagree with the app.
+  `which claude` can disagree with the app: the shell takes the first match on
+  `PATH`, while discovery collects every candidate and `newest_candidate`
+  picks the highest reported `--version` (path order is only the tie-break).
+  The refusal message itself carries the version, the update commands and
+  `CLAUDE_CODE_EXECUTABLE` inline, with no repo-relative doc link a packaged
+  app cannot open.
 
 ## Consequences
 

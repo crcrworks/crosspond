@@ -180,7 +180,7 @@ fn outdated_cli_message(exe: &std::path::Path, version: Option<&semver::Version>
     format!(
         "{found} is older than Claude Code {MIN_CLAUDE_CLI}, the oldest version \
          Crosspond runs. Update it ({UPDATE_CLAUDE_CLI}), or set \
-         CLAUDE_CODE_EXECUTABLE to a newer claude binary. See docs/claude-cli.md."
+         CLAUDE_CODE_EXECUTABLE to a newer claude binary."
     )
 }
 
@@ -227,23 +227,22 @@ fn unknown_flag_guidance(
     ))
 }
 
-/// The crash message for a run: the out-of-date guidance when the CLI exited
-/// on a flag it does not know, else the ordinary status-plus-stderr message.
+/// The out-of-date guidance for a crash, when the CLI's last words name one of
+/// the flags every launch passes. Shared by a run and the discovery probe so
+/// the two crash paths cannot drift apart.
+fn crash_guidance(exe: &std::path::Path, stderr: &crate::StderrTail) -> Option<String> {
+    let tail = stderr.snapshot()?;
+    unknown_flag_guidance(exe, crate::executable::binary_version(exe).as_ref(), &tail)
+}
+
+/// The crash message for a run: [`crash_guidance`] when the CLI exited on a
+/// flag it does not know, else the ordinary status-plus-stderr message.
 fn run_crash_message(
     exe: &std::path::Path,
     status: Option<std::process::ExitStatus>,
     stderr: &crate::StderrTail,
 ) -> String {
-    if let Some(tail) = stderr.snapshot()
-        && let Some(guidance) = unknown_flag_guidance(
-            exe,
-            crate::executable::binary_version(exe).as_ref(),
-            &tail,
-        )
-    {
-        return guidance;
-    }
-    crate::crash_message("claude", status, stderr)
+    crash_guidance(exe, stderr).unwrap_or_else(|| crate::crash_message("claude", status, stderr))
 }
 
 /// Claude's config root for a run: the run's own `CLAUDE_CONFIG_DIR` or
@@ -1022,19 +1021,14 @@ impl ClaudeHarness {
                     .ok()
                     .and_then(Result::ok);
                 stderr_tail.wait_closed().await;
-                let guidance = stderr_tail.snapshot().and_then(|tail| {
-                    unknown_flag_guidance(
-                        &exe,
-                        crate::executable::binary_version(&exe).as_ref(),
-                        &tail,
-                    )
-                });
-                Err(HarnessError::Protocol(guidance.unwrap_or_else(|| {
-                    format!(
-                        "{} before answering the initialize control request",
-                        crate::crash_message("claude", status, &stderr_tail)
-                    )
-                })))
+                Err(HarnessError::Protocol(
+                    crash_guidance(&exe, &stderr_tail).unwrap_or_else(|| {
+                        format!(
+                            "{} before answering the initialize control request",
+                            crate::crash_message("claude", status, &stderr_tail)
+                        )
+                    }),
+                ))
             }
             Ok(Err(error)) => Err(error),
             // A CLI stuck on its own startup (an auth prompt, a broken
@@ -2790,7 +2784,9 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("CLAUDE_CODE_EXECUTABLE"), "{message}");
-        assert!(message.contains("docs/claude-cli.md"), "{message}");
+        // A packaged app cannot open a repo-relative path: what the person
+        // needs to act on is inline, and the doc stays repo-only.
+        assert!(!message.contains("docs/"), "{message}");
     }
 
     #[test]

@@ -28,12 +28,15 @@ binary and what to do instead:
   binary (`zeron_harness::executable::binary_version`, cached by path and
   modification), and refuses a version that is known and older than
   `MIN_CLAUDE_CLI`. The message names the absolute path, the version found,
-  the minimum, `claude update` / `npm install -g @anthropic-ai/claude-code@latest`,
-  and the `CLAUDE_CODE_EXECUTABLE` override.
+  the minimum, `claude update` /
+  `npm install -g @anthropic-ai/claude-code@latest`, and the
+  `CLAUDE_CODE_EXECUTABLE` override — everything actionable is inline, with no
+  repo-relative link a packaged app cannot open.
 - **After a crash.** If a run (or the discovery probe) exits with
   `unknown option` / `unrecognized option` / `unknown flag` naming one of the
   flags Crosspond passes, the exit maps to the same guidance plus the CLI's own
-  line. An unrelated crash keeps the ordinary status-and-stderr message.
+  line (`crash_guidance`, shared by both crash paths). An unrelated crash keeps
+  the ordinary status-and-stderr message.
 - **An unreadable version is given the benefit of the doubt.** A wrapper
   script, a dev build, or a `--version` that times out is not refused; if it
   then rejects a flag, the crash mapping above still explains it. A
@@ -41,21 +44,33 @@ binary and what to do instead:
 
 ## How the binary is resolved
 
-`ClaudeHarness::resolve_executable` decides the binary; availability
-(`installed`) and every launch use that one resolution, so the app never
-reports an agent as installed that cannot launch (or the reverse).
+`ClaudeHarness::resolve_executable` decides the binary, and availability
+(`installed()` is `resolve_executable().is_ok()`) and every launch start from
+that same resolution. Availability therefore means "a runnable binary was
+found", not "it will run": the version floor above is enforced when a run
+starts, so an installed-but-too-old CLI stays listed and is told to update
+when it is used, rather than silently disappearing from the agent list.
 
 1. **A fixed path**, when the harness was built with one
    (`ClaudeHarness::with_executable`, tests only).
 2. **`CLAUDE_CODE_EXECUTABLE`**, if set and not empty. It must exist and be a
-   launchable image (on Windows, `.exe`/`.com`/`.bat`/`.cmd`).
-3. **Discovery** (`resolve_claude_executable` → `executable::find_on_paths`),
-   first match wins:
+   launchable image (on Windows, `.exe`/`.com`/`.bat`/`.cmd`). It skips
+   discovery entirely, so it is the way to pin an exact binary.
+3. **Discovery** (`resolve_claude_executable` → `executable::find_on_paths`).
+   Every runnable `claude` reachable from the places below is collected in the
+   order listed, and then **the candidate reporting the highest `--version`
+   wins** (`newest_candidate`). The order below is the tie-break, not the
+   selector: it decides between equal versions, between candidates whose
+   version cannot be read, and when only one candidate exists. A known version
+   beats an unreadable one, and build metadata is ignored when comparing
+   (`1.2.3+build.7` is `1.2.3`).
    1. the process `PATH` — with one twist: when that `PATH` is only the
       system's (a Dock/Finder launch or a service inherits `/usr/bin`,
-      `/bin`, …), the **login shell's `PATH` snapshot** comes first, because
-      the person's Homebrew/nvm setup lives there and a GUI launch never sees
-      it. A `PATH` the user or a unit deliberately set keeps precedence.
+      `/bin`, …), the **login shell's `PATH` snapshot** is collected first,
+      because the person's Homebrew/nvm setup lives there and a GUI launch
+      never sees it. A `PATH` the user or a unit deliberately set is collected
+      before the snapshot — but its `claude` does not win against a newer one
+      found elsewhere;
    2. the login shell's `PATH` (when it was not already first);
    3. known install locations: `~/.claude/local/claude`, `~/.local/bin/claude`,
       `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`;
@@ -64,20 +79,32 @@ reports an agent as installed that cannot launch (or the reverse).
       `aliases/default`. On Windows also `FNM_MULTISHELL_PATH`, `NVM_SYMLINK`,
       `VOLTA_HOME`, `PNPM_HOME`, npm's `%APPDATA%\npm`, scoop's shims, and the
       per-user `~/.local/bin` / `~/.bun/bin`.
+
+   Picking the newest costs a `--version` read of each distinct candidate,
+   cached per path and file identity, so repeated discovery in one process
+   does not spawn them again.
 4. On Windows, an npm `claude.cmd`/`claude.bat` shim resolves to the native
    `claude.exe` shipped beside it (`node_modules/@anthropic-ai/claude-code/bin/`),
    which skips a `cmd.exe` → node hop that mangles Crosspond's JSON arguments.
 
 ### Why `which claude` in a shell can disagree with the app
 
-An interactive shell and the app walk different paths. On the MacBook behind
-issue #204, `which claude` in a login shell found nothing while the harness
-still launched a (too old) binary: the login shell's own init did not put an
-npm global directory on `PATH`, but discovery also checks the known locations
-and the node-manager bins above. The reverse can also happen — the shell finds
-a Homebrew `claude` while the app, launched from the Dock, found an npm one
-earlier in a snapshot. The version error prints the resolved absolute path, so
-the two can be compared directly:
+The two use different rules: `which claude` reports the **first** match on
+`PATH`, while Crosspond runs the **newest of every candidate** (step 3 above).
+They can name different binaries in both directions:
+
+- **The MacBook behind issue #204: `which claude` found nothing, the app found
+  one.** The login shell's init left the npm global directory off `PATH`, so
+  the shell had no match at all; discovery still checks the known install
+  locations and the node-manager bins above and found a (too old) CLI.
+- **The reverse: the shell finds one, the app runs a different one.** With
+  Homebrew's `claude` first on `PATH` at `2.1.228` and an npm global install
+  at `2.1.300`, `which claude` prints the Homebrew path while Crosspond runs
+  the newer npm one. Pinning `PATH` does not change that; only
+  `CLAUDE_CODE_EXECUTABLE` does.
+
+The version error prints the resolved absolute path, so the two can be
+compared directly:
 
 ```sh
 <the path from the message> --version
@@ -105,3 +132,7 @@ for the *next* run once the file changes.
   `tests/fixtures/fake-claude.sh`): a wrapper reporting `2.0.9` is refused
   before a turn starts; a CLI exiting with the live usage error ends its turn
   with the update guidance.
+- `crates/harness/src/executable.rs`: `newest_binary_deduplicates_caches_and_invalidates`
+  is the test of the highest-version rule (`0.99.0` then `0.110.0` picks the
+  second; a later `1.200.0` on the first wins; an equal `1.200.0` keeps the
+  earlier path).
