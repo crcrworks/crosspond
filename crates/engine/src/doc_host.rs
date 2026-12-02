@@ -1327,14 +1327,26 @@ impl ChatDocHandle {
     /// A turn ended with nothing in the transcript to say so (its reply never
     /// reached this disk, or it never got to run): write that it failed, so
     /// the chat doesn't just stop at the user's message. Idempotent per `key`.
-    pub fn note_turn_failure(&self, key: &str, note: &str) -> Result<(), DocError> {
+    ///
+    /// `speaker` is the collaboration member whose turn it was, when this chat
+    /// is one (issue #159): the note is an assistant row, so it must name a
+    /// speaker like the run's own entries do — otherwise a shared thread reads
+    /// it as the host's (the chat's bot) or as nobody at all ("A bot", issue
+    /// #184). Every other chat passes `None`: its row says which bot.
+    /// `DocHost::note_turn_failure` is the way in: it reads the speaker.
+    pub(crate) fn push_turn_failure_note(
+        &self,
+        key: &str,
+        note: &str,
+        speaker: Option<&str>,
+    ) -> Result<(), DocError> {
         let id = format!("{key}-interrupted");
         if self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id) {
             return Ok(());
         }
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
-            speaker_bot_id: None,
+            speaker_bot_id: speaker.map(str::to_owned),
             reply_to: None,
             id: id.clone(),
             role: MessageRole::Assistant,
@@ -1699,7 +1711,7 @@ impl DocHost {
         });
         if lost {
             tracing::warn!(chat = %handle.chat_id, "a turn was lost with this machine's disk");
-            if let Err(err) = handle.note_turn_failure(&last.id, ROLLED_BACK_NOTE) {
+            if let Err(err) = self.note_turn_failure(&handle.chat_id, &last.id, ROLLED_BACK_NOTE) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "noting a lost turn failed");
             }
         }
@@ -1983,6 +1995,23 @@ impl DocHost {
             .filter(zeron_proto::Collaboration::is_open)?;
         let bot_id = row.speaker_bot_id?;
         workspace.bot(&bot_id).ok().flatten()
+    }
+
+    /// The note a turn cut off without leaving a reply of its own leaves in
+    /// `chat_id`'s transcript, attributed to the member whose turn it was when
+    /// the chat is a collaboration thread (issue #159): an assistant row that
+    /// names nobody reads as the shared chat's host, or as an unnamed bot
+    /// ("A bot", issue #184), while the ledger still knows whose turn was lost.
+    pub fn note_turn_failure(
+        &self,
+        chat_id: &str,
+        key: &str,
+        note: &str,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        let speaker = self.collaboration_speaker(chat_id).map(|bot| bot.id);
+        handle.push_turn_failure_note(key, note, speaker.as_deref())?;
+        Ok(())
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:

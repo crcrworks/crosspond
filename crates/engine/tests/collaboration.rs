@@ -529,6 +529,31 @@ async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there
         .expect_err("a declined member cannot be addressed");
     assert!(addressed_to_declined.contains("no member"), "{addressed_to_declined}");
 
+    // A turn that never reached the transcript (an interrupted or lost run) is
+    // still the speaking member's: the note the host writes for it is an
+    // assistant entry, and it carries the same `speakerBotId` as the run's own
+    // entries, so a shared thread never shows an unattributed card while the
+    // ledger says whose turn it was (issue #184).
+    let speaking = store
+        .get(&second_id)
+        .and_then(|row| row.speaker_bot_id.clone())
+        .expect("the open thread says whose turn it is");
+    rig.core
+        .doc_host
+        .note_turn_failure(&second_chat, "lost-turn", "Run interrupted by engine restart")
+        .expect("a failure note is written");
+    let note = rig
+        .entries(&second_chat)
+        .into_iter()
+        .find(|entry| entry.id == "lost-turn-interrupted")
+        .expect("the failure note is in the shared transcript");
+    assert_eq!(note.role, zeron_doc::MessageRole::Assistant);
+    assert_eq!(
+        note.speaker_bot_id.as_deref(),
+        Some(speaking.as_str()),
+        "the note speaks as the member whose turn was lost"
+    );
+
     // Ada closed it, as its host; the chat is archived and the ledger keeps who
     // was in it.
     let closed = rig
