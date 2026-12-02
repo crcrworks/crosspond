@@ -350,28 +350,12 @@ local function Session(id: Id?): Node
 						-- wakes it is a seam, not something the person said.
 						speaker = function(): T.Speaker?
 							local s = store.session:get()
-							local id = if s then s.bot else nil
-							if not id or id == "" then
-								return nil
-							end
-							for _, bot in sessions.bots:get() do
-								if bot.id == id then
-									return { kind = "bot", id = bot.id, name = bot.name, handle = bot.handle }
-								end
-							end
-							return { kind = "bot", id = id }
+							return sessions.bot_speaker(if s then s.bot else nil)
 						end,
 						-- A row that names its own speaker (a collaboration
 						-- thread's member, issue #159): named and given a handle
 						-- from the same bot rows.
-						speaker_of = function(id: string): T.Speaker?
-							for _, bot in sessions.bots:get() do
-								if bot.id == id then
-									return { kind = "bot", id = bot.id, name = bot.name, handle = bot.handle }
-								end
-							end
-							return { kind = "bot", id = id }
-						end,
+						speaker_of = sessions.speaker_by_id,
 						-- A bot's own conversation is a room, not a command line
 						-- (issue #56): a send appends where the conversation is
 						-- instead of gliding to the top. The thread a bot started is

@@ -1,8 +1,9 @@
 -- A collaboration thread (issue #159), as the host's shared chat draws it:
 -- the invitation a member reads, an addressed turn from the host, the guest's
 -- answer — each the speaking bot's own card, labelled as the collaboration's —
--- and the two backstage rows a thread can produce: a member declining, and the
--- turn budget running out without the person.
+-- the three backstage rows a thread can produce: a member declining, the turn
+-- budget running out without the person, and the close that hands the outcome
+-- back to the host's own conversation (issue #185).
 --
 -- The rows are the engine's own: `chat.rs` `message_in` / `notice_row`.
 
@@ -76,6 +77,28 @@ local rows = {
 		speaker = { kind = "system" },
 		turn = "n2",
 		at = "9:20 AM",
+	},
+	{
+		-- (The thread closed, and its outcome came back to the host's own
+		-- conversation — issue #185. The report under it is the host's speech.)
+		id = "n3",
+		role = "notice",
+		text = "",
+		notice = { kind = "collab_closed", thread = "Fix the pond parser" },
+		group = "",
+		speaker = { kind = "system" },
+		turn = "n3",
+		at = "9:24 AM",
+	},
+	{
+		id = "a3",
+		role = "assistant",
+		text = "",
+		blocks = { { id = "b3", kind = "text", text = "The pond parser thread is closed: Bo renamed the fixture, the notes quote the new path, and the fuzz target is green." } },
+		at = "9:25 AM",
+		copy = "The pond parser thread is closed: Bo renamed the fixture, the notes quote the new path, and the fuzz target is green.",
+		speaker = { kind = "bot", id = "Ada" },
+		turn = "n3",
 	},
 }
 

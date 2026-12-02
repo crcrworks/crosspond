@@ -795,7 +795,8 @@
         "other": "A machine event",
         "declined": "{from} declined to answer",
         "invite_declined": "{from} declined the collaboration",
-        "over_budget": "The collaboration \"{thread}\" paused after its bot turns"
+        "over_budget": "The collaboration \"{thread}\" paused after its bot turns",
+        "collab_closed": "The collaboration \"{thread}\" closed, and its outcome came back here"
       }
     },
     "user_message": {

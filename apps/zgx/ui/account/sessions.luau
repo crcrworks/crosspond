@@ -210,6 +210,34 @@ M.connection = ui.computed(function(): string?
 	return M.now:get().connection
 end)
 
+-- A bot as a transcript row names its speaker (ds/speaker_card's speaker): the
+-- engine stamps an entry with a bot's id where the chat's own bot cannot say
+-- who spoke — a collaboration thread's member (issue #159, ADR 0036) — and the
+-- name comes from the bot rows. Every surface that draws a transcript names a
+-- stamped speaker through this, so no identifiable speaker reads as "A bot"
+-- (issue #184).
+export type Speaker = { kind: string, id: string, name: string?, handle: string? }
+
+function M.speaker_by_id(id: string): Speaker
+	for _, bot in M.bots:get() do
+		if bot.id == id then
+			return { kind = "bot", id = bot.id, name = bot.name, handle = bot.handle }
+		end
+	end
+	-- (A bot this profile doesn't know — an old mention, a member since
+	-- archived — is still a bot: it keeps its id, and its card its face.)
+	return { kind = "bot", id = id }
+end
+
+-- The bot a chat's own session is (a bot's conversation), as a speaker; nil
+-- for any other chat, whose rows are the person's or the agent's.
+function M.bot_speaker(id: string?): Speaker?
+	if not id or id == "" then
+		return nil
+	end
+	return M.speaker_by_id(id)
+end
+
 local function quietly(): (any) -> ()
 	return function() end
 end

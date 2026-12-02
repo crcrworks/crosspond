@@ -1327,14 +1327,26 @@ impl ChatDocHandle {
     /// A turn ended with nothing in the transcript to say so (its reply never
     /// reached this disk, or it never got to run): write that it failed, so
     /// the chat doesn't just stop at the user's message. Idempotent per `key`.
-    pub fn note_turn_failure(&self, key: &str, note: &str) -> Result<(), DocError> {
+    ///
+    /// `speaker` is the collaboration member whose turn it was, when this chat
+    /// is one (issue #159): the note is an assistant row, so it must name a
+    /// speaker like the run's own entries do — otherwise a shared thread reads
+    /// it as the host's (the chat's bot) or as nobody at all ("A bot", issue
+    /// #184). Every other chat passes `None`: its row says which bot.
+    /// `DocHost::note_turn_failure` is the way in: it reads the speaker.
+    pub(crate) fn push_turn_failure_note(
+        &self,
+        key: &str,
+        note: &str,
+        speaker: Option<&str>,
+    ) -> Result<(), DocError> {
         let id = format!("{key}-interrupted");
         if self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id) {
             return Ok(());
         }
         self.doc.push_message(&SessionMessageEntry {
             answers: None,
-            speaker_bot_id: None,
+            speaker_bot_id: speaker.map(str::to_owned),
             reply_to: None,
             id: id.clone(),
             role: MessageRole::Assistant,
@@ -1699,7 +1711,7 @@ impl DocHost {
         });
         if lost {
             tracing::warn!(chat = %handle.chat_id, "a turn was lost with this machine's disk");
-            if let Err(err) = handle.note_turn_failure(&last.id, ROLLED_BACK_NOTE) {
+            if let Err(err) = self.note_turn_failure(&handle.chat_id, &last.id, ROLLED_BACK_NOTE) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "noting a lost turn failed");
             }
         }
@@ -1983,6 +1995,148 @@ impl DocHost {
             .filter(zeron_proto::Collaboration::is_open)?;
         let bot_id = row.speaker_bot_id?;
         workspace.bot(&bot_id).ok().flatten()
+    }
+
+    /// The note a turn cut off without leaving a reply of its own leaves in
+    /// `chat_id`'s transcript, attributed to the member whose turn it was when
+    /// the chat is a collaboration thread (issue #159): an assistant row that
+    /// names nobody reads as the shared chat's host, or as an unnamed bot
+    /// ("A bot", issue #184), while the ledger still knows whose turn was lost.
+    pub fn note_turn_failure(
+        &self,
+        chat_id: &str,
+        key: &str,
+        note: &str,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        let speaker = self.collaboration_speaker(chat_id).map(|bot| bot.id);
+        handle.push_turn_failure_note(key, note, speaker.as_deref())?;
+        Ok(())
+    }
+
+    /// Whether `chat_id` has a turn running right now: a caller that would
+    /// read the chat's last words waits until they are written.
+    pub(crate) fn turn_in_flight(&self, chat_id: &str) -> bool {
+        self.sessions()
+            .is_some_and(|sessions| sessions.turn_in_flight(chat_id))
+    }
+
+    /// Hand a closed collaboration's outcome to its host, in the host's *own*
+    /// conversation (issue #185). ADR 0036 gives the host four duties —
+    /// create, invite, integrate, close — and only the last three had
+    /// machinery: the synthesis was written inside the thread, which the
+    /// person does not watch, and nothing woke the conversation they *are*
+    /// reading. This writes one `[collaboration closed: …]` turn there,
+    /// carrying who ended the thread, why, where its record is, and the
+    /// thread's last words.
+    ///
+    /// Idempotent per row (`hostTold`), so a close, the thread's turn end and
+    /// a boot reconcile can all ask and the host is told once. It declines
+    /// while the thread's own run is still in flight: the run that closes a
+    /// thread says how it ended *after* the closing tool call, so the words to
+    /// carry are the finished ones, and the turn's end is what asks again.
+    pub(crate) fn tell_host_of_closed_collaboration(&self, collaboration_id: &str) -> bool {
+        let Some(store) = self.collaborations() else {
+            return false;
+        };
+        let Some(row) = store.get(collaboration_id) else {
+            return false;
+        };
+        if row.is_open() || row.host_told {
+            return false;
+        }
+        if self.turn_in_flight(&row.chat_id) {
+            return false;
+        }
+        let Some(turns) = self.bot_turns() else {
+            return false;
+        };
+        let reachable = self.workspace().is_some_and(|workspace| {
+            workspace
+                .chat(&row.host_chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.device_id == self.device_id() && !chat.archived)
+        });
+        if !reachable {
+            // Nothing here can wake that conversation (it moved, or the person
+            // put it away): one report is owed, and one is all this can say.
+            tracing::warn!(collaboration = %row.id, chat = %row.host_chat_id,
+                "a closed collaboration's host conversation is not here to be told");
+            store.mark_host_told(&row.id);
+            return false;
+        }
+        let closing = self.collaboration_closing_words(&row);
+        let turn = turns.enqueue(crate::bot_turns::NewTurn {
+            bot_id: row.host_bot_id.clone(),
+            chat_id: row.host_chat_id.clone(),
+            label: zeron_proto::TurnLabel::CollaborationClosed {
+                thread: row.title.clone(),
+            },
+            body: crate::collaborations::closed_body(&row, &closing),
+            reply_to: None,
+            expectation_id: None,
+        });
+        store.mark_host_told(&row.id);
+        tracing::info!(collaboration = %row.id, turn = %turn.id, chat = %row.host_chat_id,
+            "a closed collaboration's outcome was handed to its host's conversation");
+        true
+    }
+
+    /// The thread's last words, speaker-named, oldest first: the host's own
+    /// closing speech — its synthesis — with at most one turn of context
+    /// before it (issue #185). Empty when the transcript cannot be read.
+    fn collaboration_closing_words(
+        &self,
+        row: &zeron_proto::Collaboration,
+    ) -> Vec<(String, String)> {
+        let Ok(handle) = self.open(&row.chat_id) else {
+            return Vec::new();
+        };
+        let Ok(entries) = handle.doc().read_entries() else {
+            return Vec::new();
+        };
+        let name = |bot_id: &str| {
+            row.member(bot_id)
+                .map(|member| member.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| bot_id.to_string())
+        };
+        let speaking: Vec<(String, String)> = entries
+            .iter()
+            .filter(|entry| entry.role == zeron_doc::MessageRole::Assistant)
+            .filter_map(|entry| {
+                let text = entry
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        zeron_doc::MessagePart::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let text = text.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let speaker = entry
+                    .speaker_bot_id
+                    .clone()
+                    .unwrap_or_else(|| row.host_bot_id.clone());
+                Some((name(&speaker), crate::collaborations::closing_excerpt(text)))
+            })
+            .collect();
+        // The closing run's answer is the synthesis; its own earlier words (the
+        // tool call before it) give it the context it just lost.
+        let host = name(&row.host_bot_id);
+        let hosted: Vec<(String, String)> = speaking
+            .iter()
+            .filter(|(speaker, _)| *speaker == host)
+            .cloned()
+            .collect();
+        let tail = if hosted.is_empty() { speaking } else { hosted };
+        let keep = tail.len().saturating_sub(2);
+        tail.into_iter().skip(keep).collect()
     }
 
     /// The prompt a bot's turn starts with, when this chat belongs to a bot:

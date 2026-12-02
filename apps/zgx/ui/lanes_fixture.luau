@@ -55,10 +55,15 @@ local children = {
 	{ id = "side-a", parent = "chat-1", title = "Looking at the tests", device = "d", status = "working", updated = NOW - 60, created = NOW - 120, agent = "openai" },
 	{ id = "side-b", parent = "chat-1", title = "New side chat", device = "d", updated = NOW - 600, created = NOW - 700 },
 }
+-- The profile's bots (none, until a test says so: `collab_thread`): a
+-- collaboration thread's members are bots, and a transcript names a speaker by
+-- the entry's id through these rows (issue #184).
+local bots: { any } = {}
 local function publish()
 	sessions.now:set({
 		state = "ready",
 		here = "d",
+		bots = bots,
 		devices = { { id = "d", name = "Mac", platform = "macos", here = true }, { id = "box", name = "Box", platform = "linux", here = false } },
 		projects = {
 			{ id = "p1", name = "atlas", device = "d", path = "/proj", git = true },
@@ -223,8 +228,31 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 		if id == "side-a" then
 			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", effort = "medium", access = "edits", project = "p1", device = "d", branch = "feature", cwd = "/proj/.zeron/worktrees/feature", running = false, steers = true, context_tokens = 52000, context_window = 200000 })
 		end
+		-- (A collaboration thread (issue #159), as the engine publishes it: a
+		-- member's turn, the invitation and the addressed turns that woke it
+		-- carry their own names, but an answer's entry names its speaker by id
+		-- alone — the bot rows say who that is, issue #184.)
+		if id == "collab-a" then
+			lanes.view(slot).messages:set({
+				{ id = "c1", role = "user", text = "Bo — take the fixture while I take the parser.", speaker = { kind = "bot", name = "Ada" }, mail = "invitation" },
+				{ id = "c2", role = "assistant", text = "In. The fixture is mine.", speaker = { kind = "bot", id = "bot-bo" } },
+				{ id = "c3", role = "user", text = "Ada — fixed, and the fixture covers the empty stack.", speaker = { kind = "bot", name = "Bo" }, mail = "collaboration" },
+				{ id = "c4", role = "assistant", text = "Good. Closing the thread.", speaker = { kind = "bot", id = "bot-ada" } },
+			} :: any)
+		end
 	end
 end
+-- A collaboration thread of the parent, waiting in its lanes (issue #184):
+-- the host and a member are bots of this profile, and the thread is listed
+-- among the parent's children as the engine lists it.
+ui.command { id = "collab_thread", title = "A collaboration thread waits in the lanes", run = function()
+	bots = {
+		{ id = "bot-ada", name = "Ada", handle = "ada", device = "d", here = true, conversation = "chat-1" },
+		{ id = "bot-bo", name = "Bo", handle = "bo", device = "d", here = true },
+	}
+	table.insert(children, 1, { id = "collab-a", parent = "chat-1", title = "Fix the pond parser", device = "d", status = "working", updated = NOW - 30, created = NOW - 900, child_kind = "collaboration" })
+	publish()
+end }
 -- A side chat as the host publishes it mid-turn: running, its queue, what it
 -- asks, what it's at. (`tab1`, the first tab opened.)
 local function side_says(fields: { [string]: any })

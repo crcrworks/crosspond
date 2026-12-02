@@ -525,6 +525,7 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
+                    "reason": { "type": "string", "description": "How it ended, in your words: carried to your own conversation with the outcome." },
                     "collaboration_id": { "type": "string", "description": "The thread, when you are not calling from the shared chat itself (only its host may close it)." }
                 }
             }),
@@ -1180,10 +1181,12 @@ else. A decline is a turn; silence leaves the host waiting. If you are already a
 is done, this is not yours to close: say what you found and let the host close it.";
 
 const COLLABORATION_CLOSE_DESCRIPTION: &str = "\
-Close this collaboration thread, as its host, when the work it exists for is settled. The shared chat \
-is archived so no further turn is delivered there, and its membership stays on record. Say what the \
-thread settled in your own conversation (the person reads that, not only the thread), and only close \
-it once no member is still owed an answer.";
+Close this collaboration thread, as its host, when the work it exists for is settled: say how it \
+ended in the thread first (that answer is your synthesis), then close it with the `reason`. The \
+shared chat is archived so no further turn is delivered there, and its membership stays on record. \
+Closing does not leave the person to find the thread: your OWN conversation is woken with how it \
+ended, why, and the thread's last words, as a `[collaboration closed: …]` turn — report the outcome there, \
+where they are reading. Only close it once no member is still owed an answer.";
 
 const COLLABORATIONS_DESCRIPTION: &str = "\
 The collaboration threads this device knows: id, title, the shared chat, its host and members (who \
@@ -1280,6 +1283,9 @@ struct CollaborationDeclineArgs {
 struct CollaborationCloseArgs {
     #[serde(default)]
     collaboration_id: Option<String>,
+    /// Why the thread ended, in the host's words: carried to its conversation.
+    #[serde(default)]
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -2955,6 +2961,9 @@ impl Tools {
         if let Some(id) = args.collaboration_id.as_deref().filter(|id| !id.trim().is_empty()) {
             params["collaborationId"] = json!(id);
         }
+        if !args.reason.trim().is_empty() {
+            params["reason"] = json!(args.reason.trim());
+        }
         let sent = self
             .zeron
             .call_rpc(methods::CLOSE_COLLABORATION, params)
@@ -2962,8 +2971,10 @@ impl Tools {
             .map_err(|error| anyhow!("{error}"))?;
         Ok(json!({
             "collaboration": sent["collaboration"],
-            "note": "Closed and archived. Tell the person, in your own conversation, what the \
-                     thread settled.",
+            "hostTold": sent["hostTold"],
+            "note": "Closed and archived. Your own conversation is woken with how it ended and \
+                     the thread's last words, so the report to the person happens there — they \
+                     do not read the thread.",
         }))
     }
 

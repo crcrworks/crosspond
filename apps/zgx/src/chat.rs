@@ -5826,6 +5826,12 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &s
         zeron_proto::TurnLabel::OverBudget { thread } => {
             notice = vec![("kind".into(), Value::from("over_budget")), ("thread".into(), Value::from(thread.as_str()))];
         }
+        // A collaboration thread closed, and its host woken in its own
+        // conversation with the outcome (issue #185): the person reads that the
+        // thread is over where they are, and the words under it are the report.
+        zeron_proto::TurnLabel::CollaborationClosed { thread } => {
+            notice = vec![("kind".into(), Value::from("collab_closed")), ("thread".into(), Value::from(thread.as_str()))];
+        }
         // (Mail and a collaboration's addressed turns are a speaker's own row,
         // never a notice.)
         zeron_proto::TurnLabel::Message { .. }
@@ -5845,6 +5851,9 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &s
         // (A paused thread is one seam: the turn after it is the person's, not
         // another bot's budget.)
         zeron_proto::TurnLabel::OverBudget { thread } => format!("over-budget:{thread}"),
+        // (A close is one event, and its row stands on its own: the report
+        // under it is the host speaking again, in its own conversation.)
+        zeron_proto::TurnLabel::CollaborationClosed { .. } => String::new(),
         zeron_proto::TurnLabel::InviteDeclined { .. } => String::new(),
         zeron_proto::TurnLabel::Message { .. }
         | zeron_proto::TurnLabel::Reply { .. }
@@ -9270,6 +9279,10 @@ mod tests {
             (zeron_proto::TurnLabel::Automation { name: "the sweep".into() }.message("tick"), "automation"),
             (zeron_proto::TurnLabel::InviteDeclined { from: "Cy".into() }.message("not mine"), "invite_declined"),
             (zeron_proto::TurnLabel::OverBudget { thread: "the pond".into() }.message("paused"), "over_budget"),
+            (
+                zeron_proto::TurnLabel::CollaborationClosed { thread: "the pond".into() }.message("closed"),
+                "collab_closed",
+            ),
         ] {
             let m = in_bot(&said(&text)).unwrap();
             assert!(is(m.field("role"), "notice"), "{text}: {m:?}");

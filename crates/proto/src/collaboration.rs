@@ -63,6 +63,18 @@ pub struct Collaboration {
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<DateTime<Utc>>,
+    /// Who ended the thread: the host bot that closed it. Absent when no bot
+    /// did — the person archived or removed the thread's chat (issue #185).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    /// Why it ended, in the closer's words (or the engine's, for an ending no
+    /// bot chose). Carried to the host with the outcome.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub close_reason: String,
+    /// The host's own conversation has been handed the outcome (issue #185):
+    /// one closing, one report.
+    #[serde(default)]
+    pub host_told: bool,
 }
 
 fn default_budget() -> u32 {
@@ -190,6 +202,10 @@ pub fn prompt(collaboration: &Collaboration, bot_id: &str) -> String {
          silence.\n\
          - The person can read and write here. A message they send without naming \
          anyone is for the host.\n\
+         - Closing the thread is the host's: say how it ended here first, then call \
+         `collaboration_close` with the reason. Closing wakes your own conversation \
+         with the thread's last words and how it ended, so the report to the person \
+         happens where they are reading — they do not watch this thread.\n\
          - After {budget} bot turns in a row without the person, the thread pauses and \
          the host is told: do not try to keep it going.\n\n\
          Work with another bot starts here, not in its own conversation: a \
@@ -253,6 +269,9 @@ mod tests {
             paused: false,
             created_at: now,
             closed_at: None,
+            closed_by: None,
+            close_reason: String::new(),
+            host_told: false,
         }
     }
 

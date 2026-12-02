@@ -85,6 +85,24 @@ test("a subagent opens as a tab to read, with no composer", function()
 	expect(app:has(".subagent-tab >> role:textbox")).to_be(false)
 end)
 
+test("a collaboration thread in a lane names every member, never \"A bot\"", function()
+	local app = open()
+	app:command("collab_thread")
+	app:frames(20)
+	app:click('#session-lanes >> role:button "Open side chat Fix the pond parser"')
+	app:frames(30)
+	-- A member's answer arrives as an entry naming its speaker by id alone
+	-- (chat.rs: the engine's `speakerBotId`, issue #159): the lane names it
+	-- from the bot rows, as the chat page does. It read as "A bot" here.
+	expect(app:has('.message-bot-speech >> "Bo"')).to_be(true)
+	expect(app:has('.message-bot-speech >> "Ada"')).to_be(true)
+	-- The invitation, Bo's answer, Ada's addressed turn and Ada's answer: four
+	-- cards, one voice each.
+	expect(app:count('.message-bot-speech')).to_be(4)
+	expect(app:tree()).never.to_contain("A bot")
+	expect(app:error()).to_be(nil)
+end)
+
 test("New side chat opens at once and is made by its first message, not before", function()
 	local app = open()
 	app:click('#session-lanes >> role:button "New side chat"')

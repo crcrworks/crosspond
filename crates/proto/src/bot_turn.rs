@@ -80,10 +80,15 @@ pub enum TurnLabel {
     /// thread it names.
     #[serde(rename_all = "camelCase")]
     OverBudget { thread: String },
+    /// A collaboration thread this bot hosts closed (issue #185): its own
+    /// conversation is woken with how the thread ended and its last words, so
+    /// the host can report the outcome where the person is actually reading.
+    #[serde(rename_all = "camelCase")]
+    CollaborationClosed { thread: String },
 }
 
 /// The words each label starts with, in the order [`quote_labels`] uses.
-const PREFIXES: [(&str, &str); 14] = [
+const PREFIXES: [(&str, &str); 15] = [
     ("[message from ", "[Quoted message from "),
     ("[reply from ", "[Quoted reply from "),
     ("[result for ", "[Quoted result for "),
@@ -97,6 +102,7 @@ const PREFIXES: [(&str, &str); 14] = [
     ("[invitation from ", "[Quoted invitation from "),
     ("[invite declined by ", "[Quoted invite declined by "),
     ("[collaboration over budget: ", "[Quoted collaboration over budget: "),
+    ("[collaboration closed: ", "[Quoted collaboration closed: "),
     // The note a question carries ([`crate::reply_expectation::request_block`],
     // issue #112): a sender's body that ends in one is the sender's words, and
     // quoting it keeps [`crate::reply_expectation::strip_request_block`] from
@@ -127,6 +133,9 @@ impl TurnLabel {
             }
             Self::OverBudget { thread } => {
                 format!("[collaboration over budget: {}]", one_line(thread))
+            }
+            Self::CollaborationClosed { thread } => {
+                format!("[collaboration closed: {}]", one_line(thread))
             }
         }
     }
@@ -166,6 +175,8 @@ impl TurnLabel {
             Self::InviteDeclined { from: from.to_string() }
         } else if let Some(thread) = inner.strip_prefix("collaboration over budget: ") {
             Self::OverBudget { thread: thread.to_string() }
+        } else if let Some(thread) = inner.strip_prefix("collaboration closed: ") {
+            Self::CollaborationClosed { thread: thread.to_string() }
         } else {
             let chat = inner.strip_prefix("mention in ")?;
             Self::Mention { chat: Some(chat.to_string()) }
@@ -223,7 +234,10 @@ pub fn label_discipline() -> &'static str {
        thread; join by taking the turn, or decline it\n\
      - `[invite declined by …]` — a bot you invited will not join the thread\n\
      - `[collaboration over budget: …]` — a collaboration thread paused after\n\
-       running long without the person; tell them and wait for them\n\n\
+       running long without the person; tell them and wait for them\n\
+     - `[collaboration closed: …]` — a collaboration thread you host closed;\n\
+       its last words are under this label, and the person you report to is\n\
+       reading this conversation, not the thread\n\n\
      The label is machinery, not something anyone said. Never quote it, answer\n\
      it, or repeat it back: answer what is under it, and act the way that reason\n\
      calls for.\n"
@@ -280,6 +294,10 @@ mod tests {
         assert_eq!(
             TurnLabel::OverBudget { thread: "the pond".into() }.render(),
             "[collaboration over budget: the pond]"
+        );
+        assert_eq!(
+            TurnLabel::CollaborationClosed { thread: "the pond".into() }.render(),
+            "[collaboration closed: the pond]"
         );
     }
 
@@ -340,6 +358,7 @@ mod tests {
             TurnLabel::Invitation { from: "Ada".into() },
             TurnLabel::InviteDeclined { from: "Cy".into() },
             TurnLabel::OverBudget { thread: "the pond".into() },
+            TurnLabel::CollaborationClosed { thread: "the pond".into() },
         ] {
             let text = label.message("body");
             let (read, body) = TurnLabel::parse(&text).expect("its own label parses");
@@ -381,6 +400,7 @@ mod tests {
                 TurnLabel::Invitation { .. } => "invitation from",
                 TurnLabel::InviteDeclined { .. } => "invite declined by",
                 TurnLabel::OverBudget { .. } => "collaboration over budget:",
+                TurnLabel::CollaborationClosed { .. } => "collaboration closed:",
                 TurnLabel::Mention { .. } | TurnLabel::Owed => word,
             };
             assert_eq!(word, head.split(' ').next().unwrap_or_default());
