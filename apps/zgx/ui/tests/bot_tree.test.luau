@@ -1,9 +1,9 @@
 -- A bot's chats under its row, as a tree (issue #180): the bot's own row, its
--- main conversation first, any chat made under it next, and each chat's
--- threads nested under the chat that started them — not flattened into the
--- person's list of chats. The `+` on a bot's row makes one more chat and opens
--- it. On the shell in ui/shell_fixture.luau, whose `fixture.bot_chats` gives
--- Umi a second chat with a thread of its own.
+-- main conversation first, and any chat made under it next — chats only, never
+-- a thread of theirs (issue #211: a thread is an execution internal, read in
+-- the chat that started it). The `+` on a bot's row makes one more chat and
+-- opens it. On the shell in ui/shell_fixture.luau, whose `fixture.bot_chats`
+-- gives Umi a second chat and seeds threads under both bots.
 
 local SIDE = "#shell-sidebar"
 
@@ -71,33 +71,33 @@ local function glyph_x(app: any, row: string): number
 	return tonumber(app:tree(row):match(" img ([%-%d.]+),") :: string) :: number
 end
 
-test("a bot's row carries its chats, its main conversation first, and each chat's threads under it", function()
+test("a bot's row carries its chats, its main conversation first, and no thread is a row of the tree", function()
 	local app = open()
-	-- (The bot's row, its main conversation, the thread its conversation
-	-- started, then the next bot's row and the same again under it: the
-	-- second chat and its own thread. Each under the one that made it, in the
-	-- list's order — never a chat of the person's beside them.)
-	expect(labels(app)).to_contain("Sora,New chat with this bot,Sora's conversation,Audit the parser,Umi,New chat with this bot,Umi's conversation,Wiki articles,Ingest the wiki")
-	-- (Its chat's thread hangs under the chat, not under the bot: both rows
-	-- are there, in that order. How far each level stands in is the
-	-- screenshot's to say — a row's own box starts at the sidebar's inset at
-	-- every level, so the tree's lines are what a person reads.)
+	-- (The bot's row and its chats: its main conversation first, then the chat
+	-- made under it, in the list's order — never a chat of the person's
+	-- beside them, and never a thread of either. Threads are execution
+	-- internals (issue #211), so neither the ones the fixture seeds under
+	-- these chats nor the person's list holds a row of one.)
+	expect(labels(app)).to_contain("Sora,New chat with this bot,Sora's conversation,Umi,New chat with this bot,Umi's conversation,Wiki articles")
 	expect(row(app, "Umi's conversation") ~= nil).to_be(true)
 	expect(row(app, "Wiki articles") ~= nil).to_be(true)
-	expect(row(app, "Ingest the wiki") ~= nil).to_be(true)
-	-- (A chat and a thread of a bot's are not rows of the person's own list
-	-- beside the bot: each is written once.)
+	-- (A chat of a bot's is not a row of the person's own list beside the bot:
+	-- written once, under the bot.)
 	expect(app:count('~"Wiki articles"')).to_be(1)
-	expect(app:count('~"Ingest the wiki"')).to_be(1)
+	-- (Its threads are under no row, neither title nor a row of the shape.)
+	expect(app:has('~"Audit the parser"')).to_be(false)
+	expect(app:has('~"Ingest the wiki"')).to_be(false)
+	expect(app:has(".bot-thread-row")).to_be(false)
 	-- (Each of the bot's chats says what it is: the bot's own row, the chat's
 	-- conversation, and nothing of another bot's.)
 	expect(app:has("#bot-chat-bot-umi-2")).to_be(true)
-	expect(app:has("#bot-thread-bot-umi-2-t1")).to_be(true)
+	expect(app:has("#bot-thread-bot-umi-2-t1")).to_be(false)
+	expect(app:has("#bot-thread-bot-sora-t1")).to_be(false)
 	expect(app:has("#bot-new-chat-umi")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
-test("a chat of a bot opens that chat, and a thread of it opens the thread", function()
+test("a chat of a bot opens that chat", function()
 	local app = open()
 	app:click("#bot-chat-bot-umi-2")
 	app:frames(30)
@@ -105,10 +105,6 @@ test("a chat of a bot opens that chat, and a thread of it opens the thread", fun
 	-- (Opening a chat of the bot is opening a session like any other: its row
 	-- is the one picked out, not only the main conversation's.)
 	expect(app:state("shell_selected")).to_be("bot-umi-2")
-	app:click("#bot-thread-bot-umi-2-t1")
-	app:frames(30)
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-2-t1")
-	expect(app:state("shell_selected")).to_be("bot-umi-2-t1")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -124,23 +120,20 @@ test("the `+` on a bot's row makes one more chat of it, and opens it", function(
 	expect(app:error()).to_be(nil)
 end)
 
-test("a row's branch in a bot's tree ends at the row's own mark, at every depth", function()
+test("a row's branch in a bot's tree ends at the row's own mark", function()
 	local app = open()
-	-- (The arm off the trunk stops where the row starts — at a chat's glyph,
-	-- and at a thread's words, which lead with no glyph — so no line is drawn
-	-- across the glyph and no tip stands under the words. The line is the
-	-- row's own height, from its top: the connector, the mark and the row are
-	-- one, whatever the depth.)
+	-- (The arm off the trunk stops where the row starts — at a chat's glyph —
+	-- so no line is drawn across the glyph and no tip stands under the words.
+	-- The line is the row's own height, from its top: the connector, the mark
+	-- and the row are one, at either depth a chat hangs at.)
 	local function one_row(row: string, line: string, mark: number)
 		local r, l = box(app, row), box(app, line)
 		expect(l.x + l.w).to_be(mark)
 		expect(l.y).to_be(r.y)
 		expect(l.h).to_be(r.h)
 	end
-	-- (A bot's main conversation, the chat made under it, and that chat's
-	-- thread a level further in.)
+	-- (A bot's main conversation, and the chat made under it.)
 	one_row("#bot-chat-bot-umi", "#bot-chat-bot-umi-line", glyph_x(app, "#bot-chat-bot-umi"))
 	one_row("#bot-chat-bot-umi-2", "#bot-chat-bot-umi-2-line", glyph_x(app, "#bot-chat-bot-umi-2"))
-	one_row("#bot-thread-bot-umi-2-t1", "#bot-thread-bot-umi-2-t1-line", box(app, "#bot-thread-bot-umi-2-t1-words").x)
 	expect(app:error()).to_be(nil)
 end)

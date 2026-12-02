@@ -470,8 +470,9 @@ end)
 --
 -- A bot may own more than one chat the person talks to it in (issue #180):
 -- its main conversation first, then any made under it, each with its own
--- state — and each with the threads it started nested beneath it, where the
--- work belongs rather than beside the person's chats (requirement 4).
+-- state. Threads are execution internals, not a row of this tree or of the
+-- person's list anywhere (issue #211); what one does is read in the chat that
+-- started it.
 --
 -- Every such chat is the bot's row's, so the lists of chats leave them out
 -- (`bot_chats` below): one bot, its chats under it.
@@ -495,15 +496,6 @@ local bots = ui.computed(function(): { any }
 				return
 			end
 			seen[c.id] = true
-			local threads: { any } = {}
-			for _, child in sessions.children(c.id) do
-				table.insert(threads, {
-					id = child.id,
-					title = child.title,
-					status = (ASKED[asked[child.id] or ""] or child.status) :: any,
-					created = child.created,
-				})
-			end
 			table.insert(row.chats, {
 				id = c.id,
 				title = c.title,
@@ -513,10 +505,10 @@ local bots = ui.computed(function(): { any }
 				unread = c.unread or 0,
 				-- (How many threads it runs now: an activity row's pill
 				-- carries the count — its subagents and working side chats,
-				-- issue #24.)
+				-- issue #24. The count is the row's, never a row of its own:
+				-- issue #211.)
 				subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 				created = c.created,
-				threads = threads,
 			})
 		end
 		-- (Its main conversation first, then the chats made under it, in the
@@ -648,8 +640,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local just_group = if just then by[just] else nil
 	-- (Every chat a bot's row carries is that row's, not a chat of its own
 	-- here: one bot, its chats under it — issue #24, and every chat it owns
-	-- since issue #180. A thread it started is under the chat that started
-	-- it, not a chat of the person's beside them, whichever bot owns it.)
+	-- since issue #180. A thread it started is under no row of the sidebar at
+	-- all (issue #211), whichever bot owns it.)
 	local bot_chats: { [string]: boolean } = {}
 	for _, b in now.bots or {} do
 		if b.conversation then
@@ -1934,11 +1926,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 			then nil
 			else function(c: any)
 				route.open_session(c.id)
-			end,
-		on_bot_thread = if props.island
-			then nil
-			else function(t: any)
-				route.open_session(t.id)
 			end,
 		bot_selected = if props.island
 			then nil

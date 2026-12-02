@@ -623,8 +623,9 @@ ui.command {
 	end,
 }
 -- A bot with two chats, each with a thread it started (issue #180): the
--- sidebar's tree — the bot's row, its main conversation, the chat made under
--- it, and each chat's threads under the chat that started them.
+-- sidebar's tree — the bot's row, its main conversation, and the chat made
+-- under it. The threads are seeded as the engine has them and appear under no
+-- row at all (issue #211: chats only).
 ui.command {
 	id = "fixture.bot_chats",
 	title = "Fixture: a bot with two chats, each with a thread",
@@ -655,7 +656,8 @@ ui.command {
 			{ id = "bot-umi-2-t1", parent = "bot-umi-2", title = "Ingest the wiki", device = "mac", updated = NOW - 20, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread" },
 		}
 		-- (A thread is a chat too — the engine keeps it as one, `parentChatId`
-		-- and all — so opening it from the tree finds it.)
+		-- and all — so opening it from the chat that started it finds it. It is
+		-- not a row of this tree, either chat's or the person's.)
 		for _, t in threads do
 			if not find(t.id) then
 				t.project = "atlas"

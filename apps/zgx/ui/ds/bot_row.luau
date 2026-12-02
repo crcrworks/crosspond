@@ -21,15 +21,14 @@
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool?,
 --            on_new_chat = fn? }
 --   BotBranch { bot = fn, chats = fn?, selected = fn?, on_click = fn?,
---               compact = bool?, on_new_chat = fn?, on_chat = fn?,
---               on_thread = fn? }
+--               compact = bool?, on_new_chat = fn?, on_chat = fn? }
 --
 -- `BotBranch` is the row and what hangs under it: the chats the person talks
--- to the bot in, its main conversation first, each with the threads it started
--- nested beneath it (issue #180: a bot is an identity, a chat is a
--- conversation the person has with it, a thread is work it handed out). Its
--- `+` makes one more chat (`on_new_chat`); a chat row opens that chat and a
--- thread row its work.
+-- to the bot in, its main conversation first (issue #180: a bot is an identity,
+-- a chat is a conversation the person has with it). Its `+` makes one more
+-- chat (`on_new_chat`); a chat row opens that chat. Threads are execution
+-- internals and hang under no row of the sidebar (issue #211): their work is
+-- read where it was asked for, in the chat that started them.
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
@@ -78,7 +77,8 @@ export type Props = {
 }
 
 -- One chat the person talks to a bot in (issue #180): its own title, state and
--- unread count, and the threads it started nested under it.
+-- unread count, and how many of its threads run now (its ring's count, not a
+-- row of its own: issue #211).
 export type Chat = {
 	id: string,
 	title: string?,
@@ -86,30 +86,20 @@ export type Chat = {
 	unread: number?,
 	subagents: number?,
 	created: number?,
-	threads: { Thread }?,
-}
-
-export type Thread = {
-	id: string,
-	title: string?,
-	status: status.Kind?,
-	created: number?,
 }
 
 export type BranchProps = {
 	bot: () -> Bot,
 	chats: (() -> { Chat })?,
 	selected: (() -> boolean)?,
-	-- (Which session is open, by id: a chat of the bot or a thread it started
-	-- is picked out like any other row, not only the main conversation.)
+	-- (Which session is open, by id: any chat of the bot is picked out like
+	-- any other row, not only the main conversation.)
 	open: ((id: string) -> boolean)?,
 	on_click: (() -> ())?,
 	compact: boolean?,
 	on_new_chat: (() -> ())?,
 	-- (A chat of it opened: the chat's own conversation.)
 	on_chat: ((chat: Chat) -> ())?,
-	-- (A thread it started opened: where its work is read.)
-	on_thread: ((thread: Thread) -> ())?,
 }
 
 -- A state's tone: what needs the person first, an agent at work after it.
@@ -299,25 +289,15 @@ function M.BotRow(props: Props): Node
 end
 
 -- Where the bots' rows start their branches: the centre of a row's leading
--- slot (a 22-point avatar in the row's 30), and the elbow's bend to the row
--- under it.
+-- slot (a 22-point avatar in the row's 30).
 local BOT_TRUNK = 15
-local BEND = 6
--- (How far a chat's own lead sits from its row's start: the slot its glyph
--- occupies, which is where its threads' trunk stands.)
-local LEAD = SessionRow.SLOT
 -- (Where a row's elbow ends, a little before what starts the row — the break
 -- a session row under its group keeps between the branch's tip and its mark
 -- (ds/session_row's `on_tree`, `lead_at`): at a chat's 14-point glyph, centred
--- in the row's slot, and at a thread's words, which start at their own inset
--- since a thread leads with no glyph.)
+-- in the row's slot.)
 local MARK_LEAD = (SessionRow.SLOT - 14) / 2
-local function words_lead(): number
-	return (ui.theme.get("space.2") :: number?) or 8
-end
 
--- A chat's row, hung off the bot's trunk; the threads it started hang off
--- its own (issue #180).
+-- A chat's row, hung off the bot's trunk (issue #180).
 local function chat_tree(last: () -> boolean): SessionRow.Tree
 	return {
 		trunk = function(): number
@@ -330,24 +310,9 @@ local function chat_tree(last: () -> boolean): SessionRow.Tree
 	}
 end
 
-local function thread_tree(last: () -> boolean): SessionRow.Tree
-	return {
-		trunk = function(): number
-			return BOT_TRUNK + BEND + LEAD
-		end,
-		last = last,
-		-- (The bot's own trunk runs on past this row while another row
-		-- follows it; the last one ends where its chats do.)
-		through = function(): { number }
-			return if last() then {} else { BOT_TRUNK }
-		end,
-	}
-end
-
 -- A bot's own row, and under it the chats the person talks to it in (its main
--- conversation first), each with the threads it started beneath it — issue
--- #180's tree. The bot's row is where the bot is opened, a chat's where that
--- conversation is, a thread's where its work is read.
+-- conversation first) — issue #180's tree, and chats only (issue #211). The
+-- bot's row is where the bot is opened, a chat's where that conversation is.
 function M.BotBranch(props: BranchProps): Node
 	local bot = props.bot
 	local compact = props.compact == true
@@ -365,60 +330,6 @@ function M.BotBranch(props: BranchProps): Node
 			end
 		end
 		return c
-	end
-	-- (Its threads, in the order the engine lists them.)
-	local function thread_row(t: Thread, last: () -> boolean): Node
-		local tree = thread_tree(last)
-		local body = SessionRow.Frame {
-			name = function(): string
-				return t.title or ""
-			end,
-			leads = function(): boolean
-				return false
-			end,
-			words = ui.row {
-				-- (Where its words start: what its branch ends before, and
-				-- what a test reads the depth of a thread by.)
-				id = `bot-thread-{t.id}-words`,
-				w_full = true,
-				items = "center",
-				gap = "$zeron.space.tight",
-				SessionRow.label(function(): string
-					return t.title or ""
-				end, function(): boolean
-					return t.status ~= nil
-				end),
-				ui.div { grow = 1, min_w = 0 },
-				ui.show(function(): boolean
-					return t.status ~= nil
-				end, status.StatusIcon {
-					kind = function(): status.Kind
-						return t.status or "idle"
-					end,
-					size = 12,
-				}),
-			},
-			h = SessionRow.SLOT,
-			center = true,
-			indent = function(): number
-				return SessionRow.gutter(tree)
-			end,
-			selected = if props.open
-				then function(): boolean
-					return (props.open :: any)(t.id)
-				end
-				else nil,
-			on_click = if props.on_thread
-				then function()
-					(props.on_thread :: any)(t)
-				end
-				else nil,
-			class = "bot-thread-row",
-			id = `bot-thread-{t.id}`,
-		}
-		return SessionRow.on_tree(body, function(): SessionRow.Tree
-			return tree
-		end, words_lead, 0, `bot-thread-{t.id}-line`)
 	end
 	local function chat_row(c: Chat, last: () -> boolean): Node
 		local tree = chat_tree(last)
@@ -485,27 +396,12 @@ function M.BotBranch(props: BranchProps): Node
 			local all = listed()
 			return #all > 0 and all[#all].id == c.id
 		end
-		local function threads(): { Thread }
-			local now = current(c).threads
-			return if now then now :: { Thread } else {}
-		end
-		local thread_list = ui.computed(threads)
 		return ui.column {
 			id = `bot-chat-{c.id}-branch`,
 			w_full = true,
 			shrink = 0,
 			gap = 0,
-			chat_row(c, function(): boolean
-				return is_last() and #thread_list:get() == 0
-			end),
-			ui.each(thread_list, function(t: Thread): Node
-				return thread_row(t, function(): boolean
-					local all = threads()
-					return is_last() and #all > 0 and all[#all].id == t.id
-				end)
-			end, { key = function(t: Thread): string
-				return t.id
-			end, w_full = true, gap = 0 }),
+			chat_row(c, is_last),
 		}
 	end
 	return ui.column {
