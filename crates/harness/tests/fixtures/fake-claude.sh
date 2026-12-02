@@ -768,6 +768,13 @@ case "$first" in
   emit '{"type":"result","subtype":"error_max_turns","errors":[],"usage":{"input_tokens":1,"output_tokens":2},"session_id":"sess-err"}'
   ;;
 
+*scenario:old-cli*)
+  # A CLI too old for the flags every launch passes: it exits on the first
+  # unknown option (the MacBook's live error, issue #204). Never a turn.
+  echo "error: unknown option '--include-partial-messages'" >&2
+  exit 1
+  ;;
+
 *)
   emit '{"type":"result","subtype":"error_during_execution","errors":["unknown scenario"],"usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-x"}'
   ;;

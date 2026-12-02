@@ -102,6 +102,82 @@ async fn run_to_end(
     .expect("run finished in time")
 }
 
+/// A wrapper around the fake CLI that also answers `--version`: the probe the
+/// harness makes before launching (and reads again for its guidance).
+fn versioned_wrapper(dir: &std::path::Path, version: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("claude");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version) echo '{version} (Claude Code)'; exit 0 ;; esac\nexec '{}' \"$@\"\n",
+            fixture_path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A CLI whose `--version` is below the minimum is refused before it can run
+/// a turn, with the binary, its version, the requirement and the update.
+#[tokio::test]
+async fn an_old_cli_is_refused_before_it_runs_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = versioned_wrapper(dir.path(), "2.0.9");
+    let harness = ClaudeHarness::new().with_executable(exe);
+    let (controls, _steer, _token) = controls("A");
+    let message = match harness.run(request("scenario:happy"), controls).await {
+        Ok(_) => panic!("an out-of-date CLI must not start a run"),
+        Err(error) => error.to_string(),
+    };
+    assert!(message.contains("Claude Code 2.0.9"), "{message}");
+    assert!(
+        message.contains("older than Claude Code 2.1.0"),
+        "{message}"
+    );
+    assert!(
+        message.contains("npm install -g @anthropic-ai/claude-code@latest"),
+        "{message}"
+    );
+}
+
+/// A CLI that exits on `--include-partial-messages` (the MacBook's error)
+/// ends the turn with the update guidance, not the raw usage error.
+#[tokio::test]
+async fn an_unknown_option_exit_becomes_update_guidance() {
+    let (controls, _steer, _token) = controls("A");
+    let events = run_to_end(&harness(), request("scenario:old-cli"), controls).await;
+    let error = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Done {
+                status: DoneStatus::Errored,
+                error,
+                ..
+            } => error.clone(),
+            _ => None,
+        })
+        .expect("the run ends errored");
+    assert!(
+        error.contains("older than Claude Code 2.1.0"),
+        "{error}"
+    );
+    assert!(
+        error.contains("passes --include-partial-messages on every run"),
+        "{error}"
+    );
+    assert!(
+        error.contains("npm install -g @anthropic-ai/claude-code@latest"),
+        "{error}"
+    );
+    // It names the binary that failed, not just "claude".
+    assert!(
+        error.contains(fixture_path().to_string_lossy().as_ref()),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn happy_path_normalizes_events_and_tags_subagents() {
     let (controls, _steer, _token) = controls("A");
