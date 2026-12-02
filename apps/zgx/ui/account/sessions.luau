@@ -51,7 +51,7 @@
 --                          has them now ({ pinned, sections })
 --
 -- A chat: { id, title, project?, device, branch?, cwd?, status?, updated,
--- created, harness?, agent?, model? }: `status` the sidebar's state
+-- created, harness?, agent?, model?, empty? }: `status` the sidebar's state
 -- ("working", "waiting" on background work that will wake it, "input",
 -- "failed", "done"), nil idle; `updated` and `created`
 -- Unix seconds; `agent` ds.Mark's name for its harness. A project: { id,
@@ -95,6 +95,9 @@ export type Chat = {
 	-- the "finished" chime rings on moving (screens/settings/chimes).
 	turn: string?,
 	turn_fresh: boolean?,
+	-- Nothing has been said in it yet (its row has no `lastMessageAt`): the
+	-- chat a bot's `+` opens instead of making another empty one (issue #212).
+	empty: boolean?,
 }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)

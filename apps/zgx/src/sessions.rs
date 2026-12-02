@@ -215,6 +215,9 @@ struct RowWith {
     /// The last turn its agent finished, as its session row marks it
     /// (`lastCompletedTurn`): what a "finished" chime rings on moving.
     turn: Option<String>,
+    /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+    /// `+` opens instead of making another empty one (issue #212).
+    empty: bool,
 }
 
 /// A session row's finished turn, and whether the row is fresh: written in
@@ -663,6 +666,8 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         known_project: false,
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
+        // (A child is made to be briefed: nothing empty about it.)
+        empty: false,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -741,6 +746,7 @@ fn top_row(
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
+        empty: c["lastMessageAt"].is_null(),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -768,6 +774,9 @@ fn top_row(
         // shipping app's sidebar does.
         ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
         ("status", with.status.map_or(Value::Nil, Value::from)),
+        // (Nothing said in it yet: the chat a bot's `+` opens rather than
+        // making another empty one, issue #212.)
+        ("empty", Value::from(with.empty)),
         ("updated", Value::from(updated as f64)),
         ("created", Value::from(created as f64)),
         ("harness", opt(harness)),
@@ -2976,6 +2985,9 @@ mod tests {
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
         assert_eq!(p.field("working_side_chats").and_then(|n| n.as_f64()), Some(1.));
         assert_eq!(p.field("running_subagents").and_then(|n| n.as_f64()), Some(2.));
+        // (Nothing said in it yet — no `lastMessageAt`: the chat a bot's `+`
+        // opens rather than making another empty one, issue #212.)
+        assert!(p.field("empty").is_some_and(zgx_script::Value::truthy));
     }
 
     #[test]
