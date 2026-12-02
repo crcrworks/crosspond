@@ -274,6 +274,78 @@ impl Rig {
         );
         chat_id
     }
+
+    /// The same call as an agent running in `chat` (what a bot's own MCP
+    /// server does).
+    async fn as_agent(
+        &self,
+        chat: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        zeron_rpc::memory_client(zeron_rpc::agent_service(
+            self.core.rpc_service(),
+            chat.to_owned(),
+        ))
+        .call(method, params)
+        .await
+        .map_err(|error| error.to_string())
+    }
+
+    /// One more chat of `bot`, as the app's `+` makes it (issue #180).
+    async fn new_chat(&self, bot_id: &str) -> String {
+        let created = self
+            .rpc(methods::NEW_BOT_CHAT, json!({ "botId": bot_id }))
+            .await
+            .expect("newBotChat");
+        created["chatId"]
+            .as_str()
+            .expect("the new chat's id")
+            .to_string()
+    }
+
+    /// A bot with its conversation, as a client makes one (no instructions).
+    async fn bot_chat(&self, id: &str, name: &str) -> String {
+        let chat_id = format!("{id}-chat");
+        self.rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": id,
+                "name": name,
+                "backend": Self::binding(),
+                "conversationChatId": chat_id,
+            }),
+        )
+        .await
+        .expect("createBot");
+        self.rpc(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "deviceId": self.core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+        self.core
+            .workspace
+            .rename_chat(&chat_id, name)
+            .expect("pre-title so no title run starts");
+        chat_id
+    }
+
+    /// The transcript a chat holds, as the client reads it.
+    fn entries(&self, chat_id: &str) -> Vec<zeron_doc::SessionMessageEntry> {
+        self.core
+            .doc_host
+            .open(chat_id)
+            .expect("open chat")
+            .doc()
+            .read_entries()
+            .unwrap_or_default()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1233,4 +1305,202 @@ async fn the_bot_default_is_checked_and_survives_a_restart() {
     assert_eq!(read["backend"]["model"], "mock-1");
     assert_eq!(read["backend"]["reasoning"], "high");
     second.core.shutdown().await;
+}
+
+/// Issue #180: a bot the person talks to in more than one chat. Each chat runs
+/// the bot's whole identity (its instructions, memory, skills, MCP servers and
+/// binding) and keeps its own transcript and turn order; the bot's main
+/// conversation stays the default address for work that names no chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_chat_of_a_bot_runs_as_the_bot_with_its_own_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig
+        .bot_with_instructions("ada", "Always name the pond.")
+        .await;
+    let second = rig
+        .new_chat("ada")
+        .await;
+
+    // The chat belongs to the bot, is a user-facing chat of it (not a thread),
+    // runs the bot's binding, and works in the bot's home.
+    let row = rig.core.workspace.chat(&second).unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        row.bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Chat),
+        "a second chat is a user-facing chat, not a thread"
+    );
+    assert_eq!(row.parent_chat_id, None);
+    let home = zeron_engine::bots::BotStore::home_cwd("ada");
+    assert_eq!(row.cwd.as_deref(), Some(home.as_str()));
+    let config = row.config.clone().expect("its config");
+    assert_eq!(config.model.as_deref(), Some("mock-1"));
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+    // Its own name, not the bot's: a chat titled after the bot would read as
+    // the bot's main conversation in a tree under it.
+    let title = row.title.clone().unwrap_or_default();
+    assert!(title.starts_with("Ada"), "{title:?}");
+
+    // The bot's main conversation did not move.
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert_eq!(bot.conversation_chat_id.as_deref(), Some(main.as_str()));
+
+    // A turn in the second chat is the bot's own: same identity, same voice.
+    rig.send(&second, "what are you working on?").await;
+    let prompt = rig.last_prompt();
+    assert!(
+        prompt.starts_with("You are Ada, a Crosspond bot."),
+        "identity section missing: {prompt}"
+    );
+    assert!(prompt.contains("Always name the pond."));
+    assert!(prompt.contains("## Memory"));
+    assert!(prompt.contains("## Your voice"), "{prompt}");
+    assert!(prompt.ends_with("what are you working on?"));
+    assert_eq!(rig.last_run().model.as_deref(), Some("mock-1"));
+
+    // Transcripts and turn order are its own: the words are in the second chat
+    // and nowhere else.
+    let asked = "what are you working on?";
+    assert!(
+        rig.entries(&second)
+            .iter()
+            .any(|entry| entry.parts.iter().any(|part| matches!(
+                part,
+                zeron_doc::MessagePart::Text { text, .. } if text.contains(asked)
+            ))),
+        "the turn is in the chat it was asked in"
+    );
+    assert!(
+        !rig.entries(&main)
+            .iter()
+            .any(|entry| entry.parts.iter().any(|part| matches!(
+                part,
+                zeron_doc::MessagePart::Text { text, .. } if text.contains(asked)
+            ))),
+        "nothing bled into the bot's main conversation"
+    );
+
+    // A binding change reaches every chat the person talks to the bot in, not
+    // only the main conversation.
+    rig.rpc(
+        methods::SET_BOT_BINDING,
+        json!({
+            "botId": "ada",
+            "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+        }),
+    )
+    .await
+    .expect("setBotBinding");
+    let row = rig.core.workspace.chat(&second).unwrap().unwrap();
+    assert_eq!(
+        row.config.as_ref().and_then(|config| config.model.as_deref()),
+        Some("mock-narrow")
+    );
+
+    // An archived bot takes no more chats.
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .await
+        .expect("setBotArchived");
+    let refused = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect_err("an archived bot takes no new chat");
+    assert!(refused.contains("archived"), "{refused}");
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #180: a thread the bot starts from a second chat nests under that
+/// chat, not under its main conversation — and is a thread, not a chat listed
+/// beside the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_started_from_a_second_chat_nests_under_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+    let second = rig.new_chat("ada").await;
+
+    let thread = rig
+        .as_agent(
+            &second,
+            methods::SPAWN_BOT_THREAD,
+            json!({ "brief": "fix the parser", "title": "Fix the parser" }),
+        )
+        .await
+        .expect("spawnBotThread from the second chat");
+    let child = thread["childChatId"].as_str().expect("a child chat").to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        row.bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Thread),
+        "a worker is a thread under the chat that started it"
+    );
+    assert_eq!(
+        row.parent_chat_id.as_deref(),
+        Some(second.as_str()),
+        "it nests under the chat it was started from"
+    );
+    assert_ne!(row.parent_chat_id.as_deref(), Some(main.as_str()));
+
+    // It is not a second main conversation, and the bot still has one.
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert_eq!(bot.conversation_chat_id.as_deref(), Some(main.as_str()));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #180, requirement 3: an answer comes back to the chat the question was
+/// asked in, while anything that names no chat keeps going to the bot's main
+/// conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_returns_to_the_chat_it_was_asked_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_main = rig.bot_with_instructions("ada", "Be terse.").await;
+    let ada_second = rig.new_chat("ada").await;
+    let pond_chat = rig.bot_chat("pond", "Pond").await;
+
+    // Asked from the second chat: the question lands in Pond's own
+    // conversation (the default address), which is where Pond reads it.
+    let asked = rig
+        .as_agent(
+            &ada_second,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "is the parser fix in?", "expectsReply": true }),
+        )
+        .await
+        .expect("a question from the second chat");
+    assert_eq!(
+        asked["chatId"].as_str(),
+        Some(pond_chat.as_str()),
+        "mail to a bot lands in its main conversation"
+    );
+    let expectation = asked["expectationId"].as_str().expect("a wait").to_string();
+
+    // Answered: the answer goes back to Ada's second chat, not to her main
+    // conversation.
+    let answered = rig
+        .as_agent(
+            &pond_chat,
+            methods::MESSAGE_BOT,
+            json!({
+                "bot": "ada",
+                "text": "it is in",
+                "reply": true,
+                "expectationId": expectation,
+            }),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(
+        answered["chatId"].as_str(),
+        Some(ada_second.as_str()),
+        "the answer returns to the chat the question came from"
+    );
+    assert_eq!(answered["expectationClosed"].as_str(), Some(expectation.as_str()));
+    assert_ne!(answered["chatId"].as_str(), Some(ada_main.as_str()));
+
+    rig.core.shutdown().await;
 }

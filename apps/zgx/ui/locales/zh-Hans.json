@@ -1184,7 +1184,10 @@
     "bot_row": {
       "bots": "Bots",
       "a_bot": "A bot",
-      "context": "Context used"
+      "context": "Context used",
+      "new_chat": "与该机器人新建对话",
+      "chat": "对话",
+      "thread": "线程"
     },
     "speaker_card": {
       "label": "{name} 的发言",

@@ -236,6 +236,13 @@ function M.rename_bot(bot: string, name: string): any
 	return ui.call("sessions.rename_bot", { bot = bot, name = name })
 end
 
+-- One more chat with a bot (`NewBotChat`, issue #180): its id. The chat runs
+-- the bot's identity (`SetBotBinding`'s binding), so there is nothing else to
+-- choose; its title is the bot's own name and a number unless `title` says.
+function M.new_bot_chat(bot: string, title: string?): any
+	return ui.call("sessions.new_bot_chat", { bot = bot, title = title })
+end
+
 function M.mention(chat: string, text: string, title: string?): any
 	return ui.call("sessions.mention", { chat = chat, text = text, title = title })
 end

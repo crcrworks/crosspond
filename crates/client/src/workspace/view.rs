@@ -128,11 +128,18 @@ pub struct SessionRow {
     /// ([`Chat::bot_id`]). `None` on every chat a person started, and on rows
     /// written before bots existed (they read as the person's own).
     pub bot_id: Option<String>,
-    /// This row is that bot's one persistent conversation
-    /// (`Bot::conversation_chat_id` — where its results and turns land).
+    /// This row is that bot's one main conversation
+    /// (`Bot::conversation_chat_id` — the default address for automations,
+    /// notifications and work that names no chat).
     pub is_bot_conversation: bool,
+    /// This row is one of the chats the person talks to the bot in: its main
+    /// conversation, or another chat made under it ([`zeron_proto::BotChatKind`],
+    /// issue #180). Its identity — prompt, memory, skills, MCP servers,
+    /// backend — is the bot's; its transcript, session and turn order are its
+    /// own. Chats of one bot read as a tree, the main conversation first.
+    pub is_bot_user_chat: bool,
     /// This row is a thread the bot started: a child chat carrying its id,
-    /// parented by its conversation ([`zeron_proto::bot_thread`]).
+    /// parented by the chat or task that owns it ([`zeron_proto::bot_thread`]).
     /// Device-local thread ledgers are *not* folded in here — the app reads
     /// them through `ListBotThreads`.
     pub is_bot_child_thread: bool,
@@ -547,6 +554,7 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.child_asks.hash(&mut h);
     row.bot_id.hash(&mut h);
     row.is_bot_conversation.hash(&mut h);
+    row.is_bot_user_chat.hash(&mut h);
     row.is_bot_child_thread.hash(&mut h);
     h.finish()
 }
@@ -608,6 +616,12 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
             .get(chat.id.as_str())
             .is_some_and(|at| *at == bot_id)
     });
+    // A chat the person talks to the bot in (issue #180): the bot's main
+    // conversation, or another chat made under it. Everything else carrying the
+    // bot's id is a thread it started — including rows written before the kind
+    // existed, which only a main conversation could be one of.
+    let is_bot_user_chat = is_bot_conversation
+        || (chat.bot_id.is_some() && chat.bot_chat_kind == Some(zeron_proto::BotChatKind::Chat));
     let waits_on_process = indicator == ChatIndicator::Waiting
         && zeron_proto::view::waiting(session, cx.now)
             .is_some_and(|w| w.on.iter().any(|on| on.kind == WaitingKind::Process));
@@ -711,7 +725,8 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         woke_at_ms,
         waits_on_process,
         is_bot_conversation,
-        is_bot_child_thread: chat.bot_id.is_some() && !is_bot_conversation,
+        is_bot_user_chat,
+        is_bot_child_thread: chat.bot_id.is_some() && !is_bot_user_chat,
         bot_id: chat.bot_id.clone(),
     };
     row.revision = hash_row(&row);
@@ -1077,6 +1092,11 @@ mod tests {
                 {"id": "chat-work", "deviceId": "mac", "title": "Fix the parser",
                  "archived": false, "botId": "ada", "parentChatId": "chat-ada",
                  "createdAt": "2026-11-03T00:00:00Z"},
+                // Another chat the person made under the bot (issue #180): its
+                // own transcript, the bot's identity, no parent.
+                {"id": "chat-ada-2", "deviceId": "mac", "title": "Ada 2",
+                 "archived": false, "botId": "ada", "botChatKind": "chat",
+                 "createdAt": "2026-11-03T12:00:00Z"},
                 // A person's own chat.
                 {"id": "chat-mine", "deviceId": "mac", "title": "Mine", "archived": false,
                  "createdAt": "2026-11-04T00:00:00Z"}
@@ -1117,12 +1137,21 @@ mod tests {
         let conversation = snapshot.session("chat-ada").unwrap();
         assert_eq!(conversation.bot_id.as_deref(), Some("ada"));
         assert!(conversation.is_bot_conversation);
+        assert!(conversation.is_bot_user_chat);
         assert!(!conversation.is_bot_child_thread);
+
+        // A second chat of the same bot is a user-facing chat, not a thread —
+        // and it is not the main conversation.
+        let second = snapshot.session("chat-ada-2").unwrap();
+        assert_eq!(second.bot_id.as_deref(), Some("ada"));
+        assert!(second.is_bot_user_chat);
+        assert!(!second.is_bot_conversation);
+        assert!(!second.is_bot_child_thread);
 
         let thread = snapshot.session("chat-work").unwrap();
         assert_eq!(thread.bot_id.as_deref(), Some("ada"));
         assert!(thread.is_bot_child_thread, "a bot's child thread is classified by metadata");
-        assert!(!thread.is_bot_conversation);
+        assert!(!thread.is_bot_conversation && !thread.is_bot_user_chat);
         assert_eq!(thread.parent_chat_id.as_deref(), Some("chat-ada"));
 
         let mine = snapshot.session("chat-mine").unwrap();

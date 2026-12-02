@@ -357,6 +357,18 @@ pub struct Chat {
     /// bots existed (all read as the person's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
+    /// What a bot's chat is to its bot: a user-facing conversation the
+    /// person talks to it in, or an execution thread it started. Absent on
+    /// chats a person started, and on rows written before a bot could own
+    /// more than one chat (see [`Chat::is_bot_user_chat`] for how those
+    /// read). A value from a newer peer this build doesn't know decodes to
+    /// `None` rather than costing the row.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_bot_chat_kind"
+    )]
+    pub bot_chat_kind: Option<BotChatKind>,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).
@@ -609,6 +621,54 @@ where
     Ok(value.as_ref().and_then(serde_json::Value::as_str).and_then(ChildKind::parse))
 }
 
+/// What a bot's chat is to its bot ([`Chat::bot_chat_kind`]).
+///
+/// A bot owns one identity — its home, its memory, its skills, its MCP
+/// servers and its backend — and any number of *user-facing chats*: separate
+/// conversational contexts that all run as that bot. Its main conversation
+/// (`Bot::conversation_chat_id`) is the first of them and the default address
+/// for work that did not come from a more specific chat. An execution thread
+/// it started ([`Chat::parent_chat_id`]) is not a chat the person talks to:
+/// it belongs to the chat or task that needed the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BotChatKind {
+    /// A user-facing conversation with the bot: its main conversation, or
+    /// another chat the person made under it.
+    Chat,
+    /// An execution thread the bot started (ADR 0006): a worker, nested
+    /// under the chat or task that owns it rather than listed beside the
+    /// person's chats.
+    Thread,
+}
+
+impl BotChatKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotChatKind::Chat => "chat",
+            BotChatKind::Thread => "thread",
+        }
+    }
+
+    /// The kind a stored value names; `None` for one this build doesn't know.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "chat" => Some(BotChatKind::Chat),
+            "thread" => Some(BotChatKind::Thread),
+            _ => None,
+        }
+    }
+}
+
+/// Decode `botChatKind` leniently, as [`lenient_child_kind`] does.
+pub fn lenient_bot_chat_kind<'de, D>(deserializer: D) -> Result<Option<BotChatKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.as_ref().and_then(serde_json::Value::as_str).and_then(BotChatKind::parse))
+}
+
 impl Chat {
     /// A session the user sees in chat lists: neither another chat's worker
     /// (`parent_chat_id`) nor a hidden voice orchestrator.
@@ -619,6 +679,32 @@ impl Chat {
     /// True when this chat syncs over the chat2 dumb relay.
     pub fn on_chat2(&self) -> bool {
         self.room_gen.unwrap_or(1) >= 2
+    }
+
+    /// Whether this chat is a user-facing conversation of the bot it belongs
+    /// to, rather than an execution thread that bot started.
+    ///
+    /// `main_conversation` is the bot's `conversation_chat_id` when the
+    /// caller has the bot row at hand. Rows written before a bot could own
+    /// several chats carry no kind, and read as they always did: the main
+    /// conversation is a chat, every other bot-owned chat is a thread. A
+    /// chat with no `bot_id` is nobody's conversation — the person's own.
+    pub fn is_bot_user_chat(&self, main_conversation: Option<&str>) -> bool {
+        if self.bot_id.is_none() {
+            return false;
+        }
+        match self.bot_chat_kind {
+            Some(BotChatKind::Chat) => true,
+            Some(BotChatKind::Thread) => false,
+            None => main_conversation == Some(self.id.as_str()),
+        }
+    }
+
+    /// The bot this chat is a user-facing conversation of, with the bot row
+    /// consulted (its archived state is not checked here).
+    pub fn is_bot_user_chat_of(&self, bot: &Bot) -> bool {
+        self.bot_id.as_deref() == Some(bot.id.as_str())
+            && self.is_bot_user_chat(bot.conversation_chat_id.as_deref())
     }
 }
 

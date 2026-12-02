@@ -1164,6 +1164,7 @@ mod tests {
 
     fn chat(id: &str, title: Option<&str>) -> Chat {
         Chat {
+            bot_chat_kind: None,
             id: id.into(),
             device_id: "dev".into(),
             title: title.map(str::to_owned),

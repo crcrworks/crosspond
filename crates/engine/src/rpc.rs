@@ -4873,6 +4873,7 @@ impl RpcService for EngineRpc {
             methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),
             methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),
+            methods::NEW_BOT_CHAT => self.new_bot_chat(params),
             methods::LINK_BOT_PROJECT => self.link_bot_project(params),
             methods::UNLINK_BOT_PROJECT => self.unlink_bot_project(params),
             methods::MEMORY_SEARCH => self.memory_search(params),

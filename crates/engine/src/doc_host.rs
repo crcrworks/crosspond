@@ -2018,9 +2018,11 @@ impl DocHost {
         }
         // Nobody's own conversation: the collaboration section below is what
         // tells it how to work here, so the main-conversation instructions
-        // (create_thread, mail) stay out.
+        // (create_thread, mail) stay out. A bot may own several chats the
+        // person talks to it in (issue #180), and each of them is one: its
+        // main conversation and the additional ones alike.
         let main_conversation =
-            collaboration.is_none() && bot.conversation_chat_id.as_deref() == Some(chat_id);
+            collaboration.is_none() && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
         // row is gone costs its line, not the prompt.
@@ -6707,9 +6709,10 @@ impl DocHost {
         let Ok(Some(bot)) = workspace.bot(bot_id) else {
             return;
         };
-        // The conversation, not a thread the bot spawned: those inherit or
-        // are pinned from the registry, per spawn.
-        if bot.conversation_chat_id.as_deref() != Some(chat_id)
+        // A chat the person talks to the bot in, not a thread it spawned:
+        // those inherit or are pinned from the registry, per spawn. Every one
+        // of a bot's user-facing chats follows the default (issue #180).
+        if !chat.is_bot_user_chat(bot.conversation_chat_id.as_deref())
             || crate::bots::pins_model(&bot.backend)
         {
             return;

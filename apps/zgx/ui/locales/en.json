@@ -1184,7 +1184,10 @@
     "bot_row": {
       "bots": "Bots",
       "a_bot": "A bot",
-      "context": "Context used"
+      "context": "Context used",
+      "new_chat": "New chat with this bot",
+      "chat": "Chat",
+      "thread": "Thread"
     },
     "speaker_card": {
       "label": "{name}'s message",

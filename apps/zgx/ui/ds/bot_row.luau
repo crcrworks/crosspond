@@ -18,7 +18,18 @@
 -- the handle is clipped rather than laid under them — so nothing trailing
 -- ever moves the handle away from the name or draws over it.
 --
---   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool? }
+--   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool?,
+--            on_new_chat = fn? }
+--   BotBranch { bot = fn, chats = fn?, selected = fn?, on_click = fn?,
+--               compact = bool?, on_new_chat = fn?, on_chat = fn?,
+--               on_thread = fn? }
+--
+-- `BotBranch` is the row and what hangs under it: the chats the person talks
+-- to the bot in, its main conversation first, each with the threads it started
+-- nested beneath it (issue #180: a bot is an identity, a chat is a
+-- conversation the person has with it, a thread is work it handed out). Its
+-- `+` makes one more chat (`on_new_chat`); a chat row opens that chat and a
+-- thread row its work.
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
@@ -34,6 +45,7 @@ local Avatar = require("@self/avatar")
 local badge = require("@self/badge")
 local FadeText = require("@self/fade_text")
 local Icon = require("@self/icon")
+local IconButton = require("@self/icon_button")
 local SessionRow = require("@self/session_row")
 local locale = require("@self/locale")
 local status = require("@self/status")
@@ -61,6 +73,40 @@ export type Props = {
 	selected: (() -> boolean)?,
 	on_click: (() -> ())?,
 	compact: boolean?,
+	-- (One more chat with this bot: the `+` at the row's end, issue #180.)
+	on_new_chat: (() -> ())?,
+}
+
+-- One chat the person talks to a bot in (issue #180): its own title, state and
+-- unread count, and the threads it started nested under it.
+export type Chat = {
+	id: string,
+	title: string?,
+	status: status.Kind?,
+	unread: number?,
+	subagents: number?,
+	created: number?,
+	threads: { Thread }?,
+}
+
+export type Thread = {
+	id: string,
+	title: string?,
+	status: status.Kind?,
+	created: number?,
+}
+
+export type BranchProps = {
+	bot: () -> Bot,
+	chats: (() -> { Chat })?,
+	selected: (() -> boolean)?,
+	on_click: (() -> ())?,
+	compact: boolean?,
+	on_new_chat: (() -> ())?,
+	-- (A chat of it opened: the chat's own conversation.)
+	on_chat: ((chat: Chat) -> ())?,
+	-- (A thread it started opened: where its work is read.)
+	on_thread: ((thread: Thread) -> ())?,
 }
 
 -- A state's tone: what needs the person first, an agent at work after it.
@@ -208,6 +254,22 @@ function M.BotRow(props: Props): Node
 				SessionRow.subagents(function(): number
 					return bot().subagents or 0
 				end),
+				-- (One more chat with it: the control that makes one, issue
+				-- #180. Last before the corner, so the state, the unread
+				-- count and the ring stay where they were.)
+				if compact or props.on_new_chat == nil
+					then nil
+					else IconButton.IconButton {
+						icon = "plus",
+						label = locale.t("ds.bot_row.new_chat"),
+						tooltip = locale.s("ds.bot_row.new_chat"),
+						size = "sm",
+						tone = "quiet",
+						id = `bot-new-chat-{bot().id}`,
+						on_click = function()
+							(props.on_new_chat :: any)()
+						end,
+					},
 				corner(bot),
 			},
 		},
@@ -230,6 +292,213 @@ function M.BotRow(props: Props): Node
 		selected = props.selected,
 		on_click = props.on_click,
 		class = "bot-row",
+	}
+end
+
+-- Where the bots' rows start their branches: the centre of a row's leading
+-- slot (a 22-point avatar in the row's 30), and the elbow's bend to the row
+-- under it.
+local BOT_TRUNK = 15
+local BEND = 6
+-- (How far a chat's own lead sits from its row's start: the slot its glyph
+-- occupies, which is where its threads' trunk stands.)
+local LEAD = SessionRow.SLOT
+
+-- A chat's row, hung off the bot's trunk; the threads it started hang off
+-- its own (issue #180).
+local function chat_tree(last: () -> boolean): SessionRow.Tree
+	return {
+		trunk = function(): number
+			return BOT_TRUNK
+		end,
+		last = last,
+		through = function(): { number }
+			return {}
+		end,
+	}
+end
+
+local function thread_tree(last: () -> boolean): SessionRow.Tree
+	return {
+		trunk = function(): number
+			return BOT_TRUNK + BEND + LEAD
+		end,
+		last = last,
+		through = function(): { number }
+			return { BOT_TRUNK }
+		end,
+	}
+end
+
+-- A bot's own row, and under it the chats the person talks to it in (its main
+-- conversation first), each with the threads it started beneath it — issue
+-- #180's tree. The bot's row is where the bot is opened, a chat's where that
+-- conversation is, a thread's where its work is read.
+function M.BotBranch(props: BranchProps): Node
+	local bot = props.bot
+	local compact = props.compact == true
+	local function listed(): { Chat }
+		local now = props.chats
+		return if now then now() else {}
+	end
+	-- (Its chats as the shell hands them over: followed in place, so a chat
+	-- made under the bot appears without the row being built again.)
+	local chat_list = ui.computed(listed)
+	local function current(c: Chat): Chat
+		for _, now in listed() do
+			if now.id == c.id then
+				return now
+			end
+		end
+		return c
+	end
+	-- (Its threads, in the order the engine lists them.)
+	local function thread_row(t: Thread, last: () -> boolean): Node
+		local tree = thread_tree(last)
+		local body = SessionRow.Frame {
+			name = function(): string
+				return t.title or ""
+			end,
+			leads = function(): boolean
+				return false
+			end,
+			words = ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$zeron.space.tight",
+				SessionRow.label(function(): string
+					return t.title or ""
+				end, function(): boolean
+					return t.status ~= nil
+				end),
+				ui.div { grow = 1, min_w = 0 },
+				ui.show(function(): boolean
+					return t.status ~= nil
+				end, status.StatusIcon {
+					kind = function(): status.Kind
+						return t.status or "idle"
+					end,
+					size = 12,
+				}),
+			},
+			h = SessionRow.SLOT,
+			center = true,
+			indent = function(): number
+				return SessionRow.gutter(tree)
+			end,
+			on_click = if props.on_thread
+				then function()
+					(props.on_thread :: any)(t)
+				end
+				else nil,
+			class = "bot-thread-row",
+			id = `bot-thread-{t.id}`,
+		}
+		return SessionRow.on_tree(body, function(): SessionRow.Tree
+			return tree
+		end, function(): number
+			return SessionRow.SLOT
+		end, 0)
+	end
+	local function chat_row(c: Chat, last: () -> boolean): Node
+		local tree = chat_tree(last)
+		local body = SessionRow.Frame {
+			name = function(): string
+				return current(c).title or ""
+			end,
+			leads = function(): boolean
+				return true
+			end,
+			lead = Icon { name = "chat-round-line", size = 14, color = "$text.secondary" },
+			words = ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$zeron.space.tight",
+				SessionRow.label(function(): string
+					return current(c).title or ""
+				end, function(): boolean
+					return current(c).status ~= nil
+				end),
+				ui.div { grow = 1, min_w = 0 },
+				SessionRow.unread(function(): number
+					return current(c).unread or 0
+				end),
+				ui.show(function(): boolean
+					return current(c).status ~= nil
+				end, status.StatusIcon {
+					kind = function(): status.Kind
+						return current(c).status or "idle"
+					end,
+					size = 12,
+				}),
+			},
+			h = SessionRow.SLOT,
+			center = true,
+			indent = function(): number
+				return SessionRow.gutter(tree)
+			end,
+			selected = if props.selected
+				then function(): boolean
+					return bot().conversation == c.id and (props.selected :: any)()
+				end
+				else nil,
+			on_click = if props.on_chat
+				then function()
+					(props.on_chat :: any)(current(c))
+				end
+				else nil,
+			class = "bot-chat-row",
+			id = `bot-chat-{c.id}`,
+		}
+		return SessionRow.on_tree(body, function(): SessionRow.Tree
+			return tree
+		end, function(): number
+			return LEAD
+		end, 0)
+	end
+	local function chat_branch(c: Chat): Node
+		local function is_last(): boolean
+			local all = listed()
+			return #all > 0 and all[#all].id == c.id
+		end
+		local function threads(): { Thread }
+			local now = current(c).threads
+			return if now then now :: { Thread } else {}
+		end
+		local thread_list = ui.computed(threads)
+		return ui.column {
+			id = `bot-chat-{c.id}-branch`,
+			w_full = true,
+			shrink = 0,
+			gap = 0,
+			chat_row(c, function(): boolean
+				return is_last() and #thread_list:get() == 0
+			end),
+			ui.each(thread_list, function(t: Thread): Node
+				return thread_row(t, function(): boolean
+					local all = threads()
+					return is_last() and #all > 0 and all[#all].id == t.id
+				end)
+			end, { key = function(t: Thread): string
+				return t.id
+			end, w_full = true, gap = 0 }),
+		}
+	end
+	return ui.column {
+		id = `bot-branch-{bot().id}`,
+		w_full = true,
+		shrink = 0,
+		gap = 0,
+		M.BotRow {
+			bot = bot,
+			selected = props.selected,
+			on_click = props.on_click,
+			compact = compact,
+			on_new_chat = props.on_new_chat,
+		},
+		ui.each(chat_list, chat_branch, { key = function(c: Chat): string
+			return c.id
+		end, w_full = true, gap = 0 }),
 	}
 end
 

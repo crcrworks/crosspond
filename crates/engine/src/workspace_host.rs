@@ -1372,6 +1372,13 @@ impl WorkspaceHost {
                 parent_chat_id: parent,
                 sleep: None,
                 bot_id: bot_id.clone(),
+                // (A chat made for a bot's main conversation is a
+                // user-facing chat of it; every other bot-owned chat is
+                // marked by `set_chat_bot_as` when the bot is recorded on
+                // it.)
+                bot_chat_kind: claimed_by
+                    .as_ref()
+                    .map(|_| zeron_proto::BotChatKind::Chat),
             })
         })?;
         Ok(())
@@ -1379,8 +1386,38 @@ impl WorkspaceHost {
 
     /// Mark a chat as a bot's conversation (`botId` on the row). `false` when no
     /// such row.
+    ///
+    /// What the chat is to the bot goes with the marker: a bot's main
+    /// conversation is a user-facing chat, and every other chat it owns is an
+    /// execution thread it started (an additional user-facing chat says so
+    /// with [`Self::set_chat_bot_as`]).
     pub fn set_chat_bot(&self, chat_id: &str, bot_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_bot(chat_id, bot_id))?)
+        let kind = match self.bot(bot_id)? {
+            Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => {
+                zeron_proto::BotChatKind::Chat
+            }
+            _ => zeron_proto::BotChatKind::Thread,
+        };
+        self.set_chat_bot_as(chat_id, bot_id, kind)
+    }
+
+    /// [`set_chat_bot`](Self::set_chat_bot) with the kind said outright: a
+    /// bot's additional user-facing chat is not its main conversation, and
+    /// says so with [`BotChatKind::Chat`](zeron_proto::BotChatKind).
+    pub fn set_chat_bot_as(
+        &self,
+        chat_id: &str,
+        bot_id: &str,
+        kind: zeron_proto::BotChatKind,
+    ) -> Result<bool, EngineError> {
+        let found = self.mutate(|doc| -> Result<bool, zeron_doc::DocError> {
+            let found = doc.set_chat_bot(chat_id, bot_id)?;
+            if found {
+                doc.set_chat_bot_kind(chat_id, kind)?;
+            }
+            Ok(found)
+        });
+        Ok(found?)
     }
 
     /// Whether `device_id` creates scratch folders for projectless chats: this

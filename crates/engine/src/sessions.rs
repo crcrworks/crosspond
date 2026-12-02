@@ -3601,12 +3601,17 @@ impl Inner {
     /// identity behind `message_bot` and `create_thread`, given to the run's
     /// MCP server. Read from the chat's own `botId` and then the bot's row, so
     /// a chat that carries no bot, or whose bot is archived, is nobody's — and
-    /// the conversation has to be the bot's *own*, not a thread it spawned.
+    /// the conversation has to be one the person talks to the bot in, not a
+    /// thread it spawned.
+    ///
+    /// A bot may own several such chats (issue #180): its main conversation and
+    /// any the person made under it with `NewBotChat` all run as the bot, with
+    /// its own authority. A worker thread it started carries the same `botId`
+    /// but is not one of them.
     fn bot_of_conversation(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
         let workspace = self.workspace()?;
-        let chat = workspace.chat(chat_id).ok().flatten()?;
-        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
-        (!bot.is_archived() && bot.conversation_chat_id.as_deref() == Some(chat_id)).then_some(bot)
+        let bot = crate::bots::user_chat_bot(&workspace, chat_id)?;
+        (!bot.is_archived()).then_some(bot)
     }
 
     /// The bot a chat belongs to — its conversation, or a thread it started
