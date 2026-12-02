@@ -120,5 +120,6 @@ account's synced workspace instead.
    rooms lives in its `DocsStore`; a restarted host re-seeds rooms from its
    checkpoints, so pairing keeps working across restarts.
 
-If (1) is missing, the log now says why: look for
-`engine assembly deferred` before anything else.
+If (1) is missing, the log says why before anything else: look for
+`engine profile resolved workspace_scope=…` (which profile it opened), then
+`engine assembly failed error=…` (a runtime that could not open).
