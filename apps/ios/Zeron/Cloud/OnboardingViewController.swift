@@ -41,8 +41,12 @@ final class OnboardingViewController: UIViewController {
     private let footer = UIStackView()
     private var providers: ProvidersViewController?
 
+    /// A host was paired or unpaired: the welcome page and the shell trade
+    /// places (and nothing of the old one is left underneath).
     static func shouldShow(for app: AppModel) -> Bool {
-        guard let client = app.client, !app.isDemo else { return false }
+        // A paired host has no account to set up (no sign-in, no GitHub
+        // connection on this phone's account).
+        guard let client = app.client, !app.isDemo, !app.isDirect else { return false }
         return !UserDefaults.standard.bool(forKey: key(client))
     }
 

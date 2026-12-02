@@ -128,6 +128,9 @@ final class AppModel {
 
     var onSignedIn: (() -> Void)?
     var onSignOut: (() -> Void)?
+    /// A host was paired or unpaired: the root swaps between the welcome page
+    /// and the shell.
+    var onPairingChanged: (() -> Void)?
     /// The new-session page's options (project, host, branch, model,
     /// effort), kept across launches.
     var lastDraft: NewSessionDraft = {
@@ -164,6 +167,15 @@ final class AppModel {
     var isSignedIn: Bool { client != nil }
     var isDemo: Bool { client?.isDemo() ?? false }
 
+    /// The host this phone paired with (ADR 0038), when it is on one: the
+    /// client dials it directly, with no edge and no account behind it.
+    /// `isSignedIn` is then true too — the shell is the same shell.
+    private(set) var directHost: DirectHost?
+    var isDirect: Bool { directHost != nil }
+
+    /// Where the paired host's link is (nil when this phone is on an account).
+    var directState: DirectHostState { DirectHostState.read(connectivity) }
+
     init() {
         // Online/offline + interface changes cut sync backoff short.
         path.pathUpdateHandler = { [weak self] p in
@@ -199,6 +211,9 @@ final class AppModel {
         if args.contains("-signedout") {
             Credentials.clearStored()
         }
+        if args.contains("-unpair") {
+            DirectHostStore.clear()
+        }
         if let i = args.firstIndex(of: "-dev"), i + 2 < args.count {
             start(.dev(userId: args[i + 1], orgId: args[i + 2]))
             return
@@ -217,8 +232,14 @@ final class AppModel {
             // too: nothing folded.
             if i != nil { UserDefaults.standard.removeObject(forKey: "collapsedSections") }
         }
-        if args.contains("-demo") || args.contains("-route") && Credentials.stored() == nil {
+        // A paired host outranks both an account and the launch-argument
+        // demo path (`-route` alone starts the demo): the person chose this
+        // host, and its link is the whole workspace.
+        let paired = DirectHost.launchArgument() ?? DirectHostStore.load()
+        if args.contains("-demo") || args.contains("-route") && Credentials.stored() == nil && paired == nil {
             start(.demo(options: Self.demoOptions()))
+        } else if let paired {
+            start(host: paired, persist: false)
         } else if let stored = Credentials.stored() {
             start(stored)
         }
@@ -241,14 +262,20 @@ final class AppModel {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("core", isDirectory: true)
     }
 
-    /// Local docs belong to one identity: another account/org starts from an
-    /// empty store (it must never see — or sync — the last one's cache).
+    /// Local docs belong to one identity: another account/org — or another
+    /// paired host — starts from an empty store (it must never see, or sync,
+    /// the last one's cache).
     private static func claimCoreDir(for credentials: Credentials) {
         let owner: String
         switch credentials {
         case let .workOs(userId, orgId, _), let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
+        case .direct: owner = "direct"
         case .demo: return
         }
+        claimCoreDir(for: owner)
+    }
+
+    private static func claimCoreDir(for owner: String) {
         let marker = coreDir.appendingPathComponent(".owner")
         if (try? String(contentsOf: marker, encoding: .utf8)) != owner {
             try? FileManager.default.removeItem(at: coreDir)
@@ -282,18 +309,54 @@ final class AppModel {
             // Only real accounts persist; dev bearers come from launch args
             // (and would be rejected by the production edge next launch).
             if case .workOs = credentials { Credentials.store(credentials) }
-            refreshWorkspace()
-            client?.preloadSessions()
-            backfillProfile()
-            clock?.invalidate()
-            // Relative times ("4m") and 45s staleness age without events.
-            clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
+            started()
             return true
         } catch {
             NSLog("core start failed: \(error)")
             client = nil
             return false
         }
+    }
+
+    /// Start (or restart) on a paired host: the string's URL is the edge URL,
+    /// its pin is the TLS pin, and its bearer is the credential. `persist`
+    /// writes the pairing to the Keychain — an explicit pair does, a launch
+    /// argument does not.
+    @discardableResult
+    private func start(host: DirectHost, persist: Bool) -> Bool {
+        Self.claimCoreDir(for: "direct")
+        try? FileManager.default.createDirectory(at: Self.coreDir, withIntermediateDirectories: true)
+        let config = CoreConfig(
+            edgeUrl: host.url,
+            dataDir: Self.coreDir.path,
+            deviceId: Self.deviceId,
+            deviceName: UIDevice.current.name,
+            platform: "ios",
+            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0",
+            relayLayer: Self.runsRelayLayer,
+            directFingerprint: host.fingerprint
+        )
+        do {
+            client = try CoreClient(config: config, credentials: .direct(token: host.token), listener: bridge)
+            directHost = host
+            if persist { DirectHostStore.save(host) }
+            started()
+            return true
+        } catch {
+            NSLog("direct host start failed: \(error)")
+            client = nil
+            directHost = nil
+            return false
+        }
+    }
+
+    private func started() {
+        refreshWorkspace()
+        client?.preloadSessions()
+        backfillProfile()
+        clock?.invalidate()
+        // Relative times ("4m") and 45s staleness age without events.
+        clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
     }
 
     /// Whether this build follows relayed chats (docs/design/relay-mobile.md). The
@@ -338,6 +401,35 @@ final class AppModel {
         await MainActor.run { onSignedIn?() }
     }
 
+    /// Pair with a host by the string it prints: prove the pin and the token
+    /// first (a wrong paste is a message on the sheet, not a workspace that
+    /// never fills), then dial it directly. No edge, no account.
+    func pair(with pairing: String) async throws {
+        let paired = try parsePairing(pairing: pairing.trimmingCharacters(in: .whitespacesAndNewlines))
+        try await probePairedHost(host: paired)
+        let host = DirectHost(paired)
+        let started = await MainActor.run { self.start(host: host, persist: true) }
+        guard started else { throw CoreError.InvalidArgument(message: "Couldn't open the host's workspace.") }
+        await MainActor.run { onPairingChanged?() }
+    }
+
+    /// Unpair: this phone forgets the host's credentials and local docs. The
+    /// host keeps its own data — it was never ours to delete.
+    @MainActor func unpair() {
+        voice.stop()
+        terminals.signOut()
+        endDeliveryBackgroundTask()
+        client?.shutdown()
+        client = nil
+        directHost = nil
+        DirectHostStore.clear()
+        clock?.invalidate()
+        try? FileManager.default.removeItem(at: Self.coreDir)
+        cloud.reset()
+        forgetWorkspace()
+        onPairingChanged?()
+    }
+
     /// The user signing out: this device forgets the account's local docs.
     @MainActor func signOut() {
         voice.stop()
@@ -363,7 +455,11 @@ final class AppModel {
         if forgetOnSignOut { try? FileManager.default.removeItem(at: Self.coreDir) }
         cloud.reset()
         forgetOnSignOut = false
-        // Nothing of the account stays in memory.
+        forgetWorkspace()
+    }
+
+    /// Nothing of the last identity stays in memory.
+    private func forgetWorkspace() {
         frontPage = FrontPage()
         archived = []
         rows = [:]
@@ -997,6 +1093,7 @@ final class AppModel {
     /// Who's signed in, by name (never the WorkOS user / org ids).
     var accountName: String {
         if isDemo { return "Demo" }
+        if let host = directHost { return host.name }
         guard client != nil else { return "Signed out" }
         let p = AccountProfile.load()
         return p.name ?? p.email ?? "Signed in"
@@ -1004,6 +1101,7 @@ final class AppModel {
 
     var accountDetail: String {
         if isDemo { return "Offline demo workspace" }
+        if let host = directHost { return "Direct host · \(host.address)" }
         let p = AccountProfile.load()
         return [p.name != nil ? p.email : nil, p.orgName].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Zeron account"
     }
@@ -1225,7 +1323,9 @@ extension Credentials {
             dict = ["kind": "workos", "userId": userId, "orgId": orgId, "access": tokens.accessToken, "refresh": tokens.refreshToken]
         case let .dev(userId, orgId):
             dict = ["kind": "dev", "userId": userId, "orgId": orgId]
-        case .demo:
+        case .direct, .demo:
+            // A pairing is its own Keychain item (DirectHostStore); the demo
+            // has nothing to keep.
             return
         }
         if let data = try? JSONSerialization.data(withJSONObject: dict) {

@@ -1126,6 +1126,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func isDemo()  -> Bool
     
     /**
+     * This client is connected to a paired host rather than the edge
+     * (ADR 0038): the Devices list says so, and no account is behind it.
+     */
+    func isDirect()  -> Bool
+    
+    /**
      * What an automation actually did, newest first (`limit` = how many).
      */
     func listAutomationRuns(deviceId: String, automationId: String, limit: UInt32?) async throws  -> [AutomationRunSummary]
@@ -1878,6 +1884,19 @@ open func isDemo() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_coreclient_is_demo(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * This client is connected to a paired host rather than the edge
+     * (ADR 0038): the Devices list says so, and no account is behind it.
+     */
+open func isDirect() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_is_direct(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -9730,6 +9749,12 @@ public struct CoreConfig: Equatable, Hashable {
      * a shipped phone does, and holds its account's chats on stored rows.
      */
     public var relayLayer: Bool
+    /**
+     * A paired host's certificate pin (ADR 0038): `edge_url` is then that
+     * host's `https://host:port` and the credential is
+     * [`Credentials::Direct`]. `None` = the public edge.
+     */
+    public var directFingerprint: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -9753,7 +9778,12 @@ public struct CoreConfig: Equatable, Hashable {
         /**
          * Run the relay layer (docs/design/relay-mobile.md). Off, this device sends what
          * a shipped phone does, and holds its account's chats on stored rows.
-         */relayLayer: Bool = false) {
+         */relayLayer: Bool = false, 
+        /**
+         * A paired host's certificate pin (ADR 0038): `edge_url` is then that
+         * host's `https://host:port` and the credential is
+         * [`Credentials::Direct`]. `None` = the public edge.
+         */directFingerprint: String? = nil) {
         self.edgeUrl = edgeUrl
         self.dataDir = dataDir
         self.deviceId = deviceId
@@ -9761,6 +9791,7 @@ public struct CoreConfig: Equatable, Hashable {
         self.platform = platform
         self.appVersion = appVersion
         self.relayLayer = relayLayer
+        self.directFingerprint = directFingerprint
     }
 
     
@@ -9785,7 +9816,8 @@ public struct FfiConverterTypeCoreConfig: FfiConverterRustBuffer {
                 deviceName: FfiConverterString.read(from: &buf), 
                 platform: FfiConverterString.read(from: &buf), 
                 appVersion: FfiConverterString.read(from: &buf), 
-                relayLayer: FfiConverterBool.read(from: &buf)
+                relayLayer: FfiConverterBool.read(from: &buf), 
+                directFingerprint: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -9797,6 +9829,7 @@ public struct FfiConverterTypeCoreConfig: FfiConverterRustBuffer {
         FfiConverterString.write(value.platform, into: &buf)
         FfiConverterString.write(value.appVersion, into: &buf)
         FfiConverterBool.write(value.relayLayer, into: &buf)
+        FfiConverterOptionString.write(value.directFingerprint, into: &buf)
     }
 }
 
@@ -12132,6 +12165,88 @@ public func FfiConverterTypeOutgoingAttachment_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeOutgoingAttachment_lower(_ value: OutgoingAttachment) -> RustBuffer {
     return FfiConverterTypeOutgoingAttachment.lower(value)
+}
+
+
+/**
+ * A host paired by its pairing string (ADR 0038), taken apart for the
+ * platform's keychain: the URL to dial, the bearer, and the certificate pin.
+ */
+public struct PairedHost: Equatable, Hashable {
+    public var host: String
+    public var port: UInt16
+    /**
+     * `https://host:port` — this host's `edge_url`.
+     */
+    public var url: String
+    public var token: String
+    /**
+     * Lowercase hex SHA-256 of the host's certificate.
+     */
+    public var fingerprint: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(host: String, port: UInt16, 
+        /**
+         * `https://host:port` — this host's `edge_url`.
+         */url: String, token: String, 
+        /**
+         * Lowercase hex SHA-256 of the host's certificate.
+         */fingerprint: String) {
+        self.host = host
+        self.port = port
+        self.url = url
+        self.token = token
+        self.fingerprint = fingerprint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PairedHost: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePairedHost: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairedHost {
+        return
+            try PairedHost(
+                host: FfiConverterString.read(from: &buf), 
+                port: FfiConverterUInt16.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                token: FfiConverterString.read(from: &buf), 
+                fingerprint: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PairedHost, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterUInt16.write(value.port, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.token, into: &buf)
+        FfiConverterString.write(value.fingerprint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairedHost_lift(_ buf: RustBuffer) throws -> PairedHost {
+    return try FfiConverterTypePairedHost.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairedHost_lower(_ value: PairedHost) -> RustBuffer {
+    return FfiConverterTypePairedHost.lower(value)
 }
 
 
@@ -18222,6 +18337,12 @@ public enum Credentials: Equatable, Hashable {
     case dev(userId: String, orgId: String
     )
     /**
+     * A paired host (ADR 0038): the bearer its pairing string carried.
+     * Static for the pairing's life — no account to refresh, no org.
+     */
+    case direct(token: String
+    )
+    /**
      * Fully offline dataset with a simulated host.
      */
     case demo(options: DemoOptions
@@ -18253,7 +18374,10 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         case 2: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
         )
         
-        case 3: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
+        case 3: return .direct(token: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -18277,8 +18401,13 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
             FfiConverterString.write(orgId, into: &buf)
             
         
-        case let .demo(options):
+        case let .direct(token):
             writeInt(&buf, Int32(3))
+            FfiConverterString.write(token, into: &buf)
+            
+        
+        case let .demo(options):
+            writeInt(&buf, Int32(4))
             FfiConverterTypeDemoOptions.write(options, into: &buf)
             
         }
@@ -24508,6 +24637,18 @@ public func parseAuthCallback(url: String) -> AuthCallback?  {
 })
 }
 /**
+ * The pairing string a host prints (`crosspond-sync://host:port?token=…&pin=…`)
+ * taken apart, or an `InvalidArgument` naming what is wrong with it.
+ */
+public func parsePairing(pairing: String)throws  -> PairedHost  {
+    return try  FfiConverterTypePairedHost_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_parse_pairing(
+        FfiConverterString.lower(pairing),uniffiCallStatus
+    )
+})
+}
+/**
  * Split a user prompt into visible text + attachment refs.
  */
 public func parseUserMessage(content: String) -> ParsedUserMessage  {
@@ -24517,6 +24658,25 @@ public func parseUserMessage(content: String) -> ParsedUserMessage  {
         FfiConverterString.lower(content),uniffiCallStatus
     )
 })
+}
+/**
+ * Dial the host `host` names and prove the pairing before a device keeps it:
+ * the certificate matches the pin, and the host takes this token. `Auth`
+ * when either half of the pairing is wrong, `Network` when nothing answers.
+ */
+public func probePairedHost(host: PairedHost)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_probe_paired_host(FfiConverterTypePairedHost_lower(host)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
 /**
  * Size of the project palette `project_color_index` indexes.
@@ -24747,7 +24907,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_parse_auth_callback() != 22318) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_func_parse_pairing() != 27258) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_func_parse_user_message() != 19553) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_probe_paired_host() != 56116) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_project_color_count() != 30925) {
@@ -24865,6 +25031,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_is_demo() != 28119) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_is_direct() != 52480) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_list_automation_runs() != 41188) {

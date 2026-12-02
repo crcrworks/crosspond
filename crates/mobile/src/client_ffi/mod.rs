@@ -101,6 +101,12 @@ impl CoreClient {
         self.client.is_demo()
     }
 
+    /// This client is connected to a paired host rather than the edge
+    /// (ADR 0038): the Devices list says so, and no account is behind it.
+    pub fn is_direct(&self) -> bool {
+        self.client.config().is_direct()
+    }
+
     pub fn device_id(&self) -> String {
         self.client.device_id().to_owned()
     }
@@ -819,6 +825,23 @@ pub fn workos_authorize_url(state: String) -> String {
 #[uniffi::export]
 pub fn parse_auth_callback(url: String) -> Option<AuthCallback> {
     zc::auth::parse_auth_callback(&url).map(Into::into)
+}
+
+/// The pairing string a host prints (`crosspond-sync://host:port?token=…&pin=…`)
+/// taken apart, or an `InvalidArgument` naming what is wrong with it.
+#[uniffi::export]
+pub fn parse_pairing(pairing: String) -> CoreResult<PairedHost> {
+    zc::PairedHost::parse(&pairing)
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+/// Dial the host `host` names and prove the pairing before a device keeps it:
+/// the certificate matches the pin, and the host takes this token. `Auth`
+/// when either half of the pairing is wrong, `Network` when nothing answers.
+#[uniffi::export]
+pub async fn probe_paired_host(host: PairedHost) -> CoreResult<()> {
+    zc::PairedHost::from(host).probe().await.map_err(Into::into)
 }
 
 /// Exchange an authorization code for an (unscoped) token pair.
