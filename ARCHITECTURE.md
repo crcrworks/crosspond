@@ -63,6 +63,8 @@ The engine never re-resolves an open store because `AuthState` changed. This pre
 
 `zeron login` and `zeron logout` operate on `session.json` while the engine is stopped. Login selects `Synced` for the next start; logout selects `Local` for the next start. The UI may update live authentication status, and restarts the managed engine once to transition between local and synced scopes.
 
+Nothing is assembled without a resolved profile. A saved session with no organization chosen leaves the deferred desktop engine waiting for its workspace onboarding — serving its IPC port and nothing else — and the engine logs that state and its way out (`Engine::assemble_runtime` is where the direct-sync listener and every store begin). Running an engine as a direct-sync host — environment variables, the profile it needs, and how to check one — is [docs/direct-sync-host.md](docs/direct-sync-host.md).
+
 The resolved profile selects the session snapshots, registry snapshot, run journals, and attachment cache that may contain workspace data:
 
 | Scope | Store and journals | Uploads |
