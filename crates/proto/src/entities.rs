@@ -2403,6 +2403,48 @@ mod tests {
         );
     }
 
+    /// Issue #180: a bot's chat says whether it is a conversation of the bot
+    /// or an execution thread; rows written before that field read as they did
+    /// (the main conversation a chat, every other bot-owned chat a thread), and
+    /// a kind from a newer peer costs nothing.
+    #[test]
+    fn a_bots_chat_kind_reads_leniently_and_legacy_rows_read_as_they_did() {
+        let chat = |value: serde_json::Value| -> Chat { serde_json::from_value(value).unwrap() };
+        let row = |extra: serde_json::Value| {
+            let mut base = serde_json::json!({
+                "id": "chat-2", "deviceId": "mac", "title": "Second", "archived": false,
+                "createdAt": "2026-11-02T00:00:00Z", "botId": "ada"
+            });
+            if let (Some(base), Some(extra)) = (base.as_object_mut(), extra.as_object()) {
+                for (key, value) in extra {
+                    base.insert(key.clone(), value.clone());
+                }
+            }
+            base
+        };
+
+        let legacy = chat(row(serde_json::json!({})));
+        assert_eq!(legacy.bot_chat_kind, None);
+        assert!(!legacy.is_bot_user_chat(None));
+        assert!(!legacy.is_bot_user_chat(Some("chat-main")));
+        assert!(legacy.is_bot_user_chat(Some("chat-2")), "the main conversation is a chat");
+
+        let second = chat(row(serde_json::json!({"botChatKind": "chat"})));
+        assert_eq!(second.bot_chat_kind, Some(BotChatKind::Chat));
+        assert!(second.is_bot_user_chat(Some("chat-main")));
+        assert_eq!(serde_json::to_value(&second).unwrap()["botChatKind"], "chat");
+
+        let thread = chat(row(serde_json::json!({"botChatKind": "thread"})));
+        assert_eq!(thread.bot_chat_kind, Some(BotChatKind::Thread));
+        assert!(!thread.is_bot_user_chat(Some("chat-2")), "a thread is not the main conversation");
+
+        let newer = chat(row(serde_json::json!({"botChatKind": "workroom"})));
+        assert_eq!(newer.bot_chat_kind, None, "a kind this build doesn't know costs nothing");
+        assert_eq!(newer.id, "chat-2");
+
+        assert_eq!(serde_json::to_value(&legacy).unwrap().get("botChatKind"), None);
+    }
+
     #[test]
     fn legacy_chat_connectivity_has_no_live_delivery_proof() {
         let chat: ChatConnectivity = serde_json::from_value(serde_json::json!({
