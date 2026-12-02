@@ -49,6 +49,15 @@
 //!   either way. `background_tasks_changed` reports the live set to the host.
 //! - Interrupt: cancelling [`RunControls::interrupt`] tears the runtime down —
 //!   the interrupt control request, then SIGTERM and SIGKILL.
+//! - THE INSTALLED CLI MUST BE [`MIN_CLAUDE_CLI`] OR NEWER. Every launch
+//!   passes flags an older CLI rejects outright (`--include-partial-messages`
+//!   among them), so it would exit before running a turn and leave a raw
+//!   usage error on every message. A resolved CLI whose `--version` is
+//!   known and older is refused up front, and a run that dies on one of
+//!   those flags maps to the same guidance: which binary, which version,
+//!   the minimum, and how to update. How the binary is found (PATH, the
+//!   login shell's PATH, known install locations, `CLAUDE_CODE_EXECUTABLE`)
+//!   is written down in `docs/claude-cli.md`.
 
 mod background;
 pub mod catalog;
@@ -135,6 +144,106 @@ fn native_beside_npm_shim(shim: &std::path::Path) -> Option<PathBuf> {
         .join("bin")
         .join("claude.exe");
     native.is_file().then_some(native)
+}
+
+/// The oldest Claude Code CLI Crosspond runs. Every launch passes flags the
+/// 2.1 line knows; an older CLI exits on its first unknown option, which
+/// used to read as a raw `unknown option '--include-partial-messages'` on
+/// every turn. The 2.1 line is what every live capture, the `initialize`
+/// handshake and the model catalog were validated against.
+pub(crate) const MIN_CLAUDE_CLI: semver::Version = semver::Version::new(2, 1, 0);
+
+/// Flags a supported CLI must know. A usage error naming one of them is that
+/// CLI saying it is older than Crosspond needs (see [`unknown_flag_guidance`]).
+const REQUIRED_FLAGS: &[&str] = &[
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--thinking-display",
+    "--permission-prompt-tool",
+    "--input-format",
+    "--output-format",
+];
+
+/// How to get a newer CLI, in the order the vendor ships it.
+const UPDATE_CLAUDE_CLI: &str =
+    "run `claude update`, or `npm install -g @anthropic-ai/claude-code@latest`";
+
+/// The actionable sentence for a CLI older than [`MIN_CLAUDE_CLI`]: which
+/// binary was resolved, the version it reports (if any), what is required,
+/// and the two ways out. `version` is `None` when `--version` could not be
+/// read (a wrapper, a dev build).
+fn outdated_cli_message(exe: &std::path::Path, version: Option<&semver::Version>) -> String {
+    let found = match version {
+        Some(version) => format!("Claude Code {version} ({})", exe.display()),
+        None => format!("The Claude Code CLI at {}", exe.display()),
+    };
+    format!(
+        "{found} is older than Claude Code {MIN_CLAUDE_CLI}, the oldest version \
+         Crosspond runs. Update it ({UPDATE_CLAUDE_CLI}), or set \
+         CLAUDE_CODE_EXECUTABLE to a newer claude binary. See docs/claude-cli.md."
+    )
+}
+
+/// `Err` when the CLI is known to be older than [`MIN_CLAUDE_CLI`]. An
+/// unreadable version is given the benefit of the doubt, and a pre-release
+/// counts as its release (`2.1.0-beta.1` is the 2.1.0 line).
+fn check_cli_version(
+    exe: &std::path::Path,
+    version: Option<&semver::Version>,
+) -> Result<(), HarnessError> {
+    let release = version.map(|v| semver::Version::new(v.major, v.minor, v.patch));
+    match (version, release) {
+        (Some(_), Some(release)) if release < MIN_CLAUDE_CLI => Err(HarnessError::Protocol(
+            outdated_cli_message(exe, version),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// When the CLI's own last words say it does not know a flag every launch
+/// passes: the out-of-date guidance (naming the flag it rejected) instead of
+/// the raw usage error. `None` for any other stderr, so unrelated crashes
+/// keep their own message.
+fn unknown_flag_guidance(
+    exe: &std::path::Path,
+    version: Option<&semver::Version>,
+    stderr: &str,
+) -> Option<String> {
+    let (line, flag) = stderr.lines().find_map(|line| {
+        let lowered = line.to_ascii_lowercase();
+        let rejected = lowered.contains("unknown option")
+            || lowered.contains("unrecognized option")
+            || lowered.contains("unknown flag");
+        let flag = rejected
+            .then(|| REQUIRED_FLAGS.iter().find(|flag| line.contains(*flag)))
+            .flatten()?;
+        Some((line.trim(), *flag))
+    })?;
+    Some(format!(
+        "{} Crosspond passes {flag} on every run, and this CLI exits on it instead of \
+         running a turn. (claude said: {})",
+        outdated_cli_message(exe, version),
+        crate::redact_secrets(line)
+    ))
+}
+
+/// The crash message for a run: the out-of-date guidance when the CLI exited
+/// on a flag it does not know, else the ordinary status-plus-stderr message.
+fn run_crash_message(
+    exe: &std::path::Path,
+    status: Option<std::process::ExitStatus>,
+    stderr: &crate::StderrTail,
+) -> String {
+    if let Some(tail) = stderr.snapshot()
+        && let Some(guidance) = unknown_flag_guidance(
+            exe,
+            crate::executable::binary_version(exe).as_ref(),
+            &tail,
+        )
+    {
+        return guidance;
+    }
+    crate::crash_message("claude", status, stderr)
 }
 
 /// Claude's config root for a run: the run's own `CLAUDE_CONFIG_DIR` or
@@ -913,10 +1022,19 @@ impl ClaudeHarness {
                     .ok()
                     .and_then(Result::ok);
                 stderr_tail.wait_closed().await;
-                Err(HarnessError::Protocol(format!(
-                    "{} before answering the initialize control request",
-                    crate::crash_message("claude", status, &stderr_tail)
-                )))
+                let guidance = stderr_tail.snapshot().and_then(|tail| {
+                    unknown_flag_guidance(
+                        &exe,
+                        crate::executable::binary_version(&exe).as_ref(),
+                        &tail,
+                    )
+                });
+                Err(HarnessError::Protocol(guidance.unwrap_or_else(|| {
+                    format!(
+                        "{} before answering the initialize control request",
+                        crate::crash_message("claude", status, &stderr_tail)
+                    )
+                })))
             }
             Ok(Err(error)) => Err(error),
             // A CLI stuck on its own startup (an auth prompt, a broken
@@ -1367,6 +1485,9 @@ impl ClaudeHarness {
         warm: Option<Runtime>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let exe = self.resolve_executable()?;
+        // An out-of-date CLI would exit on a launch flag before running the
+        // turn; refuse it now, naming the binary and how to update.
+        check_cli_version(&exe, crate::executable::binary_version(&exe).as_ref())?;
         // A session whose transcript holds no conversation cannot be
         // resumed: the CLI says so and exits, every time. Start fresh
         // instead — the chat's history is gone either way, and the user is
@@ -2319,7 +2440,7 @@ async fn run_session(session: Session) {
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
                     result: None,
-                    error: Some(crate::crash_message("claude", status, &stderr_tail)),
+                    error: Some(run_crash_message(&exe, status, &stderr_tail)),
                     session_id: norm.session_id.clone(),
                 }))
                 .await;
@@ -2643,6 +2764,82 @@ mod tests {
                 PROBE_TIMEOUT.as_secs()
             )
         );
+    }
+
+    #[test]
+    fn only_a_known_old_cli_is_refused_with_how_to_update() {
+        let exe = std::path::Path::new("/Users/ada/.local/bin/claude");
+        assert!(check_cli_version(exe, None).is_ok());
+        assert!(check_cli_version(exe, Some(&MIN_CLAUDE_CLI)).is_ok());
+        assert!(check_cli_version(exe, Some(&semver::Version::new(2, 1, 228))).is_ok());
+        // A pre-release of the minimum is that release, not an older one.
+        let beta = semver::Version::parse("2.1.0-beta.2").unwrap();
+        assert!(check_cli_version(exe, Some(&beta)).is_ok());
+        let old = semver::Version::new(2, 0, 9);
+        let message = check_cli_version(exe, Some(&old)).unwrap_err().to_string();
+        assert!(
+            message.contains("Claude Code 2.0.9 (/Users/ada/.local/bin/claude)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("older than Claude Code 2.1.0"),
+            "{message}"
+        );
+        assert!(
+            message.contains("npm install -g @anthropic-ai/claude-code@latest"),
+            "{message}"
+        );
+        assert!(message.contains("CLAUDE_CODE_EXECUTABLE"), "{message}");
+        assert!(message.contains("docs/claude-cli.md"), "{message}");
+    }
+
+    #[test]
+    fn an_unknown_flag_maps_to_the_update_notice() {
+        let exe = std::path::Path::new("/opt/homebrew/bin/claude");
+        // The live stderr line from a CLI that predates the flag.
+        let stderr = "error: unknown option '--include-partial-messages'\n";
+        let message = unknown_flag_guidance(exe, None, stderr).expect("guidance");
+        assert!(message.contains("/opt/homebrew/bin/claude"), "{message}");
+        assert!(
+            message.contains("older than Claude Code 2.1.0"),
+            "{message}"
+        );
+        assert!(
+            message.contains("passes --include-partial-messages on every run"),
+            "{message}"
+        );
+        assert!(
+            message.contains("unknown option '--include-partial-messages'"),
+            "{message}"
+        );
+        // The version read from the binary rides in when there is one.
+        let old = semver::Version::new(1, 0, 3);
+        let message = unknown_flag_guidance(
+            exe,
+            Some(&old),
+            "Error: unknown flag --replay-user-messages",
+        )
+        .expect("guidance");
+        assert!(message.contains("Claude Code 1.0.3"), "{message}");
+        // No flag of ours rejected: the crash keeps its own message.
+        for other in [
+            "FATAL: heap out of memory",
+            "error: unknown option '--verbose-json'",
+            "error: unknown command 'frobnicate'",
+        ] {
+            assert_eq!(unknown_flag_guidance(exe, None, other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_crash_without_a_rejected_flag_keeps_the_raw_message() {
+        let exe = std::path::Path::new("/opt/homebrew/bin/claude");
+        let tail = crate::StderrTail::default();
+        tail.push("FATAL: heap out of memory");
+        tail.close();
+        let message = run_crash_message(exe, None, &tail);
+        assert!(message.starts_with("claude exited unexpectedly"), "{message}");
+        assert!(message.contains("heap out of memory"), "{message}");
     }
 
     #[test]
