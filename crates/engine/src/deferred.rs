@@ -16,6 +16,7 @@
 //! ([`crate::Engine::run_managed`]) and the app's in-process fallback.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::{Mutex, OnceCell, watch};
@@ -24,7 +25,7 @@ use zeron_proto::{EngineInfo, WorkspaceScope};
 use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
 
 use crate::rpc::AuthRpc;
-use crate::{Auth, Engine, EngineConfig, EngineProfile, EngineRuntime, InstanceLock};
+use crate::{Auth, AuthState, Engine, EngineConfig, EngineProfile, EngineRuntime, InstanceLock};
 
 /// Where assembly stands.
 #[derive(Clone, Debug)]
@@ -89,6 +90,35 @@ impl RpcService for DeferredEngineRpc {
 /// isn't finished: the app says "Finish setting up your account".
 pub const SETUP_INCOMPLETE: &str = "setup_incomplete";
 
+/// Why assembly has not started, in one line for the log. `None` when nothing
+/// stands in the way.
+///
+/// An engine that answers on its port and assembles nothing looks alive and
+/// does nothing: no chats, no sync, no plugins, no direct-sync listener. It
+/// has to say which state it is waiting out — issue #206 was a production
+/// engine parked here with only "IPC server listening" in its log.
+fn deferral_reason(state: &AuthState) -> Option<String> {
+    match state {
+        AuthState::NeedsOrganization { user } => Some(format!(
+            "signed in as {} but no workspace is selected: run `zeron login` on this machine to pick one, \
+             or turn on “Keep chats on this device” to run the local profile instead",
+            user.email
+        )),
+        AuthState::SignedOut => Some(
+            "not signed in, and no local profile was resolved: sign in, or sign out fully to run the \
+             local profile"
+                .to_string(),
+        ),
+        AuthState::SignedIn { .. } => None,
+    }
+}
+
+/// How often a deferred engine repeats why it is not assembling when nothing
+/// has changed (long enough to stay quiet in the app's usual few-second
+/// onboarding, short enough that an operator reading the log of a host parked
+/// for hours finds the reason near the end of it).
+const DEFERRAL_REMINDER: Duration = Duration::from_secs(300);
+
 /// Wait for assembly's outcome.
 pub async fn wait(state: &mut watch::Receiver<DeferredState>) -> Result<(), String> {
     loop {
@@ -132,6 +162,25 @@ impl DeferredEngine {
         let workspace_scope = Engine::initial_workspace_scope(&auth);
         let initial_profile = Engine::resolve_profile(config, &auth, workspace_scope)?;
         let profile_is_resolved = initial_profile.is_some();
+        if !profile_is_resolved {
+            // Nothing will be assembled until a workspace is chosen, and this
+            // process otherwise serves its port and looks healthy. Say so once,
+            // at the moment the decision is made.
+            let reason = deferral_reason(&auth.state())
+                .unwrap_or_else(|| "the workspace profile could not be resolved".to_string());
+            tracing::warn!(
+                data_dir = %config.data_dir.display(),
+                ?workspace_scope,
+                reason = %reason,
+                "engine assembly deferred: nothing is served until a workspace is chosen"
+            );
+            if config.direct.is_some() {
+                tracing::warn!(
+                    "direct sync is configured but not served until the engine assembles: no listener, \
+                     no port, and no <data dir>/direct/pairing.txt until then"
+                );
+            }
+        }
         let engine_info = Engine::engine_info(config, workspace_scope)?;
         let refresh_task = auth.spawn_refresh_loop();
         let (state_tx, state) = watch::channel(if profile_is_resolved {
@@ -197,12 +246,60 @@ impl DeferredEngine {
                 Some(profile) => profile,
                 None => {
                     let mut auth_state = auth.watch_state();
-                    while !auth_state.borrow().is_signed_in() {
-                        if auth_state.changed().await.is_err() {
-                            state_tx.send_replace(DeferredState::Failed(
-                                "authentication state closed before workspace onboarding".into(),
-                            ));
+                    // Parking here is invisible to every caller (they wait by
+                    // design, the app shows its own setup screen), so the log
+                    // carries the reason: once at the moment the wait starts
+                    // (prepare already said why), again when the account's
+                    // state changes, and a reminder while it stays put.
+                    let mut announced = {
+                        let state = auth_state.borrow().clone();
+                        deferral_reason(&state)
+                    };
+                    let mut reminder = tokio::time::interval(DEFERRAL_REMINDER);
+                    reminder.tick().await;
+                    loop {
+                        let state = auth_state.borrow().clone();
+                        if state.is_signed_in() {
+                            if announced.is_some() {
+                                tracing::info!("workspace chosen: assembling now");
+                            }
+                            break;
+                        }
+                        if matches!(state, AuthState::SignedOut) {
+                            let reason = "signed out while waiting for workspace onboarding, so nothing \
+                                          will be assembled"
+                                .to_string();
+                            tracing::warn!(reason = %reason, "engine assembly deferred");
+                            state_tx.send_replace(DeferredState::Failed(reason));
                             return;
+                        }
+                        let Some(reason) = deferral_reason(&state) else {
+                            break;
+                        };
+                        if announced.as_deref() != Some(reason.as_str()) {
+                            tracing::warn!(
+                                reason = %reason,
+                                "engine assembly deferred: waiting for the account's workspace onboarding"
+                            );
+                            announced = Some(reason.clone());
+                        }
+                        tokio::select! {
+                            changed = auth_state.changed() => {
+                                if changed.is_err() {
+                                    let reason = "authentication state closed before workspace \
+                                                  onboarding"
+                                        .to_string();
+                                    tracing::warn!(reason = %reason, "engine assembly deferred");
+                                    state_tx.send_replace(DeferredState::Failed(reason));
+                                    return;
+                                }
+                            }
+                            _ = reminder.tick() => {
+                                tracing::warn!(
+                                    reason = %reason,
+                                    "engine assembly still deferred: nothing is served until a workspace is chosen"
+                                );
+                            }
                         }
                     }
                     match Engine::resolve_profile(&config, &auth, workspace_scope) {
@@ -323,5 +420,41 @@ mod tests {
         state_tx.send_replace(DeferredState::Failed("boom".into()));
         let failed = rpc.handle(methods::LIST_PLUGINS, serde_json::json!({})).await;
         assert!(matches!(failed, Err(RpcError::Failed(m)) if m == "boom"));
+    }
+
+    fn user() -> crate::AuthUser {
+        crate::AuthUser {
+            id: "user-1".into(),
+            email: "person@example.com".into(),
+            name: None,
+        }
+    }
+
+    /// A deferred engine has to be able to say why it isn't assembling: signed in
+    /// with no workspace chosen names the account, the action that resolves it,
+    /// and the local-profile alternative (issue #206).
+    #[test]
+    fn the_deferral_reason_names_the_workspace_and_the_way_out() {
+        let reason = deferral_reason(&AuthState::NeedsOrganization { user: user() })
+            .expect("signed in without a workspace defers assembly");
+        assert!(reason.contains("person@example.com"), "{reason}");
+        assert!(reason.contains("no workspace is selected"), "{reason}");
+        assert!(reason.contains("zeron login"), "{reason}");
+        assert!(reason.contains("Keep chats on this device"), "{reason}");
+    }
+
+    /// A resolved profile is the only state that assembles; the other two say
+    /// what they are waiting for.
+    #[test]
+    fn only_a_selected_workspace_assembles() {
+        assert!(
+            deferral_reason(&AuthState::SignedIn {
+                user: user(),
+                org_id: Some("org-1".into())
+            })
+            .is_none()
+        );
+        let signed_out = deferral_reason(&AuthState::SignedOut).expect("signed out defers");
+        assert!(signed_out.contains("not signed in"), "{signed_out}");
     }
 }
