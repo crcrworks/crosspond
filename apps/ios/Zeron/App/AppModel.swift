@@ -344,6 +344,8 @@ final class AppModel {
             return true
         } catch {
             NSLog("direct host start failed: \(error)")
+            // Never drop a live core without its shutdown.
+            client?.shutdown()
             client = nil
             directHost = nil
             return false
@@ -408,22 +410,39 @@ final class AppModel {
         let paired = try parsePairing(pairing: pairing.trimmingCharacters(in: .whitespacesAndNewlines))
         try await probePairedHost(host: paired)
         let host = DirectHost(paired)
-        let started = await MainActor.run { self.start(host: host, persist: true) }
-        guard started else { throw CoreError.InvalidArgument(message: "Couldn't open the host's workspace.") }
+        let started = await MainActor.run {
+            // The sheet is reachable from a live shell now (an account, the
+            // demo, or "Pair Again…"), so the old client stops before the new
+            // one claims the store — as unpair stops it.
+            self.stopLiveClient()
+            return self.start(host: host, persist: true)
+        }
+        guard started else {
+            // The old client is gone: put the root back where the state is
+            // (the welcome page) instead of leaving a shell with no client.
+            await MainActor.run { self.onPairingChanged?() }
+            throw CoreError.InvalidArgument(message: "Couldn't open the host's workspace.")
+        }
         await MainActor.run { onPairingChanged?() }
     }
 
-    /// Unpair: this phone forgets the host's credentials and local docs. The
-    /// host keeps its own data — it was never ours to delete.
-    @MainActor func unpair() {
+    /// Stop the live client and the pieces that ride on it (voice, terminals,
+    /// the delivery task) before another identity claims the store.
+    @MainActor private func stopLiveClient() {
         voice.stop()
         terminals.signOut()
         endDeliveryBackgroundTask()
         client?.shutdown()
         client = nil
+        clock?.invalidate()
+    }
+
+    /// Unpair: this phone forgets the host's credentials and local docs. The
+    /// host keeps its own data — it was never ours to delete.
+    @MainActor func unpair() {
+        stopLiveClient()
         directHost = nil
         DirectHostStore.clear()
-        clock?.invalidate()
         try? FileManager.default.removeItem(at: Self.coreDir)
         cloud.reset()
         forgetWorkspace()

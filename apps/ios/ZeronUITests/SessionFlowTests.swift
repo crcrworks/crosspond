@@ -256,6 +256,45 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "bottom-bar-after-pop")
     }
 
+    /// Settings reaches the pairing sheet at any time: after the welcome page
+    /// is gone (here, the demo's signed-in shell), a host that moved or a
+    /// first pairing still has a way in.
+    func testPairingFromSettings() {
+        let app = launch()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        app.buttons["bottom-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let row = app.cells["settings-pair-host"]
+        for _ in 0..<6 where !row.exists || !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Connect to a Host"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["pairing-string"].exists)
+        XCTAssertTrue(app.buttons["pairing-pair"].exists)
+        snapshot(app, "pairing-from-settings")
+    }
+
+    /// A paired phone's Settings shows the host it is on and offers to unpair
+    /// beside it — and the sheet stays reachable, since a host can move. The
+    /// synthetic pairing string parses but points nowhere: `-pairing` skips
+    /// the probe and stores nothing, like the screenshot rigs.
+    func testPairedHostSettings() {
+        let pin = String(repeating: "ab", count: 32)
+        let pairing = "crosspond-sync://mac-studio.example:47821?token=test-token&pin=\(pin)"
+        let app = XCUIApplication()
+        app.launchArguments = ["-fast", "-pairing", pairing, "-route", "more"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        let host = app.cells["settings-direct-host"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5), "the paired host is listed")
+        XCTAssertTrue(host.staticTexts.matching(NSPredicate(format: "label CONTAINS 'mac-studio'")).firstMatch.exists)
+        XCTAssertTrue(app.cells["settings-unpair"].exists, "unpair sits with the host")
+        let row = app.cells["settings-pair-host"]
+        for _ in 0..<6 where !row.exists || !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "pairing stays reachable while paired")
+        snapshot(app, "settings-paired-host")
+    }
+
     /// Render Math toggles the Math Font row; the font picks from a sheet of
     /// every face.
     func testMathSettings() {
