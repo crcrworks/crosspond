@@ -236,3 +236,39 @@ backstage notice row, not speech (ADR 0032).
   member's name: the app resolves the stored id from the bot rows it holds and
   never needs the ledger (which is device-local and gatekept by `is_open`) to
   draw a transcript.
+
+## Errata (issue #185)
+
+- **Integrate needs machinery on both sides of the close.** Decision 3 gives the
+  host four duties — create, invite, integrate, close — and the close was built
+  as the end of the thread rather than the end of the *work*: `close_collaboration`
+  archived the chat, and the synthesis lived where the thread lived. The person
+  reads their bot's conversation, not the thread it spawned, so the integrate
+  step was a duty with nothing to carry it out, and a settled thread could end
+  with no result ever reaching anyone. Closing now wakes the host's own
+  conversation with one turn labelled `[collaboration closed: <thread>]`,
+  carrying who ended it, the closer's reason, where the record is, and the
+  thread's last words — the host's own closing speech, which *is* the
+  synthesis. The turn is a `bot_turns` row like any other, so a busy host
+  conversation defers it rather than losing it.
+- **The words are read at the turn's end, not at the tool call.** The host
+  normally closes the thread from *inside* it, and its synthesis is written
+  after `collaboration_close` returns; a report assembled at the call would
+  carry only what had been said before it. The tell is therefore keyed to the
+  thread's turn ending (`hostTold` on the row, so it happens once), and a close
+  from elsewhere in the same breath reports at once.
+- **An ending no bot chose is still an ending.** A person archiving or removing
+  a collaboration's chat ends the thread — archiving a shared chat already made
+  it undeliverable — so it is recorded as closed, with no `closedBy` and the
+  engine's reason, and the host is told the same way. A ledger row left open on
+  a chat nobody can read would wait for a thread that is not there.
+- **One report, and it survives a restart.** `hostTold` is written with the
+  row, and a boot reconcile re-offers the rows still owing one, so a crash
+  between the close and the wake does not lose the outcome. A host conversation
+  that is no longer on this device (moved, archived, removed) is marked told
+  and logged: the outcome is owed once, and this engine cannot wake a
+  conversation it does not host.
+- **Recall is bounded.** The report carries the host's last two turns in the
+  thread, truncated to 2000 characters each, not the transcript: the person has
+  the thread, one click away under the conversation, and what they are owed
+  here is the outcome.

@@ -84,10 +84,91 @@ impl Harness for Recorder {
     }
 }
 
+/// [`Recorder`], except a run whose prompt carries the marker stops there until
+/// the test lets it go: the chat is mid-turn, and stays so.
+struct Held {
+    prompts: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+    release: Arc<tokio::sync::Semaphore>,
+    marker: String,
+}
+
+#[async_trait]
+impl Harness for Held {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+
+    fn display_name(&self) -> &str {
+        "Mock"
+    }
+
+    fn supports_steering(&self) -> bool {
+        false
+    }
+
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+            options: vec![],
+        }])
+    }
+
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        self.requests.lock().unwrap().push(request.clone());
+        if request.prompt.contains(&self.marker) {
+            // `forget` rather than drop: the permit is spent, so a second held
+            // run waits for its own.
+            self.release
+                .acquire()
+                .await
+                .expect("the gate is never closed")
+                .forget();
+        }
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "noted".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("collaboration".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
+
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
+    /// A run whose prompt carries the marker waits for a permit (see
+    /// [`Rig::new_held`]): a test that needs a chat mid-turn holds it there.
+    release: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Rig {
@@ -108,7 +189,39 @@ impl Rig {
                 retry: Duration::from_millis(20),
             });
         }
-        Self { core, prompts, requests }
+        Self { core, prompts, requests, release: None }
+    }
+
+    /// A rig whose runs are held while they are the test's to hold: a prompt
+    /// containing `marker` is recorded and then waits for [`Self::let_go`], so
+    /// the chat stays mid-turn — the state a host is in when it is inside the
+    /// thread it closes (issue #185).
+    fn new_held(dir: &std::path::Path, marker: &str) -> Self {
+        let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let requests: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
+        let release: Arc<tokio::sync::Semaphore> = Arc::new(tokio::sync::Semaphore::new(0));
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(Held {
+            prompts: prompts.clone(),
+            requests: requests.clone(),
+            release: release.clone(),
+            marker: marker.to_string(),
+        }));
+        let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
+            .expect("engine core assembles");
+        core.sessions.set_no_ipc_port();
+        if let Some(turns) = core.doc_host.bot_turns() {
+            turns.set_timing(Timing {
+                tick: Duration::from_millis(50),
+                retry: Duration::from_millis(20),
+            });
+        }
+        Self { core, prompts, requests, release: Some(release) }
+    }
+
+    /// Let the held run finish.
+    fn let_go(&self) {
+        self.release.as_ref().expect("a held rig").add_permits(1);
     }
 
     async fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -750,6 +863,157 @@ async fn a_question_asked_in_a_collaboration_is_answered_in_it() {
         .await
         .expect_err("a reply must close a real wait");
     assert!(stranger.to_lowercase().contains("no such"), "{stranger}");
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #185: a collaboration has four duties — create, invite, integrate,
+/// close (ADR 0036) — and only the last had machinery. Closing archived the
+/// thread and stopped there: the synthesis was written *inside* the thread,
+/// which the person does not read, and nothing woke the host's own
+/// conversation, where they are. This pins the two halves of the fix:
+///
+/// - a close hands the host's own conversation the outcome: how it ended, why,
+///   where the record is, and the thread's last words;
+/// - and it does so even when the host was *inside* the thread at close time —
+///   the run that closes a thread is still speaking, so its synthesis is not
+///   written yet. The report waits for that turn's end and carries the
+///   finished words, instead of the half that existed at the tool call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_hands_the_outcome_to_the_hosts_own_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    // The person's message names Ada, and carries the marker the rig holds a
+    // run on: it wakes Ada *in the thread* and keeps it there.
+    let rig = Rig::new_held(dir.path(), "hold-the-thread");
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Fix the pond parser",
+                "brief": "the fuzz target is red; find the failing input and fix it",
+                "members": [{ "bot": "bo" }],
+            }),
+        )
+        .await
+        .expect("the host opens a collaboration");
+    let collaboration_id = started["id"].as_str().unwrap().to_string();
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+    // The invitation is the only thing Bo's turn does; the thread is then
+    // Ada's to answer in.
+    rig.wait_for("the invitation ran", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[invitation from Ada]"))
+    })
+    .await;
+
+    // The person writes in the shared thread and names the host: Ada takes that
+    // turn, and the rig holds it there — Ada is inside the thread.
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": collab_chat, "text": "@Ada hold-the-thread: the notes need you too" }),
+    )
+    .await
+    .expect("the person writes in the shared thread");
+    rig.wait_for("the host is mid-turn in its own thread", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("hold-the-thread") && prompt.starts_with("You are Ada"))
+    })
+    .await;
+    assert!(
+        rig.core.sessions.turn_in_flight(&collab_chat),
+        "the host is inside the thread, and that is the state the close must survive"
+    );
+    assert!(
+        !rig.ran().iter().any(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]")),
+        "nothing woke Ada's own conversation while the close had not happened"
+    );
+
+    // Ada closes the thread, from inside it, saying why. The outcome cannot go
+    // yet: the run that closes a thread has not said how it ended.
+    let closed = rig
+        .as_agent(
+            &collab_chat,
+            methods::CLOSE_COLLABORATION,
+            json!({ "reason": "Bo fixed the parser and the fuzz target is green" }),
+        )
+        .await
+        .expect("the host closes its own thread");
+    assert_eq!(closed["collaboration"]["status"], "closed");
+    assert_eq!(closed["collaboration"]["closedBy"], "ada");
+    assert_eq!(
+        closed["collaboration"]["closeReason"],
+        "Bo fixed the parser and the fuzz target is green"
+    );
+    assert_eq!(
+        closed["hostTold"], false,
+        "the report waits for the turn that is still speaking in the thread"
+    );
+    let store = rig.core.doc_host.collaborations().expect("ledger wired");
+    assert!(!store.get(&collaboration_id).unwrap().host_told);
+    assert!(rig.core.workspace.chat(&collab_chat).unwrap().unwrap().archived);
+
+    // The turn ends: now the thread's last words are written, and the host's
+    // own conversation is woken with them.
+    rig.let_go();
+    rig.wait_for("the close reached Ada's own conversation", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
+    })
+    .await;
+    let report = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
+        .expect("the close woke the host's conversation");
+    assert!(
+        report.starts_with("You are Ada, a Crosspond bot."),
+        "the report is Ada's, in Ada's own conversation: {report}"
+    );
+    assert!(
+        report.contains("[collaboration closed: Fix the pond parser]"),
+        "the label names the thread: {report}"
+    );
+    assert!(
+        report.contains("Why: Bo fixed the parser and the fuzz target is green"),
+        "the closer's reason travels with it: {report}"
+    );
+    assert!(
+        report.contains(&collab_chat),
+        "the report says where the record is: {report}"
+    );
+    assert!(
+        report.contains("noted"),
+        "the thread's last words — the synthesis — travel with it: {report}"
+    );
+    assert!(
+        store.get(&collaboration_id).unwrap().host_told,
+        "one closing, one report"
+    );
+
+    // And once: a second turn end in a closed thread does not report again.
+    let before = rig
+        .ran()
+        .iter()
+        .filter(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
+        .count();
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": ada_chat, "text": "thanks" }),
+    )
+    .await
+    .expect("the person answers in Ada's conversation");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        rig.ran()
+            .iter()
+            .filter(|prompt| prompt.contains("[collaboration closed: Fix the pond parser]"))
+            .count(),
+        before,
+        "one closing, one report"
+    );
 
     rig.core.shutdown().await;
 }

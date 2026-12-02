@@ -361,6 +361,15 @@ impl Supervisor {
                 self.turns.unclaim(&turn.id);
             }
         }
+        // A thread closed while the engine was down never reached its host: the
+        // outcome is a turn in the host's own conversation (issue #185), so the
+        // rows still owing one are told now — at boot, before any run can claim
+        // the thread and change what its last words are.
+        if let Some(store) = &self.collaborations {
+            for row in store.closed_untold() {
+                self.doc_host.tell_host_of_closed_collaboration(&row.id);
+            }
+        }
     }
 
     /// Hand over what can go now: the oldest turn of each chat, unless that

@@ -1521,6 +1521,7 @@ fn turn_summary(label: &zeron_proto::bot_turn::TurnLabel) -> String {
         TurnLabel::Invitation { from } => format!("{from} invited you into a collaboration"),
         TurnLabel::InviteDeclined { from } => format!("{from} declined the collaboration"),
         TurnLabel::OverBudget { thread } => format!("The collaboration \"{thread}\" paused after its bot turns"),
+        TurnLabel::CollaborationClosed { thread } => format!("The collaboration \"{thread}\" closed"),
     }
 }
 
@@ -1545,6 +1546,7 @@ fn turn_items(label: &zeron_proto::bot_turn::TurnLabel, body: &str) -> Vec<(&'st
         TurnLabel::Automation { .. } => ("bolt", ColorRole::Accent),
         TurnLabel::Collaboration { .. } | TurnLabel::Invitation { .. } => ("person.2", ColorRole::Accent),
         TurnLabel::InviteDeclined { .. } | TurnLabel::OverBudget { .. } => ("person.2", ColorRole::Warning),
+        TurnLabel::CollaborationClosed { .. } => ("checkmark.circle", ColorRole::Success),
     };
     body_lines(body).into_iter().map(|line| (icon, color, line)).collect()
 }

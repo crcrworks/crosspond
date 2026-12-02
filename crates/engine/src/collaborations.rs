@@ -121,6 +121,9 @@ impl CollaborationStore {
             paused: false,
             created_at: now,
             closed_at: None,
+            closed_by: None,
+            close_reason: String::new(),
+            host_told: false,
         };
         self.update(|state| {
             state.collaborations.push(row.clone());
@@ -256,15 +259,51 @@ impl CollaborationStore {
         row.filter(|_| declined)
     }
 
-    /// The host closed the thread. Idempotent: closing a closed thread changes
-    /// nothing (and says so through the unchanged row).
-    pub fn close(&self, id: &str, at: DateTime<Utc>) -> Option<Collaboration> {
+    /// The thread is over: the host closed it (`by`, with its `reason`), or it
+    /// ended without a bot choosing it — the person put its chat away, and
+    /// `by` is `None` with the engine's own reason (issue #185).
+    ///
+    /// Idempotent: closing a closed thread changes nothing, so the first ending
+    /// is the one that is kept and told.
+    pub fn close(
+        &self,
+        id: &str,
+        at: DateTime<Utc>,
+        by: Option<&str>,
+        reason: &str,
+    ) -> Option<Collaboration> {
         self.change(id, |row| {
             if row.is_open() {
                 row.status = CollaborationStatus::Closed;
                 row.closed_at = Some(at);
+                row.closed_by = by.map(str::to_string);
+                row.close_reason = reason.trim().to_string();
             }
         })
+    }
+
+    /// The host's own conversation has been handed this thread's outcome:
+    /// `true` for the call that told it (issue #185).
+    pub fn mark_host_told(&self, id: &str) -> bool {
+        let mut told = false;
+        self.change(id, |row| {
+            if !row.host_told {
+                row.host_told = true;
+                told = true;
+            }
+        });
+        told
+    }
+
+    /// Closed threads whose host has not been handed the outcome yet: what a
+    /// boot reconcile finds after a crash between the close and the report.
+    pub fn closed_untold(&self) -> Vec<Collaboration> {
+        lock(&self.inner.state)
+            .collaborations
+            .iter()
+            .filter(|row| !row.is_open() && !row.host_told)
+            .cloned()
+            .collect()
     }
 
     /// Count a bot turn against the breaker. Returns the row as it stands now,
@@ -347,6 +386,61 @@ pub fn over_budget_body(row: &Collaboration) -> String {
          the person. Tell them where it stands; it listens again when they write in it.",
         row.title, row.bot_turns
     )
+}
+
+/// The event a closed thread carries to its host (issue #185): how it ended,
+/// why, where its record is, and its last words — the synthesis the host owes
+/// the person, carried into the conversation the person is actually reading.
+///
+/// `closing` is the thread's last speech, speaker-named, oldest first; it is
+/// read when the report is made, not when the thread closes, because the run
+/// that closes a thread says how it ended *after* the tool call.
+pub fn closed_body(row: &Collaboration, closing: &[(String, String)]) -> String {
+    let name = |bot_id: &str| {
+        row.member(bot_id)
+            .map(|member| member.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| bot_id.to_string())
+    };
+    let mut text = format!("The collaboration thread \"{}\" is closed", row.title);
+    if let Some(by) = row.closed_by.as_deref() {
+        text.push_str(&format!(" by {}", name(by)));
+    }
+    text.push('.');
+    let reason = row.close_reason.trim();
+    if !reason.is_empty() {
+        text.push_str(&format!(" Why: {reason}"));
+    }
+    text.push_str(&format!(
+        "\n\nIts record is the chat \"{title}\" (`{chat}`), where the whole thread is. \
+         The person does not watch that thread: report the outcome here, in this \
+         conversation, as you promised them.",
+        title = row.title,
+        chat = row.chat_id,
+    ));
+    if !closing.is_empty() {
+        text.push_str("\n\nIts last words:\n");
+        for (speaker, words) in closing {
+            text.push_str(&format!("\n{speaker}:\n{words}\n"));
+        }
+    }
+    text
+}
+
+/// How much of a thread's last speech one report carries: enough for the
+/// synthesis, not a second copy of the thread.
+const CLOSING_EXCERPT_CHARS: usize = 2000;
+
+/// The tail of long closing words: the report carries the point the host made,
+/// not the whole message.
+pub fn closing_excerpt(text: &str) -> String {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= CLOSING_EXCERPT_CHARS {
+        return text.to_string();
+    }
+    let skip = count - CLOSING_EXCERPT_CHARS;
+    format!("…{}", text.chars().skip(skip).collect::<String>())
 }
 
 /// A bot turn in a collaboration hung on the breaker: it may not be delivered,
@@ -479,13 +573,67 @@ mod tests {
     fn closing_is_idempotent_and_survives_a_restart() {
         let (dir, store) = store();
         let row = thread(&store);
-        let closed = store.close(&row.id, Utc::now()).unwrap();
+        let closed = store
+            .close(&row.id, Utc::now(), Some("ada"), "the fuzzer is green")
+            .unwrap();
         assert!(!closed.is_open());
         assert!(closed.closed_at.is_some());
-        let again = store.close(&row.id, Utc::now()).unwrap();
+        assert_eq!(closed.closed_by.as_deref(), Some("ada"));
+        assert_eq!(closed.close_reason, "the fuzzer is green");
+        // The first ending is the one kept: a later one changes nothing.
+        let again = store
+            .close(&row.id, Utc::now(), None, "someone else's story")
+            .unwrap();
         assert_eq!(again.closed_at, closed.closed_at);
+        assert_eq!(again.close_reason, "the fuzzer is green");
         drop(store);
         assert!(!CollaborationStore::open(dir.path()).get(&row.id).unwrap().is_open());
+    }
+
+    #[test]
+    fn a_closed_thread_is_told_to_its_host_once() {
+        let (_dir, store) = store();
+        let row = thread(&store);
+        store.close(&row.id, Utc::now(), Some("ada"), "settled");
+        assert_eq!(store.closed_untold().len(), 1);
+        assert!(store.mark_host_told(&row.id));
+        assert!(!store.mark_host_told(&row.id), "one closing, one report");
+        assert!(store.closed_untold().is_empty());
+        // An open thread is nobody's to report on.
+        let open = thread(&store);
+        assert!(store.closed_untold().iter().all(|row| row.id != open.id));
+    }
+
+    #[test]
+    fn the_outcome_names_the_closer_the_reason_and_the_last_words() {
+        let (_dir, store) = store();
+        let row = thread(&store);
+        // (The RPC names the host when it opens the thread; the store only
+        // keeps what it is told, so a bare row falls back to the bot's id.)
+        store.name_host(&row.id, "Ada");
+        let closed = store
+            .close(&row.id, Utc::now(), Some("ada"), "the parser is fixed")
+            .unwrap();
+        let body = closed_body(
+            &closed,
+            &[("Ada".into(), "Bo fixed the empty operator stack.".into())],
+        );
+        assert!(body.contains("\"Fix the pond\" is closed"), "{body}");
+        assert!(body.contains("by Ada"), "{body}");
+        assert!(body.contains("Why: the parser is fixed"), "{body}");
+        assert!(body.contains("collab-chat"), "where the thread is: {body}");
+        assert!(
+            body.contains("Bo fixed the empty operator stack."),
+            "the synthesis travels with it: {body}"
+        );
+        // An ending no bot chose says so without inventing a closer.
+        let other = thread(&store);
+        let archived = store
+            .close(&other.id, Utc::now(), None, "the person archived the thread")
+            .unwrap();
+        let body = closed_body(&archived, &[]);
+        assert!(!body.contains(" is closed by "), "{body}");
+        assert!(body.contains("the person archived the thread"), "{body}");
     }
 
     #[test]

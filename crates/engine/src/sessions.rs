@@ -3466,6 +3466,18 @@ impl Inner {
         {
             tracing::warn!(chat = %chat_id, %error, "couldn't wake a sleeping chat");
         }
+        // A collaboration thread closed by the run that just ended has only now
+        // said how it ended: the host's own conversation is handed the outcome
+        // (issue #185). Deferred from the close itself, because the words to
+        // carry are this turn's last ones.
+        if status != SessionStatus::Working
+            && let Some(host) = self.doc_host()
+            && let Some(store) = host.collaborations()
+            && let Some(row) = store.by_chat(chat_id)
+            && !row.is_open()
+        {
+            host.tell_host_of_closed_collaboration(&row.id);
+        }
     }
 
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
