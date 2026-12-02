@@ -33,6 +33,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             self.app.signOutLocally()
             self.showRoot(animated: true)
         }
+        app.onPairingChanged = { [weak self] in
+            guard let self else { return }
+            push.signingOut(client: self.app.client)
+            self.showRoot(animated: true)
+        }
         let args = ProcessInfo.processInfo.arguments
         // `-wallpaper <path> [-wallpaper-effect ascii]`: set the wallpaper at
         // launch (screenshots, tests); `-wallpaper none` clears it.
@@ -83,6 +88,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 if route == "new" { router.presentNewSession(prompt: nil) }
                 if route == "more" { router.showSettings() }
                 if route == "search" { router.showSearch() }
+                #if DEBUG
+                // The pairing journey (screenshots): the welcome page, with
+                // the sheet up — `-pairing-text` fills the field, since these
+                // rigs cannot paste.
+                if route == "pair", let root = self.window?.rootViewController {
+                    let welcome = SignInViewController(app: self.app)
+                    welcome.modalPresentationStyle = .fullScreen
+                    root.present(welcome, animated: false) {
+                        DirectHostPairingController.present(from: welcome, app: self.app)
+                    }
+                }
+                // Unpair's whole path (client down, Keychain and store gone,
+                // root back to the welcome page) without a tap.
+                if route == "unpair" { self.app.unpair() }
+                #endif
                 #if DEBUG
                 // Cloud screens straight away (screenshots, tests).
                 if route.hasPrefix("cloud") || route.hasPrefix("providers") || route.hasPrefix("accounts") || route == "billing" || route == "welcome" { self.openCloudRoute(route) }
@@ -164,7 +184,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     /// registration and open a session a notification was tapped for.
     private func shellShown() {
         guard app.isSignedIn else { return }
-        if !app.isDemo { PushNotifications.shared.signedIn() }
+        // A paired host has no edge to register with (and no account to notify).
+        if !app.isDemo, !app.isDirect { PushNotifications.shared.signedIn() }
         PushNotifications.shared.shellReady()
     }
 

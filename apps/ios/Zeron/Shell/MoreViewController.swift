@@ -212,7 +212,15 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         }
         s.appendItems(agents)
         s.appendSections(["Devices"])
-        s.appendItems(app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) })
+        var devices: [Row] = []
+        if let host = app.directHost {
+            // The pairing itself: where its status lives (an account has the
+            // edge's own pill instead).
+            let state = app.directState
+            devices.append(Row(id: "direct-host", title: host.name, subtitle: state.line, symbol: "link", accessory: .dot(state.online)))
+        }
+        devices += app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) }
+        s.appendItems(devices)
         if app.voice.available {
             s.appendSections(["Voice"])
             s.appendItems([Row(id: "voice", title: "Voice", subtitle: app.voice.selectedStyle.map { "Codex voice · \($0.capitalized)" } ?? "Codex voice device and style", symbol: "waveform")])
@@ -250,7 +258,9 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             Row(id: "archived", title: "Archived Sessions", symbol: "archivebox"),
         ])
         s.appendSections([" "])
-        s.appendItems([Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
+        s.appendItems([app.isDirect
+            ? Row(id: "unpair", title: "Remove Host", symbol: "trash", accessory: .none, destructive: true)
+            : Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
         dataSource.apply(s, animatingDifferences: false)
     }
 
@@ -313,6 +323,16 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             WallpaperStore.remove()
         case "archived":
             navigationController?.pushViewController(FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
+        case "unpair":
+            let alert = UIAlertController(
+                title: "Remove this host?",
+                message: "This phone forgets the pairing and its local copy. The host keeps its own sessions.",
+                preferredStyle: .actionSheet
+            )
+            alert.addAction(UIAlertAction(title: "Remove Host", style: .destructive) { [weak self] _ in self?.app.unpair() })
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
+            present(alert, animated: true)
         case "signout":
             let alert = UIAlertController(title: "Sign out?", message: "Local drafts stay on this device.", preferredStyle: .actionSheet)
             alert.addAction(UIAlertAction(title: "Sign Out", style: .destructive) { [weak self] _ in self?.app.signOut() })

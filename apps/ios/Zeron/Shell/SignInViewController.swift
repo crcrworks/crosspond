@@ -84,13 +84,24 @@ final class SignInViewController: UIViewController {
         tagline.numberOfLines = 0
         let start = CloudUI.primaryButton("Get started") { [weak self] in self?.getStarted() }
         start.accessibilityIdentifier = "sign-in"
+        // A host this person runs themselves (ADR 0038): no account, no edge —
+        // paste what the host prints and the phone dials it directly.
+        let host = CloudUI.plainButton("Connect to a Host") { [weak self] in
+            guard let self else { return }
+            DirectHostPairingController.present(from: self, app: app)
+        }
+        host.accessibilityIdentifier = "pair-host"
+        let bottom = UIStackView(arrangedSubviews: [host, start])
+        bottom.axis = .vertical
+        bottom.spacing = 8
+        bottom.alignment = .fill
 
         let top = UIStackView(arrangedSubviews: [mark, title, tagline])
         top.axis = .vertical
         top.alignment = .center
         top.spacing = 12
         top.setCustomSpacing(26, after: mark)
-        for v in [top, start] {
+        for v in [top, bottom] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -101,7 +112,9 @@ final class SignInViewController: UIViewController {
             top.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 32),
             start.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
             start.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            start.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -16),
+            bottom.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            bottom.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            bottom.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -16),
         ])
     }
 

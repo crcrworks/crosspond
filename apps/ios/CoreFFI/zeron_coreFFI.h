@@ -573,6 +573,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_front_page(uint64_t ptr, Rus
 int8_t uniffi_zeron_mobile_fn_method_coreclient_is_demo(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_IS_DIRECT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_IS_DIRECT
+int8_t uniffi_zeron_mobile_fn_method_coreclient_is_direct(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_AUTOMATION_RUNS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_AUTOMATION_RUNS
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_automation_runs(uint64_t ptr, RustBuffer device_id, RustBuffer automation_id, RustBuffer limit
@@ -1803,9 +1808,19 @@ RustBuffer uniffi_zeron_mobile_fn_func_model_label(RustBuffer harness, RustBuffe
 RustBuffer uniffi_zeron_mobile_fn_func_parse_auth_callback(RustBuffer url, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_PAIRING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_PAIRING
+RustBuffer uniffi_zeron_mobile_fn_func_parse_pairing(RustBuffer pairing, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_USER_MESSAGE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_USER_MESSAGE
 RustBuffer uniffi_zeron_mobile_fn_func_parse_user_message(RustBuffer content, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PROBE_PAIRED_HOST
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PROBE_PAIRED_HOST
+uint64_t uniffi_zeron_mobile_fn_func_probe_paired_host(RustBuffer host
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PROJECT_COLOR_COUNT
@@ -2220,9 +2235,21 @@ uint16_t uniffi_zeron_mobile_checksum_func_parse_auth_callback(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_PAIRING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_PAIRING
+uint16_t uniffi_zeron_mobile_checksum_func_parse_pairing(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_USER_MESSAGE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_USER_MESSAGE
 uint16_t uniffi_zeron_mobile_checksum_func_parse_user_message(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PROBE_PAIRED_HOST
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PROBE_PAIRED_HOST
+uint16_t uniffi_zeron_mobile_checksum_func_probe_paired_host(void
     
 );
 #endif
@@ -2457,6 +2484,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_front_page(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DEMO
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_is_demo(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DIRECT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_IS_DIRECT
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_is_direct(void
     
 );
 #endif

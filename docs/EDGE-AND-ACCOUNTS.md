@@ -41,6 +41,12 @@ Limits, stated plainly: one host (a mesh is deferred), reachable only while that
 host runs, no push notifications, and no relay layer (that stays an edge feature).
 The hosted edge keeps working unchanged for anybody who signs in.
 
+Slice 2 (#191, ADR 0039) is the phone's half: the welcome page offers *Connect to a
+Host*, the pairing string is proved (pin, then token) before it is kept, the Keychain
+holds the five fields, and a paired phone opens the shell with no account, no
+organization and no onboarding. Unpairing deletes this phone's copy of the pairing
+and its local store; the host's data is the host's.
+
 ## Why not (b) compile out, or (c) feature-flag off
 
 - The sign-in path is also the multi-device sync path and the credential path for
