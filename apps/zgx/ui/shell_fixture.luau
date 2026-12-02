@@ -502,9 +502,17 @@ stub.new_bot_chat = function(bot: string, title: string?): any
 	note(`new_bot_chat:{bot}`)
 	bots_chatted += 1
 	local id = `bot-{bot}-new-{bots_chatted}`
+	-- (Named as the engine names it: the bot's own name and which chat it is.)
+	local name = bot
+	for _, b in model.bots do
+		if b.id == bot then
+			name = b.name or bot
+			break
+		end
+	end
 	table.insert(model.chats, {
 		id = id,
-		title = if title and title ~= "" then title else `{bot} {bots_chatted + 1}`,
+		title = if title and title ~= "" then title else `{name} {bots_chatted + 1}`,
 		project = "atlas",
 		device = "mac",
 		updated = NOW,

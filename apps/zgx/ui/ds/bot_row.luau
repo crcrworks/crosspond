@@ -324,8 +324,10 @@ local function thread_tree(last: () -> boolean): SessionRow.Tree
 			return BOT_TRUNK + BEND + LEAD
 		end,
 		last = last,
+		-- (The bot's own trunk runs on past this row while another row
+		-- follows it; the last one ends where its chats do.)
 		through = function(): { number }
-			return { BOT_TRUNK }
+			return if last() then {} else { BOT_TRUNK }
 		end,
 	}
 end
