@@ -650,13 +650,21 @@ ui.command {
 				table.insert(model.chats, c)
 			end
 		end
+		local threads = {
+			{ id = "bot-sora-t1", parent = "bot-sora", title = "Audit the parser", device = "mac", updated = NOW - 30, created = NOW - HOUR, agent = "claude", bot = "sora", bot_kind = "thread", status = "working" },
+			{ id = "bot-umi-2-t1", parent = "bot-umi-2", title = "Ingest the wiki", device = "mac", updated = NOW - 20, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread" },
+		}
+		-- (A thread is a chat too — the engine keeps it as one, `parentChatId`
+		-- and all — so opening it from the tree finds it.)
+		for _, t in threads do
+			if not find(t.id) then
+				t.project = "atlas"
+				table.insert(model.chats, t)
+			end
+		end
 		(model :: any).children = {
-			["bot-sora"] = {
-				{ id = "bot-sora-t1", parent = "bot-sora", title = "Audit the parser", device = "mac", updated = NOW - 30, created = NOW - HOUR, agent = "claude", bot = "sora", bot_kind = "thread", status = "working" },
-			},
-			["bot-umi-2"] = {
-				{ id = "bot-umi-2-t1", parent = "bot-umi-2", title = "Ingest the wiki", device = "mac", updated = NOW - 20, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread" },
-			},
+			["bot-sora"] = { threads[1] },
+			["bot-umi-2"] = { threads[2] },
 		}
 		publish()
 	end,
