@@ -222,6 +222,15 @@ enum Session {
     SignedIn { user: User, org: Option<String> },
 }
 
+impl Session {
+    /// Set up: an organization chosen, so this session belongs to a synced
+    /// workspace. Signed in and still choosing one is not set up, and the
+    /// engine's local profile is the one that stays (ADR 0042).
+    fn set_up(&self) -> bool {
+        matches!(self, Session::SignedIn { org: Some(_), .. })
+    }
+}
+
 struct Access {
     token: String,
     expires: i64,
@@ -541,7 +550,7 @@ impl Auth {
             self.access.borrow_mut().take();
         }
         let now_signed_in = matches!(session, Session::SignedIn { .. });
-        let now_set_up = matches!(session, Session::SignedIn { org: Some(_), .. });
+        let now_set_up = session.set_up();
         *self.session.borrow_mut() = session;
         // Setup finished (an organization chosen): what waited for it asks
         // again (`after_setup`).
@@ -557,7 +566,10 @@ impl Auth {
             eprintln!("zeron-zgx: account: the session ended");
             self.failure.set(Some("expired"));
         }
-        engine::get().session(now_signed_in);
+        // Signed in is not set up: the engine restarts to follow the session
+        // only once an organization is chosen (`needs_restart`), so a session
+        // still choosing one leaves the local profile it captured running.
+        engine::get().session(now_set_up);
         if changed {
             self.publish();
         }
@@ -944,7 +956,8 @@ impl Auth {
 
 /// The engine's `AuthStatus` (`{state: signedOut | needsOrganization |
 /// signedIn, user?, orgId?}`) as a session. Choosing an organization counts
-/// as signed in: setup's next page is where one is chosen.
+/// as signed in: setup's next page is where one is chosen. That session is not
+/// set up yet (`Session::set_up`), which is what the engine's restart reads.
 fn session_from(item: &Json) -> Session {
     let user = || {
         let u = &item["user"];
@@ -1243,5 +1256,20 @@ mod tests {
         ));
         // A user the engine didn't send can't be signed in.
         assert!(matches!(session_from(&json!({ "state": "signedIn" })), Session::SignedOut));
+    }
+
+    #[test]
+    fn an_organization_less_session_leaves_the_local_engine_alone() {
+        let user = json!({ "id": "u1", "email": "a@example.com", "name": "Ada Lovelace" });
+        // Signed in, still choosing an organization: not set up, so the engine
+        // stays on the local profile it captured instead of stopping and
+        // starting again in a loop.
+        let choosing = session_from(&json!({ "state": "needsOrganization", "user": user }));
+        assert!(!choosing.set_up());
+        assert!(!crate::engine::manager::needs_restart(Some("local"), choosing.set_up(), false));
+        // An organization chosen: set up, so the engine starts again to sync.
+        let chosen = session_from(&json!({ "state": "signedIn", "user": user, "orgId": "org_1" }));
+        assert!(chosen.set_up());
+        assert!(crate::engine::manager::needs_restart(Some("local"), chosen.set_up(), false));
     }
 }

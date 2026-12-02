@@ -49,9 +49,13 @@ ways to run Crosspond.
    session has no organization: it serves the local profile, as a daemon must.
 4. **Choosing an organization later is the existing restart, not a live swap.**
    When onboarding completes, the app sees the account become set up and restarts
-   the managed engine (`needs_restart`: local workspace + signed in + chats not
-   kept local); the next start captures `Synced`. Stores are still never swapped
-   inside a running engine.
+   the managed engine (`needs_restart`: local workspace + set up + chats not kept
+   local); the next start captures `Synced`. Stores are still never swapped
+   inside a running engine. The app's restart rule follows this capture rule: it
+   asks whether the session is **set up** (an organization chosen), not merely
+   signed in. A sign-in that is still choosing an organization leaves the local
+   engine running — restarting it would capture `Local` again and stop it in a
+   loop — and the restart happens on the session that has an organization.
 5. **The synced store still requires a workspace.** Resolving a synced profile
    without an organization is a caller error that names the local profile, not a
    silent deferral.
@@ -66,10 +70,14 @@ ways to run Crosspond.
 - The operator no longer has to resolve the account (or set `keep-chats-local`)
   to run a host: not signing in at all is the recommended deployment, documented
   in [docs/direct-sync-host.md](../../direct-sync-host.md).
-- The app still shows "Finish setting up your account" from live `AuthStatus`;
-  it no longer needs the engine to refuse workspace calls while it does. The app
-  keeps its `setup_incomplete` handling for older engines it may still start
-  (mixed versions during an update), and stops needing it for this one.
+- The app no longer needs the engine to refuse workspace calls while the account
+  is being set up: this engine assembles the local profile and lists its plugins
+  instead of answering `setup_incomplete`. It keeps that answer and its "Finish
+  setting up your account" state only for an older engine it may still start
+  (mixed versions during an update), and reaches settings through live
+  `AuthStatus` otherwise. Its restart rule asks whether the session is set up, so
+  signing in without choosing an organization does not stop the engine it just
+  started.
 - `update_trial::commit_without_a_profile` is gone: every start can migrate a
   trial, because every start has a profile.
 

@@ -393,10 +393,11 @@ fn relaunch_self() -> anyhow::Result<()> {
 impl Engine {
     /// Run as the desktop app's background engine until stopped: serves the
     /// app over the IPC port at once (identity and sign-in before the profile
-    /// is open, so a session still picking an organization waits for the
-    /// app's onboarding instead of a terminal prompt), posts desktop banners,
-    /// and restarts into a newer installed version once nothing is running.
-    /// Ends on `StopEngine`, SIGTERM/ctrl-c, or — for a synced workspace —
+    /// is open), posts desktop banners, and restarts into a newer installed
+    /// version once nothing is running. It assembles at once in every captured
+    /// scope (ADR 0042): a saved session still choosing an organization runs the
+    /// local profile, and the app restarts it once one is chosen. Ends on
+    /// `StopEngine`, SIGTERM/ctrl-c, or — for a synced workspace —
     /// sign-out, after draining.
     pub async fn run_managed(self) -> anyhow::Result<()> {
         let config = self.config;
