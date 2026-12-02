@@ -97,6 +97,12 @@ pub(crate) struct ClientInner {
     pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
     /// Wakes terminal streams waiting to reconnect (foreground, network back).
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
+    /// Direct sync (ADR 0017): the paired host's certificate, pinned, for
+    /// every room dial. `None` = the public edge (system roots).
+    direct_tls: Option<Arc<rustls::ClientConfig>>,
+    /// Direct sync's HTTPS client — checkpoints, rows, registry — on the
+    /// same pin, so no plaintext and no CA path exists to a paired host.
+    direct_http: Option<reqwest::Client>,
     /// When the app last went to the background.
     backgrounded_at: Mutex<Option<std::time::Instant>>,
 }
@@ -118,6 +124,16 @@ impl ClientInner {
             Backend::Demo(demo) => Some(demo),
             Backend::Live(_) => None,
         }
+    }
+
+    /// Direct sync (ADR 0017): the paired host's pinned certificate.
+    pub(crate) fn direct_tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+        self.direct_tls.clone()
+    }
+
+    /// Direct sync's HTTPS client, pinned the same way.
+    pub(crate) fn direct_http(&self) -> Option<reqwest::Client> {
+        self.direct_http.clone()
     }
 
     pub(crate) fn is_demo(&self) -> bool {
@@ -770,6 +786,21 @@ impl Client {
             let (store, registry) = LiveBackend::open(&config.data_dir, &config.device_id)?;
             (registry, Some(store))
         };
+        // A paired host (ADR 0017): one pin serves both halves of the host's
+        // surface — the room sockets and the HTTPS pulls.
+        let (direct_tls, direct_http) = match &config.direct {
+            Some(link) => (
+                Some(
+                    zeron_sync::direct::pinned_client_config(&link.fingerprint)
+                        .map_err(ClientError::InvalidArgument)?,
+                ),
+                Some(
+                    zeron_sync::direct::pinned_http_client(&link.fingerprint)
+                        .map_err(ClientError::InvalidArgument)?,
+                ),
+            ),
+            None => (None, None),
+        };
         let inner = Arc::new(ClientInner {
             workspace: WorkspaceStore::new(registry),
             events: events.clone(),
@@ -797,6 +828,8 @@ impl Client {
             cloud_stages: Mutex::new(Default::default()),
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
+            direct_tls,
+            direct_http,
             backgrounded_at: Mutex::new(None),
             credentials: credentials.clone(),
             config,

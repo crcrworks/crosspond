@@ -383,6 +383,8 @@ impl SessionCore {
                 bearer: crate::live::LiveBackend::bearer(client),
                 edge: live.edge.clone(),
                 device_id: client.config.device_id.clone(),
+                tls: client.direct_tls(),
+                http: client.direct_http(),
                 store: live.store.clone(),
                 on_applied,
                 on_status,

@@ -495,6 +495,8 @@ pub(crate) struct ChatUrl {
     pub(crate) device_id: String,
     /// Read per dial: a chat can move to another host.
     pub(crate) host: Arc<Mutex<String>>,
+    /// Direct sync: the paired host's pinned certificate (`None` = edge).
+    pub(crate) tls: Option<Arc<rustls::ClientConfig>>,
 }
 
 impl UrlProvider for ChatUrl {
@@ -515,6 +517,10 @@ impl UrlProvider for ChatUrl {
             ))
         })
     }
+
+    fn tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+        self.tls.clone()
+    }
 }
 
 /// `GET /chat2/{id}/checkpoint` with Range resume (engine
@@ -527,16 +533,27 @@ pub(crate) struct ChatHttp {
     pub(crate) host: Arc<Mutex<String>>,
     /// This client runs the relay layer: its pull isn't an old reader's.
     pub(crate) relay: bool,
+    /// Direct sync's pinned client (`None` = the shared edge client).
+    pub(crate) http: Option<reqwest::Client>,
 }
 
 fn http_err(err: reqwest::Error) -> SyncError {
     SyncError::WebSocket(err.to_string())
 }
 
+impl ChatHttp {
+    fn http(&self) -> reqwest::Client {
+        self.http
+            .clone()
+            .unwrap_or_else(|| crate::auth::http().clone())
+    }
+}
+
 impl CheckpointFetcher for ChatHttp {
     fn fetch(&self) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
         let bearer = self.bearer.clone();
         let url = urls::chat_checkpoint(&self.edge, &self.chat_id);
+        let http = self.http();
         Box::pin(async move {
             let mut got: Vec<u8> = Vec::new();
             let mut seen_seq: Option<String> = None;
@@ -546,7 +563,7 @@ impl CheckpointFetcher for ChatHttp {
                     .http(zeron_sync::budget::Priority::Interactive)
                     .await?;
                 let token = bearer.get().await?;
-                let mut request = crate::auth::http()
+                let mut request = http
                     .get(&url)
                     .bearer_auth(&token)
                     .timeout(Duration::from_secs(300));
@@ -604,12 +621,13 @@ impl ChatHttp {
     fn pull(&self, after: u64, reader: PullReader) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
         let bearer = self.bearer.clone();
         let url = urls::chat_rows(&self.edge, &self.chat_id, after, &self.device_id, reader);
+        let http = self.http();
         Box::pin(async move {
             let _permit = zeron_sync::budget::shared()
                 .http(zeron_sync::budget::Priority::Interactive)
                 .await?;
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = http
                 .get(url)
                 .bearer_auth(token)
                 .timeout(Duration::from_secs(120))
@@ -649,12 +667,13 @@ impl ChatTransport for ChatHttp {
             urls::chat_push(&self.edge, &self.chat_id, &batch_id, &self.device_id),
             urls::encode(&lock(&self.host))
         );
+        let http = self.http();
         Box::pin(async move {
             let _permit = zeron_sync::budget::shared()
                 .http(zeron_sync::budget::Priority::Interactive)
                 .await?;
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = http
                 .post(url)
                 .bearer_auth(token)
                 .body(bytes)
@@ -741,6 +760,10 @@ pub(crate) struct RoomDeps {
     pub bearer: Bearer,
     pub edge: String,
     pub device_id: String,
+    /// Direct sync (ADR 0017): the paired host's pinned certificate and its
+    /// HTTPS client. `None` = the public edge.
+    pub tls: Option<Arc<rustls::ClientConfig>>,
+    pub http: Option<reqwest::Client>,
     pub store: Arc<DocsStore>,
     /// Remote change landed (schedule a coalesced session refresh).
     pub on_applied: Arc<dyn Fn() + Send + Sync>,
@@ -882,6 +905,7 @@ impl Room {
             chat_id: self.chat_id.clone(),
             device_id: deps.device_id.clone(),
             host: host.clone(),
+            tls: deps.tls.clone(),
         });
         let http = Arc::new(ChatHttp {
             bearer: deps.bearer.clone(),
@@ -890,6 +914,7 @@ impl Room {
             device_id: deps.device_id.clone(),
             host,
             relay: deps.relay_layer,
+            http: deps.http.clone(),
         });
         let relay = self.relay.as_ref().map(|relay| relay.handle.clone());
         let weak = Arc::downgrade(self);
