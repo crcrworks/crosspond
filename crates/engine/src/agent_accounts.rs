@@ -39,10 +39,12 @@
 //!   browser login mints. Deliberately SEPARATE from `cursor-agent login`'s
 //!   whole-account session tokens, which zeron never reads.
 //! - **Antigravity** — its ACP server keeps one Google login per
-//!   `GEMINI_HOME`: a token blob in the macOS Keychain (service `gemini`) or
-//!   `antigravity-acp/acp_token.json`, plus the method in `settings.json`.
-//!   The blob carries no identity and is never read — the login is listed
-//!   from the method and the token's PRESENCE only, active and unswitchable.
+//!   `GEMINI_HOME`: a token blob in the file
+//!   `antigravity-acp/antigravity-oauth-token` (legacy `acp_token.json`) or,
+//!   when the CLI keeps it there, the macOS Keychain (service `gemini`), plus
+//!   the method in `settings.json`. Listing reads PRESENCE only, so the login
+//!   is named by the method and is active and unswitchable; only a capture of
+//!   the login the CLI just reported opens the blob, to save it.
 //!
 //! Claude-swap mechanics:
 //!
@@ -2943,13 +2945,18 @@ impl AgentAccounts {
     }
 
     /// Antigravity: its ACP server's Google sign-in (`oauth-personal`) into a
-    /// throwaway `GEMINI_HOME`, its token kept in a file there — never a
-    /// session already on this computer (the Keychain's), whose account
-    /// zeron can't name or switch, so "Sign in" always asks Google and the
-    /// account picked is the one saved. The token is saved as a slot named
-    /// by its Google account, and goes live when no other file login is
-    /// (Crosspond's runs read it: `zeron_harness::acp::antigravity_reads_token_file`).
+    /// throwaway `GEMINI_HOME`, its token kept in a file there, so "Sign in"
+    /// asks Google instead of reusing a session already on this computer (the
+    /// Keychain's), whose account zeron can't name or switch — the account
+    /// picked is the one saved. The token is saved as a slot named by its
+    /// Google account, and goes live when no other file login is (Crosspond's
+    /// runs read it: `zeron_harness::acp::antigravity_reads_token_file`).
     /// Polls carry the browser url once the server prints it.
+    ///
+    /// The exception is a CLI build that writes no file: it reports success
+    /// with the login it kept in the Keychain, and the capture saves that
+    /// login — the CLI's own, named by its email — which may be older than the
+    /// account just picked. It is the only login the CLI has to offer.
     async fn start_antigravity_login(
         &self,
         requester: Option<&str>,
