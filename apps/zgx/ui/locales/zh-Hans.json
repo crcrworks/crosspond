@@ -1749,6 +1749,7 @@
         "remove_row_description": "使用过它的对话会保留。"
       },
       "couldnt_switch": "无法切换账户",
+      "couldnt_finish": "无法完成 {name} 的登录",
       "cloud": "云端",
       "cloud_key_kept": "保存在 Crosspond 的保管库中供 Cloud 使用，绝不存放在这台 Mac 上。每台 Cloud 机器从下一轮起，在未使用登录的地方使用它。",
       "zeron_mcp_only": {

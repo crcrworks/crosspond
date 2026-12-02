@@ -52,7 +52,11 @@
 //!                                  (its own `logout`); failed
 //!   agents.complete({ id, code })  finishes a sign-in that asked for a code
 //!                                  pasted back (its `login` "code": Claude's,
-//!                                  when no loopback port was free)
+//!                                  when no loopback port was free, or
+//!                                  Antigravity's always): the code row turns
+//!                                  to the sign-in under way, and a refused
+//!                                  code settles it "failed" with the engine's
+//!                                  words (`login_note`) and rejects with them
 //!   agents.dismiss(id) (an action) forgets a sign-in that failed
 //!   agents.set_enabled({ id, enabled })
 //!   agents.switch({ id, account })   that account in use from now on
@@ -1274,40 +1278,62 @@ impl Agents {
         self.logins.borrow().get(id).map_or(0, |l| l.generation)
     }
 
-    fn settle(&self, id: &str, generation: u64, failed: bool) {
+    fn settle(&self, id: &str, generation: u64, failed: bool, why: Option<&str>) {
         if let Some(login) = self.logins.borrow_mut().get_mut(id)
             && login.generation == generation
         {
             login.waiting = false;
             login.failed = failed;
             login.code = false;
+            // Why it failed, in the engine's words: the card's failed row
+            // says it instead of a bare "sign-in failed".
+            if failed && let Some(why) = why.filter(|why| !why.trim().is_empty()) {
+                login.note = Some(why.to_owned());
+            }
         }
         self.publish();
     }
 
-    /// A sign-in that asked for a code, finished with the one pasted back.
-    async fn complete(self: Rc<Self>, id: String, code: String) -> Result<Value, Outcome> {
+    /// A sign-in that asked for a code, finished with the one pasted back:
+    /// rejects with `cancelled` (given up), `offline`, or the engine's own
+    /// words for a code it refused (also the card's `login_note`).
+    async fn complete(self: Rc<Self>, id: String, code: String) -> Result<Value, String> {
         let (generation, login_id, device) = match self.logins.borrow().get(&id) {
             Some(login) if login.waiting && login.code => {
                 (login.generation, login.login_id.clone().unwrap_or_default(), login.target.clone())
             }
-            _ => return Err("cancelled"),
+            _ => return Err("cancelled".to_owned()),
         };
+        // The code is being exchanged: the card shows the sign-in under way
+        // (not the same code row, as if the click had done nothing).
+        if let Some(login) = self.logins.borrow_mut().get_mut(&id)
+            && login.generation == generation
+        {
+            login.code = false;
+        }
+        self.publish();
         let params = addressed_to(device.as_deref(), json!({ "loginId": login_id, "code": code.trim() }));
         match engine::get().call("CompleteAgentLogin", params).await {
             Ok(snapshot) => {
                 if self.login_generation(&id) != generation {
-                    return Err("cancelled");
+                    return Err("cancelled".to_owned());
                 }
                 self.take_accounts(&snapshot);
-                self.settle(&id, generation, false);
+                self.settle(&id, generation, false, None);
                 self.load_accounts(true).await;
                 Ok(Value::Nil)
             }
             Err(error) => {
                 eprintln!("zeron-zgx: agents: {id}'s code didn't finish the sign-in: {error}");
-                self.settle(&id, generation, true);
-                Err(fail(&error))
+                if self.login_generation(&id) != generation {
+                    return Err("cancelled".to_owned());
+                }
+                // (An unreachable engine is said by the caller, which knows
+                // the device; a refused code is said in the engine's words —
+                // in the card's failed row, and in what rejects.)
+                let offline = engine::outcome(&error) == "offline";
+                self.settle(&id, generation, true, (!offline).then_some(error.as_str()));
+                Err(if offline { "offline".to_owned() } else { error })
             }
         }
     }
@@ -1349,7 +1375,8 @@ impl Agents {
             Ok(start) => start,
             Err(error) => {
                 eprintln!("zeron-zgx: agents: {id}'s sign-in didn't start: {error}");
-                self.settle(&id, generation, true);
+                let why = (error != "offline" && error != "closed").then_some(error.as_str());
+                self.settle(&id, generation, true, why);
                 return Err(fail(&error));
             }
         };
@@ -1405,14 +1432,20 @@ impl Agents {
             }
             if Instant::now() >= until {
                 self.spawn_call_to(device, "CancelAgentLogin", json!({ "loginId": login_id }));
-                self.settle(&id, generation, true);
+                self.settle(
+                    &id,
+                    generation,
+                    true,
+                    Some("The sign-in timed out — start it again."),
+                );
                 return Err("failed");
             }
             let poll = match engine::get().call("PollAgentLogin", addressed_to(device, json!({ "loginId": login_id }))).await {
                 Ok(poll) => poll,
                 Err(error) => {
                     eprintln!("zeron-zgx: agents: lost {id}'s sign-in: {error}");
-                    self.settle(&id, generation, true);
+                    let why = (error != "offline" && error != "closed").then_some(error.as_str());
+                    self.settle(&id, generation, true, why);
                     return Err(fail(&error));
                 }
             };
@@ -1427,7 +1460,7 @@ impl Agents {
                         // to signed in, not back to the sign-in first.)
                         self.clone().load_sign_in(id.clone(), true).await;
                     }
-                    self.settle(&id, generation, false);
+                    self.settle(&id, generation, false, None);
                     self.load_accounts(true).await;
                     return Ok(Value::Nil);
                 }
@@ -1440,8 +1473,10 @@ impl Agents {
                     // words (one that needs a terminal names the command).
                     if id.starts_with("acp.") {
                         self.note(&id, generation, poll["message"].as_str());
+                        self.settle(&id, generation, true, None);
+                    } else {
+                        self.settle(&id, generation, true, poll["message"].as_str());
                     }
-                    self.settle(&id, generation, true);
                     return Err("failed");
                 }
                 // Pending: a page learned late opens once, and a device

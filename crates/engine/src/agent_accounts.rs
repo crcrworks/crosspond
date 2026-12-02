@@ -3214,7 +3214,13 @@ impl AgentAccounts {
             paste
                 .complete(trimmed)
                 .await
-                .map_err(|e| EngineError::Other(e.to_string()))?;
+                // (The CLI's own words for a refused code, as the person who
+                // pasted it needs them: not a bare exit status, and not the
+                // harness's word for how it learned them.)
+                .map_err(|e| match e {
+                    zeron_harness::HarnessError::Protocol(said) => EngineError::Other(said),
+                    other => EngineError::Other(other.to_string()),
+                })?;
             let mut upload = antigravity_capture(&shred.0)
                 .map_err(EngineError::Other)?
                 .ok_or_else(|| {

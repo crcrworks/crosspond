@@ -1417,6 +1417,62 @@ async fn antigravity_unified_cli_paste_login_switches_accounts_and_refreshes_usa
     server_task.abort();
 }
 
+/// The unified CLI prints its sign-in prompt — and why it refused a code —
+/// on **stdout** (`couldn't log in: token exchange failed: ...`), exiting
+/// non-zero with an empty stderr. The engine must say that, not `exit 1`:
+/// the code row's Finish is never a click that says nothing (#197).
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_unified_cli_refused_code_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin_dir = tmp.path().join("cli-refusing");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let cli = script(
+        &bin_dir,
+        "antigravity",
+        r#"#!/bin/sh
+is_login=0
+for arg in "$@"; do [ "$arg" = "--login" ] && is_login=1; done
+[ "$is_login" = "1" ] || exit 0
+printf 'Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=cid&redirect_uri=https%%3A%%2F%%2Fantigravity.google%%2Foauth-callback\n\nThen paste the authorization code, or the full URL you were sent to after signing in:\n'
+read -r pasted
+printf '%s\n' "couldn't log in: token exchange failed: oauth2: \"invalid_grant\" \"Bad Request\""
+exit 1
+"#,
+    );
+
+    let (accounts, _config) = accounts_with(tmp.path(), mocked("http://127.0.0.1:1"));
+    accounts.override_cli(HarnessId::Antigravity, cli);
+    let start = accounts.start_login(HarnessId::Antigravity).await.unwrap();
+    assert_eq!(start.mode, AgentLoginMode::PasteCode);
+
+    let error = accounts
+        .complete_login(&start.login_id, "4/0A-wrong-code")
+        .await
+        .expect_err("a refused code must not look like a sign-in");
+    let said = error.to_string();
+    assert!(
+        said.contains("couldn't log in") && said.contains("token exchange failed"),
+        "the engine must say why the CLI refused the code, said: {said}"
+    );
+    assert!(
+        !said.contains("accounts.google.com") && !said.contains("exit status 1"),
+        "the sign-in URL and a bare exit status are not the reason: {said}"
+    );
+    assert!(
+        !said.contains("harness protocol error"),
+        "the words the person reads are the CLI's, not the harness's: {said}"
+    );
+    // Nothing was saved, and the consumed flow cannot be finished twice.
+    assert!(rows(&accounts.list(false).await.unwrap(), HarnessId::Antigravity).is_empty());
+    assert!(
+        accounts
+            .complete_login(&start.login_id, "4/0A-wrong-code")
+            .await
+            .is_err()
+    );
+}
+
 // ── OpenCode / Pi ───────────────────────────────────────────────────────────
 
 fn openai_entry(email: &str, account: &str) -> serde_json::Value {
