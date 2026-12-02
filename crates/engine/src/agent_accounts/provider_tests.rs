@@ -1205,6 +1205,7 @@ done
 [ -n "$gemini_dir" ] || gemini_dir="$GEMINI_HOME"
 [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "1" ] || exit 11
 [ -n "$SSH_CONNECTION" ] || exit 12
+[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 14
 if [ "$is_login" = "1" ]; then
   printf 'Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=cid&redirect_uri=https%%3A%%2F%%2Fantigravity.google%%2Foauth-callback\n\nThen paste the authorization code:\n'
   read -r pasted
@@ -1473,8 +1474,170 @@ exit 1
     );
 }
 
-// ── OpenCode / Pi ───────────────────────────────────────────────────────────
+/// A fake `security` for the unified CLI's Keychain item: account
+/// `antigravity` is there (the CLI's own account name), and `-w` hands out
+/// go-keyring's encoding of `blob`; every other lookup says "not found".
+#[cfg(target_os = "macos")]
+fn fake_antigravity_keychain(dir: &Path, blob: Option<&serde_json::Value>) -> PathBuf {
+    let body = match blob {
+        Some(blob) => format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *\"-a antigravity -w\") printf '%s\\n' 'go-keyring-base64:{}'; exit 0 ;;\n\
+             *\"-a antigravity\") exit 0 ;;\n\
+             esac\n\
+             exit 44\n",
+            BASE64.encode(blob.to_string())
+        ),
+        None => "#!/bin/sh\nexit 44\n".to_string(),
+    };
+    script(dir, "security", &body)
+}
 
+/// A unified-CLI sign-in that writes nothing: it prints the link and the
+/// prompt, takes the code, and exits 0 as if the login had been saved.
+#[cfg(unix)]
+fn fake_antigravity_cli_writing_nothing(dir: &Path) -> PathBuf {
+    script(
+        dir,
+        "antigravity",
+        r#"#!/bin/sh
+printf 'Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=cid\n\nThen paste the authorization code:\n'
+read -r pasted
+[ -n "$pasted" ] || exit 13
+exit 0
+"#,
+    )
+}
+
+/// The unified CLI's own storage on macOS is the login Keychain. A
+/// pasted-code sign-in that lands there — the throwaway home stays empty —
+/// is the login the person just made: it is saved, not reported as "saved no
+/// Google login" (#203).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn antigravity_paste_login_saves_the_login_the_cli_kept_in_the_keychain() {
+    let _fake = keychain::FAKE_SECURITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let token = serde_json::json!({
+        "token": {
+            "access_token": "ya29.keychain",
+            "token_type": "Bearer",
+            "refresh_token": "1//keychain-rt",
+            "expiry": "2099-01-01T00:00:00Z",
+        },
+        "auth_method": "consumer",
+        "id_token_email": "keychain@gmail.com",
+    });
+    *keychain::SECURITY_OVERRIDE.lock().unwrap() = Some(fake_antigravity_keychain(
+        tmp.path(),
+        Some(&token),
+    ));
+    let server = MockServer::start(|_method, path, _body| match path {
+        "/google/userinfo" => (
+            200,
+            serde_json::json!({ "email": "keychain@gmail.com" }).to_string(),
+        ),
+        _ => (404, String::new()),
+    })
+    .await;
+    let mut config = AgentAccountsConfig::isolated(tmp.path());
+    config.antigravity_keychain = true;
+    let gemini = config.antigravity_home.clone().unwrap();
+    let accounts = AgentAccounts::with_endpoints(config, mocked(&server.base), Default::default());
+    accounts.override_cli(
+        HarnessId::Antigravity,
+        fake_antigravity_cli_writing_nothing(&tmp.path().join("cli-keychain")),
+    );
+
+    let start = accounts.start_login(HarnessId::Antigravity).await.unwrap();
+    assert_eq!(start.mode, AgentLoginMode::PasteCode);
+    let snap = accounts
+        .complete_login(&start.login_id, "4/0A-code")
+        .await
+        .unwrap();
+    let listed = rows(&snap, HarnessId::Antigravity);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].active);
+    assert_eq!(listed[0].email.as_deref(), Some("keychain@gmail.com"));
+    // The login it saved is the Keychain one, and it is the live login: its
+    // token file is written where the CLI reads it.
+    let live: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(zeron_harness::acp::antigravity_oauth_token_file(&gemini)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(live["token"]["refresh_token"], "1//keychain-rt");
+
+    *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
+}
+
+/// Nothing readable in either place: the error names both, and the one thing
+/// to try — never a dead end (#203).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn antigravity_sign_in_that_saved_nothing_says_where_it_looked() {
+    let _fake = keychain::FAKE_SECURITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    *keychain::SECURITY_OVERRIDE.lock().unwrap() =
+        Some(fake_antigravity_keychain(tmp.path(), None));
+    let mut config = AgentAccountsConfig::isolated(tmp.path());
+    config.antigravity_keychain = true;
+    let accounts =
+        AgentAccounts::with_endpoints(config, ProbeEndpoints::default(), Default::default());
+    accounts.override_cli(
+        HarnessId::Antigravity,
+        fake_antigravity_cli_writing_nothing(tmp.path()),
+    );
+
+    let start = accounts.start_login(HarnessId::Antigravity).await.unwrap();
+    let error = accounts
+        .complete_login(&start.login_id, "4/0A-code")
+        .await
+        .expect_err("a sign-in that saved nothing is not a login");
+    let said = error.to_string();
+    assert!(
+        said.contains("Antigravity reported a successful sign-in"),
+        "{said}"
+    );
+    assert!(said.contains("antigravity-oauth-token"), "{said}");
+    assert!(said.contains("macOS Keychain"), "{said}");
+    assert!(said.contains("Antigravity CLI update"), "{said}");
+    assert!(rows(&accounts.list(false).await.unwrap(), HarnessId::Antigravity).is_empty());
+
+    *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
+}
+
+/// A Google login the CLI keeps only in the Keychain is still Antigravity's
+/// live login: the list shows it (the CLI names that item `antigravity`, not
+/// only `antigravity-acp`) (#203).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn antigravity_keychain_only_login_is_listed() {
+    let _fake = keychain::FAKE_SECURITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    *keychain::SECURITY_OVERRIDE.lock().unwrap() = Some(fake_antigravity_keychain(
+        tmp.path(),
+        Some(&serde_json::json!({ "token": { "refresh_token": "1//rt" } })),
+    ));
+    let mut config = AgentAccountsConfig::isolated(tmp.path());
+    config.antigravity_keychain = true;
+    let accounts =
+        AgentAccounts::with_endpoints(config, ProbeEndpoints::default(), Default::default());
+
+    let listed = rows(&accounts.list(false).await.unwrap(), HarnessId::Antigravity);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].active);
+
+    *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
+}
+
+// ── OpenCode / Pi ───────────────────────────────────────────────────────────
 fn openai_entry(email: &str, account: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "oauth",

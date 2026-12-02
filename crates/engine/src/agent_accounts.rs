@@ -2641,9 +2641,12 @@ impl AgentAccounts {
     /// Antigravity half of [`Self::start_capture_login`]: its own Google
     /// sign-in (ACP `authenticate`, `oauth-personal`) against a throwaway
     /// `GEMINI_HOME`, its token stored as a file there whatever the OS
-    /// (`AGY_ACP_FORCE_FILE_STORAGE`), then uploaded as an `antigravity`
-    /// login. Google refresh tokens don't rotate, so the account's email is
-    /// looked up with a token minted from it first (best effort).
+    /// (`AGY_ACP_FORCE_FILE_STORAGE`; the unified CLI needs
+    /// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` too, and a login that still lands in
+    /// the login Keychain is read from there), then uploaded as an
+    /// `antigravity` login. Google refresh tokens don't rotate, so the
+    /// account's email is looked up with a token minted from it first (best
+    /// effort).
     async fn start_antigravity_capture(
         &self,
         capture: CaptureSink,
@@ -2712,6 +2715,7 @@ impl AgentAccounts {
         let state = Arc::new(Mutex::new(TaskLoginState::default()));
         let task_state = state.clone();
         let this = self.clone();
+        let keychain = self.inner.config.antigravity_keychain;
         let handle = tokio::spawn(async move {
             let progress_state = task_state.clone();
             let signed_in = acp
@@ -2722,12 +2726,12 @@ impl AgentAccounts {
                 })
                 .await
                 .map_err(|e| e.to_string());
-            let found = signed_in.and_then(|()| {
-                antigravity_capture(&shred.0)?.ok_or_else(|| {
-                    "Antigravity reported a successful sign-in, but saved no Google login."
-                        .to_string()
-                })
-            });
+            let found = match signed_in {
+                Ok(()) => antigravity_capture(&shred.0, keychain)
+                    .await
+                    .map_err(|why| why.to_string()),
+                Err(message) => Err(message),
+            };
             let kept = SignInHome::keep(HarnessId::Antigravity, shred, catalog);
             let outcome = match found {
                 Ok(mut upload) => {
@@ -3023,14 +3027,12 @@ impl AgentAccounts {
                 })
                 .await
                 .map_err(|e| e.to_string());
-            let token = signed_in.and_then(|()| {
-                antigravity_capture(&task_home)?
-                    .map(|found| found["material"]["antigravityToken"].clone())
-                    .ok_or_else(|| {
-                        "Antigravity reported a successful sign-in, but saved no Google login."
-                            .to_string()
-                    })
-            });
+            let token = match signed_in {
+                Ok(()) => antigravity_capture(&task_home, this.inner.config.antigravity_keychain)
+                    .await
+                    .map(|found| found["material"]["antigravityToken"].clone()),
+                Err(message) => Err(message),
+            };
             // Off the disk before anything else: the token lives on in this
             // task until it's saved.
             let _ = std::fs::remove_dir_all(&task_home);
@@ -3221,14 +3223,9 @@ impl AgentAccounts {
                     zeron_harness::HarnessError::Protocol(said) => EngineError::Other(said),
                     other => EngineError::Other(other.to_string()),
                 })?;
-            let mut upload = antigravity_capture(&shred.0)
-                .map_err(EngineError::Other)?
-                .ok_or_else(|| {
-                    EngineError::Other(
-                        "Antigravity reported a successful sign-in, but saved no Google login."
-                            .into(),
-                    )
-                })?;
+            let mut upload = antigravity_capture(&shred.0, self.inner.config.antigravity_keychain)
+                .await
+                .map_err(EngineError::Other)?;
             if let Some(capture) = capture {
                 let kept = SignInHome::keep(HarnessId::Antigravity, shred, catalog);
                 if let Some(email) = self
@@ -4734,6 +4731,11 @@ mod keychain {
     pub(super) static SECURITY_OVERRIDE: std::sync::Mutex<Option<std::path::PathBuf>> =
         std::sync::Mutex::new(None);
 
+    /// Taken by every test that stands a fake `security` in: the override is
+    /// process-wide, so those tests run one at a time.
+    #[cfg(test)]
+    pub(super) static FAKE_SECURITY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn security_bin() -> std::path::PathBuf {
         #[cfg(test)]
         if let Some(path) = SECURITY_OVERRIDE.lock().unwrap().clone() {
@@ -4805,6 +4807,36 @@ mod keychain {
         exec(&["find-generic-password", "-s", service, "-a", account])
             .await
             .0
+    }
+
+    /// What reading one account's secret found.
+    pub(super) enum Secret {
+        Value(String),
+        /// The Keychain answered: no such item.
+        Absent,
+        /// No answer (timed out, refused, no Keychain reachable from this
+        /// process) — the item may well exist.
+        Unknown,
+    }
+
+    /// The secret of one account (`-w`, so the Keychain may ask the person to
+    /// allow it; the same 15s bound as every other call). Only for a login the
+    /// caller is about to save — never to look at a login it wasn't given.
+    pub(super) async fn read_account_secret(service: &str, account: &str) -> Secret {
+        match exec_code(&[
+            "find-generic-password",
+            "-s",
+            service,
+            "-a",
+            account,
+            "-w",
+        ])
+        .await
+        {
+            (Some(0), stdout, _) => Secret::Value(stdout.trim().to_string()),
+            (Some(ITEM_NOT_FOUND), _, _) => Secret::Absent,
+            _ => Secret::Unknown,
+        }
     }
 
     /// `(None, None)` only when the Keychain says there is no item; an
@@ -5045,7 +5077,12 @@ async fn detect_antigravity_login(home: &Path, keychain: bool) -> Option<Antigra
         "oauth-personal" => {
             zeron_harness::acp::antigravity_oauth_token_file(home).is_file()
                 || zeron_harness::acp::antigravity_token_file(home).is_file()
-                || (keychain && antigravity_keychain_item("antigravity-acp").await)
+                // The CLI's own storage on macOS is the login Keychain, under
+                // the account it names itself (`antigravity`; older builds
+                // used the app-data dir's name).
+                || (keychain
+                    && (antigravity_keychain_item("antigravity").await
+                        || antigravity_keychain_item("antigravity-acp").await))
         }
         "oauth-business" => {
             home.join("antigravity-acp")
@@ -6162,29 +6199,137 @@ fn hermes_xai_capture(home: &Path) -> Result<Option<serde_json::Value>, String> 
     })))
 }
 
-/// A captured Antigravity Google sign-in, once its server saved the token
-/// file under the throwaway `GEMINI_HOME`: `{provider: "antigravity",
+/// A captured Antigravity Google sign-in: `{provider: "antigravity",
 /// material: {antigravityToken}}` (the blob names no account; the caller
 /// adds the profile it can look up).
-fn antigravity_capture(home: &Path) -> Result<Option<serde_json::Value>, String> {
+///
+/// The token file the CLI wrote under the throwaway `GEMINI_HOME` comes
+/// first; when it wrote none, the CLI's own Keychain login is the login it
+/// just made (macOS, `keychain` = this device may read one). `Err` is what to
+/// tell the person: nothing readable was saved, and the way out.
+async fn antigravity_capture(home: &Path, keychain: bool) -> Result<serde_json::Value, String> {
+    if let Some(blob) = antigravity_token_file_blob(home) {
+        return Ok(antigravity_upload(blob));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if keychain {
+            match antigravity_keychain_login().await {
+                AntigravityKeychain::Found(blob) => return Ok(antigravity_upload(blob)),
+                AntigravityKeychain::Unread => return Err(antigravity_unread_login()),
+                AntigravityKeychain::Absent => {}
+            }
+        }
+    }
+    // (Only macOS has a Keychain to look in; elsewhere the flag says nothing.)
+    #[cfg(not(target_os = "macos"))]
+    let _ = keychain;
+    Err(antigravity_missing_login(home, keychain))
+}
+
+/// The login the CLI saved under `home`: the unified
+/// `antigravity-oauth-token` when it holds a refresh token, else the legacy
+/// `acp_token.json` (a client id and refresh token).
+fn antigravity_token_file_blob(home: &Path) -> Option<serde_json::Value> {
     if let Some(blob) = read_json(&zeron_harness::acp::antigravity_oauth_token_file(home))
         && is_unified_antigravity_token(&blob)
     {
-        return Ok(Some(serde_json::json!({
-            "provider": "antigravity",
-            "material": { "antigravityToken": blob },
-        })));
+        return Some(blob);
     }
-    let Some(blob) = read_json(&zeron_harness::acp::antigravity_token_file(home)) else {
-        return Ok(None);
-    };
+    let blob = read_json(&zeron_harness::acp::antigravity_token_file(home))?;
     if str_field(&blob, "refresh_token").is_none() || str_field(&blob, "client_id").is_none() {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(serde_json::json!({
+    Some(blob)
+}
+
+fn antigravity_upload(blob: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
         "provider": "antigravity",
         "material": { "antigravityToken": blob },
-    })))
+    })
+}
+
+/// What the CLI's own Keychain login turned out to be (macOS only).
+#[cfg(target_os = "macos")]
+enum AntigravityKeychain {
+    Found(serde_json::Value),
+    /// The Keychain answered: no Antigravity login in it.
+    Absent,
+    /// No answer (refused, timed out): the login may be there.
+    Unread,
+}
+
+/// The Google login the unified CLI keeps in the login Keychain: service
+/// `gemini`, the account it names its login by, and a value go-keyring
+/// base64s (`go-keyring-base64:`). That is its default storage on macOS, and
+/// where a sign-in lands when the CLI ignores the request to use a file — the
+/// throwaway home then stays empty while the CLI reports success (#203).
+/// Presence lookups stay on [`antigravity_keychain_item`]; this one is only
+/// reached to save a login the CLI just said it made.
+#[cfg(target_os = "macos")]
+async fn antigravity_keychain_login() -> AntigravityKeychain {
+    for account in ["antigravity", "antigravity-acp", "antigravity-acp-business"] {
+        match keychain::read_account_secret("gemini", account).await {
+            keychain::Secret::Value(raw) => {
+                let Some(blob) = keyring_json(&raw) else {
+                    return AntigravityKeychain::Unread;
+                };
+                let unified = is_unified_antigravity_token(&blob);
+                let legacy = str_field(&blob, "refresh_token").is_some()
+                    && str_field(&blob, "client_id").is_some();
+                // An item it can't read is still a login: say so rather
+                // than "nothing was saved".
+                return if unified || legacy {
+                    AntigravityKeychain::Found(blob)
+                } else {
+                    AntigravityKeychain::Unread
+                };
+            }
+            keychain::Secret::Unknown => return AntigravityKeychain::Unread,
+            keychain::Secret::Absent => {}
+        }
+    }
+    AntigravityKeychain::Absent
+}
+
+/// go-keyring — what the CLI writes its Keychain items with — base64s values
+/// it can't store raw: `go-keyring-base64:<base64 JSON>`.
+#[cfg(target_os = "macos")]
+fn keyring_json(raw: &str) -> Option<serde_json::Value> {
+    let raw = raw.trim();
+    let decoded = match raw.strip_prefix("go-keyring-base64:") {
+        Some(encoded) => BASE64.decode(encoded).ok()?,
+        None => raw.as_bytes().to_vec(),
+    };
+    serde_json::from_slice(&decoded).ok()
+}
+
+/// The way out when the CLI said the sign-in worked and saved nothing this
+/// device can read: both places the login could be, and the one thing to try.
+fn antigravity_missing_login(home: &Path, keychain: bool) -> String {
+    let file = zeron_harness::acp::antigravity_oauth_token_file(home);
+    let also = if keychain {
+        " and no Antigravity login in the macOS Keychain"
+    } else {
+        ""
+    };
+    format!(
+        "Antigravity reported a successful sign-in, but saved no Google login Crosspond can \
+         read: no token file at {}{also}. Check for an Antigravity CLI update, then sign in \
+         again.",
+        file.display()
+    )
+}
+
+/// The Keychain holds an Antigravity item this device couldn't read (refused,
+/// timed out): the login is likely there, the person just has to allow it.
+#[cfg(target_os = "macos")]
+fn antigravity_unread_login() -> String {
+    "Antigravity reported a successful sign-in, but saved no Google login Crosspond can read: \
+     the macOS Keychain didn't answer for it. Allow the Keychain prompt (or unlock the login \
+     Keychain), then sign in again."
+        .into()
 }
 
 /// A captured Muse sign-in: its whole `auth.json` once it holds a Meta
@@ -6681,6 +6826,9 @@ mod tests {
     #[tokio::test]
     async fn claude_login_falls_back_to_the_file_when_the_keychain_refuses() {
         use std::os::unix::fs::PermissionsExt;
+        let _fake = keychain::FAKE_SECURITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let security = dir.path().join("security");
         let item = dir.path().join("item-exists");
@@ -8399,8 +8547,8 @@ mod login_tests {
         assert!(no_sign_in_homes_left(tmp.path()));
     }
 
-    #[test]
-    fn hermes_xai_antigravity_and_muse_captures_are_their_own_records() {
+    #[tokio::test]
+    async fn hermes_xai_antigravity_and_muse_captures_are_their_own_records() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         let claims = |claims: serde_json::Value| {
@@ -8424,7 +8572,10 @@ mod login_tests {
         assert_eq!(xai["profile"]["email"], "ada@x.ai");
         assert_eq!(hermes_nous_capture(home), Ok(None), "no Nous login there");
         // Antigravity: the Google token blob, once it holds a refresh token.
-        assert_eq!(antigravity_capture(home), Ok(None));
+        assert_eq!(
+            antigravity_capture(home, false).await,
+            Err(antigravity_missing_login(home, false))
+        );
         let acp = home.join("antigravity-acp");
         std::fs::create_dir_all(&acp).unwrap();
         std::fs::write(
@@ -8432,7 +8583,7 @@ mod login_tests {
             r#"{"client_id":"cid","client_secret":"cs","refresh_token":"grt","token_uri":"https://oauth2.googleapis.com/token","scopes":["openid"],"project_id":"p1"}"#,
         )
         .unwrap();
-        let google = antigravity_capture(home).unwrap().unwrap();
+        let google = antigravity_capture(home, false).await.unwrap();
         assert_eq!(google["provider"], "antigravity");
         assert_eq!(google["material"]["antigravityToken"]["project_id"], "p1");
         // Muse: the whole document, its Meta login found where it nests.
