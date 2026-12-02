@@ -1,0 +1,867 @@
+//! The two rooms a direct host serves, in-memory.
+//!
+//! Both speak the *same* protocols as the edge: the registry room is the JSON
+//! text protocol `edge/src/registry-room.ts` defines (and
+//! `registry/mock_server.rs` mirrors), the chat rooms are the binary chat2
+//! frames from [`crate::chat_frames`]. Nothing here is DO-specific: the rooms
+//! hold the same state the Durable Objects hold (rows, seq, presence, one
+//! checkpoint), because a direct host takes the edge's place, not its
+//! protocol.
+//!
+//! State is memory-only on purpose (ADR 0017): the durable copy is the host's
+//! own `DocsStore`, and a restart re-seeds from the checkpoints the host
+//! posts. The caps below only stop runaway memory in a long session.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::broadcast;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+use super::http::HttpReply;
+use crate::chat_frames::{self, frame_type};
+use zeron_doc::{RegistryRow, RowOp, apply_op};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Rows kept per chat before the oldest are pruned (the checkpoint that
+/// covers them is the host's to post; this only bounds memory).
+const MAX_STORED_ROWS: usize = 4096;
+/// Bytes of stored rows per chat before pruning.
+const MAX_STORED_BYTES: usize = 32 * 1024 * 1024;
+
+// ── registry room ───────────────────────────────────────────────────────────
+
+#[derive(Default)]
+struct RegistryState {
+    rows: HashMap<(String, String), RegistryRow>,
+    seq: u64,
+    gc_floor: u64,
+    presence: HashMap<String, i64>,
+    /// Pushes accepted per device (introspection surface).
+    pushes: HashMap<String, u64>,
+    next_conn: u64,
+}
+
+/// The workspace registry, one per direct host. The org segment of a path is
+/// ignored: v1 is one host and one workspace (ADR 0017), and every device
+/// that paired with this host is in it.
+pub struct RegistryRoom {
+    state: Mutex<RegistryState>,
+    /// (skip connection, text frame) — the DO never echoes presence to its
+    /// sender, so a skip id rides along.
+    tx: broadcast::Sender<(Option<u64>, String)>,
+}
+
+impl Default for RegistryRoom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RegistryRoom {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(1024);
+        Self {
+            state: Mutex::new(RegistryState::default()),
+            tx,
+        }
+    }
+
+    fn next_conn(&self) -> u64 {
+        let mut state = lock(&self.state);
+        state.next_conn += 1;
+        state.next_conn
+    }
+
+    /// The `state` frame for a hello (and for a `GET /rows` pull).
+    fn state_json(&self, cursor: Option<u64>, device: Option<&str>, beat: bool) -> String {
+        let mut state = lock(&self.state);
+        if let (Some(device), true) = (device, beat)
+            && !device.is_empty()
+        {
+            state.presence.insert(device.to_owned(), now_ms());
+        }
+        let full = match cursor {
+            None => true,
+            Some(cursor) => cursor < state.gc_floor || cursor > state.seq,
+        };
+        let rows: Vec<&RegistryRow> = state
+            .rows
+            .values()
+            .filter(|row| full || row.seq > cursor.unwrap_or(0))
+            .collect();
+        json!({
+            "t": "state",
+            "seq": state.seq,
+            "full": full,
+            "gcFloor": state.gc_floor,
+            "rows": rows,
+            "presence": state.presence,
+        })
+        .to_string()
+    }
+
+    pub fn rows_answer(&self, since: u64, device: Option<&str>, beat: bool) -> String {
+        self.state_json(Some(since), device, beat)
+    }
+
+    /// Apply one op batch exactly as the DO's `handlePush` does. Returns the
+    /// ack frame and, when anything changed, the `rows` broadcast.
+    fn apply_push(&self, device: &str, batch: &str, ops: &[RowOp]) -> (String, Option<String>) {
+        let (ack, rows) = {
+            let mut state = lock(&self.state);
+            let next_seq = state.seq + 1;
+            let mut touched: Vec<RegistryRow> = Vec::new();
+            let mut applied = 0u64;
+            for op in ops {
+                let key = (op.kind.clone(), op.id.clone());
+                let before = touched
+                    .iter()
+                    .find(|row| row.kind == op.kind && row.id == op.id)
+                    .or_else(|| state.rows.get(&key));
+                let (next, changed) = apply_op(before, op);
+                let Some(mut next) = next else { continue };
+                if !changed {
+                    continue;
+                }
+                applied += 1;
+                next.seq = next_seq;
+                touched.retain(|row| !(row.kind == next.kind && row.id == next.id));
+                touched.push(next);
+            }
+            if applied > 0 {
+                for row in &touched {
+                    state
+                        .rows
+                        .insert((row.kind.clone(), row.id.clone()), row.clone());
+                }
+                state.seq = next_seq;
+            }
+            *state.pushes.entry(device.to_owned()).or_default() += 1;
+            let seq = state.seq;
+            let ack = json!({"t":"ack","batch":batch,"seq":seq,"applied":applied}).to_string();
+            let rows = (applied > 0).then(|| {
+                json!({"t":"rows","seq":seq,"rows":touched}).to_string()
+            });
+            (ack, rows)
+        };
+        if let Some(rows) = &rows {
+            let _ = self.tx.send((None, rows.clone()));
+        }
+        (ack, rows)
+    }
+
+    /// `POST /registry/{org}/push`: same merge, answer over HTTPS.
+    pub fn push_body(&self, device: &str, body: &str) -> Result<String, (u16, String)> {
+        let frame: Value = serde_json::from_str(body).map_err(|_| {
+            (
+                400,
+                json!({"t":"error","code":"invalid_op","message":"bad body"}).to_string(),
+            )
+        })?;
+        let batch = frame.get("batch").and_then(Value::as_str).unwrap_or("");
+        let Ok(ops) = serde_json::from_value::<Vec<RowOp>>(
+            frame.get("ops").cloned().unwrap_or(Value::Null),
+        ) else {
+            return Err((
+                400,
+                json!({"t":"error","code":"invalid_op","message":"bad ops"}).to_string(),
+            ));
+        };
+        Ok(self.apply_push(device, batch, &ops).0)
+    }
+
+    // Introspection for tests and diagnostics.
+    pub fn seq(&self) -> u64 {
+        lock(&self.state).seq
+    }
+
+    pub fn row(&self, kind: &str, id: &str) -> Option<RegistryRow> {
+        lock(&self.state)
+            .rows
+            .get(&(kind.to_owned(), id.to_owned()))
+            .cloned()
+    }
+
+    pub fn row_count(&self) -> usize {
+        lock(&self.state).rows.len()
+    }
+
+    pub fn presence_of(&self, device: &str) -> Option<i64> {
+        lock(&self.state).presence.get(device).copied()
+    }
+
+    pub fn pushes(&self, device: &str) -> u64 {
+        lock(&self.state).pushes.get(device).copied().unwrap_or(0)
+    }
+}
+
+/// One registry socket: hello/state, push/ack+rows, presence, probe.
+async fn serve_registry<S>(room: Arc<RegistryRoom>, ws: WebSocketStream<S>, conn: u64)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let (mut sink, mut stream) = ws.split();
+    let mut rx = room.tx.subscribe();
+    let mut device = String::new();
+    let mut ready = false;
+    loop {
+        tokio::select! {
+            frame = stream.next() => {
+                let text = match frame {
+                    Some(Ok(WsMessage::Text(text))) => text.to_string(),
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => return,
+                    Some(Ok(_)) => continue,
+                };
+                if text == "ping" {
+                    if sink.send(WsMessage::Text("pong".into())).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                    return;
+                };
+                match frame.get("t").and_then(Value::as_str) {
+                    Some("hello") => {
+                        let cursor = frame.get("cursor").and_then(Value::as_u64);
+                        device = frame
+                            .get("device")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        ready = true;
+                        let reply = room.state_json(cursor, Some(&device), false);
+                        if sink.send(WsMessage::Text(reply.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some("push") if ready => {
+                        let batch = frame.get("batch").and_then(Value::as_str).unwrap_or("");
+                        let Ok(ops) = serde_json::from_value::<Vec<RowOp>>(
+                            frame.get("ops").cloned().unwrap_or(Value::Null),
+                        ) else {
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"t":"error","code":"invalid_op","message":"bad ops"})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                            continue;
+                        };
+                        let (ack, rows) = room.apply_push(&device, batch, &ops);
+                        // Rows first (this socket included), then the ack.
+                        if rows.is_some() {
+                            while let Ok((skip, text)) = rx.try_recv() {
+                                if skip == Some(conn) {
+                                    continue;
+                                }
+                                if sink.send(WsMessage::Text(text.into())).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        if sink.send(WsMessage::Text(ack.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some("presence") if ready => {
+                        let at = frame.get("at").and_then(Value::as_i64).unwrap_or(0);
+                        lock(&room.state).presence.insert(device.clone(), at);
+                        let _ = room.tx.send((
+                            Some(conn),
+                            json!({"t":"presence","device":device,"at":at}).to_string(),
+                        ));
+                    }
+                    Some("probe") => {
+                        let seq = room.seq();
+                        if sink
+                            .send(WsMessage::Text(
+                                json!({"t":"probe-ok","seq":seq}).to_string().into(),
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    _ => {
+                        let _ = sink
+                            .send(WsMessage::Text(
+                                json!({"t":"error","code":"bad_frame","message":"unknown"})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await;
+                    }
+                }
+            }
+            text = rx.recv() => {
+                match text {
+                    Ok((skip, text)) => {
+                        if skip == Some(conn) {
+                            continue;
+                        }
+                        if ready && sink.send(WsMessage::Text(text.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        }
+    }
+}
+
+// ── chat rooms ──────────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+struct StoredRow {
+    seq: u64,
+    device: String,
+    batch_id: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct Checkpoint {
+    seq: u64,
+    frontier: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct ChatState {
+    rows: BTreeMap<u64, StoredRow>,
+    /// Highest row seq ever accepted (rows below `floor` may be pruned).
+    head: u64,
+    /// Everything at or below `floor` is in the checkpoint (or was pruned).
+    floor: u64,
+    /// batchId → seq: a replay is answered with its original seq.
+    batches: HashMap<String, u64>,
+    checkpoint: Option<Checkpoint>,
+    /// Bytes of a checkpoint arriving in parts (`/checkpoint-part`).
+    staged: Vec<u8>,
+    presence: HashMap<String, i64>,
+    pushes: u64,
+    next_conn: u64,
+}
+
+/// One chat's room. Created on first use of its id; the id itself is opaque.
+pub struct ChatRoom {
+    state: Mutex<ChatState>,
+    tx: broadcast::Sender<(Option<u64>, Vec<u8>)>,
+}
+
+impl Default for ChatRoom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChatRoom {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(1024);
+        Self {
+            state: Mutex::new(ChatState::default()),
+            tx,
+        }
+    }
+
+    fn next_conn(&self) -> u64 {
+        let mut state = lock(&self.state);
+        state.next_conn += 1;
+        state.next_conn
+    }
+
+    /// The hello answer: `state` header + the checkpoint's frontier as payload.
+    fn state_frame(&self, cursor: u64) -> (Vec<u8>, u64, u64) {
+        let state = lock(&self.state);
+        let (checkpoint_seq, checkpoint_size, frontier) = match &state.checkpoint {
+            Some(checkpoint) => (
+                checkpoint.seq,
+                checkpoint.bytes.len() as u64,
+                checkpoint.frontier.clone(),
+            ),
+            None => (0, 0, Vec::new()),
+        };
+        let row_count = state.rows.len() as u64;
+        let row_bytes: u64 = state.rows.values().map(|row| row.bytes.len() as u64).sum();
+        let seq_floor = state.floor.max(cursor.min(state.floor)).max(
+            // A cursor the room can no longer serve (rows pruned by a
+            // checkpoint) resyncs from the checkpoint instead of hanging.
+            if cursor > 0 && cursor < state.floor {
+                state.floor
+            } else {
+                0
+            },
+        );
+        let header = json!({
+            "headSeq": state.head,
+            "seqFloor": seq_floor,
+            "checkpointSeq": checkpoint_seq,
+            "checkpointSize": checkpoint_size,
+            "rowCount": row_count,
+            "rowBytes": row_bytes,
+        });
+        (chat_frames::encode(frame_type::STATE, &header, &frontier), checkpoint_seq, checkpoint_size)
+    }
+
+    /// Push one update. Idempotent by `batch_id`, exactly like the DO.
+    fn push(&self, device: &str, batch_id: &str, bytes: Vec<u8>) -> Vec<u8> {
+        let (ack, row) = {
+            let mut state = lock(&self.state);
+            state.pushes += 1;
+            if let Some(seq) = state.batches.get(batch_id).copied() {
+                let ack = chat_frames::encode(
+                    frame_type::ACK,
+                    &json!({"batchId": batch_id, "seq": seq, "dup": true}),
+                    &[],
+                );
+                (ack, None)
+            } else {
+                let seq = state.head + 1;
+                state.head = seq;
+                state.batches.insert(batch_id.to_owned(), seq);
+                state.rows.insert(
+                    seq,
+                    StoredRow {
+                        seq,
+                        device: device.to_owned(),
+                        batch_id: batch_id.to_owned(),
+                        bytes: bytes.clone(),
+                    },
+                );
+                let ack = chat_frames::encode(
+                    frame_type::ACK,
+                    &json!({"batchId": batch_id, "seq": seq}),
+                    &[],
+                );
+                let row = chat_frames::encode(
+                    frame_type::ROW,
+                    &json!({"seq": seq, "device": device, "batchId": batch_id}),
+                    &bytes,
+                );
+                prune(&mut state);
+                (ack, Some(row))
+            }
+        };
+        if let Some(row) = row {
+            // Every socket, the pusher included (the DO's broadcast): its own
+            // row imports as a no-op and keeps its cursor contiguous.
+            let _ = self.tx.send((None, row));
+        }
+        ack
+    }
+
+    fn rows_after(&self, after: u64, exclude_own: Option<&str>) -> Vec<Vec<u8>> {
+        let state = lock(&self.state);
+        let mut out = Vec::new();
+        for (_seq, row) in state.rows.range((after + 1)..) {
+            if exclude_own == Some(row.device.as_str()) {
+                continue;
+            }
+            out.push(chat_frames::encode(
+                frame_type::ROW,
+                &json!({"seq": row.seq, "device": row.device, "batchId": row.batch_id}),
+                &row.bytes,
+            ));
+        }
+        out.push(chat_frames::encode(
+            frame_type::ROWS_DONE,
+            &json!({"headSeq": state.head}),
+            &[],
+        ));
+        out
+    }
+
+    /// `GET /chat2/{id}/checkpoint` with Range resume. 206 carries exactly the
+    /// requested tail; the checkpoint's seq rides in `x-chat2-checkpoint-seq`
+    /// so a download spanning two checkpoints restarts instead of splicing.
+    pub fn checkpoint_get(&self, range_start: Option<usize>) -> HttpReply {
+        let checkpoint = {
+            let state = lock(&self.state);
+            state.checkpoint.clone()
+        };
+        let Some(checkpoint) = checkpoint else {
+            return HttpReply::not_found();
+        };
+        let total = checkpoint.bytes.len();
+        let seq = checkpoint.seq.to_string();
+        let start = range_start.unwrap_or(0);
+        if start > total {
+            return HttpReply {
+                status: 416,
+                headers: vec![
+                    ("x-chat2-checkpoint-seq", seq),
+                    ("content-range", format!("bytes */{total}")),
+                ],
+                body: Vec::new(),
+            };
+        }
+        if start == 0 {
+            return HttpReply {
+                status: 200,
+                headers: vec![("x-chat2-checkpoint-seq", seq)],
+                body: checkpoint.bytes,
+            };
+        }
+        HttpReply {
+            status: 206,
+            headers: vec![
+                ("x-chat2-checkpoint-seq", seq),
+                (
+                    "content-range",
+                    format!("bytes {start}-{}/{total}", total.saturating_sub(1)),
+                ),
+            ],
+            body: checkpoint.bytes[start..].to_vec(),
+        }
+    }
+
+    /// `POST /chat2/{id}/checkpoint?seqCovered=…` — the whole snapshot, or
+    /// the staged parts committed by size (`?staged=len`).
+    pub fn checkpoint_post(
+        &self,
+        seq_covered: u64,
+        frontier: Vec<u8>,
+        staged_len: Option<usize>,
+        body: Vec<u8>,
+    ) -> HttpReply {
+        let bytes = match staged_len {
+            Some(len) => {
+                let mut state = lock(&self.state);
+                if state.staged.is_empty() {
+                    return HttpReply::text(409, r#"{"error":"no staged parts"}"#);
+                }
+                let staged = std::mem::take(&mut state.staged);
+                if staged.len() != len {
+                    return HttpReply::text(409, r#"{"error":"staged size mismatch"}"#);
+                }
+                staged
+            }
+            None => body,
+        };
+        let mut state = lock(&self.state);
+        state.checkpoint = Some(Checkpoint {
+            seq: seq_covered,
+            frontier,
+            bytes,
+        });
+        // Covered rows are the checkpoint's now: a cold reader imports it and
+        // asks for rows above it. Pruning them is what keeps the room bounded.
+        state.floor = state.floor.max(seq_covered);
+        let covered: Vec<u64> = state.rows.range(..=seq_covered).map(|(seq, _)| *seq).collect();
+        for seq in covered {
+            state.rows.remove(&seq);
+        }
+        HttpReply::ok(Vec::new())
+    }
+
+    /// `POST /chat2/{id}/checkpoint-part?offset=` — one slice of a large
+    /// checkpoint. Written in place; the commit consumes the buffer.
+    pub fn checkpoint_part(&self, offset: usize, body: Vec<u8>) -> HttpReply {
+        let mut state = lock(&self.state);
+        if offset > state.staged.len() {
+            return HttpReply::text(409, r#"{"error":"gap in staged parts"}"#);
+        }
+        if state.staged.len() < offset + body.len() {
+            state.staged.resize(offset + body.len(), 0);
+        }
+        state.staged[offset..offset + body.len()].copy_from_slice(&body);
+        HttpReply::ok(Vec::new())
+    }
+
+    /// `POST /chat2/{id}/heal` — the relay layer's heal claim. Direct rooms
+    /// don't offer that layer, so the host falls back to posting the
+    /// checkpoint (the engine reads 404/405 as "unsupported").
+    pub fn heal(&self) -> HttpReply {
+        HttpReply::text(404, r#"{"error":"relay layer not offered"}"#)
+    }
+
+    /// `GET /chat2/{id}/rows?after=…` — u32-LE length-prefixed frames: the
+    /// hello state, rows, rowsDone.
+    pub fn rows_pull(&self, after: u64, device: Option<&str>) -> Vec<u8> {
+        let (state_frame, _, _) = self.state_frame(after);
+        let mut out = Vec::new();
+        for frame in std::iter::once(state_frame).chain(self.rows_after(after, None)) {
+            out.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+            out.extend_from_slice(&frame);
+        }
+        let _ = device;
+        out
+    }
+
+    /// `POST /chat2/{id}/rows?batchId=` — one batch over HTTPS, answered with
+    /// the same ack JSON a socket push gets.
+    pub fn rows_push(&self, device: &str, batch_id: &str, bytes: Vec<u8>) -> String {
+        let ack = self.push(device, batch_id, bytes);
+        match chat_frames::decode(&ack) {
+            Some(frame) => frame.header.to_string(),
+            None => json!({"batchId": batch_id}).to_string(),
+        }
+    }
+
+    pub fn presence(&self, device: &str, at: i64) -> Vec<u8> {
+        let mut state = lock(&self.state);
+        state.presence.insert(device.to_owned(), at);
+        drop(state);
+        chat_frames::encode(
+            frame_type::PRESENCE,
+            &json!({"device": device, "at": at}),
+            &[],
+        )
+    }
+
+    // Introspection for tests and diagnostics.
+    pub fn head_seq(&self) -> u64 {
+        lock(&self.state).head
+    }
+
+    pub fn row_count(&self) -> usize {
+        lock(&self.state).rows.len()
+    }
+
+    pub fn pushes(&self) -> u64 {
+        lock(&self.state).pushes
+    }
+
+    pub fn checkpoint(&self) -> Option<(u64, usize)> {
+        lock(&self.state)
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| (checkpoint.seq, checkpoint.bytes.len()))
+    }
+}
+
+fn prune(state: &mut ChatState) {
+    let mut bytes: usize = state.rows.values().map(|row| row.bytes.len()).sum();
+    while state.rows.len() > MAX_STORED_ROWS || bytes > MAX_STORED_BYTES {
+        let Some((seq, row)) = state.rows.pop_first() else {
+            break;
+        };
+        bytes = bytes.saturating_sub(row.bytes.len());
+        // The pruned rows are gone: a reader below this must take the
+        // checkpoint. The host posts one at the regular thresholds.
+        state.floor = state.floor.max(seq);
+        tracing::warn!(seq, "direct chat room pruned a row; checkpoint needed");
+    }
+}
+
+/// One chat socket: hello/state, rowsReq/backfill, push/ack, presence, probe.
+async fn serve_chat<S>(room: Arc<ChatRoom>, ws: WebSocketStream<S>, conn: u64)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let (mut sink, mut stream) = ws.split();
+    let mut rx = room.tx.subscribe();
+    // Hello first: the client waits for a state frame before anything else.
+    let hello = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            match stream.next().await {
+                Some(Ok(WsMessage::Binary(bytes))) => {
+                    let Some(frame) = chat_frames::decode(&bytes) else {
+                        return None;
+                    };
+                    if frame.kind == frame_type::HELLO {
+                        return Some(frame);
+                    }
+                }
+                Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => return None,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    let Ok(Some(hello)) = hello else {
+        return;
+    };
+    let device = hello
+        .header
+        .get("device")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let cursor = hello
+        .header
+        .get("cursor")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let (state, _, _) = room.state_frame(cursor);
+    if sink.send(WsMessage::Binary(state.into())).await.is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            frame = stream.next() => {
+                let bytes = match frame {
+                    Some(Ok(WsMessage::Binary(bytes))) => bytes.to_vec(),
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => return,
+                    Some(Ok(_)) => continue,
+                };
+                let Some(frame) = chat_frames::decode(&bytes) else {
+                    return;
+                };
+                match frame.kind {
+                    frame_type::ROWS_REQ => {
+                        let after = frame.header.get("after").and_then(Value::as_u64).unwrap_or(0);
+                        let exclude_own = frame
+                            .header
+                            .get("excludeOwn")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let frames = room.rows_after(after, exclude_own.then_some(device.as_str()));
+                        for out in frames {
+                            if sink.send(WsMessage::Binary(out.into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    frame_type::PUSH => {
+                        let batch = frame
+                            .header
+                            .get("batchId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let ack = room.push(&device, &batch, frame.payload);
+                        // Broadcast first (the pusher's own row included, via
+                        // the room), then the ack, same order as the DO.
+                        while let Ok((skip, row)) = rx.try_recv() {
+                            if skip == Some(conn) {
+                                continue;
+                            }
+                            if sink.send(WsMessage::Binary(row.into())).await.is_err() {
+                                return;
+                            }
+                        }
+                        if sink.send(WsMessage::Binary(ack.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    frame_type::PRESENCE => {
+                        let at = frame.header.get("at").and_then(Value::as_i64).unwrap_or(0);
+                        let out = room.presence(&device, at);
+                        let _ = room.tx.send((Some(conn), out));
+                    }
+                    frame_type::PROBE => {
+                        let head = room.head_seq();
+                        let ok = chat_frames::encode(
+                            frame_type::PROBE_OK,
+                            &json!({"headSeq": head}),
+                            &[],
+                        );
+                        if sink.send(WsMessage::Binary(ok.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    // The relay layer is not offered; a client that sends its
+                    // frames anyway is answered with an explicit error.
+                    kind if chat_frames::is_relay_frame(kind) => {
+                        let err = chat_frames::encode(
+                            frame_type::ERROR,
+                            &json!({"code": "relay_unsupported", "message": "direct room has no relay layer"}),
+                            &[],
+                        );
+                        if sink.send(WsMessage::Binary(err.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            row = rx.recv() => {
+                match row {
+                    Ok((skip, bytes)) => {
+                        if skip == Some(conn) {
+                            continue;
+                        }
+                        if sink.send(WsMessage::Binary(bytes.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        }
+    }
+}
+
+// ── the set of rooms one host serves ────────────────────────────────────────
+
+/// Every room a direct host serves: one workspace registry, one room per chat.
+pub struct DirectRooms {
+    registry: Arc<RegistryRoom>,
+    chats: Mutex<HashMap<String, Arc<ChatRoom>>>,
+}
+
+impl Default for DirectRooms {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DirectRooms {
+    pub fn new() -> Self {
+        Self {
+            registry: Arc::new(RegistryRoom::new()),
+            chats: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn registry(&self) -> Arc<RegistryRoom> {
+        self.registry.clone()
+    }
+
+    pub fn chat(&self, id: &str) -> Arc<ChatRoom> {
+        let mut chats = lock(&self.chats);
+        chats
+            .entry(id.to_owned())
+            .or_insert_with(|| Arc::new(ChatRoom::new()))
+            .clone()
+    }
+
+    pub fn chat_ids(&self) -> Vec<String> {
+        lock(&self.chats).keys().cloned().collect()
+    }
+
+    /// The number of distinct chats that have been opened on this host.
+    pub fn chat_count(&self) -> usize {
+        lock(&self.chats).len()
+    }
+}
+
+/// Entry point the listener uses: serve one upgraded registry socket.
+pub async fn serve_registry_ws<S>(room: Arc<RegistryRoom>, ws: WebSocketStream<S>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let conn = room.next_conn();
+    serve_registry(room, ws, conn).await;
+}
+
+/// Entry point the listener uses: serve one upgraded chat socket.
+pub async fn serve_chat_ws<S>(room: Arc<ChatRoom>, ws: WebSocketStream<S>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let conn = room.next_conn();
+    serve_chat(room, ws, conn).await;
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}

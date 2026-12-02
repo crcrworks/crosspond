@@ -33,6 +33,13 @@ pub enum SyncError {
 /// out); the reconnect loop backs off and retries.
 pub trait UrlProvider: Send + Sync + 'static {
     fn url(&self) -> BoxFuture<'static, Result<String, SyncError>>;
+
+    /// TLS the dial must use for this URL, if any. The direct transport
+    /// (ADR 0017) returns a config that trusts exactly the host's pinned
+    /// certificate; `None` (the edge transport) uses the system roots.
+    fn tls(&self) -> Option<std::sync::Arc<rustls::ClientConfig>> {
+        None
+    }
 }
 
 /// Fixed URL (dev bearers and tests — tokens that never expire).
