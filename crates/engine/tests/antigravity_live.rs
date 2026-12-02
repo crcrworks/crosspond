@@ -804,4 +804,27 @@ async fn antigravity_live_paste_login_refused_code_says_why() {
         !zeron_harness::acp::antigravity_oauth_token_file(&home).exists(),
         "a refused code saves no login"
     );
+
+    // Through the engine, as the app asks: the person's toast and the card's
+    // note carry the CLI's own words, not the harness's word for them.
+    let accounts = zeron_engine::AgentAccounts::new(zeron_engine::AgentAccountsConfig::isolated(
+        &tmp.path().join("accounts-root"),
+    ));
+    accounts.override_cli(HarnessId::Antigravity, bin);
+    let start = accounts
+        .start_login(HarnessId::Antigravity)
+        .await
+        .expect("engine start_login");
+    assert_eq!(start.mode, zeron_proto::AgentLoginMode::PasteCode);
+    let error = accounts
+        .complete_login(&start.login_id, "4/0A-not-a-real-code")
+        .await
+        .expect_err("the engine refuses a made-up code too");
+    let said = error.to_string();
+    eprintln!("The engine said: {said}");
+    assert!(said.contains("token exchange failed"), "{said}");
+    assert!(
+        !said.contains("harness protocol error"),
+        "what the person reads is the CLI's, not the harness's: {said}"
+    );
 }

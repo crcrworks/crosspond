@@ -12,7 +12,8 @@
 --   settings_stub.signed_out       the engine says signed out
 --   settings_stub.open_account     a way in to `settings/account` (a link)
 --   settings_stub.member_joins     someone accepts an invitation
---   settings_stub.refuse_next      the next change is refused ("refused")
+--   settings_stub.refuse_next      the next change is refused ("refused"); a
+--                                  pasted code, in the engine's own words
 --   settings_stub.not_admin        you're a member, not an admin, from now on
 --   settings_stub.signed_in_again  the browser sign-in a delete waits on lands
 
@@ -543,13 +544,14 @@ agent_stub.target = function(device: string?)
 end
 -- A sign-in here is Claude's that asks for a code pasted back (no loopback
 -- port free); the code finishes it with an account, or Cancel gives it up.
-local function set_login(id: string, login: string, account: any?)
+local function set_login(id: string, login: string, account: any?, note: string?)
 	local now = table.clone(agents.now:peek())
 	local list = {}
 	for _, a in now.list do
 		local one = table.clone(a)
 		if one.id == id then
 			one.login = login
+			one.login_note = note
 			if account then
 				one.accounts = { account }
 			end
@@ -583,10 +585,13 @@ agent_stub.cancel = function(id: string)
 end
 agent_stub.complete = function(id: string, code: string): any
 	log(`agents.complete:{id}:{code}`)
-	-- (A code the engine refuses: said, in its words, never swallowed.)
+	-- (A code the engine refuses: failed on the card with its words, and
+	-- rejecting with them — never a click that says nothing.)
 	if refuse:peek() then
 		refuse:set(false)
-		return settled(nil, "token exchange failed: Bad Request")
+		local why = "Antigravity didn't finish the sign-in: token exchange failed: Bad Request"
+		set_login(id, "failed", nil, why)
+		return settled(nil, why)
 	end
 	set_login(id, "idle", { id = "acc_1", email = "ada@example.net", plan = "Max", session = 0.2, week = 0.4, active = true })
 	return change(nil)

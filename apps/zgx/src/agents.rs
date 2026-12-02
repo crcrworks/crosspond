@@ -1294,13 +1294,15 @@ impl Agents {
         self.publish();
     }
 
-    /// A sign-in that asked for a code, finished with the one pasted back.
-    async fn complete(self: Rc<Self>, id: String, code: String) -> Result<Value, Outcome> {
+    /// A sign-in that asked for a code, finished with the one pasted back:
+    /// rejects with `cancelled` (given up), `offline`, or the engine's own
+    /// words for a code it refused (also the card's `login_note`).
+    async fn complete(self: Rc<Self>, id: String, code: String) -> Result<Value, String> {
         let (generation, login_id, device) = match self.logins.borrow().get(&id) {
             Some(login) if login.waiting && login.code => {
                 (login.generation, login.login_id.clone().unwrap_or_default(), login.target.clone())
             }
-            _ => return Err("cancelled"),
+            _ => return Err("cancelled".to_owned()),
         };
         // The code is being exchanged: the card shows the sign-in under way
         // (not the same code row, as if the click had done nothing).
@@ -1314,7 +1316,7 @@ impl Agents {
         match engine::get().call("CompleteAgentLogin", params).await {
             Ok(snapshot) => {
                 if self.login_generation(&id) != generation {
-                    return Err("cancelled");
+                    return Err("cancelled".to_owned());
                 }
                 self.take_accounts(&snapshot);
                 self.settle(&id, generation, false, None);
@@ -1324,13 +1326,14 @@ impl Agents {
             Err(error) => {
                 eprintln!("zeron-zgx: agents: {id}'s code didn't finish the sign-in: {error}");
                 if self.login_generation(&id) != generation {
-                    return Err("cancelled");
+                    return Err("cancelled".to_owned());
                 }
                 // (An unreachable engine is said by the caller, which knows
-                // the device; the card's note carries the engine's words.)
-                let why = (error != "offline" && error != "closed").then_some(error.as_str());
-                self.settle(&id, generation, true, why);
-                Err(fail(&error))
+                // the device; a refused code is said in the engine's words —
+                // in the card's failed row, and in what rejects.)
+                let offline = engine::outcome(&error) == "offline";
+                self.settle(&id, generation, true, (!offline).then_some(error.as_str()));
+                Err(if offline { "offline".to_owned() } else { error })
             }
         }
     }
