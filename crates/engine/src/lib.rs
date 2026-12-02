@@ -195,6 +195,45 @@ pub struct EngineConfig {
     pub org_id: Option<String>,
     /// WorkOS client id — enables real auth; `None` = dev mode (bearer = `edge_token`).
     pub workos_client_id: Option<String>,
+    /// Serve the chat2/relay protocol from this engine (ADR 0017). `None` =
+    /// the engine is a client of the public edge (or offline), as before.
+    pub direct: Option<DirectServeConfig>,
+}
+
+/// Direct sync, host side: this engine listens on its own TLS port and plays
+/// the edge's part for the devices that paired with it. No WorkOS account, no
+/// org, no edge in between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectServeConfig {
+    /// TCP port for the direct listener. `0` binds an ephemeral port (tests).
+    pub port: u16,
+    /// Host a pairing string advertises (a tailnet name or LAN IP). `None`
+    /// advertises loopback and binds loopback: only this machine can pair.
+    pub host: Option<String>,
+}
+
+impl DirectServeConfig {
+    /// The port a host listens on unless configured otherwise. Fixed so a
+    /// pairing string stays valid across restarts.
+    pub const DEFAULT_PORT: u16 = 47821;
+
+    pub fn new(port: u16) -> Self {
+        Self { port, host: None }
+    }
+
+    /// Advertise `host` to peers (and bind every interface).
+    pub fn with_host(mut self, host: impl Into<String>) -> Self {
+        self.host = Some(host.into());
+        self
+    }
+
+    fn bind_addr(&self) -> std::net::IpAddr {
+        if self.host.is_some() {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+        } else {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        }
+    }
 }
 
 /// The assembled engine core — also constructible without the IPC server for tests
@@ -356,7 +395,9 @@ impl EngineCore {
                 org_id: profile.org_id().to_string(),
                 user_id: profile.user_id().to_string(),
                 edge: edge.clone(),
-                local_only: matches!(profile.scope(), WorkspaceScope::Local),
+                // A direct listener makes even a local profile's workspace
+                // sync — with this engine, not an account's edge.
+                local_only: matches!(profile.scope(), WorkspaceScope::Local) && edge.is_none(),
             },
         )?;
         doc_host.set_workspace(workspace.clone());
@@ -1017,8 +1058,60 @@ pub struct Engine {
 pub struct EngineRuntime {
     core: EngineCore,
     host_relay: std::sync::Mutex<Option<zeron_rpc::HostRelay>>,
+    /// The direct listener this runtime serves, when direct sync is on.
+    direct: Option<Arc<zeron_sync::direct::DirectServer>>,
     /// Desktop banners for this engine's sessions (desktop engines only).
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// Start the direct listener and publish its pairing string: to the log, and
+/// to `<data dir>/direct/pairing.txt` (mode 0600) for a person to copy later.
+async fn start_direct_listener(
+    config: &DirectServeConfig,
+    data_dir: &std::path::Path,
+) -> anyhow::Result<zeron_sync::direct::DirectServer> {
+    let identity = zeron_sync::direct::DirectIdentity::load_or_create(data_dir).map_err(|e| {
+        anyhow::anyhow!(
+            "direct sync material under {}: {e}",
+            data_dir.display()
+        )
+    })?;
+    let bind = std::net::SocketAddr::new(config.bind_addr(), config.port);
+    let server = zeron_sync::direct::DirectServer::start(bind, identity).await?;
+    let host = config
+        .host
+        .clone()
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let pairing = server.pairing(&host);
+    if let Err(error) = write_pairing_file(data_dir, &pairing) {
+        tracing::warn!(%error, "direct sync: pairing string could not be written");
+    }
+    tracing::info!(
+        port = server.port(),
+        pin = server.fingerprint(),
+        pairing = %pairing,
+        "direct sync listening (paste the pairing string into another device)"
+    );
+    Ok(server)
+}
+
+fn write_pairing_file(
+    data_dir: &std::path::Path,
+    pairing: &zeron_sync::direct::Pairing,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = zeron_sync::direct::pairing::material_dir(data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("pairing.txt");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    writeln!(file, "{pairing}")
 }
 
 /// IPC-only lifecycle control owned by `zeron headless`. The regular
@@ -1081,6 +1174,12 @@ impl EngineRuntime {
         self.core.workspace_scope()
     }
 
+    /// The direct listener this runtime serves, when direct sync is on
+    /// (diagnostics and tests read its port/fingerprint from here).
+    pub fn direct_server(&self) -> Option<&zeron_sync::direct::DirectServer> {
+        self.direct.as_deref()
+    }
+
     pub fn disconnect_edge(&self) {
         // Revoke remote reachability before graceful draining. Sessions may
         // need time to settle; no authenticated relay RPC may enter during
@@ -1094,6 +1193,9 @@ impl EngineRuntime {
 
     pub async fn shutdown(&self) {
         self.stop_notifier();
+        if let Some(server) = &self.direct {
+            server.shutdown().await;
+        }
         // While the edge is still reachable: a relaying chat's newest changes may
         // be only here, and a device opening it while this one is off would get
         // an older checkpoint.
@@ -1304,17 +1406,34 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|token| !token.trim().is_empty()),
         };
-        if edge_enabled {
+        let device_id = load_or_create_device_id(profile.device_root())?;
+        // Direct sync (ADR 0017): this engine stands where the edge stood.
+        // Independent of sign-in — a local profile serves the same rooms.
+        let direct = match config.direct.as_ref() {
+            Some(direct) => Some(Arc::new(
+                start_direct_listener(direct, &config.data_dir).await?,
+            )),
+            None => None,
+        };
+        // Only an EDGE runtime gets the edge's remote-only machinery (device
+        // relay, preview signaling, network-path parking): a direct listener
+        // serves the sync rooms and nothing else yet.
+        let edge_remote = edge_enabled && direct.is_none();
+        if edge_remote {
             // OS network-path events (macOS NWPathMonitor): the instant the
             // path returns every parked reconnect backoff redials, and while
             // the OS says there is no path the dial loops park instead of
             // burning attempts. No-op on platforms without a monitor.
             zeron_sync::net_path::spawn_path_monitor();
         }
-        let device_id = load_or_create_device_id(profile.device_root())?;
-        let edge = edge_enabled.then(|| {
-            EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone())).with_device(device_id)
-        });
+        let edge = match &direct {
+            Some(server) => Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?),
+            None if edge_enabled => Some(
+                EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
+                    .with_device(device_id),
+            ),
+            None => None,
+        };
 
         let preview_org = profile.org_id().to_string();
         let device_root = profile.device_root().to_path_buf();
@@ -1482,7 +1601,7 @@ impl Engine {
                 }
             });
         }
-        let preview_signaling = edge_enabled.then(|| zeron_preview::signaling::Config {
+        let preview_signaling = edge_remote.then(|| zeron_preview::signaling::Config {
             edge_url: config.edge_url.clone(),
             org_id: preview_org,
             tokens: Arc::new(auth.clone()),
@@ -1555,7 +1674,7 @@ impl Engine {
             zeron_harness::acp::prewarm_managed_adapters();
         }
 
-        let host_relay = edge.as_ref().map(|edge| {
+        let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {
             let mut link_config =
                 zeron_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
             // Registry-dark dial gate: devices with no recent presence fail
@@ -1589,6 +1708,7 @@ impl Engine {
         Ok(EngineRuntime {
             core,
             host_relay: std::sync::Mutex::new(host_relay),
+            direct,
             notifier: std::sync::Mutex::new(notifier),
         })
     }

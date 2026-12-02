@@ -179,6 +179,12 @@ pub struct EdgeConfig {
     /// socket meant reverse-engineering devices from rotating IPv6 privacy
     /// addresses; never again. Empty = omitted (tests).
     pub device_id: String,
+    /// Direct sync (ADR 0017): the host's pinned certificate, used for every
+    /// room dial. `None` = the public edge, which uses the system roots.
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+    /// Direct sync's HTTPS client: same pin, for checkpoints/rows/registry.
+    /// `None` = a fresh default client at each call site.
+    http: Option<reqwest::Client>,
 }
 
 impl std::fmt::Debug for EdgeConfig {
@@ -186,6 +192,7 @@ impl std::fmt::Debug for EdgeConfig {
         f.debug_struct("EdgeConfig")
             .field("url", &self.url)
             .field("token", &"<provider>")
+            .field("pinned", &self.tls.is_some())
             .finish()
     }
 }
@@ -196,7 +203,34 @@ impl EdgeConfig {
             url: url.into(),
             token,
             device_id: String::new(),
+            tls: None,
+            http: None,
         }
+    }
+
+    /// The engine as its own edge (ADR 0017): a direct listener's URL and
+    /// bearer token, with its self-signed certificate pinned by fingerprint.
+    /// Everything above this seam — room dials, checkpoint fetches, rows
+    /// pulls/pushes — is byte-for-byte the edge path.
+    pub fn direct(
+        server: &zeron_sync::direct::DirectServer,
+        device_id: impl Into<String>,
+    ) -> Result<Self, String> {
+        let tls = zeron_sync::direct::pinned_client_config(server.fingerprint())?;
+        let http = zeron_sync::direct::pinned_http_client(server.fingerprint())?;
+        Ok(Self {
+            url: server.local_url(),
+            token: Arc::new(zeron_rpc::StaticToken(server.token().to_owned())),
+            device_id: device_id.into(),
+            tls: Some(tls),
+            http: Some(http),
+        })
+    }
+
+    /// The HTTPS client every edge call should use: the pinned one in direct
+    /// mode, the caller's default otherwise.
+    pub fn http(&self) -> Option<&reqwest::Client> {
+        self.http.as_ref()
     }
 
     /// Attribute this engine's room sockets in edge logs.
@@ -237,6 +271,7 @@ impl EdgeConfig {
             token: self.token.clone(),
             device_id: self.device_id.clone(),
             host_device,
+            tls: self.tls.clone(),
         })
     }
 }
@@ -246,6 +281,7 @@ struct EdgeRoomUrl {
     token: Arc<dyn zeron_rpc::TokenSource>,
     device_id: String,
     host_device: Option<String>,
+    tls: Option<Arc<rustls::ClientConfig>>,
 }
 
 impl zeron_sync::UrlProvider for EdgeRoomUrl {
@@ -268,6 +304,10 @@ impl zeron_sync::UrlProvider for EdgeRoomUrl {
             }
             Ok(url)
         })
+    }
+
+    fn tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+        self.tls.clone()
     }
 }
 
@@ -3662,7 +3702,7 @@ impl DocHost {
         let chat = handle.chat_id.clone();
         let doc = handle.doc.clone();
         let store = self.inner.store.clone();
-        let http = self.inner.http.clone();
+        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
         let device = self.inner.config.device_id.clone();
         let weak = Arc::downgrade(handle);
         let host = self.clone();
@@ -3709,7 +3749,7 @@ impl DocHost {
                 // cadence on networks that never pass the WS upgrade. With
                 // the transport, connect resolves immediately (local-first).
                 let transport = Arc::new(crate::chat2_host::EdgeChatTransport::new(
-                    host.inner.http.clone(),
+                    edge.http().cloned().unwrap_or_else(|| host.inner.http.clone()),
                     edge.clone(),
                     chat.clone(),
                     device.clone(),

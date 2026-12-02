@@ -51,7 +51,31 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         // `workos_client_id_from_env` for the dev-mode escape hatches.
         workos_client_id: workos_client_id_from_env(&edge_token),
         edge_token,
+        direct: direct_serve_from_env(),
     }
+}
+
+/// Direct sync (ADR 0017), opt-in: `ZERON_DIRECT_SYNC=1` (or an explicit
+/// `ZERON_DIRECT_SYNC_PORT`) makes this engine serve the sync rooms itself.
+/// `ZERON_DIRECT_SYNC_HOST` is the address a pairing string advertises — a
+/// tailnet name reaches every device that can see this machine.
+fn direct_serve_from_env() -> Option<zeron_engine::DirectServeConfig> {
+    let enabled = match std::env::var("ZERON_DIRECT_SYNC") {
+        Ok(value) => !(value == "0" || value.eq_ignore_ascii_case("false")),
+        Err(_) => std::env::var_os("ZERON_DIRECT_SYNC_PORT").is_some(),
+    };
+    if !enabled {
+        return None;
+    }
+    let port = std::env::var("ZERON_DIRECT_SYNC_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(zeron_engine::DirectServeConfig::DEFAULT_PORT);
+    let host = std::env::var("ZERON_DIRECT_SYNC_HOST")
+        .ok()
+        .filter(|host| !host.trim().is_empty())
+        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    Some(zeron_engine::DirectServeConfig::new(port).with_host(host))
 }
 
 /// `ZERON_HARNESS` (kebab-case id) picks the default harness for chats without a
