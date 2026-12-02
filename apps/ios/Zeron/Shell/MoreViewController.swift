@@ -215,10 +215,18 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         var devices: [Row] = []
         if let host = app.directHost {
             // The pairing itself: where its status lives (an account has the
-            // edge's own pill instead).
+            // edge's own pill instead), with unpair beside it — and the sheet
+            // still reachable, since a host can move.
             let state = app.directState
             devices.append(Row(id: "direct-host", title: host.name, subtitle: state.line, symbol: "link", accessory: .dot(state.online)))
+            devices.append(Row(id: "unpair", title: "Remove Host", symbol: "trash", accessory: .none, destructive: true))
         }
+        devices.append(Row(
+            id: "pair-host",
+            title: app.directHost == nil ? "Pair a Host…" : "Pair Again…",
+            subtitle: app.directHost == nil ? "Paste the pairing string from your Mac" : "For a host that moved, or a new one",
+            symbol: "link.badge.plus"
+        ))
         devices += app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) }
         s.appendItems(devices)
         if app.voice.available {
@@ -257,10 +265,10 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             Row(id: "groupByProject", title: "Group by Project", subtitle: app.activityOn ? "Not while Activity is on" : "Sessions outside your sections, under their project", symbol: "square.stack.3d.up", accessory: .toggle(app.groupByProject), disabled: app.activityOn),
             Row(id: "archived", title: "Archived Sessions", symbol: "archivebox"),
         ])
-        s.appendSections([" "])
-        s.appendItems([app.isDirect
-            ? Row(id: "unpair", title: "Remove Host", symbol: "trash", accessory: .none, destructive: true)
-            : Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
+        if !app.isDirect {
+            s.appendSections([" "])
+            s.appendItems([Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
+        }
         dataSource.apply(s, animatingDifferences: false)
     }
 
@@ -268,6 +276,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         collectionView.deselectItem(at: path, animated: true)
         guard let row = dataSource.itemIdentifier(for: path) else { return }
         switch row.id {
+        case "pair-host": DirectHostPairingController.present(from: self, app: app)
         case "voice": navigationController?.pushViewController(VoiceViewController(app: app), animated: true)
         case "activity": navigationController?.pushViewController(ActivitySettingsViewController(app: app), animated: true)
         case "providers":
