@@ -468,10 +468,16 @@ end)
 -- conversation yet, or one on a device whose chat hasn't arrived, shows what
 -- it knows.
 --
--- Its conversation is the bot's row here, so the lists of chats leave it
--- out (`bot_chats` below): one bot, one row.
+-- A bot may own more than one chat the person talks to it in (issue #180):
+-- its main conversation first, then any made under it, each with its own
+-- state — and each with the threads it started nested beneath it, where the
+-- work belongs rather than beside the person's chats (requirement 4).
+--
+-- Every such chat is the bot's row's, so the lists of chats leave them out
+-- (`bot_chats` below): one bot, its chats under it.
 local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
+	local asked = asks:get()
 	local out: { any } = {}
 	for _, b in now.bots or {} do
 		local row: any = {
@@ -481,25 +487,79 @@ local bots = ui.computed(function(): { any }
 			conversation = b.conversation,
 			device = b.device,
 			here = b.here,
+			chats = {},
 		}
-		for _, c in now.chats do
-			if c.id == b.conversation then
-				row.status = c.status
-				row.title = c.title
-				-- (How many threads are running now: the chat row's own
-				-- count, the one an activity row's pill carries — its
-				-- subagents and its working side chats, issue #24.)
-				row.subagents = (c.running_subagents or 0) + (c.working_side_chats or 0)
+		local seen: { [string]: boolean } = {}
+		local function add(c: any)
+			if seen[c.id] then
+				return
+			end
+			seen[c.id] = true
+			local threads: { any } = {}
+			for _, child in sessions.children(c.id) do
+				table.insert(threads, {
+					id = child.id,
+					title = child.title,
+					status = (ASKED[asked[child.id] or ""] or child.status) :: any,
+					created = child.created,
+				})
+			end
+			table.insert(row.chats, {
+				id = c.id,
+				title = c.title,
+				status = (ASKED[asked[c.id] or ""] or c.status) :: any,
 				-- (How many of its messages the person has not read: the
 				-- engine's count on the chat row, issue #161.)
-				row.unread = c.unread or 0
-				break
+				unread = c.unread or 0,
+				-- (How many threads it runs now: an activity row's pill
+				-- carries the count — its subagents and working side chats,
+				-- issue #24.)
+				subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
+				created = c.created,
+				threads = threads,
+			})
+		end
+		-- (Its main conversation first, then the chats made under it, in the
+		-- list's own order.)
+		for _, c in now.chats do
+			if c.id == b.conversation then
+				add(c)
 			end
+		end
+		for _, c in now.chats do
+			-- (A bot-owned chat is user-facing by its kind; with no kind — a row
+			-- written before a bot could have more than one chat — only its main
+			-- conversation is, and that is added above. Reading "not thread" as
+			-- a chat here would list a legacy thread.)
+			if c.bot == b.id and c.bot_kind == "chat" then
+				add(c)
+			end
+		end
+		-- (The row itself speaks for the main conversation, as it did when a
+		-- bot had only that one: its state, its unread count and its threads
+		-- running.)
+		local first = row.chats[1]
+		if first then
+			row.status = first.status
+			row.title = first.title
+			row.subagents = first.subagents
+			row.unread = first.unread
 		end
 		table.insert(out, row)
 	end
 	return out
 end)
+
+-- One more chat of a bot, then open it: the sidebar's `+` on the bot's row
+-- (issue #180). `NewBotChat` answers its id; the chat runs the bot's own
+-- identity, so there is nothing else to choose.
+local function new_bot_chat(b: any)
+	sessions.new_bot_chat(b.id):after(function(chat: any)
+		if type(chat) == "string" and chat ~= "" then
+			route.open_session(chat)
+		end
+	end, function() end)
+end
 
 -- A bot's row clicked: its conversation, made first if it hasn't one yet
 -- (`OpenBotConversation`). The sidebar is where a bot is opened, not a
@@ -586,13 +646,19 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	-- (Which have sessions listed, and which archived ones.)
 	-- (By group: a repository isn't empty while any clone of it has a session.)
 	local just_group = if just then by[just] else nil
-	-- (A bot's conversation is its row in the bots' section, not a chat of
-	-- its own here: one bot, one row — issue #24. A thread a bot started is
-	-- an ordinary chat still, and stays in the list.)
+	-- (Every chat a bot's row carries is that row's, not a chat of its own
+	-- here: one bot, its chats under it — issue #24, and every chat it owns
+	-- since issue #180. A thread it started is under the chat that started
+	-- it, not a chat of the person's beside them, whichever bot owns it.)
 	local bot_chats: { [string]: boolean } = {}
 	for _, b in now.bots or {} do
 		if b.conversation then
 			bot_chats[b.conversation] = true
+		end
+	end
+	for _, c in now.chats do
+		if c.bot then
+			bot_chats[c.id] = true
 		end
 	end
 	local listed: { [any]: boolean } = {}
@@ -1863,6 +1929,17 @@ M.Sidebar = ui.component(function(props: Props): Node
 			then nil
 			else bots :: any,
 		on_bot = if props.island then nil else open_bot,
+		on_new_bot_chat = if props.island then nil else new_bot_chat,
+		on_bot_chat = if props.island
+			then nil
+			else function(c: any)
+				route.open_session(c.id)
+			end,
+		on_bot_thread = if props.island
+			then nil
+			else function(t: any)
+				route.open_session(t.id)
+			end,
 		bot_selected = if props.island
 			then nil
 			else function(b: any): boolean

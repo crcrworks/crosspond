@@ -674,6 +674,7 @@ impl Client {
             .await
             .map_err(Failure::into_error)?;
         let chat = Chat {
+            bot_chat_kind: None,
             id: chat_id.clone(),
             device_id: session.device_id,
             title: title.filter(|t| !t.trim().is_empty()),

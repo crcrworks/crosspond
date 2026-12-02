@@ -336,8 +336,9 @@ impl EngineRpc {
     /// The new bot's conversation: an ordinary chat on this device, configured
     /// with its binding and working in its home. Called once, right after the
     /// row that names no conversation yet — it mints the chat, marks it as the
-    /// bot's (`create_chat_hosted` sees the row and applies the marker itself)
-    /// and records it on the row.
+    /// bot's user-facing chat (`set_chat_bot_as`: the row does not name it as
+    /// the conversation yet, so reading the kind back would see a thread) and
+    /// records it on the row.
     fn open_bot_chat(&self, bot: &Bot) -> Result<String, RpcError> {
         let chat_id = crate::new_id();
         self.workspace
@@ -356,7 +357,7 @@ impl EngineRpc {
             )
             .map_err(failed)?;
         self.workspace
-            .set_chat_bot(&chat_id, &bot.id)
+            .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
             .map_err(failed)?;
         self.workspace
             .rename_chat(&chat_id, bot.name.trim())

@@ -180,40 +180,47 @@ impl EngineRpc {
         })
     }
 
-    /// The wait an answer from `sender_chat` to `question_chat` closes, resolved
+    /// The wait an answer from `sender_chat` to `question_bot` closes, resolved
     /// *before* the answer is queued: naming a wait that is not there fails the
     /// call while nothing has been delivered (a model that retries on the error
     /// would otherwise send the answer twice).
     ///
     /// Named: exactly that row (a whole id, or a unique prefix — an ambiguous
     /// prefix is refused, as it is for decline and cancel), and it must be a
-    /// question from the conversation being answered to this one. Unnamed: the
-    /// one open wait between the two conversations; two is ambiguous, and
-    /// guessing would close the wrong one, so nothing is closed.
+    /// question from the bot being answered, delivered to this conversation.
+    /// Unnamed: the one open wait between this conversation and that bot; two
+    /// is ambiguous, and guessing would close the wrong one, so nothing is
+    /// closed.
+    ///
+    /// Matched by the *bot*, not by the chat it asked from (issue #180): a bot
+    /// the person talks to in more than one chat asks from whichever it read
+    /// the mail in, and the answer goes back to that chat — which the row
+    /// names ([`ReplyExpectation::sender_chat_id`]), so the caller reads it
+    /// from here rather than guessing the conversation.
     pub(super) fn reply_wait(
         &self,
         named: Option<&str>,
         sender_chat: &str,
-        question_chat: &str,
+        question_bot: &str,
     ) -> Result<Option<ReplyExpectation>, RpcError> {
         let Some(store) = self.doc_host.reply_expectations() else {
             return Ok(None);
         };
         let Some(named) = named else {
-            return Ok(
-                match store
-                    .open_for_recipient(question_chat, sender_chat)
-                    .as_slice()
-                {
-                    [one] => Some(one.clone()),
-                    _ => None,
-                },
-            );
+            let fits: Vec<ReplyExpectation> = store
+                .open_for_recipient_chat(sender_chat)
+                .into_iter()
+                .filter(|row| row.sender_bot_id == question_bot)
+                .collect();
+            return Ok(match fits.as_slice() {
+                [one] => Some(one.clone()),
+                _ => None,
+            });
         };
         let row = self.resolve_reply_expectation(named)?;
-        if row.recipient_chat_id != sender_chat || row.sender_chat_id != question_chat {
+        if row.recipient_chat_id != sender_chat || row.sender_bot_id != question_bot {
             return Err(RpcError::Failed(format!(
-                "reply expectation {} is not a question from that conversation to this one",
+                "reply expectation {} is not a question from that bot to this conversation",
                 row.id
             )));
         }

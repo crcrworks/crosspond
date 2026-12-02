@@ -1799,6 +1799,10 @@ impl RegistryDoc {
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
             ("botId", opt_str(chat.bot_id.as_deref())),
+            (
+                "botChatKind",
+                opt_str(chat.bot_chat_kind.map(zeron_proto::BotChatKind::as_str)),
+            ),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -1931,6 +1935,26 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("botId", json!(bot_id))]),
+        );
+        Ok(true)
+    }
+
+    /// Record what a bot's chat is to its bot (`botChatKind`): a user-facing
+    /// conversation, or an execution thread it started. `false` when no such
+    /// row.
+    pub fn set_chat_bot_kind(
+        &mut self,
+        chat_id: &str,
+        kind: zeron_proto::BotChatKind,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("botChatKind", json!(kind.as_str()))]),
         );
         Ok(true)
     }
@@ -2393,6 +2417,10 @@ impl RegistryDoc {
                     ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                     ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
                     ("botId", opt_str(chat.bot_id.as_deref())),
+                    (
+                        "botChatKind",
+                        opt_str(chat.bot_chat_kind.map(zeron_proto::BotChatKind::as_str)),
+                    ),
                 ]),
             );
         }

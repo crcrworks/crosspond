@@ -64,6 +64,7 @@ fn device_row(relay: bool) -> Device {
 fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
     let now = Utc::now();
     Chat {
+        bot_chat_kind: None,
         id: id.into(),
         device_id: HOST.into(),
         title: Some("Relayed chat".into()),

@@ -541,9 +541,13 @@ pub struct SessionRow {
     /// (synced `Chat::botId`). `None` on every chat a person started — group
     /// rows by this, never by parsing titles or handles out of prose.
     pub bot_id: Option<String>,
-    /// This row is a bot's one persistent conversation (where its turns and
-    /// results land).
+    /// This row is a bot's one main conversation (the default address for
+    /// automations, notifications and unattributed work).
     pub is_bot_conversation: bool,
+    /// This row is one of the chats the person talks to the bot in: its main
+    /// conversation, or another chat made under it (issue #180). Group these
+    /// under the bot, main conversation first.
+    pub is_bot_user_chat: bool,
     /// This row is a thread the bot started (a child chat of its
     /// conversation). Its ledger row — status, brief, result — is device-local
     /// host state: read it with `CoreClient::list_bot_threads`, not from here.
@@ -597,6 +601,7 @@ impl From<&zc::SessionRow> for SessionRow {
             waits_on_process: r.waits_on_process,
             bot_id: r.bot_id.clone(),
             is_bot_conversation: r.is_bot_conversation,
+            is_bot_user_chat: r.is_bot_user_chat,
             is_bot_child_thread: r.is_bot_child_thread,
         }
     }

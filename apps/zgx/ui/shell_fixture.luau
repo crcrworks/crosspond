@@ -494,6 +494,40 @@ end
 stub.create = function(): any
 	return ui.call("sessions.create", {})
 end
+-- One more chat with a bot, as `NewBotChat` makes it (issue #180): the
+-- sidebar's `+`. The chat is the bot's own — its identity, its device — and
+-- its id comes back for the shell to open.
+local bots_chatted = 0
+stub.new_bot_chat = function(bot: string, title: string?): any
+	note(`new_bot_chat:{bot}`)
+	bots_chatted += 1
+	local id = `bot-{bot}-new-{bots_chatted}`
+	-- (Named as the engine names it: the bot's own name and which chat it is.)
+	local name = bot
+	for _, b in model.bots do
+		if b.id == bot then
+			name = b.name or bot
+			break
+		end
+	end
+	table.insert(model.chats, {
+		id = id,
+		title = if title and title ~= "" then title else `{name} {bots_chatted + 1}`,
+		project = "atlas",
+		device = "mac",
+		updated = NOW,
+		created = NOW,
+		agent = "claude",
+		bot = bot,
+		bot_kind = "chat",
+	})
+	publish()
+	return { after = function(_, ok: any)
+		if ok then
+			ok(id)
+		end
+	end }
+end
 stub.rename_project = function(id: string, name: string)
 	note(`rename_project:{id}:{name}`)
 	for _, p in model.projects do
@@ -585,6 +619,53 @@ ui.command {
 				table.insert(model.chats, c)
 			end
 		end
+		publish()
+	end,
+}
+-- A bot with two chats, each with a thread it started (issue #180): the
+-- sidebar's tree — the bot's row, its main conversation, the chat made under
+-- it, and each chat's threads under the chat that started them.
+ui.command {
+	id = "fixture.bot_chats",
+	title = "Fixture: a bot with two chats, each with a thread",
+	run = function()
+		model.bots = {
+			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora" },
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+		}
+		local chats = {
+			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 1 },
+			{ id = "bot-umi", title = "Umi's conversation", status = "input" },
+			-- (A second chat the person talks to Umi in: its own transcript,
+			-- its own unread count, without being Sora's or the list's.)
+			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
+		}
+		for _, c in chats do
+			if not find(c.id) then
+				c.project = "atlas"
+				c.device = "mac"
+				c.updated = NOW
+				c.created = NOW
+				c.agent = "claude"
+				table.insert(model.chats, c)
+			end
+		end
+		local threads = {
+			{ id = "bot-sora-t1", parent = "bot-sora", title = "Audit the parser", device = "mac", updated = NOW - 30, created = NOW - HOUR, agent = "claude", bot = "sora", bot_kind = "thread", status = "working" },
+			{ id = "bot-umi-2-t1", parent = "bot-umi-2", title = "Ingest the wiki", device = "mac", updated = NOW - 20, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread" },
+		}
+		-- (A thread is a chat too — the engine keeps it as one, `parentChatId`
+		-- and all — so opening it from the tree finds it.)
+		for _, t in threads do
+			if not find(t.id) then
+				t.project = "atlas"
+				table.insert(model.chats, t)
+			end
+		end
+		(model :: any).children = {
+			["bot-sora"] = { threads[1] },
+			["bot-umi-2"] = { threads[2] },
+		}
 		publish()
 	end,
 }

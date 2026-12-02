@@ -556,6 +556,7 @@ pub(crate) fn seed(
             _ => None,
         };
         let chat = Chat {
+            bot_chat_kind: None,
             id: demo.id.into(),
             device_id: demo.device.into(),
             title: Some(demo.title.into()),

@@ -831,6 +831,10 @@ pub(crate) struct RawChat {
     /// The bot whose conversation this chat is, when it is one.
     #[serde(default)]
     bot_id: Option<String>,
+    /// LENIENT, as `child_kind`: what a bot's chat is to its bot (a
+    /// user-facing chat, or an execution thread).
+    #[serde(default, deserialize_with = "zeron_proto::lenient_bot_chat_kind")]
+    bot_chat_kind: Option<zeron_proto::BotChatKind>,
 }
 
 /// A bot row as the registry stores it: the home directory is a path (the
@@ -908,6 +912,7 @@ where
 impl From<RawChat> for Chat {
     fn from(raw: RawChat) -> Self {
         Chat {
+            bot_chat_kind: raw.bot_chat_kind,
             id: raw.id,
             device_id: raw.device_id,
             title: raw.title,
@@ -1048,6 +1053,7 @@ mod tests {
 
     fn chat(id: &str, device_id: &str) -> Chat {
         Chat {
+            bot_chat_kind: None,
             id: id.into(),
             device_id: device_id.into(),
             title: Some("First chat".into()),

@@ -694,6 +694,10 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         // Started by a Crosspond chat through Crosspond's tools ("subagent" or
         // "side"); none for a side chat the person started.
         ("child_kind", opt(c["childKind"].as_str())),
+        // (What the chat is to its bot, when a bot's: "chat" for one the
+        // person talks to it in, "thread" for a worker it started. Issue
+        // #180: a chat's workers nest under the chat here.)
+        ("bot_kind", opt(c["botChatKind"].as_str())),
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         ("model", opt(c["config"]["model"].as_str())),
         // At work (or asking): since when, in Unix seconds.
@@ -747,9 +751,14 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
-        // (The bot its row is badged with: a bot's own conversation and a
-        // thread it started both carry its id — ADR 0009.)
+        // (The bot its row is badged with: a chat the person talks to the
+        // bot in and a thread it started both carry its id — ADR 0009.)
         ("bot", opt(c["botId"].as_str())),
+        // (What the chat is to its bot, issue #180: "chat" for the ones the
+        // person talks to it in — its main conversation and any made under
+        // it — and "thread" for a worker it started. Absent on rows written
+        // before the kind existed, which only a main conversation could be.)
+        ("bot_kind", opt(c["botChatKind"].as_str())),
         ("project", opt(project)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("branch", opt(c["branch"].as_str())),
@@ -925,6 +934,18 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("sessions.open_bot", move |args| async move {
         let params = json!({ "botId": args.field("id").map(text).unwrap_or_default() });
         let answer = engine::get().call("OpenBotConversation", params).await?;
+        Ok(Value::from(answer["chatId"].as_str().unwrap_or_default()))
+    });
+    // One more chat of a bot (issue #180, `NewBotChat`): the sidebar's `+` on
+    // a bot's row makes it and opens it. The engine answers `{chatId}`, which
+    // is all the scripts open — the chat runs the bot's identity, so nothing
+    // else about it is chosen here but, when a caller names it, its title.
+    host.async_action("sessions.new_bot_chat", move |args| async move {
+        let mut params = json!({ "botId": args.field("bot").map(text).unwrap_or_default() });
+        if let Some(title) = args.field("title").map(text).filter(|t| !t.trim().is_empty()) {
+            params["title"] = Json::from(title);
+        }
+        let answer = engine::get().call("NewBotChat", params).await?;
         Ok(Value::from(answer["chatId"].as_str().unwrap_or_default()))
     });
     // A bot's own conversation runs the bot's *binding*, not the chat's config

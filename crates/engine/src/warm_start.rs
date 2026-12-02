@@ -513,14 +513,13 @@ impl Inner {
 
     /// The folder a bot's conversation works in (`~/.zeron/bots/<name>`), when
     /// `chat_id` is one: a warm start for it must not be turned into a scratch
-    /// folder. `None` for every other chat — including a bot's child thread,
-    /// which carries the `botId` but is not the conversation.
+    /// folder. `None` for every other chat — including a bot's worker thread,
+    /// which carries the `botId` but is not a chat the person talks to the bot
+    /// in.
     fn bot_home_cwd(&self, chat_id: &str) -> Option<String> {
         let ws = self.workspace()?;
-        let chat = ws.chat(chat_id).ok()??;
-        let bot = ws.bot(chat.bot_id.as_deref()?).ok()??;
-        (bot.conversation_chat_id.as_deref() == Some(chat_id))
-            .then(|| crate::bots::BotStore::home_cwd(&bot.id))
+        let bot = crate::bots::user_chat_bot(&ws, chat_id)?;
+        Some(crate::bots::BotStore::home_cwd(&bot.id))
     }
 
     /// The warm start for `chat_id`, taken by its first run once parked (a

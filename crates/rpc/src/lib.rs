@@ -230,6 +230,16 @@ pub mod methods {
     /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
     /// persistent conversation, made on first open.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
+    /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
+    /// user-facing chat of a bot (issue #180). The chat runs the bot's own
+    /// identity and keeps its own transcript, session and turn order; the
+    /// bot's main conversation stays `conversationChatId`, the default address
+    /// for automations, notifications and unattributed work.
+    ///
+    /// Refused by name: an unknown bot, an archived one. Idempotent only when
+    /// the caller names `chatId` (a retried call returns that chat) —
+    /// pressing `+` twice means two chats.
+    pub const NEW_BOT_CHAT: &str = "NewBotChat";
     /// `LinkBotProject {botId, project | projectId | name, role?}` → the bot
     /// row: link one of the app's existing projects to a bot, so a thread it
     /// starts can run in that checkout instead of the home (design 3.6's

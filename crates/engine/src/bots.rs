@@ -335,6 +335,25 @@ pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
     }
 }
 
+/// The bot whose *user-facing* chat `chat_id` is, when it is one: the bot's
+/// main conversation, or an additional chat the person made under it.
+///
+/// An execution thread the bot started is not one: it carries the bot's id so
+/// that it runs as the bot, but it is not where the person talks to it, holds
+/// no bot's own authority (mail, mentions, thread spawning — see
+/// [`crate::sessions::Sessions::bot_of_conversation`]), and is no place a
+/// result is reported back to. `None` for a chat that carries no bot, for one
+/// whose bot row is gone, and for a thread.
+pub fn user_chat_bot(
+    workspace: &crate::workspace_host::WorkspaceHost,
+    chat_id: &str,
+) -> Option<Bot> {
+    let chat = workspace.chat(chat_id).ok().flatten()?;
+    let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+    chat.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+        .then_some(bot)
+}
+
 /// The home directories of the bots this device runs.
 #[derive(Clone, Debug)]
 pub struct BotStore {
