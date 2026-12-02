@@ -63,10 +63,12 @@ so work started in a second context reported into the first.
 
 6. **The desktop sidebar draws the tree, and nothing else joins the list.** A
    bot's row carries its user-facing chats (main conversation first) as rows
-   under it, and each chat's threads nest under that chat; none of them is a
-   row of the person's own session list any more. `SessionRow` says which it is
-   (`is_bot_conversation`, `is_bot_user_chat`, `is_bot_child_thread`), so one
-   pass builds the tree.
+   under it; none of them is a row of the person's own session list any more.
+   `SessionRow` says which it is (`is_bot_conversation`, `is_bot_user_chat`,
+   `is_bot_child_thread`), so one pass builds the tree. (Revised by
+   [ADR 0043](0043-the-sidebar-tree-is-chats-and-a-thread-is-never-a-row.md):
+   the tree carries no thread row at all — a thread's work is read in the chat
+   that started it.)
 
 7. **Platform-neutral data model.** The kind is a `Chat` field written through
    the doc registry (`botChatKind`), and `NewBotChat` is an engine RPC, so

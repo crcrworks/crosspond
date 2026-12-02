@@ -1,20 +1,18 @@
-//! A row's wash is its own (issue #202): a bot's chat and thread rows asked
+//! A row's wash is its own (issue #202): a bot's chat rows asked
 //! the shell's selection with `peek`, so a row never heard the choice move.
 //! Every chat the person had opened went on looking chosen and the one they
 //! were in could go without its wash — the sidebar read as all rows lit.
 //! Mounted headless on the shell's fixture, whose `fixture.bot_chats` gives
-//! Umi a second chat with a thread hanging under it.
+//! Umi a second chat (issue #211: its chats, and no thread row of any).
 //!
 //! (What a row paints is how it is seen here: a wash is a colour.)
 
 use zgx::scene::{Color, NodeKind};
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
-/// Umi's own conversation, the second chat the fixture gives it, and that
-/// chat's thread.
+/// Umi's own conversation, and the second chat the fixture gives it.
 const MAIN: &str = "#bot-chat-bot-umi";
 const CHAT: &str = "#bot-chat-bot-umi-2";
-const THREAD: &str = "#bot-thread-bot-umi-2-t1";
 
 fn mount() -> TestApp {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
@@ -53,7 +51,7 @@ fn choose(app: &mut TestApp, target: &str) {
 }
 
 #[test]
-fn a_bots_chat_and_thread_rows_wash_follows_the_selection() {
+fn a_bots_chat_rows_wash_follows_the_selection() {
     let mut app = mount();
     select(&mut app, "bot-umi-2");
     let chosen = fill(&mut app, CHAT);
@@ -64,11 +62,6 @@ fn a_bots_chat_and_thread_rows_wash_follows_the_selection() {
     select(&mut app, "bot-umi");
     assert_eq!(fill(&mut app, MAIN), chosen, "the chat selected takes the wash");
     assert_eq!(fill(&mut app, CHAT), plain, "the chat selected before gives it up");
-    // A thread of that chat: the wash goes to the thread's own row, and the
-    // chat it hangs under lets go of it too.
-    select(&mut app, "bot-umi-2-t1");
-    assert_ne!(fill(&mut app, THREAD), plain, "the thread selected is washed");
-    assert_eq!(fill(&mut app, CHAT), plain, "its chat gives the wash up");
 }
 
 #[test]
@@ -81,9 +74,6 @@ fn a_click_of_a_rows_own_chooses_it_and_no_other() {
     choose(&mut app, MAIN);
     assert_eq!(fill(&mut app, MAIN), chosen, "the chat clicked now takes the wash");
     assert_eq!(fill(&mut app, CHAT), plain, "the chat clicked before gives it up");
-    choose(&mut app, THREAD);
-    assert_ne!(fill(&mut app, THREAD), plain, "the thread clicked is washed");
-    assert_eq!(fill(&mut app, CHAT), plain, "its chat gives the wash up");
 }
 
 #[test]

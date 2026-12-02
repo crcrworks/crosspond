@@ -305,11 +305,10 @@ export type Props = {
 	on_bot: ((bot: any) -> ())?,
 	bot_selected: ((bot: any) -> boolean)?,
 	-- A bot's chats under its row (issue #180): one more made (`+` on the
-	-- row), one of them opened, and a thread it started opened. With none of
-	-- these, a bot's row is its own and nothing hangs under it.
+	-- row) and one of them opened. With neither, a bot's row is its own and
+	-- nothing hangs under it. (Threads are never rows here: issue #211.)
 	on_new_bot_chat: ((bot: any) -> ())?,
 	on_bot_chat: ((chat: any) -> ())?,
-	on_bot_thread: ((thread: any) -> ())?,
 }
 
 -- Widths: Crosspond's default, the inset either side, and the leading slot (a
@@ -5277,8 +5276,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 				end
 				return b
 			end
-			-- (Its row, and under it the chats the person talks to it in with
-			-- the threads each started — issue #180's tree. A bot row with no
+			-- (Its row, and under it the chats the person talks to it in —
+			-- issue #180's tree, chats only (issue #211). A bot row with no
 			-- chats is the row alone.)
 			return BotRow.BotBranch {
 				bot = cur,
@@ -5311,7 +5310,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 					else nil,
 				on_chat = props.on_bot_chat,
-				on_thread = props.on_bot_thread,
 			}
 		end
 		table.insert(body, ui.column {
