@@ -51,7 +51,6 @@ async fn assemble_host_on(dir: &std::path::Path, port: u16) -> EngineRuntime {
     let config = host_config(dir, Some(DirectServeConfig { port, host: None }));
     let auth = Engine::build_auth(&config).await;
     let profile = Engine::resolve_profile(&config, &auth, WorkspaceScope::Local)
-        .expect("local profile resolves")
         .expect("a local profile");
     assert_eq!(profile.scope(), WorkspaceScope::Local, "local, not dev");
     Engine::assemble_runtime(&config, auth, profile)

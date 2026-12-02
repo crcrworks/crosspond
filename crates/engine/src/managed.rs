@@ -444,12 +444,6 @@ impl Engine {
             stopped_for_update.clone(),
         ));
         let uninstalled_stop = stop_tx.clone();
-        // Signed in with no organization chosen, there's no profile to open
-        // (maybe for a long while), and so nothing a trial could migrate:
-        // answering on the port is all it can prove.
-        if !engine.profile_is_resolved {
-            crate::update_trial::commit_without_a_profile(&config);
-        }
         let trial_config = config.clone();
         let boot = engine.spawn_boot(
             config.clone(),

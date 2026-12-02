@@ -1271,31 +1271,45 @@ impl Engine {
     }
 
     /// Capture the workspace boundary once, before refresh or sign-in can mutate auth.
+    ///
+    /// A saved session only makes the workspace synced once its account has
+    /// picked an organization: without one there is no store to open, and
+    /// assembly — with it the direct-sync listener — must not wait for account
+    /// setup (ADR 0041). Such a start is the local profile; when the
+    /// organization is chosen the app restarts the engine, which captures
+    /// `Synced` (the app's `engine::manager::needs_restart`).
     pub fn initial_workspace_scope(auth: &Auth) -> WorkspaceScope {
         if auth.is_runner() {
             // A Cloud runner is always synced for its enrolled {org, user}.
             WorkspaceScope::Synced
         } else if !auth.workos_enabled() {
             WorkspaceScope::Development
-        } else if auth.loaded_workos_session() && !auth.keeps_chats_local() {
+        } else if auth.loaded_workos_session()
+            && !auth.keeps_chats_local()
+            && auth.state().org_id().is_some()
+        {
             WorkspaceScope::Synced
         } else {
-            // Signed out, or signed in with chats kept on this device: the
-            // local profile, with no edge transports.
+            // Signed out, signed in with no organization chosen yet, or signed
+            // in with chats kept on this device: the local profile, with no
+            // edge transports.
             WorkspaceScope::Local
         }
     }
 
-    /// Resolve a profile for the captured scope. A synced session without an
-    /// organization returns `None` until onboarding selects one; it never falls
-    /// through to the local or development profile.
+    /// Resolve the profile for the captured scope.
+    ///
+    /// Every scope resolves: the local profile never depends on the account,
+    /// and a captured `Synced` scope always carries a chosen organization (see
+    /// [`Engine::initial_workspace_scope`]). A synced scope without one is a
+    /// caller bug — it says so instead of parking assembly.
     pub fn resolve_profile(
         config: &EngineConfig,
         auth: &Auth,
         scope: WorkspaceScope,
-    ) -> Result<Option<EngineProfile>, EngineError> {
+    ) -> Result<EngineProfile, EngineError> {
         match scope {
-            WorkspaceScope::Local => EngineProfile::local(&config.data_dir).map(Some),
+            WorkspaceScope::Local => EngineProfile::local(&config.data_dir),
             WorkspaceScope::Development => {
                 let dev_token_org = config
                     .edge_token
@@ -1309,11 +1323,11 @@ impl Engine {
                 let user_id = auth
                     .user_id()
                     .unwrap_or_else(|| env_or("ZERON_USER_ID", DEFAULT_USER_ID));
-                Ok(Some(EngineProfile::development(
+                Ok(EngineProfile::development(
                     &config.data_dir,
                     &org_id,
                     &user_id,
-                )))
+                ))
             }
             WorkspaceScope::Synced => {
                 let state = auth.state();
@@ -1323,13 +1337,17 @@ impl Engine {
                     ));
                 };
                 let Some(org_id) = state.org_id() else {
-                    return Ok(None);
+                    return Err(EngineError::Other(
+                        "a synced workspace was captured without an organization: while the account \
+                         has no workspace selected, the local profile is the one that assembles"
+                            .into(),
+                    ));
                 };
-                Ok(Some(EngineProfile::synced(
+                Ok(EngineProfile::synced(
                     &config.data_dir,
                     org_id,
                     &user.id,
-                )))
+                ))
             }
         }
     }
@@ -1749,18 +1767,11 @@ impl Engine {
         let auth = Self::build_auth(&config).await;
         let mut auth_state = auth.watch_state();
         let workspace_scope = Self::initial_workspace_scope(&auth);
-        let mut profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
+        // Every scope resolves (ADR 0041): a saved session without a chosen
+        // organization is the local profile, so a daemon never waits on a
+        // prompt nobody can see.
+        let profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
         let _refresh_loop = auth.spawn_refresh_loop();
-
-        // A captured cloud session without an organization must finish onboarding
-        // before its profile can open. A clean signed-out install is local and never
-        // enters the terminal sign-in flow.
-        if workspace_scope == WorkspaceScope::Synced && profile.is_none() {
-            terminal_sign_in(&auth).await?;
-            profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
-        }
-        let profile = profile
-            .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
 
         let runtime = Self::assemble_runtime(&config, auth, profile).await?;
         // The desktop app or `zeron update` may install a newer binary under
