@@ -21,6 +21,10 @@ test("a collaboration's turns are each speaking bot's card", function()
 	-- answer to it: four cards, one voice each, and no notice pretending to
 	-- be speech.
 	expect(app:count('.message-bot-speech')).to_be(4)
+	-- Every one of them is identifiable, so none reads as the fallback an
+	-- unnamed speaker gets (issue #184): the addressed turns and the answers
+	-- both name their bot.
+	expect(app:tree()).never.to_contain("A bot")
 	expect(app:error()).to_be(nil)
 end)
 
