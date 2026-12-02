@@ -749,3 +749,82 @@ async fn antigravity_live_unified_cli_install_paste_login_and_refresh() {
     );
 }
 
+
+/// The unified CLI this Mac has installed (the managed adapter root, or
+/// `ANTIGRAVITY_LIVE_BIN`), if any.
+fn installed_unified_antigravity_cli() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("ANTIGRAVITY_LIVE_BIN") {
+        return Some(PathBuf::from(path));
+    }
+    let root = std::env::var_os("ZERON_ADAPTERS_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".zeron/adapters")))?;
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(root.join("antigravity-acp"))
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    versions.sort();
+    versions.reverse();
+    versions
+        .into_iter()
+        .map(|version| version.join("antigravity"))
+        .find(|bin| bin.is_file() && zeron_harness::acp::is_unified_antigravity_cli(bin))
+}
+
+/// The real CLI's own words for a code it refuses must reach the person who
+/// pasted it (#197): not a bare exit status, and not nothing at all.
+#[tokio::test]
+#[ignore = "live verification of the real unified CLI's refusal reaching the sign-in"]
+async fn antigravity_live_paste_login_refused_code_says_why() {
+    let Some(bin) = installed_unified_antigravity_cli() else {
+        eprintln!("no unified antigravity CLI installed here: skipped");
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("paste-login-home");
+    std::fs::create_dir_all(&home).expect("mkdir paste-login-home");
+    let harness = AcpHarness::antigravity().with_executable(&bin);
+    assert!(harness.uses_unified_antigravity_cli());
+    let paste = harness
+        .start_antigravity_paste_login(&home)
+        .await
+        .expect("start_antigravity_paste_login");
+    let error = paste
+        .complete("4/0A-not-a-real-code")
+        .await
+        .expect_err("a made-up code is refused");
+    let said = error.to_string();
+    eprintln!("A refused code said: {said}");
+    assert!(said.contains("didn't finish the sign-in"), "{said}");
+    assert!(
+        !said.contains("exit status"),
+        "the CLI's own words, not an exit status: {said}"
+    );
+    assert!(
+        !zeron_harness::acp::antigravity_oauth_token_file(&home).exists(),
+        "a refused code saves no login"
+    );
+
+    // Through the engine, as the app asks: the person's toast and the card's
+    // note carry the CLI's own words, not the harness's word for them.
+    let accounts = zeron_engine::AgentAccounts::new(zeron_engine::AgentAccountsConfig::isolated(
+        &tmp.path().join("accounts-root"),
+    ));
+    accounts.override_cli(HarnessId::Antigravity, bin);
+    let start = accounts
+        .start_login(HarnessId::Antigravity)
+        .await
+        .expect("engine start_login");
+    assert_eq!(start.mode, zeron_proto::AgentLoginMode::PasteCode);
+    let error = accounts
+        .complete_login(&start.login_id, "4/0A-not-a-real-code")
+        .await
+        .expect_err("the engine refuses a made-up code too");
+    let said = error.to_string();
+    eprintln!("The engine said: {said}");
+    assert!(said.contains("token exchange failed"), "{said}");
+    assert!(
+        !said.contains("harness protocol error"),
+        "what the person reads is the CLI's, not the harness's: {said}"
+    );
+}

@@ -276,6 +276,7 @@ class AppModel(private val app: Application) {
         val owner = when (credentials) {
             is Credentials.WorkOs -> "${credentials.userId}/${credentials.orgId}"
             is Credentials.Dev -> "${credentials.userId}/${credentials.orgId}"
+            is Credentials.Direct -> "direct"
             is Credentials.Demo -> return
         }
         val marker = File(coreDir, ".owner")

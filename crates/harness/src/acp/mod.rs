@@ -2120,6 +2120,15 @@ fn sign_in_url(line: &str) -> Option<String> {
     reqwest::Url::parse(url).ok().map(|url| url.to_string())
 }
 
+/// What a paste-code sign-in prints while it waits for a code, rather than
+/// what went wrong: kept out of its tail, so a failure says the reason.
+fn is_code_prompt(line: &str) -> bool {
+    let line = line.trim().to_ascii_lowercase();
+    line.is_empty()
+        || line.starts_with("open this link")
+        || line.contains("paste the authorization code")
+}
+
 /// Background-install managed npm adapters for agents whose CLI is present
 /// on this device, so a first chat never pays (or trips over) an npm run.
 /// Skips agents whose adapter is already resolvable; failures are logged and
@@ -2223,8 +2232,31 @@ pub struct AntigravityPasteLogin {
     child: crate::process::Child,
     stdin: Option<ChildStdin>,
     url: String,
+    /// The CLI says why a code was refused on **stdout** (its stderr stays
+    /// empty), so both streams' tails are kept: the sign-in URL and the
+    /// prompt lines that ask for a code are left out.
+    stdout_tail: crate::StderrTail,
     stderr_tail: crate::StderrTail,
     kill_grace: Duration,
+}
+
+/// What a paste-code sign-in said last, for its failure: the CLI prints
+/// progress (and why it refused a code) on stdout, after the sign-in URL.
+/// Its last line is the reason (`couldn't log in: token exchange failed: …`),
+/// not the prompt it printed before.
+fn sign_in_failure_detail(
+    stderr: &crate::StderrTail,
+    stdout: &crate::StderrTail,
+    fallback: &str,
+) -> String {
+    let said = |tail: Option<String>| {
+        let text = crate::redact::redact_output(&tail?);
+        let line = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+        Some(line.to_owned())
+    };
+    said(stderr.snapshot())
+        .or_else(|| said(stdout.snapshot()))
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 impl AntigravityPasteLogin {
@@ -2242,15 +2274,26 @@ impl AntigravityPasteLogin {
             self.cancel().await;
             return Err(HarnessError::Protocol("authorization code is empty".into()));
         }
-        if let Some(mut stdin) = self.stdin.take() {
+        let Some(mut stdin) = self.stdin.take() else {
+            self.cancel().await;
+            return Err(HarnessError::Protocol(
+                "This Antigravity sign-in already took a code — start it again.".into(),
+            ));
+        };
+        let wrote = async {
             stdin
                 .write_all(format!("{trimmed}\n").as_bytes())
-                .await
-                .map_err(|e| {
-                    HarnessError::Protocol(format!("failed sending authorization code to Antigravity: {e}"))
-                })?;
-            let _ = stdin.flush().await;
-            drop(stdin);
+                .await?;
+            stdin.flush().await
+        }
+        .await;
+        drop(stdin);
+        if let Err(error) = wrote {
+            // Never leave the CLI waiting on a code it never got.
+            shutdown_child(&mut self.child, self.kill_grace).await;
+            return Err(HarnessError::Protocol(format!(
+                "failed sending authorization code to Antigravity: {error}"
+            )));
         }
         let status = match tokio::time::timeout(Duration::from_secs(60), self.child.wait()).await {
             Ok(Ok(status)) => status,
@@ -2266,15 +2309,19 @@ impl AntigravityPasteLogin {
                 ));
             }
         };
+        // The process has exited, but a reader may still be draining the last
+        // lines: its reason for refusing the code is among them.
+        let _ = tokio::join!(self.stdout_tail.wait_closed(), self.stderr_tail.wait_closed());
         if status.success() {
             Ok(())
         } else {
-            let detail = match self.stderr_tail.snapshot() {
-                Some(tail) if !tail.is_empty() => crate::redact::redact_output(&tail),
-                _ => format!("exit status {status}"),
-            };
+            let detail = sign_in_failure_detail(
+                &self.stderr_tail,
+                &self.stdout_tail,
+                &format!("exit status {status}"),
+            );
             Err(HarnessError::Protocol(format!(
-                "Antigravity sign-in failed: {detail}"
+                "Antigravity didn't finish the sign-in: {detail}"
             )))
         }
     }
@@ -2430,17 +2477,23 @@ impl AcpHarness {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let stderr_tail = crate::StderrTail::default();
+        // The CLI's progress (and its reason for refusing a code) is on
+        // stdout; the sign-in URL printed there is left out of the tail.
+        let stdout_tail = crate::StderrTail::default();
         let (url_tx, mut url_rx) = mpsc::channel::<String>(4);
 
         let spawn_reader = |reader: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>,
                             tx: mpsc::Sender<String>,
-                            tail: Option<crate::StderrTail>| {
+                            tail: Option<crate::StderrTail>,
+                            keep: fn(&str) -> bool| {
             if let Some(stream) = reader {
                 tokio::spawn(async move {
                     let mut lines = crate::lossy_lines::lossy_lines(stream);
                     while let Ok(Some(line)) = lines.next_line().await {
                         if let Some(t) = &tail {
-                            t.push(&line);
+                            if keep(&line) {
+                                t.push(&line);
+                            }
                         }
                         if let Some(url) = sign_in_url(&line) {
                             let _ = tx.try_send(url);
@@ -2455,22 +2508,26 @@ impl AcpHarness {
         spawn_reader(
             stdout.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
             url_tx.clone(),
-            None,
+            Some(stdout_tail.clone()),
+            |line| sign_in_url(line).is_none() && !is_code_prompt(line),
         );
         spawn_reader(
             stderr.map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
             url_tx,
             Some(stderr_tail.clone()),
+            |_| true,
         );
 
         let url = match tokio::time::timeout(Duration::from_secs(30), url_rx.recv()).await {
             Ok(Some(url)) => url,
             Ok(None) => {
                 shutdown_child(&mut child, self.kill_grace).await;
-                let detail = match stderr_tail.snapshot() {
-                    Some(tail) if !tail.is_empty() => crate::redact::redact_output(&tail),
-                    _ => "Antigravity exited before printing a sign-in URL".to_owned(),
-                };
+                let _ = tokio::join!(stderr_tail.wait_closed(), stdout_tail.wait_closed());
+                let detail = sign_in_failure_detail(
+                    &stderr_tail,
+                    &stdout_tail,
+                    "Antigravity exited before printing a sign-in URL",
+                );
                 return Err(HarnessError::Protocol(format!(
                     "Antigravity sign-in did not start: {detail}"
                 )));
@@ -2486,6 +2543,7 @@ impl AcpHarness {
             child,
             stdin,
             url,
+            stdout_tail,
             stderr_tail,
             kill_grace: self.kill_grace,
         })

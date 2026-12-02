@@ -325,6 +325,10 @@ impl TokenProvider {
         use crate::config::Credentials;
         let mode = match credentials {
             Credentials::Demo(_) => Mode::Demo,
+            // A paired host's bearer never expires and never refreshes.
+            Credentials::Direct { token } => Mode::Dev {
+                bearer: token.clone(),
+            },
             Credentials::Dev { user_id, org_id } => Mode::Dev {
                 bearer: if org_id.is_empty() {
                     user_id.clone()

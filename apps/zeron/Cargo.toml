@@ -37,6 +37,8 @@ serde_json.workspace = true
 open = "5"
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# A direct-sync pairing string advertises this machine's host name by default.
+gethostname.workspace = true
 
 # The custom allocator is macOS-only (see main.rs): glibc measured flat on the
 # same streaming/scroll workloads, so Linux keeps the system allocator.

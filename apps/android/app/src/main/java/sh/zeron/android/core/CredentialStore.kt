@@ -78,7 +78,9 @@ class CredentialStore(context: Context) {
                 .put("access", credentials.tokens.accessToken)
                 .put("refresh", credentials.tokens.refreshToken)
             is Credentials.Dev -> JSONObject().put("kind", "dev").put("userId", credentials.userId).put("orgId", credentials.orgId)
-            is Credentials.Demo -> return
+            // A pairing is iOS's own Keychain item for now (ADR 0038);
+            // nothing here writes one.
+            is Credentials.Direct, is Credentials.Demo -> return
         }
         prefs.edit().putString("sealed", seal(json.toString())).remove("credentials").apply()
     }

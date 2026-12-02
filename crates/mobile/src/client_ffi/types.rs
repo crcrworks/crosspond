@@ -82,10 +82,23 @@ pub struct CoreConfig {
     /// a shipped phone does, and holds its account's chats on stored rows.
     #[uniffi(default = false)]
     pub relay_layer: bool,
+    /// A paired host's certificate pin (ADR 0038): `edge_url` is then that
+    /// host's `https://host:port` and the credential is
+    /// [`Credentials::Direct`]. `None` = the public edge.
+    #[uniffi(default = None)]
+    pub direct_fingerprint: Option<String>,
 }
 
 impl From<CoreConfig> for zc::ClientConfig {
     fn from(c: CoreConfig) -> Self {
+        let direct = c
+            .direct_fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|pin| !pin.is_empty())
+            .map(|fingerprint| zc::config::DirectLink {
+                fingerprint: fingerprint.to_ascii_lowercase(),
+            });
         zc::ClientConfig {
             edge_url: c.edge_url,
             data_dir: c.data_dir.into(),
@@ -93,6 +106,7 @@ impl From<CoreConfig> for zc::ClientConfig {
             device_name: c.device_name,
             platform: c.platform,
             app_version: c.app_version,
+            direct,
             relay_layer: c.relay_layer,
         }
     }
@@ -196,6 +210,9 @@ pub enum Credentials {
     },
     /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
     Dev { user_id: String, org_id: String },
+    /// A paired host (ADR 0038): the bearer its pairing string carried.
+    /// Static for the pairing's life — no account to refresh, no org.
+    Direct { token: String },
     /// Fully offline dataset with a simulated host.
     Demo { options: DemoOptions },
 }
@@ -213,7 +230,47 @@ impl From<Credentials> for zc::Credentials {
                 tokens: tokens.into(),
             },
             Credentials::Dev { user_id, org_id } => zc::Credentials::Dev { user_id, org_id },
+            Credentials::Direct { token } => zc::Credentials::Direct { token },
             Credentials::Demo { options } => zc::Credentials::Demo(options.into()),
+        }
+    }
+}
+
+// ── pairing ───────────────────────────────────────────────────────────────
+
+/// A host paired by its pairing string (ADR 0038), taken apart for the
+/// platform's keychain: the URL to dial, the bearer, and the certificate pin.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PairedHost {
+    pub host: String,
+    pub port: u16,
+    /// `https://host:port` — this host's `edge_url`.
+    pub url: String,
+    pub token: String,
+    /// Lowercase hex SHA-256 of the host's certificate.
+    pub fingerprint: String,
+}
+
+impl From<zc::PairedHost> for PairedHost {
+    fn from(p: zc::PairedHost) -> Self {
+        Self {
+            host: p.host,
+            port: p.port,
+            url: p.url,
+            token: p.token,
+            fingerprint: p.fingerprint,
+        }
+    }
+}
+
+impl From<PairedHost> for zc::PairedHost {
+    fn from(p: PairedHost) -> Self {
+        Self {
+            host: p.host,
+            port: p.port,
+            url: p.url,
+            token: p.token,
+            fingerprint: p.fingerprint,
         }
     }
 }

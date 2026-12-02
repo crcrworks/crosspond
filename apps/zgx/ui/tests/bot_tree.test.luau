@@ -61,6 +61,16 @@ local function labels(app: any): string
 	return table.concat(out, ",")
 end
 
+-- A node's box, from its tree line: x, y, w, h.
+local function box(app: any, target: string): { x: number, y: number, w: number, h: number }
+	local x, y, w, h = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),([%-%d.]+) ([%d.]+)x([%d.]+)")
+	return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
+end
+-- Where a row's own glyph stands: the first image inside it (a chat's icon).
+local function glyph_x(app: any, row: string): number
+	return tonumber(app:tree(row):match(" img ([%-%d.]+),") :: string) :: number
+end
+
 test("a bot's row carries its chats, its main conversation first, and each chat's threads under it", function()
 	local app = open()
 	-- (The bot's row, its main conversation, the thread its conversation
@@ -111,5 +121,26 @@ test("the `+` on a bot's row makes one more chat of it, and opens it", function(
 	expect(app:state("calls")).to_contain("new_bot_chat:umi")
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
 	expect(app:has("#bot-chat-bot-umi-new-1")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a row's branch in a bot's tree ends at the row's own mark, at every depth", function()
+	local app = open()
+	-- (The arm off the trunk stops where the row starts — at a chat's glyph,
+	-- and at a thread's words, which lead with no glyph — so no line is drawn
+	-- across the glyph and no tip stands under the words. The line is the
+	-- row's own height, from its top: the connector, the mark and the row are
+	-- one, whatever the depth.)
+	local function one_row(row: string, line: string, mark: number)
+		local r, l = box(app, row), box(app, line)
+		expect(l.x + l.w).to_be(mark)
+		expect(l.y).to_be(r.y)
+		expect(l.h).to_be(r.h)
+	end
+	-- (A bot's main conversation, the chat made under it, and that chat's
+	-- thread a level further in.)
+	one_row("#bot-chat-bot-umi", "#bot-chat-bot-umi-line", glyph_x(app, "#bot-chat-bot-umi"))
+	one_row("#bot-chat-bot-umi-2", "#bot-chat-bot-umi-2-line", glyph_x(app, "#bot-chat-bot-umi-2"))
+	one_row("#bot-thread-bot-umi-2-t1", "#bot-thread-bot-umi-2-t1-line", box(app, "#bot-thread-bot-umi-2-t1-words").x)
 	expect(app:error()).to_be(nil)
 end)

@@ -110,6 +110,8 @@ struct RegistryUrl {
     edge: String,
     org_id: String,
     device_id: String,
+    /// Direct sync: the paired host's pinned certificate (`None` = edge).
+    tls: Option<Arc<rustls::ClientConfig>>,
 }
 
 impl UrlProvider for RegistryUrl {
@@ -125,6 +127,10 @@ impl UrlProvider for RegistryUrl {
             Ok(urls::registry_ws(&edge, &org, &token, &device))
         })
     }
+
+    fn tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+        self.tls.clone()
+    }
 }
 
 /// HTTPS pull (doubles as a presence beat) / push.
@@ -134,19 +140,30 @@ struct RegistryHttp {
     org_id: String,
     device_id: String,
     relay: bool,
+    /// Direct sync's pinned client (`None` = the shared edge client).
+    http: Option<reqwest::Client>,
 }
 
 fn http_err(err: reqwest::Error) -> SyncError {
     SyncError::WebSocket(err.to_string())
 }
 
+impl RegistryHttp {
+    fn http(&self) -> reqwest::Client {
+        self.http
+            .clone()
+            .unwrap_or_else(|| crate::auth::http().clone())
+    }
+}
+
 impl RegistryTransport for RegistryHttp {
     fn fetch(&self, since: u64) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
         let bearer = self.bearer.clone();
+        let http = self.http();
         let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since, self.relay);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = http
                 .get(url)
                 .bearer_auth(token)
                 .send()
@@ -164,10 +181,11 @@ impl RegistryTransport for RegistryHttp {
 
     fn push(&self, body: String) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
         let bearer = self.bearer.clone();
+        let http = self.http();
         let url = urls::registry_push(&self.edge, &self.org_id, &self.device_id);
         Box::pin(async move {
             let token = bearer.get().await?;
-            let response = crate::auth::http()
+            let response = http
                 .post(url)
                 .bearer_auth(token)
                 .header("content-type", "application/json")
@@ -212,10 +230,20 @@ pub(crate) struct LiveBackend {
     pub(crate) escorts: escort::Escorts,
     pub(crate) held: held::HeldSends,
     pub(crate) delivery_wake: Arc<Notify>,
+    /// Direct sync's pinned HTTPS client (`None` = the shared edge client).
+    pub(crate) http: Option<reqwest::Client>,
     cancel: CancellationToken,
 }
 
 impl LiveBackend {
+    /// The HTTPS client every edge call here uses: the paired host's pinned
+    /// one, or the process's shared edge client.
+    pub(crate) fn http(&self) -> reqwest::Client {
+        self.http
+            .clone()
+            .unwrap_or_else(|| crate::auth::http().clone())
+    }
+
     /// Open the docs store and restore the registry replica (instant, local).
     pub(crate) fn open(
         data_dir: &std::path::Path,
@@ -243,6 +271,7 @@ impl LiveBackend {
             escorts: escort::Escorts::new(&inner.config.data_dir),
             held: held::HeldSends::default(),
             delivery_wake: Arc::new(Notify::new()),
+            http: inner.direct_http(),
             edge,
             store,
             registry: Mutex::new(None),
@@ -275,6 +304,11 @@ impl LiveBackend {
                 _ = path.ready() => {}
             }
             let Some(inner) = weak.upgrade() else { return };
+            // A paired host (ADR 0038) runs no signaling: WebRTC terminals
+            // stay on the relay, which direct mode does not offer either.
+            if inner.config.direct.is_some() {
+                return;
+            }
             if let Some(live) = inner.live() {
                 let _ = live.direct.set(direct::start(&inner));
             }
@@ -349,8 +383,9 @@ impl LiveBackend {
     /// every backoff in the process at once (legacy `probeEdgeHealth`).
     pub(crate) fn probe_health(&self) {
         let url = urls::health(&self.edge);
+        let http = self.http();
         crate::runtime::shared().spawn(async move {
-            let ok = crate::auth::http()
+            let ok = http
                 .get(url)
                 .timeout(Duration::from_secs(3))
                 .send()
@@ -467,6 +502,7 @@ impl LiveBackend {
             edge: self.edge.clone(),
             org_id: inner.credentials.org_id().to_owned(),
             device_id: inner.config.device_id.clone(),
+            tls: inner.direct_tls(),
         });
         let transport: Arc<dyn RegistryTransport> = Arc::new(RegistryHttp {
             bearer: Self::bearer(inner),
@@ -474,6 +510,7 @@ impl LiveBackend {
             org_id: inner.credentials.org_id().to_owned(),
             device_id: inner.config.device_id.clone(),
             relay: inner.config.relay_layer,
+            http: inner.direct_http(),
         });
         let doc = inner.workspace.doc().clone();
         let device_id = inner.config.device_id.clone();
