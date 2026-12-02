@@ -45,6 +45,42 @@ fn a_pairing_string_carries_the_url_the_token_and_the_pin() {
     .is_err());
 }
 
+// The phone's executor is Swift concurrency (UniFFI polls the future this crate
+// returns on a task of the platform's own), so the pairing call is polled on a
+// thread that never entered a Tokio runtime. A probe that awaited `reqwest`
+// straight from the caller panicked there — "there is no reactor running, must
+// be called from the context of a Tokio 1.x runtime" — before it sent anything
+// (issue #215). The `#[tokio::test]` cases below hide that, because the test
+// thread is already inside a runtime.
+//
+// This one is a plain `#[test]`: the host runs on its own runtime in its own
+// thread, and the probe is polled here with no reactor of any kind.
+#[test]
+fn a_pairing_probed_outside_any_runtime_still_reaches_the_host() {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let host_thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let (server, _dir) = host().await;
+            ready_tx.send(paired_from(&server)).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while done_rx.try_recv().is_err() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            server.shutdown().await;
+        });
+    });
+    let paired = ready_rx.recv().unwrap();
+    futures::executor::block_on(paired.probe()).unwrap();
+    done_tx.send(()).unwrap();
+    host_thread.join().unwrap();
+}
+
 #[tokio::test]
 async fn a_correct_pairing_probes_clean() {
     let (server, _dir) = host().await;

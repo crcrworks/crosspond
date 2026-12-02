@@ -55,7 +55,20 @@ impl PairedHost {
     /// a workspace that never fills. `Ok` says the host answers *now*; the
     /// client connects on its own afterwards, and reconnects as the path
     /// changes.
+    ///
+    /// The request runs on [`crate::runtime`], not on whoever polls this future
+    /// (issue #215): a platform hands the exported future to Swift concurrency
+    /// or Kotlin coroutines, and `reqwest`'s timers and DNS resolution ask the
+    /// ambient `Handle::current()` — which panics "there is no reactor running"
+    /// on a thread that never entered a runtime. Like the `auth` helpers, the
+    /// caller only awaits the join, so the future is executor-agnostic.
     pub async fn probe(&self) -> Result<()> {
+        let paired = self.clone();
+        crate::runtime::run(async move { paired.probe_on_the_runtime().await })
+            .await
+    }
+
+    async fn probe_on_the_runtime(&self) -> Result<()> {
         let http = zeron_sync::direct::pinned_http_client(&self.fingerprint)
             .map_err(ClientError::InvalidArgument)?;
         let base = self.url.trim_end_matches('/');
