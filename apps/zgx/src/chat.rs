@@ -85,8 +85,15 @@ struct Chats {
     harnesses: RefCell<Vec<Json>>,
     /// Models by harness, as the engine lists them.
     models: RefCell<HashMap<String, Vec<Json>>>,
+    /// Why a harness listed no models, by harness (`models_note`'s word): an
+    /// agent configured here whose listing failed stays a tab, saying this,
+    /// rather than vanishing as if it were never set up.
+    model_notes: RefCell<HashMap<String, String>>,
     catalog: RefCell<Vec<Shared>>,
     catalog_state: Cell<CatalogState>,
+    /// A catalog asked for again while it was being listed (`harnesses_changed`:
+    /// a provider switched on meanwhile): looked at once more as this one lands.
+    catalog_again: Cell<bool>,
     views: RefCell<Vec<Weak<View>>>,
     /// The engine's live session and chat lists, heard as changes.
     listening: RefCell<Vec<engine::lists::Listening>>,
@@ -849,6 +856,9 @@ struct Remote {
     device: String,
     harnesses: Vec<Json>,
     models: HashMap<String, Vec<Json>>,
+    /// Why an agent listed no models there (`models_note`'s word), by
+    /// harness, as this device keeps them.
+    notes: HashMap<String, String>,
     ready: bool,
 }
 
@@ -2005,7 +2015,7 @@ impl Chats {
         }
         let left = Rc::new(Cell::new(ids.len()));
         if ids.is_empty() {
-            self.catalog_state.set(CatalogState::Ready);
+            self.catalog_done();
             self.publish_catalog();
         }
         for id in ids {
@@ -2018,13 +2028,19 @@ impl Chats {
                     Ok(list) => {
                         me.models
                             .borrow_mut()
-                            .insert(id, list.as_array().cloned().unwrap_or_default());
+                            .insert(id.clone(), list.as_array().cloned().unwrap_or_default());
+                        me.model_notes.borrow_mut().remove(&id);
                     }
-                    Err(error) => eprintln!("zeron-zgx: chat: {id}'s models didn't list: {error}"),
+                    Err(error) => {
+                        eprintln!("zeron-zgx: chat: {id}'s models didn't list: {error}");
+                        // (Its tab stays, saying why: a provider configured
+                        // here that lists nothing must not read as absent.)
+                        me.model_notes.borrow_mut().insert(id.clone(), models_note(&error).to_owned());
+                    }
                 }
                 left.set(left.get() - 1);
                 if left.get() == 0 {
-                    me.catalog_state.set(CatalogState::Ready);
+                    me.catalog_done();
                 }
                 me.publish_catalog();
             });
@@ -2095,12 +2111,17 @@ impl Chats {
                     .await
                 {
                     Ok(list) => {
+                        me.model_notes.borrow_mut().remove(&id);
                         me.models
                             .borrow_mut()
                             .insert(id, list.as_array().cloned().unwrap_or_default());
                         me.publish_catalog();
                     }
-                    Err(error) => eprintln!("zeron-zgx: chat: {id}'s models didn't list again: {error}"),
+                    Err(error) => {
+                        eprintln!("zeron-zgx: chat: {id}'s models didn't list again: {error}");
+                        // (Its tab says why: still not signed in, say.)
+                        me.model_notes.borrow_mut().insert(id, models_note(&error).to_owned());
+                    }
                 }
             });
         } else if self.remote.borrow().as_ref().is_some_and(|r| r.device == device) {
@@ -2128,6 +2149,7 @@ impl Chats {
             device: device.to_owned(),
             harnesses: Vec::new(),
             models: HashMap::new(),
+            notes: HashMap::new(),
             ready: false,
         }));
         self.publish_catalog();
@@ -2253,10 +2275,15 @@ impl Chats {
                     let Some(r) = remote.as_mut() else { return };
                     match list {
                         Some(list) => {
-                            r.models.insert(id, list.as_array().cloned().unwrap_or_default());
+                            r.notes.remove(&id);
+                            r.models.insert(id.clone(), list.as_array().cloned().unwrap_or_default());
                         }
-                        // (What it had before, if anything, stays.)
-                        None => whole.set(false),
+                        // (What it had before, if anything, stays: the tab says
+                        // why it has none now.)
+                        None => {
+                            whole.set(false);
+                            r.notes.insert(id.clone(), "failed".to_owned());
+                        }
                     }
                     let all = left.get() == 0;
                     r.ready = all || me.settled(turn);
@@ -2271,6 +2298,38 @@ impl Chats {
                 me.publish_catalog();
             });
         }
+    }
+
+    /// The catalog's listing is in: ready, and listed again if it was asked
+    /// for while this one was in flight (a provider switched on meanwhile,
+    /// its tab missing from what was just listed).
+    fn catalog_done(self: &Rc<Self>) {
+        self.catalog_state.set(CatalogState::Ready);
+        if self.catalog_again.replace(false) {
+            let me = self.clone();
+            engine::get().spawn(async move { me.load_catalog(true).await });
+        }
+    }
+
+    /// Settings → Providers changed what this device (or the one the
+    /// composer runs on) offers: the agents and their models again, so a
+    /// provider configured there is in the picker without a restart.
+    fn harnesses_changed(self: &Rc<Self>) {
+        let me = self.clone();
+        engine::get().spawn(async move {
+            if me.remote.borrow().is_some() {
+                me.reload_remote();
+                return;
+            }
+            if me.catalog_state.get() == CatalogState::Loading {
+                // (Its listing is in flight: looked at again as it lands.)
+                me.catalog_again.set(true);
+                return;
+            }
+            // (A catalog looked at already is looked at again: the tabs
+            // themselves changed.)
+            me.load_catalog(true).await;
+        });
     }
 
     /// The other devices' catalogs looked at ahead of time, one at a time so
@@ -2292,6 +2351,7 @@ impl Chats {
             let Ok(list) = engine::get().call("ListHarnesses", params).await else { continue };
             let harnesses: Vec<Json> = list.as_array().into_iter().flatten().filter(|h| offered(h, &device)).cloned().collect();
             let mut models = HashMap::new();
+            let mut notes = HashMap::new();
             let mut whole = true;
             for id in harnesses.iter().filter_map(|h| h["id"].as_str()) {
                 let params = json!({ "harness": id, "targetDeviceId": device });
@@ -2299,22 +2359,26 @@ impl Chats {
                     Ok(list) => {
                         models.insert(id.to_owned(), list.as_array().cloned().unwrap_or_default());
                     }
-                    Err(_) => whole = false,
+                    Err(error) => {
+                        whole = false;
+                        notes.insert(id.to_owned(), models_note(&error).to_owned());
+                    }
                 }
             }
             crate::agents::remember_icons(&harnesses);
             // (One opened meanwhile has its own, as new.)
-            keep_known(&mut self.known_remotes.borrow_mut(), Remote { device, harnesses, models, ready: whole });
+            keep_known(&mut self.known_remotes.borrow_mut(), Remote { device, harnesses, models, notes, ready: whole });
         }
     }
 
     fn catalog_value(&self) -> Value {
         if let Some(r) = self.remote.borrow().as_ref() {
-            return catalog_of(&r.harnesses, &r.models, r.ready, Some(&r.device));
+            return catalog_of(&r.harnesses, &r.models, &r.notes, r.ready, Some(&r.device));
         }
         catalog_of(
             &self.harnesses.borrow(),
             &self.models.borrow(),
+            &self.model_notes.borrow(),
             self.catalog_state.get() == CatalogState::Ready,
             None,
         )
@@ -2420,6 +2484,13 @@ pub(crate) fn accounts_changed(device: &str, harness: &str) {
     CHATS.with(|c| c.clone().accounts_changed(device, harness));
 }
 
+/// Settings → Providers changed what a device offers (an agent switched on
+/// or off, one installed): the picker's agents and their models again, so a
+/// provider configured there shows up without a restart.
+pub(crate) fn harnesses_changed() {
+    CHATS.with(|c| c.clone().harnesses_changed());
+}
+
 pub(crate) fn made(params: &Json) {
     let Some(id) = params["chatId"].as_str() else { return };
     let mut row = json!({ "id": id });
@@ -2431,19 +2502,29 @@ pub(crate) fn made(params: &Json) {
     CHATS.with(|c| c.made(id, row));
 }
 
-/// `chat.catalog`: the agents with models listed, each model as the picker
-/// takes it; ready once any agent's models are in (more may follow), or all
-/// have answered (`done`). (`device`: whose, when it isn't this one.)
-fn catalog_of(listed: &[Json], by: &HashMap<String, Vec<Json>>, done: bool, device: Option<&str>) -> Value {
+/// `chat.catalog`: every agent offered, each model as the picker takes it,
+/// and — an agent that listed none — why (`note`: `models_note`'s word, nil
+/// otherwise, one with simply none said as such by having no models); ready
+/// once any agent's models are in (more may follow), or all have answered
+/// (`done`). (`device`: whose, when it isn't this one.)
+fn catalog_of(
+    listed: &[Json],
+    by: &HashMap<String, Vec<Json>>,
+    notes: &HashMap<String, String>,
+    done: bool,
+    device: Option<&str>,
+) -> Value {
     let any = by.values().any(|l| !l.is_empty());
     let state = if any || done { "ready" } else { "looking" };
     let mut harnesses = Vec::new();
     let mut models = Vec::new();
     for h in listed {
         let id = h["id"].as_str().unwrap_or_default();
-        let Some(list) = by.get(id).filter(|l| !l.is_empty()) else {
-            continue;
-        };
+        // Every agent offered is a tab, with whatever models it has: one
+        // configured here that lists none (signed out, its command missing)
+        // says why on its tab instead of being left out, which read as if it
+        // were never set up.
+        let list = by.get(id).map(Vec::as_slice).unwrap_or_default();
         harnesses.push(Value::record([
             ("id", Value::from(id)),
             ("label", Value::from(h["name"].as_str().unwrap_or(id))),
@@ -2455,6 +2536,9 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, Vec<Json>>, done: bool, devi
                 "auto",
                 Value::Bool(h["accessModes"].as_array().is_some_and(|m| m.iter().any(|x| x == "auto"))),
             ),
+            // Why none of its models are here (`missing`, `signed_out`,
+            // `failed`): nil when it listed some, or has simply none.
+            ("note", notes.get(id).map_or(Value::Nil, |note| Value::from(note.as_str()))),
         ]));
         for m in list {
             models.push(model_value(id, m));
@@ -7724,6 +7808,27 @@ fn offered(h: &Json, device: &str) -> bool {
         && (session_machine || h["enabled"].as_bool() != Some(false))
 }
 
+/// Why an agent listed no models, in a word the picker says in its person's
+/// language (`ds.model_picker.why_*`): its command is missing (`missing`),
+/// it's signed out (`signed_out`), or it just failed. The engine's own words
+/// are long and in English, and the picker's tab has room for a sentence.
+fn models_note(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    if ["missing_executable", "not installed", "binary not found", "no such file", "enoent"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        "missing"
+    } else if ["auth_required", "sign in", "signed out", "unauthorized", "not logged in", "api key"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        "signed_out"
+    } else {
+        "failed"
+    }
+}
+
 fn stale(updated: &Json) -> bool {
     seconds(updated).is_some_and(|at| now_seconds() - at > STALE_SECONDS)
 }
@@ -8474,6 +8579,7 @@ mod tests {
             device: "box".into(),
             harnesses: vec![json!({ "id": "claude-code", "name": "Claude Code" })],
             models: HashMap::new(),
+            notes: HashMap::new(),
             ready: false,
         });
         let waiting = chats.catalog_value();
@@ -8494,6 +8600,47 @@ mod tests {
         chats.catalog_on("mac");
         assert!(chats.remote.borrow().is_none());
         assert!(chats.catalog_value().field("device").is_none());
+    }
+
+    /// An agent configured here whose models didn't list stays a tab, saying
+    /// why: a provider signed out (or whose command is missing) was left out
+    /// of the tabs entirely, which read as if it were never set up (issue
+    /// 196). One that listed its models says nothing.
+    #[test]
+    fn a_configured_agents_tab_says_why_it_lists_no_models() {
+        let chats = Chats::default();
+        *chats.harnesses.borrow_mut() = vec![
+            json!({ "id": "claude-code", "name": "Claude Code" }),
+            json!({ "id": "opencode", "name": "OpenCode" }),
+        ];
+        chats.models.borrow_mut().insert("claude-code".into(), vec![json!({ "id": "opus", "label": "Opus" })]);
+        chats.model_notes.borrow_mut().insert("opencode".into(), "signed_out".into());
+        chats.catalog_state.set(super::CatalogState::Ready);
+        let catalog = chats.catalog_value();
+        assert!(matches!(catalog.field("state"), Some(Value::Str(s)) if s.as_ref() == "ready"));
+        let Some(Value::List(harnesses)) = catalog.field("harnesses") else { panic!("harnesses") };
+        assert_eq!(harnesses.len(), 2, "both configured agents are tabs");
+        let note = |h: &Value| h.field("note").map(text).filter(|n| !n.is_empty());
+        assert_eq!(note(&harnesses[0]), None, "one that listed its models says nothing");
+        assert!(matches!(harnesses[0].field("note"), Some(Value::Nil)));
+        let opencode = harnesses.iter().find(|h| h.field("id").map(text).as_deref() == Some("opencode")).expect("opencode");
+        assert_eq!(note(opencode).as_deref(), Some("signed_out"));
+        let Some(Value::List(models)) = catalog.field("models") else { panic!("models") };
+        assert_eq!(models.len(), 1, "only the models that listed");
+    }
+
+    /// Why a listing failed, in the word the picker's tab shows: its command
+    /// missing, its account signed out, or just failed.
+    #[test]
+    fn a_listing_failure_says_in_a_word_why() {
+        assert_eq!(
+            super::models_note("harness binary not found: /opt/bin/opencode — install the agent in Settings → Providers"),
+            "missing"
+        );
+        assert_eq!(super::models_note("model discovery missing_executable: opencode"), "missing");
+        assert_eq!(super::models_note("model discovery auth_required: sign in to OpenCode"), "signed_out");
+        assert_eq!(super::models_note("opencode: not logged in"), "signed_out");
+        assert_eq!(super::models_note("model discovery failed: unexpected EOF"), "failed");
     }
 
     /// A new chat's warm start asks the engine for the very run its first
@@ -8542,6 +8689,7 @@ mod tests {
             device: "laptop".into(),
             harnesses: Vec::new(),
             models: HashMap::new(),
+            notes: HashMap::new(),
             ready: false,
         });
         chats.remote_turn.set(2);
@@ -8566,6 +8714,7 @@ mod tests {
             device: "box".into(),
             harnesses: Vec::new(),
             models: HashMap::new(),
+            notes: HashMap::new(),
             ready: false,
         });
         chats.remote_turn.set(2);
@@ -8590,6 +8739,7 @@ mod tests {
             device: "laptop".into(),
             harnesses: vec![json!({ "id": "codex" })],
             models: [("codex".to_owned(), vec![json!({ "id": model })])].into_iter().collect(),
+            notes: HashMap::new(),
             ready,
         };
         let mut known = HashMap::new();
@@ -8615,6 +8765,7 @@ mod tests {
             device: device.into(),
             harnesses: vec![json!({ "id": "antigravity" })],
             models: HashMap::new(),
+            notes: HashMap::new(),
             ready: true,
         };
         keep_known(&mut known, remote("cloud"));
@@ -8641,6 +8792,7 @@ mod tests {
                 device: "laptop".into(),
                 harnesses: Vec::new(),
                 models: [("pi".to_owned(), vec![json!({ "id": "kimi-k3", "label": "Kimi K3" })])].into_iter().collect(),
+                notes: HashMap::new(),
                 ready: true,
             },
         );
