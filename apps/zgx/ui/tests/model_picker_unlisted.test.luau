@@ -39,7 +39,7 @@ test("every agent configured is a tab, one with no models saying why", function(
 	-- Hermes: its command isn't installed.
 	app:click('role:tab "Hermes"')
 	settle(app)
-	expect(app:has('"Hermes isn’t installed on this Mac"')).to_be(true)
+	expect(app:has('"Hermes isn’t installed"')).to_be(true)
 
 	-- Devin: no word from the host, so none to offer.
 	app:click('role:tab "Devin"')
@@ -87,6 +87,6 @@ test("the tabs' agents are laid out as the picker's, one with no models too", fu
 	app:click('role:tab "Hermes"')
 	settle(app)
 	expect(app:count("role:option")).to_be(0)
-	expect(app:has('"Hermes isn’t installed on this Mac"')).to_be(true)
+	expect(app:has('"Hermes isn’t installed"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

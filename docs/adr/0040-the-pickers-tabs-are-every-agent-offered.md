@@ -1,4 +1,4 @@
-# 0038 — The picker's tabs are every agent offered, and say why one lists nothing
+# 0040 — The picker's tabs are every agent offered, and say why one lists nothing
 
 - Status: accepted
 - Date: 2026-12-08
