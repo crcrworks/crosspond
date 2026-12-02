@@ -239,8 +239,10 @@ async fn a_client_pairs_with_this_engine_and_syncs_both_ways() {
     for id in &host_ids {
         assert!(ids.contains(&id.as_str()), "the phone is missing {id}");
     }
-    let vv = handle.snapshot();
-    assert!(vv.hydrated, "the session rehydrated after the drop");
+    assert!(
+        handle.snapshot().hydrated,
+        "the session rehydrated after the drop"
+    );
 
     client.shutdown();
     runtime.shutdown().await;
@@ -281,9 +283,8 @@ async fn a_wrong_token_or_pin_never_syncs() {
             !client.workspace().synced,
             "a wrong {label} synced a workspace"
         );
-        assert_eq!(
+        assert!(
             client.workspace().session(CHAT).is_none(),
-            true,
             "a wrong {label} read a row"
         );
     }
