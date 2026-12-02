@@ -581,9 +581,15 @@ agent_stub.cancel = function(id: string)
 	log(`agents.cancel:{id}`)
 	set_login(id, "idle")
 end
-agent_stub.complete = function(id: string, code: string)
+agent_stub.complete = function(id: string, code: string): any
 	log(`agents.complete:{id}:{code}`)
+	-- (A code the engine refuses: said, in its words, never swallowed.)
+	if refuse:peek() then
+		refuse:set(false)
+		return settled(nil, "token exchange failed: Bad Request")
+	end
 	set_login(id, "idle", { id = "acc_1", email = "ada@example.net", plan = "Max", session = 0.2, week = 0.4, active = true })
+	return change(nil)
 end
 
 -- Renaming a device (account/sessions), as the engine would answer.

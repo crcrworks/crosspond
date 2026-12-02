@@ -1749,6 +1749,7 @@
         "remove_row_description": "Chats that used it stay."
       },
       "couldnt_switch": "Couldn't switch accounts",
+      "couldnt_finish": "Couldn't finish signing in to {name}",
       "cloud": "Cloud",
       "cloud_key_kept": "Kept in Crosspond's vault for Cloud, never on this Mac. Every Cloud machine uses it from its next turn, wherever no sign-in is in use.",
       "zeron_mcp_only": {

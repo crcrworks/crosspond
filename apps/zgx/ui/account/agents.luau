@@ -173,9 +173,9 @@ function M.open_page(id: string)
 end
 
 -- A sign-in waiting for a code ("code"), finished with the one pasted back
--- (a wrong one: its `login` "failed").
-function M.complete(id: string, code: string)
-	ui.call("agents.complete", { id = id, code = code }):after(function() end, quietly())
+-- (a wrong one: the engine says why): a promise, rejecting with its words.
+function M.complete(id: string, code: string): any
+	return ui.call("agents.complete", { id = id, code = code })
 end
 
 function M.dismiss(id: string)

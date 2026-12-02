@@ -632,6 +632,21 @@ test("a sign-in that asks for a code takes it pasted back, and the account arriv
 	expect(shows(app, PAGE, "Paste the authorization code")).to_be(false)
 end)
 
+test("a code the engine refuses says why, in a toast: Finish is never a click that does nothing", function()
+	local app = open("Providers")
+	app:click(`{PAGE} >> role:button "Connect a Claude Code account"`)
+	app:frames(10)
+	-- The engine refusing the code: its words, said.
+	app:command("settings_stub.refuse_next")
+	app:type('role:textbox "Authorization code"', "abc123#state")
+	app:frames(4)
+	app:click(`{PAGE} >> role:button "Finish"`)
+	app:frames(10)
+	expect(asked(app, "agents.complete:claude-code:abc123#state")).to_be(true)
+	expect(app:has('"Couldn\'t finish signing in to Claude Code"')).to_be(true)
+	expect(app:has('~"token exchange failed"')).to_be(true)
+end)
+
 test("an account whose window is used up says when it starts over, in this computer's time", function()
 	local app = open("Providers")
 	local now = os.time()

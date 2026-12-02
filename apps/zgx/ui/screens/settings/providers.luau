@@ -485,7 +485,18 @@ local function card(row: State<agents.Agent>): Node
 			agents.key_request:set("")
 		end,
 		on_code = function(code: string)
-			agents.complete(id, code)
+			-- (A code the engine refuses says why: never a click that
+			-- does nothing.)
+			agents.complete(id, code):after(function() end, function(err: any)
+				local message = if type(err) == "table" then err.message else tostring(err)
+				toast.show {
+					title = ui.t("settings.providers.couldnt_finish", { name = first.name }):get(),
+					body = if message == "offline"
+						then ui.t("settings.providers.cant_reach", { device = device_name() }):get()
+						else message,
+					tone = "danger",
+				}
+			end)
 		end,
 		settle = function(next: string)
 			local login = row:peek().login
