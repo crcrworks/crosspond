@@ -59,7 +59,7 @@ is never written to the log.
 | WorkOS enabled, no saved `session.json` | `Local` | Served |
 | Saved `session.json`, chats kept on this device (`keep-chats-local`) | `Local` | Served |
 | Saved `session.json` **and** an organization chosen | `Synced` | Served, beside the account's rooms |
-| Saved `session.json` with **no organization chosen** | none — assembly waits | **Not served** (see §3) |
+| Saved `session.json` with **no organization chosen** | `Local` | Served |
 | WorkOS disabled (development build) | `Development` | Served |
 
 A local profile (the default for a host that never signs in) serves the same
@@ -67,44 +67,47 @@ rooms a signed-in one does: direct sync does not need an account. The stores it
 serves are `{data dir}/profiles/local/`; the identity is
 `{data dir}/local-profile.json`.
 
-So a host whose data is the local profile has to be in `Local` scope. That is
-the case when it has no saved WorkOS session (signed out), **or** when the
-`keep-chats-local` marker is present — Settings → "Keep chats on this device",
-which writes `{data dir}/keep-chats-local` and restarts the engine. Do not
-hand-edit `session.json` on a production data directory to force a scope: sign
-in / out (`zeron login`, `zeron logout`, with the engine stopped) or use the
+Signing in is optional for a host, and so is choosing a workspace: assembly
+never waits for either ([ADR 0042](adr/0042-the-runtime-assembles-without-an-account.md)),
+so a host serves the local profile whether it has no saved session at all or a
+saved session whose account never picked an organization. The local profile is
+the case unless the account has an organization chosen and the
+`keep-chats-local` marker is absent — Settings → "Keep chats on this device"
+writes `{data dir}/keep-chats-local` and restarts the engine.
+
+When the account is signed in and an organization is chosen later, the app
+restarts the engine into the synced workspace: its chats move to
+`{data dir}/orgs/<org>/<user>/`, and chats made while it was local stay in the
+local profile. A host that never signs in never sees that transition.
+
+Do not hand-edit `session.json` on a production data directory to force a scope:
+sign in / out (`zeron login`, `zeron logout`, with the engine stopped) or use the
 setting.
 
 ## 3. "The port answers, but nothing assembles"
 
-The deferred engine (the app's background engine) serves identity and auth at
-once and holds every other call until a profile is open. With a saved session
-and no organization chosen there is no profile to open: `AuthState` is
-`NeedsOrganization`, `resolve_profile` returns nothing, and assembly waits for
-the app's workspace onboarding — which a headless host never completes. The
-engine used to look healthy in that state: the IPC port answered, plugin calls
-answered "setup incomplete" (the app's "Finish setting up your account"), and
-the log stopped at `IPC server listening` — no listener, no `direct/` directory,
-no `pairing.txt`, nothing to explain it (issue #206).
-
-It now names the state and its way out: once at startup, again whenever the
-account's state changes while it waits, and once every five minutes for as long
-as it stays parked (nobody can see the log of a host that has been waiting since
-yesterday otherwise):
+That state is gone (issue #206): assembly has no account step to wait for
+([ADR 0042](adr/0042-the-runtime-assembles-without-an-account.md)). The deferred
+engine still answers identity and auth before the stores open, but the profile is
+resolved at startup, so the runtime — and with it the direct-sync listener —
+follows within seconds. The log says which profile it opened first:
 
 ```
-WARN zeron_engine::deferred: engine assembly deferred: nothing is served until a workspace is chosen data_dir=/Users/you/.zeron workspace_scope=Synced reason=signed in as you@example.com but no workspace is selected: run `zeron login` on this machine to pick one, or turn on “Keep chats on this device” to run the local profile instead
-WARN zeron_engine::deferred: direct sync is configured but not served until the engine assembles: no listener, no port, and no <data dir>/direct/pairing.txt until then
+INFO zeron_engine::deferred: engine profile resolved workspace_scope=Local store=/Users/you/.zeron/profiles/local
 ```
 
-If the session is revoked while assembly waits, assembly fails with
-`signed out while waiting for workspace onboarding, so nothing will be assembled`
-instead of parking for good, and a workspace finally chosen is followed by
-`workspace chosen: assembling now` and the usual `direct sync listening`.
+An engine that really cannot assemble says so, and its calls answer the reason
+instead of waiting:
 
-`zeron headless` has no app to finish onboarding for it, so it does not park: it
-exits with `signed in as <user> but no workspace is selected — run zeron login on
-this machine to pick one`.
+```
+ERROR zeron_engine: engine assembly failed error=…
+```
+
+`zeron headless` behaves the same: it serves the local profile even when
+`session.json` names an account that has not chosen a workspace, instead of
+prompting for sign-in and exiting (what it did before ADR 0042). Sign in
+(`zeron login`, with the engine stopped) only when the host should serve the
+account's synced workspace instead.
 
 ## 4. Checking a host
 
@@ -117,5 +120,6 @@ this machine to pick one`.
    rooms lives in its `DocsStore`; a restarted host re-seeds rooms from its
    checkpoints, so pairing keeps working across restarts.
 
-If (1) is missing, the log now says why: look for
-`engine assembly deferred` before anything else.
+If (1) is missing, the log says why before anything else: look for
+`engine profile resolved workspace_scope=…` (which profile it opened), then
+`engine assembly failed error=…` (a runtime that could not open).

@@ -276,7 +276,6 @@ async fn signed_out_workos_boot_serves_local_data_without_dev_identity() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("local profile is ready without auth");
 
     assert_eq!(scope, WorkspaceScope::Local);
@@ -303,6 +302,43 @@ async fn signed_out_workos_boot_serves_local_data_without_dev_identity() {
     runtime.shutdown().await;
 }
 
+/// A saved session whose account hasn't picked a workspace is the local
+/// profile: assembly — and the direct-sync listener beside it — never waits for
+/// sign-in or organization onboarding (ADR 0042, issue #206).
+#[tokio::test]
+async fn a_session_without_an_organization_assembles_the_local_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("session.json"),
+        r#"{"refreshToken":"dead","user":{"id":"user_1","email":"u@example.com"}}"#,
+    )
+    .unwrap();
+    let config = config(dir.path(), "http://127.0.0.1:9".into(), Some("client_test"), None);
+    let auth = Engine::build_auth(&config).await;
+    assert!(auth.loaded_workos_session());
+    assert!(matches!(auth.state(), AuthState::NeedsOrganization { .. }));
+
+    let scope = Engine::initial_workspace_scope(&auth);
+    assert_eq!(scope, WorkspaceScope::Local);
+    let profile = Engine::resolve_profile(&config, &auth, scope)
+        .expect("the local profile resolves without an organization");
+    assert_eq!(profile.store_root(), dir.path().join("profiles/local"));
+
+    let runtime = Engine::assemble_runtime(&config, auth.clone(), profile)
+        .await
+        .unwrap();
+    assert_eq!(runtime.workspace_scope(), WorkspaceScope::Local);
+    assert!(dir.path().join("profiles/local").is_dir());
+    assert!(!dir.path().join("orgs").exists());
+    runtime.shutdown().await;
+
+    // Asking for a synced profile without one is a caller bug that says so,
+    // instead of parking assembly forever.
+    let refused = Engine::resolve_profile(&config, &auth, WorkspaceScope::Synced)
+        .expect_err("a synced workspace needs a chosen organization");
+    assert!(refused.to_string().contains("local profile"), "{refused}");
+}
+
 #[tokio::test]
 async fn clean_local_auth_construction_does_not_probe_edge_health() {
     let dir = tempfile::tempdir().unwrap();
@@ -327,7 +363,6 @@ async fn local_runtime_checks_public_releases_without_starting_edge_links() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("local profile is ready");
 
     let runtime = Engine::assemble_runtime(&config, auth, profile)
@@ -373,7 +408,6 @@ async fn revoked_captured_session_stays_on_its_synced_cache() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("persisted org resolves before refresh");
 
     assert!(auth.loaded_workos_session());
@@ -440,7 +474,6 @@ async fn signed_in_with_chats_kept_local_opens_the_local_workspace_offline() {
     assert!(auth.keeps_chats_local());
     assert_eq!(scope, WorkspaceScope::Local);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("the local profile always resolves");
     let runtime = Engine::assemble_runtime(&config, auth.clone(), profile)
         .await
@@ -491,7 +524,6 @@ async fn transient_refresh_failure_keeps_synced_recovery_supervisors_alive() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("persisted org resolves while Edge is unavailable");
 
     let runtime = Engine::assemble_runtime(&config, auth.clone(), profile)
@@ -527,7 +559,6 @@ async fn workspace_recovers_from_an_unreachable_edge_without_restarting() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .unwrap();
     let runtime = Engine::assemble_runtime(&config, auth.clone(), profile)
         .await
@@ -571,7 +602,6 @@ async fn development_without_an_explicit_bearer_stays_offline() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("development profile is ready");
 
     assert_eq!(scope, WorkspaceScope::Development);
@@ -602,7 +632,6 @@ async fn explicit_dev_bearer_keeps_online_routing_enabled() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("development profile is ready");
 
     let runtime = Engine::assemble_runtime(&config, auth, profile)
@@ -756,7 +785,6 @@ async fn online_runtime_shutdown_stops_edge_workers_and_retires_the_graph() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("development profile is ready");
 
     let runtime = Engine::assemble_runtime(&config, auth, profile)

@@ -356,7 +356,6 @@ async fn existing_session_opens_the_historical_cloud_layout_in_place() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let resolved = Engine::resolve_profile(&config, &auth, scope)
-        .expect("resolve existing session")
         .expect("existing org is ready");
 
     assert_eq!(scope, WorkspaceScope::Synced);
@@ -524,7 +523,6 @@ async fn signing_in_does_not_activate_sync_for_the_running_local_profile() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .expect("resolve local profile")
         .expect("local profile is ready");
     let runtime = Engine::assemble_runtime(&config, auth.clone(), profile)
         .await

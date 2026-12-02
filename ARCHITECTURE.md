@@ -57,13 +57,14 @@ The engine never re-resolves an open store because `AuthState` changed. This pre
 | Startup condition | `WorkspaceScope` | Online transports |
 | --- | --- | --- |
 | WorkOS enabled, no parseable saved `session.json` | `Local` | Disabled |
-| Parseable saved WorkOS session | `Synced` | Enabled when a bearer is available; organization onboarding completes before opening the store when needed |
+| Saved session with an organization chosen, chats not kept local | `Synced` | Enabled when a bearer is available |
+| Saved session without an organization chosen yet, or chats kept local (`keep-chats-local`) | `Local` | Disabled |
 | WorkOS disabled without a dev bearer | `Development` | Disabled |
 | Explicit non-empty dev bearer | `Development` | Enabled |
 
 `zeron login` and `zeron logout` operate on `session.json` while the engine is stopped. Login selects `Synced` for the next start; logout selects `Local` for the next start. The UI may update live authentication status, and restarts the managed engine once to transition between local and synced scopes.
 
-Nothing is assembled without a resolved profile. A saved session with no organization chosen leaves the deferred desktop engine waiting for its workspace onboarding — serving its IPC port and nothing else — and the engine logs that state and its way out (`Engine::assemble_runtime` is where the direct-sync listener and every store begin). Running an engine as a direct-sync host — environment variables, the profile it needs, and how to check one — is [docs/direct-sync-host.md](docs/direct-sync-host.md).
+Every captured scope resolves a profile, and nothing about the account gates assembly (ADR 0042): a saved session with no organization chosen is the local profile, so the engine opens a runtime — and, when configured, the direct-sync listener beside it — and says so (`engine profile resolved workspace_scope=…`, then `engine core assembled`). Choosing a workspace later restarts the managed engine into `Synced`; an open store is never swapped. `Engine::assemble_runtime` is where the direct-sync listener and every store begin. Running an engine as a direct-sync host — environment variables, the profile it needs, and how to check one — is [docs/direct-sync-host.md](docs/direct-sync-host.md).
 
 The resolved profile selects the session snapshots, registry snapshot, run journals, and attachment cache that may contain workspace data:
 

@@ -20,7 +20,6 @@ async fn the_restart_hook_reaches_the_live_engine_and_holds_none_after() {
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);
     let profile = Engine::resolve_profile(&config, &auth, scope)
-        .unwrap()
         .expect("local profile is ready without auth");
     let runtime = Engine::assemble_runtime(&config, auth, profile)
         .await
