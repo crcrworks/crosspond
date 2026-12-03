@@ -238,7 +238,8 @@ The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
 session row's frame with the bot's avatar placeholder, its `@handle`, its
 **conversation's** state at its corner (the chat row's own `status`, so nothing
-is polled; the corner's glyph alone says it, issue #249,
+is polled; the corner's glyph alone says it, its name and tooltip for a reader
+that cannot see the glyph, issue #249,
 ADR 0051) and the pill of its running threads; a click opens
 that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
 and the rail shows none. The rows sit on the sidebar tree's one indent step and

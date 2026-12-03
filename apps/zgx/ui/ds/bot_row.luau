@@ -154,27 +154,42 @@ export type BranchProps = {
 -- wear `SessionRow.state`'s 16-point box: the row is already at the identity
 -- it can spare at the sidebar's narrowest (issue #104), and the extra points
 -- were the name's.
+--
+-- The glyph is a picture, `aria_hidden`; the corner carries the state's name
+-- itself, as `SessionRow.state` does (`status.KINDS[kind].long`), so a reader
+-- that cannot see the ring or the check still hears which state the row is in
+-- now that the pill that said it in words is gone (issue #249). A name is a
+-- string where a tooltip is, not a binding, so the corner is made again for
+-- the kind it now shows — its glyph and its name move together.
 local function corner(bot: () -> Bot): Node
 	local function corner_build(kind: string): Node
-		if kind == "state" then
-			return ui.row { w = 14, h = SessionRow.SLOT, items = "center", justify = "center", id = `bot-corner-{bot().id}`, status.StatusIcon {
-				kind = function(): status.Kind
-					return bot().status or "working"
-				end,
-				size = 14,
-			} }
-		end
-		return ui.div { w = 14, h = SessionRow.SLOT, id = `bot-corner-{bot().id}` }
-	end
-	return ui.presence(function(): string
-		local b = bot()
 		-- (Its done check steps aside where its unread count already says the
 		-- chat went unread — the same news twice — and the slot is held
 		-- empty, as it is with no state at all (issue #226).)
+		if kind == "none" then
+			return ui.div { w = 14, h = SessionRow.SLOT, id = `bot-corner-{bot().id}` }
+		end
+		local name = status.KINDS[kind :: status.Kind].long
+		return ui.row {
+			w = 14,
+			h = SessionRow.SLOT,
+			items = "center",
+			justify = "center",
+			id = `bot-corner-{bot().id}`,
+			label = name,
+			tooltip = name,
+			status.StatusIcon {
+				kind = kind :: status.Kind,
+				size = 14,
+			},
+		}
+	end
+	return ui.presence(function(): string
+		local b = bot()
 		if b.status == nil or (b.status == "done" and (b.unread or 0) > 0) then
 			return "none"
 		end
-		return "state"
+		return b.status
 	end, corner_build)
 end
 

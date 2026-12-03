@@ -32,6 +32,14 @@ as a column of pills repeating what the corner says once (screenshot,
    the `tone`/`state_badge` pair it needed goes with it; the row's other marks
    keep their tones.
 
+   The state is still *said*, not only drawn: the corner takes the state's name
+   as its label and tooltip — `status.KINDS[kind].long`, as `SessionRow.state`
+   does — so a reader that cannot see the ring or the check hears `Working`,
+   `Awaiting Input`, `Completed` from the corner, where the pill used to be
+   read. The name moves with the glyph (the kind is read when it is drawn), and
+   a corner with no state — idle, or a done check that stepped aside under
+   ADR 0050 — has no name to give.
+
 2. **The `+` is the row's last box, always.** It already ended the row at the
    line's trailing pad (ADR 0046); with the pill gone it is the last box in
    every state, so it stands in the same place whether the corner is empty, a
@@ -51,14 +59,19 @@ unread count are what they say.
 ## Consequences
 
 - `ds/bot_row.luau` no longer requires `ds/badge` for its state, and its corner's
-  comment says the glyph is the row's one word on state.
+  comment says the glyph is the row's one word on state. The corner carries the
+  state's name as its `label` and `tooltip`, so removing the pill takes no
+  state away from a reader who cannot see the glyph (`StatusIcon`'s icon is
+  `aria_hidden`).
 - `apps/zgx/tests/bot_rows.rs` reads the state at the corner now — the ring's
   shader under `#bot-corner-<id>` while working, the glyph's `img` role once it
-  asks — instead of looking for a badge's text, and
+  asks — and its `role:group` name (`Working`, `Awaiting Input`, `Completed`)
+  instead of looking for a badge's text, and
   `apps/zgx/ui/tests/bot_tree.test.luau` pins both halves of the issue: no
-  status word in the bot's tree in any state, and the `+`'s box ending at the
-  line's trailing pad whatever the row has to say (idle, working, done and
-  unread, done and read).
+  status word in the bot's tree in any state, the corner's own name following
+  the state (and absent where the check steps aside), and the `+`'s box ending
+  at the line's trailing pad whatever the row has to say (idle, working, done
+  and unread, done and read).
 - `ARCHITECTURE.md`'s sidebar section says a bot's row shows its conversation's
   state at its corner and that the `+` is the row's last box.
 

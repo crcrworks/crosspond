@@ -362,7 +362,8 @@ fn a_rows_state_is_its_conversations() {
     let mut app = shell_with_bots();
     // (Sora's conversation, made working: its own chat row, as the host
     // publishes it. The row's corner wears its state's ring, and no word says
-    // it beside the glyph (issue #249).)
+    // it beside the glyph (issue #249) — the corner carries the state's name
+    // itself, as a chat row's corner does, so a reader still hears it.)
     assert!(app.host.run_command("fixture.sora_working"), "no command fixture.sora_working");
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
@@ -370,8 +371,13 @@ fn a_rows_state_is_its_conversations() {
     let sora = row_of("Sora");
     let corner = format!("{sora} >> #bot-corner-sora");
     assert!(
-        app.find(&format!("{sora} >> \"Working\"")).is_none(),
+        app.find(&format!("{sora} >> role:text \"Working\"")).is_none(),
         "the state is its glyph, not a word beside it:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{sora} >> role:group \"Working\"")).is_some(),
+        "the corner names the state it draws:\n{}",
         app.tree()
     );
     let held = app
@@ -387,13 +393,18 @@ fn a_rows_state_is_its_conversations() {
     assert!(app.host.run_command("fixture.sora_input"), "no command fixture.sora_input");
     app.frames(20);
     assert!(
-        app.find(&format!("{sora} >> \"Input\"")).is_none(),
+        app.find(&format!("{sora} >> role:text \"Input\"")).is_none(),
         "the glyph follows the conversation, not a word:\n{}",
         app.tree()
     );
     assert!(
         app.find(&format!("{corner} >> role:img")).is_some(),
         "the asking glyph stands in the corner:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{sora} >> role:group \"Awaiting Input\"")).is_some(),
+        "the corner's name follows the state:\n{}",
         app.tree()
     );
     assert!(
@@ -448,7 +459,7 @@ fn a_bot_rows_context_is_not_a_ring() {
     // ring takes nothing else with it, and no word joins it (issue #249).)
     let corner = format!("{sora} >> #bot-corner-sora");
     assert!(
-        app.find(&format!("{sora} >> \"Working\"")).is_none(),
+        app.find(&format!("{sora} >> role:text \"Working\"")).is_none(),
         "no word says the state beside its glyph:\n{}",
         app.tree()
     );
@@ -530,7 +541,7 @@ fn a_bots_corner_glyph_follows_its_state_in_place() {
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(
-        app.find(&format!("{sora} >> \"Done\"")).is_none(),
+        app.find(&format!("{sora} >> role:text \"Done\"")).is_none(),
         "the check says done; no word joins it:\n{}",
         app.tree()
     );

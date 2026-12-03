@@ -395,6 +395,15 @@ test("a bot's row says its state by its glyph alone, and its `+` is its last mar
 	end
 	expect(words("#bot-branch-sora", "Working")).to_be(0)
 	expect(words("#bot-branch-umi", "Input")).to_be(0)
+	-- (Not said, not unsaid either: the glyph is a picture and is hidden from
+	-- a reader, so the corner itself names the state it draws, as a chat
+	-- row's corner does (`SessionRow.state`), and the name moves with it.)
+	local function named(bot: string, name: string): boolean
+		local line = app:tree("#bot-corner-" .. bot):match("[^\n]*") or ""
+		return line:find('"' .. name .. '"', 1, true) ~= nil
+	end
+	expect(named("sora", "Working")).to_be(true)
+	expect(named("umi", "Awaiting Input")).to_be(true)
 	-- (Sora's row still says what it does, in marks: a thread runs, and its
 	-- 14-point corner holds its own state's glyph.)
 	expect(app:has('#bot-branch-sora >> ~"1 subagent running"')).to_be(true)
@@ -412,29 +421,37 @@ test("a bot's row says its state by its glyph alone, and its `+` is its last mar
 	local at_work = ends_at_pad("sora", "Sora")
 	local asking = ends_at_pad("umi", "Umi")
 	-- (At work, no word joins the corner's ring, and the `+` beside it is
-	-- where it was.)
+	-- where it was; the corner's name changed with the ring.)
 	app:command("fixture.umi_main_working")
 	app:frames(30)
 	expect(words("#bot-branch-umi", "Working")).to_be(0)
+	expect(named("umi", "Working")).to_be(true)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
 	-- (Done and read, the corner's check is the one mark that says the turn
-	-- ended unseen; the `+` still ends the row where it did.)
+	-- ended unseen, and its name says so too; the `+` still ends the row
+	-- where it did.)
 	app:command("fixture.umi_main_done_read")
 	app:frames(30)
 	expect(image_y(app, "#bot-corner-umi", 14) ~= nil).to_be(true)
 	expect(words("#bot-branch-umi", "Done")).to_be(0)
+	expect(named("umi", "Completed")).to_be(true)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
 	-- (Done with messages unseen, the count is what speaks and the corner's
-	-- check steps aside; the `+` still ends the row where it did (#226).)
+	-- check steps aside; the slot keeps no name either, so nothing says
+	-- "Completed" over the count now (ADR 0050), and the `+` still ends the
+	-- row where it did (#226).)
 	app:command("fixture.umi_main_done_unread")
 	app:frames(30)
 	expect(words("#bot-branch-umi", "Done")).to_be(0)
+	expect(named("umi", "Completed")).to_be(false)
 	expect(app:has('#bot-branch-umi >> ~"2 unread messages"')).to_be(true)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
-	-- (At rest, nothing takes the slot but the slot is held: nothing moves.)
+	-- (At rest, nothing takes the slot but the slot is held: nothing moves,
+	-- and there is no state's name to hear.)
 	app:command("fixture.umi_main_resting")
 	app:frames(30)
 	expect(words("#bot-branch-umi", "Idle")).to_be(0)
+	expect(named("umi", "Idle")).to_be(false)
 	expect(image_y(app, "#bot-corner-umi", 14)).to_be(nil)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
 	-- (The working bot beside it has not moved for any of this: its own row's
