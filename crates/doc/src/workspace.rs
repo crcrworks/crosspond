@@ -873,6 +873,12 @@ pub(crate) struct RawBot {
     /// The MCP servers this bot is attached to, by server id (ADR 0023).
     #[serde(default)]
     mcp_servers: Vec<String>,
+    /// Which subbot fills which role for this bot (ADR 0046 §5, issue #241).
+    /// Absent on rows written before role bindings existed, and on every row of
+    /// a peer that does not know them: every role falls back to the bot's
+    /// `worker`, which is what its threads already did.
+    #[serde(default)]
+    roles: Vec<zeron_proto::subbot::RoleBinding>,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -893,6 +899,7 @@ impl From<RawBot> for Bot {
             projects: raw.projects,
             skills: raw.skills,
             mcp_servers: raw.mcp_servers,
+            roles: raw.roles,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),
             archived_at: raw.archived_at.map(dt),

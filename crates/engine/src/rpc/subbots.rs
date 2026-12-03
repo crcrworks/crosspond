@@ -1,5 +1,6 @@
 //! The subbot surface: `CreateSubbot`, `ListSubbots`, `ConfigureSubbot`,
-//! `SetSubbotDone` (ADR 0046, issue #239).
+//! `SetSubbotDone` (ADR 0046, issue #239) and the per-bot role bindings that
+//! point workflows at them, `SetBotRole` (issue #241).
 //!
 //! A subbot is a bot entity that never talks to the person: an identity, a home
 //! directory of plain markdown, a model configuration and a capability set,
@@ -542,6 +543,67 @@ impl EngineRpc {
 
     /// `SetSubbotDone {subbotId, done}` → the subbot row: retire it (or bring it
     /// back). Kept as reference, never deleted; the `worker` cannot be retired.
+    /// `SetBotRole {botId, role, subbot?}` → the bot's row as it now reads: which
+    /// subbot fills `role` for this bot (ADR 0046 §5, issue #241).
+    ///
+    /// The binding is the bot's own (it syncs with the row), so the sidepane's
+    /// role rows and what a workflow thread actually runs are one fact rather
+    /// than two. `subbot` names the one that fills it — by id, id prefix or name,
+    /// refused by name when this bot may not run it; naming nothing (or the
+    /// bot's own `worker`) clears the binding, because an unassigned role already
+    /// falls back to the worker and two spellings of that would be one too many.
+    pub(super) fn set_bot_role(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            role: String,
+            #[serde(default)]
+            subbot: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot_id = p.bot_id.trim();
+        let bot = self
+            .workspace
+            .bot(bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+        let role = zeron_proto::RoleBinding::clean_role(&p.role).map_err(RpcError::BadParams)?;
+        let named = p
+            .subbot
+            .as_deref()
+            .map(str::trim)
+            .filter(|named| !named.is_empty());
+        let subbot = match named {
+            Some(named) => Some(self.resolve_subbot(&bot, Some(named))?),
+            None => None,
+        };
+        // The worker is the fallback, not a binding of its own: naming it is the
+        // person saying "nobody in particular", which is the unassigned row.
+        let subbot = subbot.filter(|subbot| !subbot.is_worker());
+        let mut roles: Vec<zeron_proto::RoleBinding> = bot
+            .roles
+            .iter()
+            .filter(|binding| !binding.role.trim().eq_ignore_ascii_case(&role))
+            .cloned()
+            .collect();
+        if let Some(subbot) = subbot.as_ref() {
+            roles.push(zeron_proto::RoleBinding {
+                role: role.clone(),
+                subbot_id: subbot.id.clone(),
+            });
+        }
+        // One role, one binding: sorted so two devices editing different roles
+        // end with the same list rather than a different order.
+        roles.sort_by(|a, b| a.role.cmp(&b.role));
+        self.workspace
+            .set_bot_roles(&bot.id, &roles)
+            .map_err(failed)?;
+        tracing::info!(bot = %bot.id, %role, subbot = subbot.as_ref().map(|s| s.id.as_str()).unwrap_or("worker"),
+            "a bot's role binding was set");
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
     pub(super) fn set_subbot_done(
         &self,
         params: serde_json::Value,

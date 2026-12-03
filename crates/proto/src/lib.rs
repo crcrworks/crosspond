@@ -62,7 +62,8 @@ pub use program_status::*;
 pub use skill::{SharedSkill, MAX_SHARED_SKILL_ID, valid_shared_skill_id};
 pub use sidebar_pins::*;
 pub use subbot::{
-    Subbot, SubbotMemory, SubbotModel, SubbotScope, WORKER_ID_SEPARATOR, WORKER_NAME,
+    MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel, SubbotScope,
+    WORKER_ID_SEPARATOR, WORKER_NAME,
 };
 pub use task::{Task, TaskStatus, TaskThread};
 pub use workflow::{

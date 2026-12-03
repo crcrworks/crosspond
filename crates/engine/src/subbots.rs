@@ -153,6 +153,29 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
     Ok(subbot)
 }
 
+/// The subbot a bot's workflow role runs as (ADR 0046 §5, issue #241): the
+/// binding its row carries for `role`, resolved the way a named subbot is —
+/// refused by name when the bound row is gone, another bot's, retired, or
+/// misconfigured, never quietly swapped for the worker.
+///
+/// `None` when the role is unassigned: the caller runs the bot's `worker`, which
+/// is precisely what every role did before bindings existed. So a bot with no
+/// bindings behaves as it did, and the fallback is the person's default rather
+/// than a guess.
+pub fn role(rows: &[Subbot], bot: &Bot, role: &str) -> Result<Option<Subbot>, EngineError> {
+    let Some(bound) = bot.role_subbot(role) else {
+        return Ok(None);
+    };
+    resolve(rows, bot, Some(bound)).map(Some).map_err(|error| match error {
+        EngineError::Other(message) => EngineError::Other(format!(
+            "{} fills its `{}` role with {bound}, which it cannot run: {message}",
+            bot.name.trim(),
+            role.trim()
+        )),
+        other => other,
+    })
+}
+
 /// The subbot the chat runs as, resolved on the device that executes it: its
 /// `subbot_id`, or the bot's `worker` when it names none.
 ///
@@ -222,6 +245,9 @@ pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
         projects: bot.projects.clone(),
         skills: subbot.skills_for(bot),
         mcp_servers: subbot.mcp_servers_for(bot),
+        // A subbot binds no roles of its own: roles are the parent bot's
+        // (ADR 0046 §5), and a run of a subbot is already the actor.
+        roles: Vec::new(),
         created_at: subbot.created_at,
         updated_at: subbot.updated_at,
         archived_at: None,
@@ -274,6 +300,7 @@ mod tests {
             projects: Vec::new(),
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
+            roles: Vec::new(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -377,6 +404,47 @@ mod tests {
         assert_eq!(resolved.skills_for(&bot), bot.skills);
         assert_eq!(binding(&resolved, &bot).unwrap().model.as_deref(), Some("mock-narrow"));
         assert!(resolved.read_only);
+    }
+
+    /// A bot's role bindings (ADR 0046 §5, issue #241): the bound subbot when
+    /// there is one, the worker — `None` here, meaning "the caller's default" —
+    /// when there is not, and a refusal by name when the bound one cannot run.
+    #[test]
+    fn a_role_resolves_to_its_binding_or_to_the_worker() {
+        let mut bot = bot();
+        let rows = vec![
+            subbot("mine", "implementer", SubbotScope::Own, Some("ada")),
+            subbot("shared", "auditor", SubbotScope::Shared, None),
+            subbot("theirs", "bob-reviewer", SubbotScope::Own, Some("bob")),
+        ];
+        // Unassigned: no binding, so the caller runs the worker — what every
+        // role did before bindings existed.
+        assert!(role(&rows, &bot, "implementer").unwrap().is_none());
+        bot.roles = vec![
+            zeron_proto::RoleBinding {
+                role: "implementer".into(),
+                subbot_id: "mine".into(),
+            },
+            // By the reserved name, and by the id it spells: both are the worker,
+            // so the fallback and the binding say the same thing.
+            zeron_proto::RoleBinding {
+                role: "reviewer".into(),
+                subbot_id: "worker".into(),
+            },
+        ];
+        assert_eq!(role(&rows, &bot, "implementer").unwrap().unwrap().id, "mine");
+        // The role name is matched as a person types it.
+        assert_eq!(role(&rows, &bot, " Implementer ").unwrap().unwrap().id, "mine");
+        assert!(role(&rows, &bot, "reviewer").unwrap().unwrap().is_worker());
+        // A binding to a subbot this bot cannot run is refused, and says which
+        // role the refusal is about.
+        // Rebound to another bot's own subbot: refused, not run by the worker.
+        bot.roles[1].subbot_id = "theirs".into();
+        let error = role(&rows, &bot, "reviewer").unwrap_err().to_string();
+        assert!(
+            error.contains("`reviewer`") && error.contains("bob"),
+            "{error}"
+        );
     }
 
     #[test]

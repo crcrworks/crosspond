@@ -31,6 +31,45 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Bot, BotBinding};
 
+/// How long a role name may be, in **bytes** (what the row actually holds). A
+/// role is one short word (`implementer`, `reviewer`) a workflow template names
+/// its stages by — never a sentence, and never a subbot's name.
+pub const MAX_ROLE_BYTES: usize = 64;
+
+/// One role a bot's workflows run, and the subbot that fills it (ADR 0046 §5).
+///
+/// The binding lives with the bot, not with a template: the template declares
+/// the roles its stages need (`implementer`, `reviewer`), the bot says which
+/// subbot answers for each, and a role with no binding falls back to the bot's
+/// [`WORKER_NAME`] — which is what every thread did before subbots existed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleBinding {
+    /// The role, as a template spells it (`implementer`).
+    pub role: String,
+    /// The subbot that fills it: a bot's own, a shared one, or its implicit
+    /// worker (`<botId>:worker`).
+    pub subbot_id: String,
+}
+
+impl RoleBinding {
+    /// The role as the row keeps it: trimmed, and refused by name when empty or
+    /// longer than [`MAX_ROLE_BYTES`].
+    pub fn clean_role(role: &str) -> Result<String, String> {
+        let role = role.trim();
+        if role.is_empty() {
+            return Err("a role binding needs the role it fills (one word, like `reviewer`)".into());
+        }
+        if role.len() > MAX_ROLE_BYTES {
+            return Err(format!(
+                "`{role}` is longer than a role name may be ({MAX_ROLE_BYTES} bytes): a role is one \
+                 short word a template names a stage by"
+            ));
+        }
+        Ok(role.to_string())
+    }
+}
+
 /// The name of the subbot every bot has and none can remove.
 pub const WORKER_NAME: &str = "worker";
 
@@ -349,6 +388,7 @@ mod tests {
             projects: Vec::new(),
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
+            roles: Vec::new(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

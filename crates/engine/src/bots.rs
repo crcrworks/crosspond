@@ -984,6 +984,7 @@ mod tests {
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            roles: Vec::new(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
