@@ -426,6 +426,49 @@ test("a bot's own spinner stands just inside the `+` that ends its row", functio
 	expect(app:error()).to_be(nil)
 end)
 
+-- A chat waiting on the work under it wears the background's mark (its
+-- layered glyph, in the background hue), never the working ring it borrows
+-- nothing from (issue #233): the mark says work runs underneath, and the
+-- running thread's count reads beside it, not as a second working ring.
+test("a chat waiting on its background work wears the background mark, not the ring", function()
+	local app = open()
+	local row = `{SIDE} >> #sidebar-bots >> role:button "Sora"`
+	-- (Working: the ring is a shader, so no picture stands in its corner.)
+	expect(app:has('#bot-corner-sora >> role:img')).to_be(false)
+	app:command("fixture.sora_waiting")
+	app:frames(30)
+	-- (Waiting on its thread: the background's glyph, and its name, which a
+	-- reader hears where the picture says nothing.)
+	expect(app:has('#bot-corner-sora >> role:img')).to_be(true)
+	expect(app:tree('#bot-corner-sora'):find('Waiting', 1, true) ~= nil).to_be(true)
+	-- (The thread it runs is the mark's count: a glyph and its numeral.)
+	expect(app:has(`{row} >> "1 subagent running" >> role:img`)).to_be(true)
+	expect(app:has(`{row} >> "1 subagent running" >> "1"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+-- A bot's child chat runs a thread: the count stands on that chat's own row,
+-- between its unread count and its corner, exactly as the bot's row says it
+-- (issue #233). It is the background mark and its numeral, not a working
+-- ring.
+test("a bot child chat counts its running thread beside the background mark", function()
+	local app = open()
+	app:command("fixture.umi_chat_threads")
+	app:frames(30)
+	local row = "#bot-chat-bot-umi-2"
+	local mark = `{row} >> "1 subagent running"`
+	expect(app:has(mark)).to_be(true)
+	expect(app:has(`{mark} >> role:img`)).to_be(true)
+	expect(app:has(`{mark} >> "1"`)).to_be(true)
+	-- (The row's trailing order: unread, the count, then the corner's state.)
+	local badge = box(app, `{row} >> ~"2 unread messages"`)
+	local count = box(app, mark)
+	local corner = box(app, `{row} >> role:group "Working"`)
+	expect(badge.x < count.x).to_be(true)
+	expect(count.x < corner.x).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 -- Its state is its corner's glyph alone (issue #249): the words a pill beside
 -- it said were the glyph's news twice over, and what the row's end keeps is
 -- the `+`, the last mark always.
@@ -458,9 +501,9 @@ test("a bot's row says its state by its glyph alone, and its `+` is its last mar
 	expect(app:has('#bot-branch-sora >> ~"1 subagent running"')).to_be(true)
 	expect(box(app, "#bot-corner-sora").w).to_be(14)
 	-- (The `+` is the row's last mark, ending at the line's trailing pad,
-	-- whatever the row has to say — the ring of the threads it runs, its
-	-- unread count, its corner's glyph — none of which it stands before or
-	-- pushes aside.)
+	-- whatever the row has to say — the background mark of the threads it
+	-- runs, its unread count, its corner's glyph — none of which it stands
+	-- before or pushes aside.)
 	local function ends_at_pad(bot: string, name: string): number
 		local row = box(app, '#bot-branch-' .. bot .. ' >> role:button "' .. name .. '"')
 		local plus = box(app, "#bot-new-chat-" .. bot)

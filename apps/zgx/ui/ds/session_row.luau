@@ -20,8 +20,8 @@
 --                                         action under the pointer, ⌘N while
 --                                         ⌘ is held, as wide as the wider
 --   SessionRow.pr_badge(pr)               its pull request
---   SessionRow.subagents(n)               threads running under it, in its
---                                         working ring
+--   SessionRow.subagents(n)               threads running under it, beside its
+--                                         background mark
 --   SessionRow.unread(n)                  messages it has that you haven't read
 --   SessionRow.on_tree(body, tree, lead)  under a group: a branch off the
 --                                         group's trunk
@@ -176,7 +176,7 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 end
 
 -- A state, small: its glyph alone, in its hue (a state with no glyph, its
--- dot), its name a tooltip.
+-- dot; waiting, the background's own mark), its name a tooltip.
 function M.state(kind: status.Kind): Node
 	local k = status.KINDS[kind]
 	return ui.div {
@@ -185,7 +185,7 @@ function M.state(kind: status.Kind): Node
 		h = 16,
 		items = "center",
 		justify = "center",
-		color = `$zeron.status.{kind}`,
+		color = `$zeron.status.{status.hue(kind)}`,
 		tooltip = k.long,
 		label = k.long,
 		if k.glyph then status.StatusIcon { kind = kind, size = 14 } else status.StatusDot { kind = kind, size = 6 },
@@ -362,10 +362,11 @@ function M.bot_badge(name: () -> string?): Node
 	)
 end
 
--- Threads running under it (Crosspond's running_pill.rs): how many, in its
--- working ring — the ring says the state, the numeral in it the count, so a
--- row with room for one mark says both (issue #161). Past 99 it says "99+";
--- none, nothing.
+-- Threads running under it (Crosspond's running_pill.rs): how many, beside
+-- the background's layered mark — the mark says work runs underneath, the
+-- numeral how much, so a row with room for one mark says both (issue #161)
+-- and neither reads as a second working ring (issue #233). Past 99 it says
+-- "99+"; none, nothing.
 function M.subagents(n: () -> number): Node
 	return ui.show(
 		function(): boolean
@@ -376,7 +377,7 @@ function M.subagents(n: () -> number): Node
 			label = function(): string
 				return locale.s("ds.sidebar.subagents_running", { n = n() })
 			end,
-			status.RingCount { n = n },
+			status.BackgroundCount { n = n },
 		}
 	)
 end
