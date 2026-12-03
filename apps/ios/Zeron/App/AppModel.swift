@@ -635,6 +635,13 @@ final class AppModel {
         for p in ws.projects {
             for r in p.sessions where all[r.id] == nil { all[r.id] = r }
         }
+        // A bot chat's own children: the threads it started (under its main
+        // conversation) and the subagents an additional chat delegated to.
+        // The tree counts them — a thread is never a row itself (ADR 0043) —
+        // and `childSessions` is a local read of the same snapshot.
+        for id in all.values.filter({ $0.botId != nil && $0.isBotUserChat }).map(\.id) {
+            for r in client.childSessions(parentId: id) { all[r.id] = r }
+        }
         let pinned = ws.front.pinned.filter(Self.listsAmongChats).map(Self.vm)
         var page = FrontPage()
         if !pinned.isEmpty {
@@ -704,6 +711,24 @@ final class AppModel {
     /// chats are registry state, its thread rows are the host's own.
     static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]]) -> [BotRowVM] {
         let byDevice = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Every synced chat as the tree classifies it: the bot's own row and
+        // its ledger read its conversation and threads, and the chats under
+        // it are those `SessionRow` already calls its user chats (issue #227).
+        let chats = rows.values.map { row in
+            BotChatRow(
+                id: row.id,
+                botId: row.botId,
+                title: row.title,
+                harness: row.harness,
+                deviceName: row.deviceName,
+                isBotConversation: row.isBotConversation,
+                isBotUserChat: row.isBotUserChat,
+                isBotChildThread: row.isBotChildThread,
+                parentChatId: row.parentChatId,
+                activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000),
+                timeLabel: row.timeLabel
+            )
+        }
         let inputs = bots.map { bot -> BotRowInput in
             let device = byDevice[bot.deviceId]
             let conversationRow = bot.conversationChatId.flatMap { rows[$0] }
@@ -745,14 +770,19 @@ final class AppModel {
                 threads: threads
             )
         }
-        return BotRows.rows(inputs)
+        return BotRows.rows(inputs, chats: chats)
     }
 
     /// Whether a chat is listed under Chats: a bot's conversation is its
-    /// bot's row, and a thread it started is that row's, not one of the
-    /// person's own chats.
+    /// bot's row, an additional chat of its hangs under that row, and a
+    /// thread it started is that row's — none is one of the person's own
+    /// chats (issue #227, ADR 0045).
     static func listsAmongChats(_ row: SessionRow) -> Bool {
-        BotRows.listsAmongChats(isBotConversation: row.isBotConversation, isBotChildThread: row.isBotChildThread)
+        BotRows.listsAmongChats(
+            isBotConversation: row.isBotConversation,
+            isBotUserChat: row.isBotUserChat,
+            isBotChildThread: row.isBotChildThread
+        )
     }
 
     /// Ask each online bot's device for its threads. Ledgers are device-local
@@ -890,7 +920,9 @@ final class AppModel {
         }
     }
 
-    static func vm(_ r: SessionRow) -> SessionRowVM {
+    static func vm(_ r: SessionRow) -> SessionRowVM { vm(r, botName: nil) }
+
+    static func vm(_ r: SessionRow, botName: String?) -> SessionRowVM {
         SessionRowVM(
             id: r.id,
             title: r.title,
@@ -919,7 +951,8 @@ final class AppModel {
             waitingMore: max(0, r.waitingOn.count - 1),
             sleepUntil: r.sleepUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             wokeAt: r.wokeAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
-            lastActivity: Date(timeIntervalSince1970: TimeInterval(r.lastActivityMs) / 1000)
+            lastActivity: Date(timeIntervalSince1970: TimeInterval(r.lastActivityMs) / 1000),
+            botName: botName
         )
     }
 
@@ -938,7 +971,13 @@ final class AppModel {
     func search(_ query: String) -> [SessionRowVM] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard let client, !q.isEmpty else { return frontPage.sessions }
-        return client.search(query: q, limit: 60).map { Self.vm($0.session) }
+        // A bot-owned chat a search turns up says whose it is: it is not one
+        // of the person's own chats, and the result must not read like one
+        // (issue #227).
+        let names = Dictionary(bots.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        return client.search(query: q, limit: 60).map { hit in
+            Self.vm(hit.session, botName: hit.session.botId.flatMap { names[$0] })
+        }
     }
 
 

@@ -64,3 +64,33 @@ person's chat list.**
   copying device-local host state into synced rows, which ADR 0030 refuses.
 - Android has the FFI and no Bots section yet; the layout rule lives in the
   mock and in this ADR so it can be built there without re-deciding it.
+
+## Revision (2026-12-03, issue #227)
+
+ADR 0037/0043/0045 settled the tree above the chats, so this ADR's flat
+"one row per bot" is no longer the final mobile shape. The Bots section stays
+above Chats, but a bot's row **is** its main conversation, and its additional
+user-facing chats hang under it:
+
+- A chat with `is_bot_user_chat == true` that is not the bot's
+  `conversationChatId` is an indented child row under its bot: 28pt in, a
+  1px hairline branch from the bot's monogram, two lines (title, then harness @
+  device · running threads), and the same state word and count as a bot row.
+  Tapping it opens that chat's transcript.
+- The main conversation is never repeated as a child, and an
+  `is_bot_child_thread` row is never a row at all (ADR 0043): it stays visible
+  through the bot's row count and the bot's own surfaces.
+- Children sort by `lastActivity` descending, id as the tiebreak — the same
+  rule the Chats list uses. Four or more fold to the first three plus a
+  "＋ N more" row, which opens that bot's branch for the process; fewer than
+  four show whole.
+- An offline host's child rows dim to 50%, say `Offline`, and carry no count:
+  the phone does not claim live state it cannot verify.
+- Every bot-owned chat (`is_bot_conversation`, `is_bot_user_chat`,
+  `is_bot_child_thread`) stays out of the Chats lists — pinned, sections,
+  recent, project groups, projectless and archived — through one predicate,
+  `BotRows.listsAmongChats`. Search still asks the engine, but a bot-owned
+  result names its bot instead of reading as one of the person's own chats.
+
+The rest of this ADR stands: the phone makes no bot, and a bot's row is drawn
+from its registry row plus what this device already syncs.

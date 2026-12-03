@@ -13,7 +13,8 @@ final class BotRowTests: XCTestCase {
         online: Bool = true,
         archived: Bool = false,
         conversation: BotActivity? = nil,
-        threads: [BotThreadSignal] = []
+        threads: [BotThreadSignal] = [],
+        conversationChatId: String? = "chat_bot"
     ) -> BotRowInput {
         BotRowInput(
             botId: id,
@@ -24,7 +25,7 @@ final class BotRowTests: XCTestCase {
             deviceName: device,
             deviceOnline: online,
             archived: archived,
-            conversationChatId: "chat_bot",
+            conversationChatId: conversationChatId,
             conversation: conversation,
             threads: threads
         )
@@ -102,10 +103,161 @@ final class BotRowTests: XCTestCase {
 
     // MARK: Chats
 
+    /// A synced chat as the tree classifies it, from the fields `SessionRow`
+    /// already carries.
+    private func chat(
+        _ id: String,
+        bot: String? = "bot_1",
+        title: String? = nil,
+        userChat: Bool = false,
+        main: Bool = false,
+        thread: Bool = false,
+        parent: String? = nil,
+        activity: BotActivity = BotActivity(),
+        time: String = "1h"
+    ) -> BotChatRow {
+        BotChatRow(
+            id: id,
+            botId: bot,
+            title: title ?? id,
+            harness: "zeron",
+            deviceName: "MacBook Pro",
+            isBotConversation: main,
+            isBotUserChat: userChat,
+            isBotChildThread: thread,
+            parentChatId: parent,
+            activity: activity,
+            timeLabel: time
+        )
+    }
+
     func testBotChatsStayOutOfChatLists() {
-        XCTAssertFalse(BotRows.listsAmongChats(isBotConversation: true, isBotChildThread: false))
-        XCTAssertFalse(BotRows.listsAmongChats(isBotConversation: false, isBotChildThread: true))
-        XCTAssertTrue(BotRows.listsAmongChats(isBotConversation: false, isBotChildThread: false))
+        // A bot's main conversation, an additional chat of its, and a thread
+        // it started are all its own, not the person's (issue #227).
+        XCTAssertFalse(BotRows.listsAmongChats(isBotConversation: true, isBotUserChat: true, isBotChildThread: false))
+        XCTAssertFalse(BotRows.listsAmongChats(isBotConversation: false, isBotUserChat: true, isBotChildThread: false))
+        XCTAssertFalse(BotRows.listsAmongChats(isBotConversation: false, isBotUserChat: false, isBotChildThread: true))
+        XCTAssertTrue(BotRows.listsAmongChats(isBotConversation: false, isBotUserChat: false, isBotChildThread: false))
+    }
+
+    // MARK: Tree (issue #227)
+
+    /// Only the additional user-facing chats hang under a bot: not its main
+    /// conversation (its row), not a thread it started (never a row), not an
+    /// ordinary chat and not another bot's.
+    func testAdditionalChatsHangUnderTheirBot() {
+        let chats = [
+            chat("chat_main", userChat: true, main: true),
+            chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10)),
+            chat("chat_thread", thread: true, parent: "chat_main", activity: BotActivity(working: true, lastActivity: 20)),
+            chat("chat_mine"),
+            chat("chat_other_bot", bot: "bot_2", userChat: true),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        XCTAssertEqual(row.children.map(\.id), ["chat_second"])
+    }
+
+    /// The main conversation is the bot's row even if the id it is matched
+    /// by is missing: its classification alone keeps it out of the branch.
+    func testMainConversationIsNeverAChildRow() {
+        let chats = [chat("chat_main", userChat: true, main: true)]
+        let row = BotRows.row(input(conversationChatId: nil), chats: chats)
+        XCTAssertTrue(row.children.isEmpty)
+    }
+
+    /// Newest first, then by id: the same rule the Chats list uses, so no
+    /// second ordering rule exists.
+    func testChildrenAreNewestFirstThenById() {
+        let chats = [
+            chat("chat_c", userChat: true, activity: BotActivity(lastActivity: 10)),
+            chat("chat_b", userChat: true, activity: BotActivity(lastActivity: 30)),
+            chat("chat_a", userChat: true, activity: BotActivity(lastActivity: 30)),
+        ]
+        XCTAssertEqual(BotRows.row(input(), chats: chats).children.map(\.id), ["chat_a", "chat_b", "chat_c"])
+    }
+
+    /// A child row carries its own state and count, not the bot's.
+    func testChildRowStateAndBadge() {
+        let asking = BotRows.row(input(), chats: [chat("chat_ask", userChat: true, activity: BotActivity(needsInput: true))])
+        XCTAssertEqual(asking.children.first?.state, .needsInput)
+        XCTAssertEqual(asking.children.first?.badge, .needsInput(1))
+        XCTAssertEqual(asking.children.first?.stateLabel, "Input")
+
+        let failed = BotRows.row(input(), chats: [chat("chat_fail", userChat: true, activity: BotActivity(failed: true))])
+        XCTAssertEqual(failed.children.first?.state, .failed)
+        XCTAssertEqual(failed.children.first?.badge, .failed(1))
+
+        let unseen = BotRows.row(input(), chats: [chat("chat_seen", userChat: true, activity: BotActivity(unseen: true))])
+        XCTAssertEqual(unseen.children.first?.state, .idle)
+        XCTAssertEqual(unseen.children.first?.badge, .unread(1))
+
+        let running = BotRows.row(input(), chats: [chat("chat_run", userChat: true, activity: BotActivity(working: true))])
+        XCTAssertEqual(running.children.first?.state, .working)
+        XCTAssertNil(running.children.first?.badge)
+    }
+
+    /// Its second line names where it runs and the chats reporting to it that
+    /// are at work — the count the row model already has.
+    func testChildSublineNamesHostAndThreads() {
+        let chats = [
+            chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10)),
+            chat("chat_sub", thread: true, parent: "chat_second", activity: BotActivity(working: true)),
+        ]
+        XCTAssertEqual(BotRows.row(input(), chats: chats).children.first?.subline, "zeron @ MacBook Pro · 1 thread")
+        XCTAssertEqual(BotRows.row(input(), chats: [chat("chat_second", userChat: true)]).children.first?.subline, "zeron @ MacBook Pro")
+    }
+
+    /// An offline host's chats step back with their bot: no count, the state
+    /// says it cannot be reached, and the second line is when it was last
+    /// known.
+    func testOfflineHostChildrenClaimNothing() {
+        let chats = [chat("chat_second", userChat: true, activity: BotActivity(needsInput: true, lastActivity: 10), time: "2h")]
+        let row = BotRows.row(input(online: false), chats: chats)
+        let child = row.children.first
+        XCTAssertEqual(child?.state, .offline)
+        XCTAssertNil(child?.badge)
+        XCTAssertEqual(child?.subline, "2h")
+        XCTAssertEqual(child?.stateLabel, "Offline")
+    }
+
+    /// Everything a bot owns counts on its row: its main conversation, its
+    /// additional chats and the threads it started.
+    func testBotRowCountsItsChats() {
+        let chats = [
+            chat("chat_main", userChat: true, main: true),
+            chat("chat_second", userChat: true, activity: BotActivity(needsInput: true, lastActivity: 10)),
+            chat("chat_seen", userChat: true, activity: BotActivity(unseen: true, lastActivity: 5)),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        XCTAssertEqual(row.state, .needsInput)
+        XCTAssertEqual(row.badge, .needsInput(1))
+        XCTAssertEqual(row.children.count, 2)
+    }
+
+    /// A working additional chat makes the bot at work, but the row's "N
+    /// threads" stays a count of threads: a chat is not a thread.
+    func testAWorkingChatIsNotAThread() {
+        let chats = [
+            chat("chat_main", userChat: true, main: true),
+            chat("chat_second", userChat: true, activity: BotActivity(working: true)),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        XCTAssertEqual(row.state, .working)
+        XCTAssertEqual(row.badge, .running(1))
+        XCTAssertEqual(row.runningThreads, 0)
+        XCTAssertEqual(row.subline, "claude-code @ MacBook Pro")
+    }
+
+    /// A bot's execution thread is never a row of the home tree (ADR 0043).
+    func testBotExecutionThreadsAreNeverRows() {
+        let chats = [
+            chat("chat_main", userChat: true, main: true),
+            chat("chat_thread", thread: true, parent: "chat_main", activity: BotActivity(working: true)),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        XCTAssertTrue(row.children.isEmpty)
+        XCTAssertEqual(row.state, .working)
+        XCTAssertEqual(row.runningThreads, 1)
     }
 
     // MARK: Words

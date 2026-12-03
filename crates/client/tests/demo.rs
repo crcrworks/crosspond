@@ -58,16 +58,30 @@ fn front_page_mirrors_the_desktop_sidebar() {
             ("Mobile", vec!["chat-ios-scroll", "chat-ios-keyboard"]),
         ]
     );
-    // Recency order; archived + child chats never appear.
+    // Recency order; archived + child chats never appear. The bot chats are
+    // in this shared list too: the phone's home and the desktop sidebar leave
+    // them out of their Chats lists, where a bot's main conversation is the
+    // bot's row and an additional chat hangs under it (issue #227).
     assert_eq!(
         ids(&ws.front.recent),
         [
+            "chat-veil-pinning",
+            "chat-atlas-sweep",
             "chat-visuals",
+            "chat-atlas",
             "chat-release",
             "chat-cjk",
+            "chat-hermes",
+            "chat-veil-bot",
             "chat-home",
+            "chat-veil-pr",
+            "chat-veil-mock",
             "chat-deploy",
-            "chat-blog"
+            "chat-veil-post",
+            "chat-kepler",
+            "chat-kepler-settings",
+            "chat-blog",
+            "chat-kepler-memory",
         ]
     );
     assert_eq!(ids(&ws.archived), ["chat-oklch", "chat-presence"]);
@@ -115,12 +129,79 @@ fn front_page_mirrors_the_desktop_sidebar() {
     let cjk = ws.session("chat-cjk").unwrap();
     assert_eq!(cjk.project.as_ref().unwrap().color_index, zeron.color_index);
     assert_ne!(ws.project("space-edge").unwrap().group_key, zeron.group_key);
-    assert_eq!(ids(&ws.projectless), ["chat-visuals", "chat-home"]);
+    assert_eq!(
+        ids(&ws.projectless),
+        [
+            "chat-veil-pinning",
+            "chat-atlas-sweep",
+            "chat-visuals",
+            "chat-atlas",
+            "chat-hermes",
+            "chat-veil-bot",
+            "chat-home",
+            "chat-veil-pr",
+            "chat-veil-mock",
+            "chat-veil-post",
+            "chat-kepler",
+            "chat-kepler-settings",
+            "chat-kepler-memory",
+        ]
+    );
     assert!(ws.devices.iter().any(|d| d.is_self && d.id == "ios-test"));
     assert!(!ws.device("dev-studio").unwrap().online);
 
     let hits = client.search("scroll", 5);
     assert_eq!(hits[0].session.id, "chat-ios-scroll");
+}
+
+/// The bots the home tree draws (issue #227): each names its main
+/// conversation, an additional chat is classified as one, and a thread it
+/// started is never a row.
+#[test]
+fn bots_carry_their_chats() {
+    let (client, _dir) = demo(fast());
+    let ws = client.workspace();
+    let bots: Vec<(&str, Option<&str>, bool)> = ws
+        .bots
+        .iter()
+        .map(|b| (b.id.as_str(), b.conversation_chat_id.as_deref(), b.archived))
+        .collect();
+    assert_eq!(
+        bots,
+        [
+            ("bot-hermes", Some("chat-hermes"), false),
+            ("bot-atlas", Some("chat-atlas"), false),
+            ("bot-veil", Some("chat-veil-bot"), false),
+            ("bot-kepler", Some("chat-kepler"), false),
+        ]
+    );
+
+    // The main conversation is the bot's row: a user chat, but not a child.
+    let main = ws.session("chat-hermes").unwrap();
+    assert_eq!(main.bot_id.as_deref(), Some("bot-hermes"));
+    assert!(main.is_bot_conversation);
+    assert!(main.is_bot_user_chat);
+    assert!(!main.is_bot_child_thread);
+
+    // An additional chat the person talks to it in: a child row, not a chat.
+    let extra = ws.session("chat-atlas-sweep").unwrap();
+    assert_eq!(extra.bot_id.as_deref(), Some("bot-atlas"));
+    assert!(!extra.is_bot_conversation);
+    assert!(extra.is_bot_user_chat);
+    assert!(!extra.is_bot_child_thread);
+    assert_eq!(extra.parent_chat_id.as_deref(), None);
+
+    // Work the bot started under that chat: a thread, never a row.
+    let thread = ws.session("chat-atlas-sweep-diff").unwrap();
+    assert!(thread.is_bot_child_thread);
+    assert!(!thread.is_bot_user_chat);
+    assert_eq!(thread.parent_chat_id.as_deref(), Some("chat-atlas-sweep"));
+    assert!(!ids(&ws.front.recent).contains(&"chat-atlas-sweep-diff"));
+
+    // A bot on an offline host keeps its rows; presence says it cannot be
+    // reached, which is what its rows then say.
+    assert!(!ws.device("dev-studio").unwrap().online);
+    assert!(!ws.session("chat-kepler-memory").unwrap().device_online);
 }
 
 #[test]

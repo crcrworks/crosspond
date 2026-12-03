@@ -57,19 +57,16 @@ struct BotRowVM: Hashable {
     let badge: Badge?
     /// Stable tone for its monogram (the registry carries no colour).
     let colorIndex: Int
+    /// Its additional user-facing chats, newest first: the rows the home
+    /// tree hangs under the bot's row (ADR 0045, issue #227). The main
+    /// conversation is never one of them, and neither is a thread it
+    /// started.
+    let children: [BotChildRowVM]
 
     /// Something it started waits on the person.
     var needsYou: Bool { state == .needsInput || state == .failed }
 
-    var stateLabel: String {
-        switch state {
-        case .needsInput: "Input"
-        case .failed: "Failed"
-        case .working: "Working"
-        case .idle: "Idle"
-        case .offline: "Offline"
-        }
-    }
+    var stateLabel: String { state.label }
 
     /// Its second line: where it runs, and what it has under way.
     var subline: String {
@@ -87,6 +84,66 @@ struct BotRowVM: Hashable {
         }
         return String((words.first ?? Substring(name)).prefix(2)).uppercased()
     }
+}
+
+extension BotRowVM.State {
+    /// Its word at the row's trailing edge (the same words the chats use).
+    var label: String {
+        switch self {
+        case .needsInput: "Input"
+        case .failed: "Failed"
+        case .working: "Working"
+        case .idle: "Idle"
+        case .offline: "Offline"
+        }
+    }
+}
+
+/// One of a bot's additional user-facing chats, drawn as an indented row under
+/// the bot's own (issue #227, ADR 0045).
+///
+/// It carries the same row state an ordinary chat does — its title, what it is
+/// doing, whether it is unseen, how many threads it runs — but it is the bot's
+/// chat, not one of the person's own: it never appears in the Chats lists.
+struct BotChildRowVM: Hashable {
+    let id: String
+    let title: String
+    /// `harness @ device` and the threads it runs, or — on a host that cannot
+    /// be reached — when it was last known.
+    let subline: String
+    let state: BotRowVM.State
+    /// What its trailing edge counts: a failure, a question, or unseen work.
+    /// Nothing on an offline host's row (that would claim live state).
+    let badge: BotRowVM.Badge?
+    let unseen: Bool
+    /// Its own last-move label (`12m`), the idle row's corner.
+    let timeLabel: String
+    let lastActivity: TimeInterval
+
+    var stateLabel: String { state.label }
+
+    /// How many children are drawn before the rest fold under "N more".
+    static let shownWhenCollapsed = 3
+}
+
+/// One synced chat as the bot tree classifies it, from the fields
+/// `SessionRow` already carries (ADR 0037).
+struct BotChatRow: Hashable {
+    let id: String
+    let botId: String?
+    let title: String
+    let harness: String?
+    let deviceName: String?
+    /// Its bot's main conversation (the bot's row itself, ADR 0045).
+    let isBotConversation: Bool
+    /// A chat the person talks to the bot in (the main one, or another).
+    let isBotUserChat: Bool
+    /// A thread the bot started: never a row (ADR 0043).
+    let isBotChildThread: Bool
+    /// The chat it reports to (a thread's is the bot's conversation).
+    let parentChatId: String?
+    let activity: BotActivity
+    let timeLabel: String
 }
 
 /// What one of a bot's chats is doing, as the home row counts it.
@@ -132,18 +189,33 @@ struct BotRowInput: Hashable {
 /// rules without a host).
 enum BotRows {
     /// One row per bot, in registry order (creation order, as the desktop
-    /// sidebar lists them).
-    static func rows(_ inputs: [BotRowInput]) -> [BotRowVM] {
-        inputs.map(row)
+    /// sidebar lists them), each carrying the additional chats `chats`
+    /// classifies as its own (issue #227).
+    static func rows(_ inputs: [BotRowInput], chats: [BotChatRow] = []) -> [BotRowVM] {
+        inputs.map { row($0, chats: chats) }
     }
 
-    static func row(_ input: BotRowInput) -> BotRowVM {
+    static func row(_ input: BotRowInput, chats: [BotChatRow] = []) -> BotRowVM {
         let threads = input.threads
         let conversation = input.conversation
-        let asking = (conversation?.needsInput == true ? 1 : 0) + threads.filter(\.activity.needsInput).count
-        let failed = (conversation?.failed == true ? 1 : 0) + threads.filter(\.activity.failed).count
+        let children = children(of: input, chats: chats)
+        // Everything the bot owns counts on its row: its main conversation,
+        // the additional chats under it, and the threads it started (ADR
+        // 0033/0045).
+        let asking = (conversation?.needsInput == true ? 1 : 0)
+            + threads.filter(\.activity.needsInput).count
+            + children.filter { $0.state == .needsInput }.count
+        let failed = (conversation?.failed == true ? 1 : 0)
+            + threads.filter(\.activity.failed).count
+            + children.filter { $0.state == .failed }.count
         let running = threads.filter(\.activity.working).count
-        let unseen = (conversation?.unseen == true ? 1 : 0) + threads.filter(\.activity.unseen).count
+            + children.filter { $0.state == .working }.count
+        // The row's second line counts threads, not the chats under it: a
+        // working chat is the chat's own state, not a thread of the bot's.
+        let runningThreads = threads.filter(\.activity.working).count
+        let unseen = (conversation?.unseen == true ? 1 : 0)
+            + threads.filter(\.activity.unseen).count
+            + children.filter(\.unseen).count
         let workingNow = running > 0 || conversation?.working == true
 
         let state: BotRowVM.State
@@ -187,18 +259,95 @@ enum BotRows {
             conversationChatId: input.conversationChatId,
             archived: input.archived,
             lastActivity: conversation?.lastActivity ?? 0,
-            runningThreads: running,
+            runningThreads: runningThreads,
             state: state,
             badge: badge,
-            colorIndex: colorIndex(for: input.botId)
+            colorIndex: colorIndex(for: input.botId),
+            children: children
+        )
+    }
+
+    /// The bot's additional user-facing chats, newest first: the rows the
+    /// home tree draws under its row (issue #227, ADR 0045).
+    ///
+    /// The main conversation is the bot's row itself, so it is never one of
+    /// these, and a thread the bot started is never a row at all (ADR 0043).
+    /// The order is the chats' own: last activity, newest first, then id —
+    /// the same rule the Chats list uses, so no second grouping rule exists.
+    static func children(of input: BotRowInput, chats: [BotChatRow]) -> [BotChildRowVM] {
+        let candidates = chats.filter { chat in
+            chat.botId == input.botId
+                && chat.isBotUserChat
+                && !chat.isBotConversation
+                && chat.id != input.conversationChatId
+        }
+        return candidates
+            .sorted { a, b in
+                a.activity.lastActivity == b.activity.lastActivity
+                    ? a.id < b.id
+                    : a.activity.lastActivity > b.activity.lastActivity
+            }
+            .map { child($0, online: input.deviceOnline, chats: chats) }
+    }
+
+    static func child(_ chat: BotChatRow, online: Bool, chats: [BotChatRow]) -> BotChildRowVM {
+        // What it runs now, as the synced rows know it: the chats reporting
+        // to it that are at work (a delegated subagent, a thread it started).
+        // The bot's own threads report to its main conversation, so they stay
+        // on the bot's row.
+        let running = chats.filter { $0.parentChatId == chat.id && $0.activity.working }.count
+        var subline = chat.harness.map { harness in
+            chat.deviceName.map { "\(harness) @ \($0)" } ?? harness
+        } ?? chat.deviceName ?? ""
+        if online, running > 0 {
+            subline += " · \(running) thread\(running == 1 ? "" : "s")"
+        }
+        let state: BotRowVM.State
+        let badge: BotRowVM.Badge?
+        if !online {
+            // Nothing on an offline host's row can be acted on from here: no
+            // count, and its second line says when it was last known.
+            state = .offline
+            badge = nil
+            subline = chat.timeLabel
+        } else {
+            if chat.activity.needsInput {
+                state = .needsInput
+            } else if chat.activity.failed {
+                state = .failed
+            } else if chat.activity.working {
+                state = .working
+            } else {
+                state = .idle
+            }
+            if chat.activity.failed {
+                badge = .failed(1)
+            } else if chat.activity.needsInput {
+                badge = .needsInput(1)
+            } else if chat.activity.unseen {
+                badge = .unread(1)
+            } else {
+                badge = nil
+            }
+        }
+        return BotChildRowVM(
+            id: chat.id,
+            title: chat.title,
+            subline: subline,
+            state: state,
+            badge: badge,
+            unseen: chat.activity.unseen,
+            timeLabel: chat.timeLabel,
+            lastActivity: chat.activity.lastActivity
         )
     }
 
     /// Whether a chat belongs in the ordinary Chats lists. A bot's
-    /// conversation is its bot's row, and a thread it started is that row's
-    /// count — neither is a chat of the person's own.
-    static func listsAmongChats(isBotConversation: Bool, isBotChildThread: Bool) -> Bool {
-        !isBotConversation && !isBotChildThread
+    /// conversation is its bot's row, an additional chat of its hangs under
+    /// that row (issue #227), and a thread it started is that row's count —
+    /// none of them is a chat of the person's own.
+    static func listsAmongChats(isBotConversation: Bool, isBotUserChat: Bool, isBotChildThread: Bool) -> Bool {
+        !isBotConversation && !isBotUserChat && !isBotChildThread
     }
 
     /// Its conversation's state, from the synced chat row's host-reported
