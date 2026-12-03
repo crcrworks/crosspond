@@ -20,8 +20,8 @@
 --                                         action under the pointer, ⌘N while
 --                                         ⌘ is held, as wide as the wider
 --   SessionRow.pr_badge(pr)               its pull request
---   SessionRow.subagents(n)               threads running under it, in its
---                                         working ring
+--   SessionRow.subagents(n)               threads running under it, beside its
+--                                         background mark
 --   SessionRow.unread(n)                  messages it has that you haven't read
 --   SessionRow.on_tree(body, tree, lead)  under a group: a branch off the
 --                                         group's trunk
