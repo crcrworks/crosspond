@@ -12,11 +12,14 @@
   [0021](0021-lightweight-workflows.md) (workflows),
   [0022](0022-one-bot-s-settings-and-every-bot-s.md) (settings),
   [0022](0022-task-entity.md) (tasks), [0023](0023-per-bot-capability.md),
-  [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md),
+  [0028](0028-one-stage-several-independent-executions.md) (one stage, several
+  executions), [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md),
   [0029](0029-tasks-are-shown-where-the-work-is.md),
+  [0030](0030-a-thread-runs-where-it-was-placed.md) (placement),
   [0030](0030-a-child-runs-the-model-its-role-names.md) (role-named model),
   [0030](0030-a-verdict-scores-its-rubric-and-a-child-reports-findings.md)
-  (verdict), [0037](0037-a-bot-is-an-identity-a-chat-a-conversation-a-thread-work.md)
+  (verdict), [0034](0034-a-bot-pane-s-model-rows-say-values.md) (the pane's
+  model rows), [0037](0037-a-bot-is-an-identity-a-chat-a-conversation-a-thread-work.md)
 - Supersedes in part:
   [0021](0021-a-thread-runs-a-registered-model-entry.md) — a purpose label stops
   being how a role is routed (the registry stays as the model catalog a subbot's
@@ -201,20 +204,30 @@ is kept.
 | [0025](0025-output-contracts-and-a-separated-judgment.md) | A stage hands over a deliverable; a judgment comes from another context, built by the engine as a read-only chat | Superseded in part: the reviewer subbot's thread replaces the constructed judging chat; the deliverable contracts, the verdict-as-a-row and "the context that did the work cannot judge it" are kept and strengthened (decision 8 above) | #240 |
 | [0026](0026-a-shared-bot-default-above-the-harnesss-own.md) | A bot's own turns resolve pinned binding → shared bot default → harness default; a thread resolves the registry's `default` | Amended in part: the bot half holds; the thread half resolves the `worker` subbot, whose model configuration defaults to inherit-parent — so the shared thread default stops being the resolver and the registry stays a catalog | #239 |
 | [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md) | The pane's Model group edits the bot's thread models (its own `default` and purpose labels) | Amended: the pane's rows become role assignment (which subbot fills which role); each subbot's model is edited where the subbot is managed | #241 |
-| [0029](0029-tasks-are-shown-where-the-work-is.md) | A task is a chip over the composer; the pane's task detail is a read | Holds in mechanism; the task detail's read becomes the woven timeline of the implement and review threads | #242 |
+| [0028 one stage](0028-one-stage-several-independent-executions.md) | A stage fans out into engine-built child chats, and the machine joins them | Amended in part: the judging context this ADR describes gives way to the reviewer subbot's thread; the fan-out, each child's own report and the join hold | #240 |
+| [0029](0029-tasks-are-shown-where-the-work-is.md) | A task's chip strip over the composer (already superseded by 0034's deck) and the pane's Tasks card; the task detail is a read | Holds; what 0046 changes is the task detail's read, which becomes the woven timeline of the implement and review threads | #242 |
+| [0030 placed](0030-a-thread-runs-where-it-was-placed.md) | A thread is hosted on the device named at birth, is never moved, and a projectless thread finds the bot's home there | Amended in part: placement still decides where the run happens, but the host must also find the subbot's identity — its home, memory and skills — there; the cross-device answer belongs to #239 | #239 |
 | [0030 role model](0030-a-child-runs-the-model-its-role-names.md) | A fan-out child or judge runs the model its purpose label names, resolved through the registry | Amended: a role is filled by a subbot and the subbot configures its model; the registry is the catalog that configuration picks from. Fan-out children keep their per-child naming until #243 migrates it | #239, #243 |
 | [0030 verdict](0030-a-verdict-scores-its-rubric-and-a-child-reports-findings.md) | A verdict scores its rubric and a child reports findings; the verdict row is the record | Amended: the row also records the thread and the reviewer subbot that wrote it, which is what makes the identity structural | #240 |
+| [0034 pane rows](0034-a-bot-pane-s-model-rows-say-values.md) | The pane's Model rows say values, not the resolution rule | Amended via 0028: when those rows become role assignment, the same rule transfers — each row says the value it holds (which subbot fills the role) | #241 |
 | [0037](0037-a-bot-is-an-identity-a-chat-a-conversation-a-thread-work.md) | A bot owns identity; a chat is a conversation; a thread is work, and a bot's threads run the bot's identity | Amended: a bot owns chats and identity as before, but a thread's actor is a subbot; a subbot never owns a user-facing chat. The bot's own conversations keep running the bot's identity | #239 |
 
 **Hold unchanged, deliberately.** [0004](0004-bot-layer-attachment-and-reactivity.md)
 (a bot's identity is assembled from its layer), [0005](0005-bot-turn-queue-and-wake-labels.md)
 (the durable turn queue — the subbot's passing rides it), [0007](0007-bot-mentions.md),
 [0008](0008-bot-to-bot-mail.md) (loose mail between bots),
+[0011](0011-a-bot-conversations-model-picker-reads-its-binding.md) (a bot's own
+conversation picker still reads and writes the bot's binding; what a thread's
+picker edits under a subbot is #239/#241's to say),
 [0015](0015-bot-threads-ride-the-native-subagents-tray.md) (a thread is a child chat
 in the native tray), [0021 speakers](0021-a-bots-conversation-is-speakers-drawn-as-cards.md)
 (two voices in one chat are speaker cards — the woven timeline reuses it),
 [0024](0024-cards-keep-a-rhythm-and-mail-cards-no-note.md), [0027](0027-a-question-between-bots-is-a-durable-expectation.md)
-(a question between bots is a durable expectation), [0032](0032-a-bot-conversation-reads-as-speakers-and-its-machinery-folds-backstage.md),
+(a question between bots is a durable expectation),
+[0031](0031-a-fan-out-child-runs-where-the-caller-says.md) (a fan-out child is
+still an engine-built chat whose `cwd` the caller names; #240 changes the
+implement/review path, not fan-out, and #243 revisits label-named children),
+[0032](0032-a-bot-conversation-reads-as-speakers-and-its-machinery-folds-backstage.md),
 [0034](0034-the-composers-deck-lists-tasks-beside-the-threads.md),
 [0036](0036-a-collaboration-is-a-shared-thread-whose-runs-speak-as-a-member.md)
 (a collaboration's runs speak as a bot member; whether a subbot may be a member
@@ -262,8 +275,9 @@ an owner:
 - **#239**: the subbot row (id, name, handle, scope, model configuration with the
   inherit-parent option, instructions, memory root, skills, capabilities), where
   its home and memory live on a device, how a shared subbot's home works when the
-  bots that bind it live on different devices, the done state, and the
-  "refused by name" rules.
+  bots that bind it live on different devices — and when a thread is placed on
+  another device (ADR 0030), which must find the subbot's home there — the done
+  state, and the "refused by name" rules.
 - **#240**: which chat starts the review thread and how the evidence and the
   verdict travel as turns, the exact tool set each role's thread is offered, how
   the review thread persists across rounds, and how a task's two threads are

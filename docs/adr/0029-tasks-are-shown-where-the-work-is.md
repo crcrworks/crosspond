@@ -9,9 +9,10 @@
 - Builds on: 0022 (a task holds the threads), 0021 (a task's stage), 0016 (the
   bot's own pane), 0015 (a bot's threads are child chats)
 - Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
-  the chips and the pane's Tasks card hold their mechanism; the task detail's
-  read becomes the woven timeline of the implement and review threads (issue
-  #242).
+  what it touches is the task detail's read, which becomes the woven timeline of
+  the implement and review threads (issue #242). The composer's chip strip this
+  ADR recorded was already superseded by
+  [0034](0034-the-composers-deck-lists-tasks-beside-the-threads.md).
 
 ## Context
 
