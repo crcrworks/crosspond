@@ -292,6 +292,64 @@ test("a working chat's spinner takes the row's corner, and the unread count besi
 	expect(app:error()).to_be(nil)
 end)
 
+test("a done check steps aside where the unread count already says it", function()
+	local app = shapes()
+	-- (Umi's wiki chat at rest: its two unread messages are the last mark on
+	-- its row, and its corner's 16-point slot is empty. Its turn ending unseen
+	-- would draw the done check beside the count that already says the same
+	-- thing (issue #226).)
+	local chat = box(app, "#bot-chat-bot-umi-2")
+	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
+	expect(app:has('#bot-chat-bot-umi-2 >> role:group "Completed"')).to_be(false)
+	app:command("fixture.umi_chat_done")
+	app:frames(30)
+	-- (The check is not drawn, and neither the count nor the row moves for the
+	-- mark that is not there.)
+	expect(app:has('#bot-chat-bot-umi-2 >> role:group "Completed"')).to_be(false)
+	expect(box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"').x).to_be(badge.x)
+	expect(box(app, "#bot-chat-bot-umi-2").x).to_be(chat.x)
+	-- (Its slot is still held: under the pointer its archive takes the same
+	-- corner a spinner does, at the row's trailing inset, and the count beside
+	-- it stays put (issues #222, #223 and #226).)
+	app:hover("#bot-chat-bot-umi-2")
+	app:frames(10)
+	local archive = box(app, '#bot-chat-bot-umi-2 >> role:button "Archive"')
+	expect(archive.x + archive.w).to_be(chat.x + chat.w - 8 + 3)
+	expect(box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"').x).to_be(badge.x)
+	app:hover("#bot-branch-umi")
+	app:frames(10)
+	-- (All read, nothing else says it: the check is drawn, in that same slot,
+	-- 16 points ending at the row's trailing inset.)
+	app:command("fixture.umi_chat_all_read")
+	app:frames(30)
+	expect(app:has('#bot-chat-bot-umi-2 >> ~"2 unread messages"')).to_be(false)
+	local done = box(app, '#bot-chat-bot-umi-2 >> role:group "Completed"')
+	expect(done.w).to_be(16)
+	local whole = box(app, "#bot-chat-bot-umi-2")
+	expect(done.x + done.w).to_be(whole.x + whole.w - 8)
+	-- (The bot's own row keeps the same rule: its conversation done with
+	-- unread messages is the same news twice, so its corner's check steps
+	-- aside and the `+` it stands inside does not move.)
+	local row = box(app, '#bot-branch-umi >> role:button "Umi"')
+	local plus = box(app, "#bot-new-chat-umi")
+	app:command("fixture.umi_main_done_unread")
+	app:frames(30)
+	expect(app:has('#bot-corner-umi >> role:group "Completed"')).to_be(false)
+	expect(image_y(app, "#bot-corner-umi", 14)).to_be(nil)
+	expect(app:has('#bot-branch-umi >> ~"2 unread messages"')).to_be(true)
+	expect(box(app, "#bot-corner-umi").w).to_be(14)
+	local held = box(app, "#bot-new-chat-umi")
+	expect(held.x).to_be(plus.x)
+	expect(held.x + held.w).to_be(row.x + row.w - 8)
+	-- (Read, the check is the only mark that says the turn ended unseen.)
+	app:command("fixture.umi_main_done_read")
+	app:frames(30)
+	expect(image_y(app, "#bot-corner-umi", 14) ~= nil).to_be(true)
+	expect(box(app, "#bot-corner-umi").w).to_be(14)
+	expect(box(app, "#bot-new-chat-umi").x).to_be(plus.x)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a bot's own spinner stands just inside the `+` that ends its row", function()
 	local app = shapes()
 	-- (Umi at rest: its corner is the empty slot just inside the `+` that

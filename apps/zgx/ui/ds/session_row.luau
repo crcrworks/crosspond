@@ -250,6 +250,15 @@ function M.Corner(props: CornerProps): Node
 		return nil
 	end
 	local action = props.action
+	-- (Its unread count and the done state's check are the same news twice:
+	-- the count says the person has not read this chat, and the check says the
+	-- turn that ended it has not been seen. Where the count is showing, the
+	-- check steps aside; its 16 points stay held, so the count, the words and
+	-- whatever takes the corner under the pointer do not move (issue #226).)
+	local function standing_shown(): boolean
+		local s = props.cur()
+		return not ((s.unread or 0) > 0 and s.status == "done")
+	end
 	return ui.overlay {
 		shrink = 0,
 		relative = true,
@@ -262,7 +271,7 @@ function M.Corner(props: CornerProps): Node
 				return if (action ~= nil and hovered:get()) or jump() ~= nil then 0 else 1
 			end,
 			pointer_events = "none",
-			M.standing(props.cur),
+			ui.show(standing_shown, M.standing(props.cur)),
 		},
 		ui.show(
 			function(): boolean
