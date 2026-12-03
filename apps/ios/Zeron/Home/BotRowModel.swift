@@ -142,6 +142,9 @@ struct BotChatRow: Hashable {
     let isBotChildThread: Bool
     /// The chat it reports to (a thread's is the bot's conversation).
     let parentChatId: String?
+    /// Put away by the person: no longer drawn in the tree (the desktop reads
+    /// only non-archived chats), but still theirs to find in Archived.
+    let archived: Bool
     let activity: BotActivity
     let timeLabel: String
 }
@@ -274,11 +277,14 @@ enum BotRows {
     /// these, and a thread the bot started is never a row at all (ADR 0043).
     /// The order is the chats' own: last activity, newest first, then id —
     /// the same rule the Chats list uses, so no second grouping rule exists.
+    /// An archived chat is not one of these: like the desktop tree, the branch
+    /// reads only chats still in play (it stays reachable from Archived).
     static func children(of input: BotRowInput, chats: [BotChatRow]) -> [BotChildRowVM] {
         let candidates = chats.filter { chat in
             chat.botId == input.botId
                 && chat.isBotUserChat
                 && !chat.isBotConversation
+                && !chat.archived
                 && chat.id != input.conversationChatId
         }
         return candidates
@@ -348,6 +354,15 @@ enum BotRows {
     /// none of them is a chat of the person's own.
     static func listsAmongChats(isBotConversation: Bool, isBotUserChat: Bool, isBotChildThread: Bool) -> Bool {
         !isBotConversation && !isBotUserChat && !isBotChildThread
+    }
+
+    /// Whether a chat belongs in the Archived shelf. An additional chat of a
+    /// bot keeps that shelf: once archived it leaves the tree (issue #227),
+    /// and this is where the person still finds it. The bot's main
+    /// conversation stays its bot's row, and a thread it started is never a
+    /// row at all (ADR 0043).
+    static func listsAmongArchived(isBotConversation: Bool, isBotUserChat: Bool, isBotChildThread: Bool) -> Bool {
+        !isBotConversation && !isBotChildThread
     }
 
     /// Its conversation's state, from the synced chat row's host-reported

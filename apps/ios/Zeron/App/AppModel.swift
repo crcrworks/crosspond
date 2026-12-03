@@ -658,7 +658,9 @@ final class AppModel {
         page.projectGroups = Self.projectGroups(chats, page.sessions, projects: ws.projects)
         rawProjects = ws.projects
         for r in ws.archived where all[r.id] == nil { all[r.id] = r }
-        let archivedVMs = ws.archived.filter(Self.listsAmongChats).map(Self.vm)
+        // An archived additional chat of a bot leaves the tree, so the shelf
+        // keeps it (issue #227): otherwise archiving it would lose it.
+        let archivedVMs = ws.archived.filter(Self.listsAmongArchived).map(Self.vm)
         let botVMs = Self.botRows(ws.bots, devices: ws.devices, rows: all, ledgers: botThreads)
         // Which of the hosts those rows live on answer at all: presence is a
         // heartbeat, and a host that stopped beating keeps its last rows.
@@ -725,6 +727,7 @@ final class AppModel {
                 isBotUserChat: row.isBotUserChat,
                 isBotChildThread: row.isBotChildThread,
                 parentChatId: row.parentChatId,
+                archived: row.archived,
                 activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000),
                 timeLabel: row.timeLabel
             )
@@ -779,6 +782,17 @@ final class AppModel {
     /// chats (issue #227, ADR 0045).
     static func listsAmongChats(_ row: SessionRow) -> Bool {
         BotRows.listsAmongChats(
+            isBotConversation: row.isBotConversation,
+            isBotUserChat: row.isBotUserChat,
+            isBotChildThread: row.isBotChildThread
+        )
+    }
+
+    /// Whether a chat is listed under Archived: an additional chat of a bot
+    /// keeps that shelf, so archiving it does not lose its only phone surface
+    /// (issue #227).
+    static func listsAmongArchived(_ row: SessionRow) -> Bool {
+        BotRows.listsAmongArchived(
             isBotConversation: row.isBotConversation,
             isBotUserChat: row.isBotUserChat,
             isBotChildThread: row.isBotChildThread

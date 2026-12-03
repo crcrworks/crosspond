@@ -113,6 +113,7 @@ final class BotRowTests: XCTestCase {
         main: Bool = false,
         thread: Bool = false,
         parent: String? = nil,
+        archived: Bool = false,
         activity: BotActivity = BotActivity(),
         time: String = "1h"
     ) -> BotChatRow {
@@ -126,6 +127,7 @@ final class BotRowTests: XCTestCase {
             isBotUserChat: userChat,
             isBotChildThread: thread,
             parentChatId: parent,
+            archived: archived,
             activity: activity,
             timeLabel: time
         )
@@ -249,15 +251,41 @@ final class BotRowTests: XCTestCase {
     }
 
     /// A bot's execution thread is never a row of the home tree (ADR 0043).
+    /// The bot's own threads reach the row through `input.threads` (the
+    /// synced thread chats plus the host ledger `AppModel` folds into it); the
+    /// chat rows only feed the children, and this one is not drawn there.
     func testBotExecutionThreadsAreNeverRows() {
         let chats = [
             chat("chat_main", userChat: true, main: true),
             chat("chat_thread", thread: true, parent: "chat_main", activity: BotActivity(working: true)),
         ]
-        let row = BotRows.row(input(), chats: chats)
+        let row = BotRows.row(input(threads: [thread("running", chat: "chat_thread")]), chats: chats)
         XCTAssertTrue(row.children.isEmpty)
         XCTAssertEqual(row.state, .working)
         XCTAssertEqual(row.runningThreads, 1)
+    }
+
+    /// Archiving an additional chat takes it out of the branch, as it does on
+    /// the desktop tree: the bot's row must not keep drawing a chat the person
+    /// put away, nor count its attention.
+    func testArchivedChatLeavesTheBranch() {
+        let chats = [
+            chat("chat_live", userChat: true, activity: BotActivity(needsInput: true, lastActivity: 10)),
+            chat("chat_put_away", userChat: true, archived: true, activity: BotActivity(needsInput: true, lastActivity: 20)),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        XCTAssertEqual(row.children.map(\.id), ["chat_live"])
+        XCTAssertEqual(row.badge, .needsInput(1))
+    }
+
+    /// The Archived shelf keeps an additional bot chat, so archiving it does
+    /// not lose its only phone surface; the bot's conversation stays its row
+    /// and a thread stays a count.
+    func testArchivedShelfKeepsAnAdditionalChat() {
+        XCTAssertTrue(BotRows.listsAmongArchived(isBotConversation: false, isBotUserChat: true, isBotChildThread: false))
+        XCTAssertTrue(BotRows.listsAmongArchived(isBotConversation: false, isBotUserChat: false, isBotChildThread: false))
+        XCTAssertFalse(BotRows.listsAmongArchived(isBotConversation: true, isBotUserChat: true, isBotChildThread: false))
+        XCTAssertFalse(BotRows.listsAmongArchived(isBotConversation: false, isBotUserChat: false, isBotChildThread: true))
     }
 
     // MARK: Words

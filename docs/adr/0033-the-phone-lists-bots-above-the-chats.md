@@ -88,9 +88,14 @@ user-facing chats hang under it:
   the phone does not claim live state it cannot verify.
 - Every bot-owned chat (`is_bot_conversation`, `is_bot_user_chat`,
   `is_bot_child_thread`) stays out of the Chats lists — pinned, sections,
-  recent, project groups, projectless and archived — through one predicate,
+  recent, project groups and projectless — through one predicate,
   `BotRows.listsAmongChats`. Search still asks the engine, but a bot-owned
   result names its bot instead of reading as one of the person's own chats.
+- An archived additional chat leaves the branch, as it leaves the desktop
+  tree, and the Archived shelf keeps it (`BotRows.listsAmongArchived`): the
+  shelf is where the person finds what they put away, so archiving a bot's
+  chat does not lose its only phone surface. The bot's main conversation stays
+  its bot's row, and a thread it started stays a count.
 
 The rest of this ADR stands: the phone makes no bot, and a bot's row is drawn
 from its registry row plus what this device already syncs.

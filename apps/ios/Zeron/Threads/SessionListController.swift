@@ -254,10 +254,16 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 let shown = collapsed ? Array(b.children.prefix(BotChildRowVM.shownWhenCollapsed)) : b.children
                 let rest = b.children.count - shown.count
                 for (i, child) in shown.enumerated() {
-                    if let old = botChildren[child.id], old != child { changed.append(.botChild(child.id)) }
+                    // The branch closes on the last row drawn under the bot. A
+                    // child that starts or stops being last is redrawn even
+                    // when its own row did not change, or the hairline would
+                    // keep closing in the old place (issue #227).
+                    let last = rest == 0 && i == shown.count - 1
+                    if let old = botChildren[child.id], old != child || botChildLast.contains(child.id) != last {
+                        changed.append(.botChild(child.id))
+                    }
                     nextBotChildren[child.id] = child
-                    // The branch closes on the last row drawn under the bot.
-                    if rest == 0, i == shown.count - 1 { nextBotLast.insert(child.id) }
+                    if last { nextBotLast.insert(child.id) }
                     items.append(.botChild(child.id))
                 }
                 if rest > 0 {
