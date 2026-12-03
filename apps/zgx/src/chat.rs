@@ -9208,6 +9208,120 @@ mod tests {
         assert_eq!(split_comments(plain), (plain.to_owned(), Vec::new()));
     }
 
+    /// One or two Japanese characters through everything a sent row shapes —
+    /// attachments, comments, quotes, annotations. #272's panic ("end byte
+    /// index 5 is out of bounds for string of length 3") is a byte offset
+    /// read as another string's; a prompt this short is where it would show.
+    #[test]
+    fn a_prompt_of_a_japanese_character_or_two_is_shaped() {
+        for words in ["あ", "あい", "漢", "…"] {
+            let (rest, paths) = split_attachments(words);
+            assert_eq!((rest.as_str(), paths), (words, Vec::<String>::new()));
+            let (rest, comments) = split_comments(&rest);
+            assert!(comments.is_empty(), "{rest}");
+            let (rest, quotes) = split_quotes(&rest);
+            assert!(quotes.is_empty(), "{rest}");
+            let (body, picks) = split_annotations(&rest);
+            assert_eq!((body.as_str(), picks.len()), (words, 0));
+        }
+        // A pick whose page, element and words are Japanese, after words of
+        // one character: the token is read out and the words stay.
+        let hex: String = r#"{"index":2,"element":"ボタン","url":"https://example.com/あ","text":"送信"}"#
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sent = format!("あ\n[あ](zeron-annotation:{hex})");
+        let (rest, paths) = split_attachments(&sent);
+        assert_eq!((rest.as_str(), paths), (sent.as_str(), Vec::<String>::new()));
+        let (rest, comments) = split_comments(&rest);
+        assert!(comments.is_empty());
+        let (rest, quotes) = split_quotes(&rest);
+        assert!(quotes.is_empty());
+        let (body, picks) = split_annotations(&rest);
+        assert!(body.starts_with('あ'), "{body}");
+        assert!(!body.contains("zeron-annotation"), "{body}");
+        assert_eq!(picks.len(), 1);
+        assert_eq!((picks[0].index, picks[0].element.as_str(), picks[0].words.as_str()), (2, "ボタン", "送信"));
+        let chip = annotation_chip(&picks[0]);
+        assert_eq!(chip.field("name").map(crate::auth::text).as_deref(), Some("example.com/あ"));
+        assert_eq!(chip.field("meta").map(crate::auth::text).as_deref(), Some("Annotation 2 · 送信"));
+        // A passage quoted in reply: a place and its words of one character each.
+        let chip = quote_chip("あ", "い");
+        assert_eq!(chip.field("name").map(crate::auth::text).as_deref(), Some("あ"));
+        assert_eq!(chip.field("meta").map(crate::auth::text).as_deref(), Some("い"));
+    }
+
+    /// A chat written a Japanese character or two at a time: the real chat
+    /// screen (ui/chat_fixture.luau) lays out and shapes its rows — the bot's
+    /// name, prompts, a reply's words, a thought, a command and a markdown
+    /// table — without a panic (issue #272: a contained render panic came to
+    /// the person as "Something went wrong: end byte index 5 is out of bounds
+    /// for string of length 3", and short non-ASCII rows are where it shows).
+    #[test]
+    fn a_chat_written_a_japanese_character_or_two_at_a_time_renders() {
+        use serde_json::{Value as Json, json};
+        let at = std::sync::atomic::AtomicI64::new(1_794_000_000_000);
+        let row = |role: &str, parts: Vec<Json>| {
+            let at = at.fetch_add(60_000, std::sync::atomic::Ordering::Relaxed);
+            crate::chat::built_entry(
+                &json!({
+                    "id": format!("j{at}"),
+                    "role": role,
+                    "status": "complete",
+                    "parts": parts,
+                    "createdAt": at,
+                    "durationMs": 90_000,
+                }),
+                "doc",
+                None,
+                Some("Opus"),
+                Some("あ"),
+            )
+            .expect("a row")
+        };
+        let text = |id: &str, words: &str| json!({ "id": id, "kind": "text", "text": words });
+        let rows = vec![
+            row("user", vec![text("u1", "あ")]),
+            row(
+                "assistant",
+                vec![
+                    json!({ "id": "t1", "kind": "reasoning", "text": "あ" }),
+                    text("x1", "あい"),
+                ],
+            ),
+            row("user", vec![text("u2", "漢")]),
+            row(
+                "assistant",
+                vec![
+                    text(
+                        "x2",
+                        "あ\n\n| あ | い |\n| --- | --- |\n| う | え |\n\n- あ\n- あい\n\n```\nあい\n```\n\n**あ**と`い`",
+                    ),
+                    json!({ "id": "w1", "kind": "tool", "call": { "kind": "exec", "command": "echo あ" }, "output": "あ", "exitCode": 0 }),
+                    text("x3", "あい"),
+                ],
+            ),
+            row("user", vec![text("u3", &"あ".repeat(200))]),
+        ];
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/chat_fixture.luau");
+        let mut app =
+            zgx_script::testing::TestApp::with_spare_time(move |runtime| ScriptHost::new(runtime, fixture));
+        app.ui.scene.borrow_mut().resize(960., 700.);
+        app.frames(20);
+        assert!(app.host.run_command("go_s7"), "the fixture's chat opens");
+        for _ in 0..20 {
+            app.spend_spare_time();
+            app.frame();
+        }
+        app.host.shared("chat.messages", Value::Nil).set(Value::List(rows.into()));
+        for _ in 0..60 {
+            app.spend_spare_time();
+            app.frame();
+        }
+        let tree = app.tree();
+        assert!(tree.contains("あい"), "the reply's words show:\n{tree}");
+    }
+
     #[test]
     fn comments_on_a_diff_part_from_the_prompt_with_their_sides_and_ranges() {
         // As screens/chat/comments writes them (production's

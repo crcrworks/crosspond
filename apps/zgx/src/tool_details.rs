@@ -501,4 +501,23 @@ mod tests {
         assert_eq!(value.field("trimmed"), Some(&Value::Bool(true)));
         assert!(matches!(value.field("exit_code"), Some(Value::Num(n)) if *n == 1.0));
     }
+
+    /// A tool row's output of one or two Japanese characters stays whole, and
+    /// a long one is cut on its own character boundaries — never at a byte
+    /// offset counted on another string (#272).
+    #[test]
+    fn a_japanese_line_is_cut_on_its_own_boundaries() {
+        for line in ["あ", "あい", "漢", "…"] {
+            assert_eq!(cut(line), line);
+            let value = output_value(line, 1).expect("a line");
+            let Some(Value::List(lines)) = value.field("lines") else { panic!("no lines") };
+            assert_eq!(lines.len(), 1);
+            assert_eq!(crate::auth::text(&lines[0]), line);
+        }
+        let long = "あ".repeat(LINE_MAX_CHARS + 1);
+        let cut_line = cut(&long);
+        assert_eq!(cut_line.chars().count(), LINE_MAX_CHARS + 1);
+        assert!(cut_line.ends_with('…'));
+        assert!(cut_line.is_char_boundary(cut_line.len() - '…'.len_utf8()));
+    }
 }
