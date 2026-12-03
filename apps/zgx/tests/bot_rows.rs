@@ -114,7 +114,7 @@ fn a_bot_row_is_one_line_tall_with_its_content_centred() {
     let mut app = shell_with_bots();
     // (Issue #22. A bot's row is an activity row's height, not a session's
     // two-line one, and what it holds — its name, its handle beside it, its
-    // state badge, its corner — sits across its middle rather than at its
+    // state's glyph, its corner — sits across its middle rather than at its
     // top.)
     for (name, handle) in [("Sora", "@sora"), ("Umi", "@umi")] {
         let at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
@@ -183,8 +183,8 @@ fn identity(app: &mut TestApp, name: &str, handle: &str) -> (zgx::scene::Rect, z
 }
 
 /// The gap between the name's right edge and the handle's left, as the row
-/// lays them out: the row's own small gap (`space.tight`, 6), wherever the
-/// bot's state and its threads put the row's trailing edge.
+/// lays them out: the row's own small gap (`space.tight`, 6), whatever state
+/// the bot is in and however many threads it runs.
 fn identity_gap(app: &mut TestApp, name: &str, handle: &str) -> f32 {
     let (name_at, handle_at) = identity(app, name, handle);
     handle_at.x - (name_at.x + name_at.width)
@@ -361,22 +361,55 @@ fn a_click_on_a_bot_opens_its_conversation() {
 fn a_rows_state_is_its_conversations() {
     let mut app = shell_with_bots();
     // (Sora's conversation, made working: its own chat row, as the host
-    // publishes it.)
+    // publishes it. The row's corner wears its state's ring, and no word says
+    // it beside the glyph (issue #249) — the corner carries the state's name
+    // itself, as a chat row's corner does, so a reader still hears it.)
     assert!(app.host.run_command("fixture.sora_working"), "no command fixture.sora_working");
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(row(&mut app, "Sora").is_some(), "{}", app.tree());
+    let sora = row_of("Sora");
+    let corner = format!("{sora} >> #bot-corner-sora");
     assert!(
-        app.find("#shell-sidebar >> #sidebar-bots >> role:button \"Sora\" >> \"Working\"").is_some(),
-        "the bot's state badge:\n{}",
+        app.find(&format!("{sora} >> role:text \"Working\"")).is_none(),
+        "the state is its glyph, not a word beside it:\n{}",
         app.tree()
     );
-    // Asking, the row says that instead.
+    assert!(
+        app.find(&format!("{sora} >> role:group \"Working\"")).is_some(),
+        "the corner names the state it draws:\n{}",
+        app.tree()
+    );
+    let held = app
+        .find(&corner)
+        .unwrap_or_else(|| panic!("no corner on Sora's row:\n{}", app.tree()));
+    assert!(
+        !app.ui.scene.borrow().children(held).is_empty(),
+        "the working ring stands in the corner:\n{}",
+        app.tree()
+    );
+    // Asking, the row's corner says that instead — the state's own glyph in
+    // the same 14-point slot — and still no word.
     assert!(app.host.run_command("fixture.sora_input"), "no command fixture.sora_input");
     app.frames(20);
     assert!(
-        app.find("#shell-sidebar >> #sidebar-bots >> role:button \"Sora\" >> \"Input\"").is_some(),
-        "the badge follows the conversation:\n{}",
+        app.find(&format!("{sora} >> role:text \"Input\"")).is_none(),
+        "the glyph follows the conversation, not a word:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{corner} >> role:img")).is_some(),
+        "the asking glyph stands in the corner:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{sora} >> role:group \"Awaiting Input\"")).is_some(),
+        "the corner's name follows the state:\n{}",
+        app.tree()
+    );
+    assert!(
+        (app.bounds(&corner).width - 14.).abs() < 1.,
+        "the corner keeps its 14-point slot:\n{}",
         app.tree()
     );
 }
@@ -422,10 +455,17 @@ fn a_bot_rows_context_is_not_a_ring() {
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     let sora = "#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"";
-    // (Its state is still the row's: the ring took nothing else with it.)
+    // (Its state is still the row's, drawn as its glyph alone: the corner's
+    // ring takes nothing else with it, and no word joins it (issue #249).)
+    let corner = format!("{sora} >> #bot-corner-sora");
     assert!(
-        app.find(&format!("{sora} >> \"Working\"")).is_some(),
-        "the bot's state badge:\n{}",
+        app.find(&format!("{sora} >> role:text \"Working\"")).is_none(),
+        "no word says the state beside its glyph:\n{}",
+        app.tree()
+    );
+    assert!(
+        (app.bounds(&corner).width - 14.).abs() < 1.,
+        "the corner's 14-point slot stands:\n{}",
         app.tree()
     );
     let row_id = app.find(sora).unwrap_or_else(|| panic!("no row for Sora:\n{}", app.tree()));
@@ -489,8 +529,9 @@ fn count_kind(app: &TestApp, root: zgx::scene::NodeId, kind: fn(&zgx::scene::Nod
 #[test]
 fn a_bots_corner_glyph_follows_its_state_in_place() {
     // (Issue #161: the corner read its kind once, as the row was built, so a
-    // bot first seen working wore its ring forever — the badge moved to Done
-    // beside a ring that still turned. The glyph follows the state now.)
+    // bot first seen working wore its ring forever — done's check joined it
+    // and no word was needed for the change. The glyph follows the state
+    // now, and it is the row's only word on it (issue #249).)
     let mut app = shell_with_bots();
     let sora = row_of("Sora");
     let id = app.find(&sora).unwrap_or_else(|| panic!("no row for Sora:\n{}", app.tree()));
@@ -500,8 +541,8 @@ fn a_bots_corner_glyph_follows_its_state_in_place() {
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(
-        app.find(&format!("{sora} >> \"Done\"")).is_some(),
-        "the badge says done:\n{}",
+        app.find(&format!("{sora} >> role:text \"Done\"")).is_none(),
+        "the check says done; no word joins it:\n{}",
         app.tree()
     );
     let done = count_kind(&app, id, svg);

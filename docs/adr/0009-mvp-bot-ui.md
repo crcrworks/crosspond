@@ -82,6 +82,13 @@ Three questions had no answer in the code:
    drawing under them. A compact row is unchanged: its name alone, one
    line, no handle.)*
 
+   *(Amended, issue #249: the state badge is gone. The row's corner draws the
+   state as its glyph alone — the working ring, the done check, an asking
+   dot — and the `+` is the row's last box in every state, so what trails
+   the identity no longer changes the row's width with the turn: the
+   running-thread pill, the unread count and the corner, in that order, the
+   corner just inside the `+`. See ADR 0051.)*
+
 2. **A bot's state is its conversation's, from the engine's own reading.**
    The row reads the chat row the sidebar already has (`status`,
    `context_tokens`, `context_window` of the open chat): working, waiting on
