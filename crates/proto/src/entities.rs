@@ -387,6 +387,16 @@ pub struct Chat {
     /// placeholder's shape instead (see `crates/engine/src/titles.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_auto: Option<bool>,
+    /// The number this chat was made with in its bot's placeholder name ("Ada
+    /// 2", issue #225), recorded when the chat is made so a rename to empty
+    /// puts this chat's own number back (issue #267) — not the count the bot
+    /// has by then, which would let clearing an older chat take a newer chat's
+    /// number. Counted from the bot's conversation as 1. Absent on chats the
+    /// engine never numbered (a person's own chat, a bot's main conversation)
+    /// and on rows written before numbers were recorded, which read as their
+    /// place among the bot's chats instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_chat_number: Option<u32>,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).

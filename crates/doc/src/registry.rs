@@ -2252,6 +2252,23 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Record the number a bot's chat was made with ("Ada 2", issue #225), so a
+    /// rename to empty puts that same number back rather than the bot's current
+    /// count (issue #267). Its own field, its own last write: a person's name
+    /// or the auto-titler's leaves it where it is.
+    pub fn set_chat_bot_number(&mut self, chat_id: &str, number: u32) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("botChatNumber", json!(number))]),
+        );
+        Ok(true)
+    }
+
     pub fn set_chat_archived(&mut self, chat_id: &str, archived: bool) -> Result<bool, DocError> {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);

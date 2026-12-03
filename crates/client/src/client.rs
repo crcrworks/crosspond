@@ -1018,6 +1018,7 @@ impl Client {
             sleep: None,
             bot_id: None,
             title_auto: None,
+            bot_chat_number: None,
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;

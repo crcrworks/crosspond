@@ -37,14 +37,23 @@ from the chat's content.
 
 2. **A bot's additional chat takes its generated placeholder back.** The
    engine writes the number that chat was made with — its own place among the
-   bot's chats, counted from the bot's conversation as 1, which is the count
-   `NewBotChat` used when it made the chat — through `rename_chat_auto`, the
-   same call `NewBotChat` names a chat with, so the formula lives in one
-   helper rather than two. The number is the chat's place, not how many chats
-   the bot has now: clearing an older chat must not write the newest chat's
-   number onto it, leaving two chats called "Ada 3". The placeholder carries
-   `titleAuto: true`, so the auto-titler may replace it once the chat has
-   content, exactly as it may for a chat just made (ADR 0049).
+   bot's chats, counted from the bot's conversation as 1 — through
+   `rename_chat_auto`, the same call `NewBotChat` names a chat with, so the
+   formula lives in one helper rather than two. That number is recorded on the
+   chat's row when the chat is made (`Chat.botChatNumber`: one past the highest
+   number the bot's chats carry), because the place a chat has in a list cannot
+   be recovered later: `createdAt` keeps milliseconds and a chat's id is a
+   random UUID, so two rows made in the same instant have no order of their
+   own, and a chat deleted since moves everyone after it. Taking the count the
+   bot has now would put the newest chat's number on an older one, leaving two
+   chats called "Ada 3"; numbering afresh from creation time would have the
+   same defect at the millisecond tie. The recorded number is not the chat's
+   identity — it is the words of a placeholder — but it is fixed, unique among
+   the bot's chats, and what the chat was made with; a row written before
+   numbers were recorded falls back to its place, conversation first, and that
+   place is recorded as its number. The placeholder carries `titleAuto: true`,
+   so the auto-titler may replace it once the chat has content, exactly as it
+   may for a chat just made (ADR 0049).
 
 3. **Every other chat is left with no title at all.** `clear_chat_title`
    writes `title` and `titleAuto` away as absent fields (a clocked LWW write
@@ -65,8 +74,12 @@ from the chat's content.
 ## Consequences
 
 - `RegistryDoc::clear_chat_title` (and `WorkspaceHost::clear_chat_title`) are
-  new; `Mutate::RenameChat` with a blank title no longer reaches
+  new, as is `RegistryDoc::set_chat_bot_number` (the field `botChatNumber` on a
+  bot's chat row); `Mutate::RenameChat` with a blank title no longer reaches
   `rename_chat`.
+- A chat made before numbers were recorded has no number to take back: it
+  keeps its place among the bot's chats (conversation first, then creation
+  time), and that place is recorded as its number the first time it is needed.
 - A plain chat renamed to empty reads "New chat" until its next turn names it
   from its content — the name the content titler generates for it, not the
   name it happened to have before the person's rename, which is gone with the
@@ -77,8 +90,9 @@ from the chat's content.
   Android rename prompts); the engine's rule only applies to a blank title
   that reaches it.
 - Tests: `crates/engine/tests/bots.rs` (a bot's chat takes its placeholder
-  back — the number it was made with, while a newer chat keeps its own — marked
-  as one; a person's own chat ends untitled; the bot and the chat id stay put),
+  back — the number it was made with, even when the chats are made in the same
+  instant, while a newer chat keeps its own — marked as one; a person's own
+  chat ends untitled; the bot and the chat id stay put),
   `apps/zgx/ui/tests/bot_context_menu.test.luau` (the dialog's emptied field
   sends no name and the tree's row reads its bot and number), and
   `apps/zgx/src/shell_tests.rs` (the row's emptied field, in place).

@@ -844,6 +844,12 @@ pub(crate) struct RawChat {
     /// shape test; `Some(false)` means a real name landed.
     #[serde(default)]
     title_auto: Option<bool>,
+    /// The number this chat was made with (issue #267): the engine's placeholder
+    /// reads it ("Ada 2"), and a rename to empty writes it again rather than
+    /// counting the bot's chats afresh. Absent on rows written before numbers
+    /// were recorded, and on every chat the engine never numbered.
+    #[serde(default)]
+    bot_chat_number: Option<u32>,
 }
 
 /// A bot row as the registry stores it: the home directory is a path (the
@@ -1035,6 +1041,7 @@ impl From<RawChat> for Chat {
             }),
             bot_id: raw.bot_id,
             title_auto: raw.title_auto,
+            bot_chat_number: raw.bot_chat_number,
         }
     }
 }
@@ -1182,6 +1189,7 @@ mod tests {
             sleep: None,
             bot_id: None,
             title_auto: None,
+            bot_chat_number: None,
         }
     }
 

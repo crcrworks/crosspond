@@ -1651,11 +1651,21 @@ async fn a_chat_renamed_to_empty_takes_its_generated_name_back() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     rig.bot_with_instructions("ada", "Be terse.").await;
+    // Nothing spaces these apart: a chat keeps the number it was made with even
+    // when the rows land in the same millisecond, where creation time and a
+    // random id say nothing about which came first (issue #267).
     let second = rig.new_chat("ada").await;
-    // (A chat's place in the bot's chats is where it was made, so the clock
-    // below orders the two: they must not land in the same instant.)
-    tokio::time::sleep(Duration::from_millis(5)).await;
     let third = rig.new_chat("ada").await;
+    let number_of = |chat_id: &str| {
+        rig.core
+            .workspace
+            .chat(chat_id)
+            .unwrap()
+            .unwrap()
+            .bot_chat_number
+    };
+    assert_eq!(number_of(&second), Some(2), "its number, recorded with it");
+    assert_eq!(number_of(&third), Some(3), "one past the highest so far");
     assert_eq!(
         rig.core
             .workspace
@@ -1702,7 +1712,8 @@ async fn a_chat_renamed_to_empty_takes_its_generated_name_back() {
         "clearing an older chat does not take the newest chat's number"
     );
     // Each chat keeps the number it was made with, whatever the bot's count is
-    // now — the number is the chat's place, not how many chats the bot has.
+    // now — the number is the chat's own, recorded when it was made, not how
+    // many chats the bot has.
     rig.rpc(
         methods::MUTATE,
         json!({ "op": "renameChat", "chatId": third, "title": "Q3 close" }),
