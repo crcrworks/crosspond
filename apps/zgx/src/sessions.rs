@@ -1044,6 +1044,63 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             Ok(Value::record([("threads", Value::List(threads.into()))]))
         }
     });
+    // A bot conversation's collaboration threads (`ListCollaborations`): the
+    // shared threads it hosts — closed ones too — so the pane's lists and its
+    // archive show them beside the threads the bot started (issue #253). The
+    // engine filters by the collaboration's own chat, so the host conversation
+    // is filtered here. Read on demand (a chat opened, its rows moving), never
+    // polled: a closed thread's row keeps its place in the ledger.
+    host.async_action("sessions.collaborations", move |args| {
+        async move {
+            let chat = args.field("chat").map(text).unwrap_or_default();
+            if chat.is_empty() {
+                return Ok(Value::record([("collaborations", Value::List(Vec::new().into()))]));
+            }
+            let answer = engine::get().call("ListCollaborations", json!({})).await?;
+            let secs = |at: &serde_json::Value| {
+                Value::from(at.as_str().and_then(unix_seconds).map_or(0.0, |at| at as f64))
+            };
+            let rows: Vec<Value> = answer["collaborations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["hostChatId"].as_str() == Some(chat.as_str()))
+                .map(|c| {
+                    let members: Vec<Value> = c["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|m| {
+                            Value::record([
+                                ("id", Value::from(m["botId"].as_str().unwrap_or_default())),
+                                ("name", Value::from(m["name"].as_str().unwrap_or_default())),
+                                ("status", Value::from(m["status"].as_str().unwrap_or_default())),
+                            ])
+                        })
+                        .collect();
+                    Value::record([
+                        ("id", Value::from(c["id"].as_str().unwrap_or_default())),
+                        ("chat", Value::from(c["chatId"].as_str().unwrap_or_default())),
+                        ("host", Value::from(c["hostBotId"].as_str().unwrap_or_default())),
+                        ("hostChat", Value::from(c["hostChatId"].as_str().unwrap_or_default())),
+                        ("title", Value::from(c["title"].as_str().unwrap_or_default())),
+                        ("brief", Value::from(c["brief"].as_str().unwrap_or_default())),
+                        (
+                            "open",
+                            Value::Bool(c["status"].as_str() == Some("open") && c["closedAt"].is_null()),
+                        ),
+                        ("paused", Value::Bool(c["paused"].as_bool().unwrap_or(false))),
+                        ("turns", Value::from(c["botTurns"].as_u64().unwrap_or(0) as f64)),
+                        ("budget", Value::from(c["turnBudget"].as_u64().unwrap_or(0) as f64)),
+                        ("members", Value::List(members.into())),
+                        ("created", secs(&c["createdAt"])),
+                        ("closed", secs(&c["closedAt"])),
+                    ])
+                })
+                .collect();
+            Ok(Value::record([("collaborations", Value::List(rows.into()))]))
+        }
+    });
     // A bot conversation's tasks (`ListTasks`, ADR 0022): the units of work it
     // holds, with the threads doing each, the stage a workflow task walks and
     // whether it is still owed (issue #117). Read on demand (the conversation
