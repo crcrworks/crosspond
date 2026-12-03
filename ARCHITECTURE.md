@@ -386,8 +386,9 @@ say rather than a status label under its name: the pane's trailing corner is
 spent on the bot's own tools. The gear at the pane's top right swaps the same
 pane to the bot's settings — collapsible groups, each one card whose open
 content stands in from its edge under the group's hairline: profile, model
-(the bot's binding, then the thread default and the purpose labels its threads
-fall back to and may be named — below), MCP servers, skills (the agent's own
+(the bot's binding, then the roles its workflow threads run — the Roles rows
+below — then the thread default and the purpose labels its threads fall back to
+and may be named), MCP servers, skills (the agent's own
 list for this conversation, through `chat.invocations`), memory and
 automations — and the gear or the back control returns. The profile's name is
 a field (`RenameBot`); the model group's binding picker and effort write
@@ -398,7 +399,7 @@ under its name, so nothing scrolls sideways at the panel's 300 px least. An ordi
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
 
-### One bot's settings in its pane, every bot's in Settings → Bots (ADR 0022)
+### One bot's settings in its pane, every bot's in Settings → Bots, subbots in Settings → Subbots (ADR 0022, ADR 0046)
 The pane above is the per-bot surface; the cross-bot one is a settings page
 (`ui/screens/settings/bots.luau`, registered in `screens/settings/init.luau`
 as **Bots**). It lists every bot this profile knows — its face, `@handle`, the
@@ -435,17 +436,47 @@ same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
 cover the same ground over IPC/MCP, a label in any bot's scope included —
 `register_model` names `botId` there as the page does (ADR 0022).
 
+**Settings → Subbots** (`ui/screens/settings/subbots.luau`, registered beside
+**Bots** under Devices) lists the account's subbots as entities of their own
+(issue #241): each row its name, scope (every bot's, or one bot's own), the model
+it runs, its memory policy and whether it is read-only, with **Done** to retire
+it, and a form that makes another — the same `CreateSubbot` / `ConfigureSubbot` /
+`SetSubbotDone` the engine offers. It is a page rather than a fourth group in a
+bot's pane because a subbot belongs to the account, not to one bot: it is never
+in the person's bot list and has no conversation to type in, which is what the
+page says where **Bots** says a bot's own. Which bot runs which subbot is the
+bot's row, so the page and the pane read the same rows (`ListSubbots`,
+`WatchBots`) and write through the same calls (`SetBotRole` below).
+
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the registry computed,
 descriptions as functions, and the pane's thread models in a component over
 `models.registry` — a bot made while the app runs, or a label registered by a
 tool call, shows without reopening the page.
 
+**The pane assigns the subbot a workflow role runs** (issue #241, ADR 0046 §5).
+A bot's row carries its bindings (`Bot.roles`, one `RoleBinding {role,
+subbotId}` each), so the pane's rows and what a workflow thread actually runs
+are one fact rather than two. The rows are the roles this bot's workflow
+templates name; a pick writes the whole list (`SetBotRole {botId, role,
+subbot?}`), a name is resolved the way a spawn resolves one (id, unique id
+prefix, or name) and refused by name when this bot may not run it, and a role
+unassigned — or set back to the bot's own `worker` — runs the `worker`, since an
+unbound role and a worker binding would be one fact spelled twice. A binding
+whose subbot has since retired or been made unrunnable stays listed so it can be
+cleared, and the run refuses it by name, saying which role, which subbot and
+what it lacks, rather than falling back to the worker behind the person's back.
+The purpose labels keep their work — which model a thread runs — and say so
+where the roles are listed, so the two surfaces cannot read as competing
+answers to one question.
+
 **The pane edits its thread models, shared or its own** (issue #106, ADR 0028;
-its rows say values, ADR 0034). Its Model group is one section in two parts:
-**Bot**, the picker that writes the bot's binding, then **Thread**, the default
-and the purpose labels — each row a label and the composer's picker, which
-names the agent, so there is no Agent line and no harness row beside it. The
+its rows say values, ADR 0034). Its Model group is one section in three parts:
+**Bot**, the picker that writes the bot's binding, then **Roles**, the picker per
+role that names the subbot filling it (the bot's `worker` when it binds none),
+then **Thread**, the default and the purpose labels — each row a label and the
+composer's picker, which names the agent, so there is no Agent line and no
+harness row beside it. The
 rows say values, never how a model is resolved (issue #158): the default's
 control says **Not set** while this bot pins no default of its own, and the
 value line under it says what a thread with no purpose runs then — the shared
@@ -893,9 +924,11 @@ move.
   review of the current visit is still out: the thread was briefed for it and no
   verdict has been recorded.
   The role resolves to a subbot the caller may name (id, prefix or name); omitted,
-  it is a subbot named `reviewer` this bot may run, else its `worker`, until the
-  per-bot role map (ADR 0046 §5) lands. A review runs on that subbot's own model
-  configuration, not on a registry purpose label. `escalate` leaves the run
+  it is the subbot this bot's row binds to `reviewer` (ADR 0046 §5, issue #241),
+  else its `worker` — the binding decides, not a name, and a binding this bot
+  cannot run is refused by name rather than quietly replaced by the worker. A
+  review runs on that subbot's own model configuration, not on a registry
+  purpose label. `escalate` leaves the run
   where it is and waits for the person, who records their own verdict through
   the app's connection with `judge: "person"`.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by

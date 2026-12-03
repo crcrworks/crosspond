@@ -105,8 +105,11 @@ will and will not accept.
 6. **The role resolves to a subbot, and the caller may name one.** `subbot` on
    `workflow_review` accepts an id, a unique id prefix or a name, resolved the
    way a spawn resolves one and refused by name when nothing answers. Omitted,
-   the role resolves the interim way until #241's per-bot role map lands: a
-   subbot named `reviewer` that this bot may run, else the bot's `worker`. A
+   the role resolves through the bot's own row (ADR 0046 §5, issue #241): the
+   subbot that row binds to `reviewer`, else the bot's `worker` when it binds
+   none. The binding, not a name a subbot happens to have, decides — a binding
+   this bot cannot run is refused by name (the error says which role, which
+   subbot and what it lacks), never quietly replaced by the worker. A
    review thread runs read-only whatever its subbot row says, since that is the
    reviewer's least capability and never replaced by a wider one.
 
