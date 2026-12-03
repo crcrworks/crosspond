@@ -90,6 +90,14 @@ local function collaboration_row(c: any, host: string): Thread
 	local status = "open"
 	if c.open ~= true then
 		status = "completed"
+	elseif type(c.failure) == "table" and c.failure.kind == "stopped" then
+		-- The person stopped the turn (issue #269): the thread is still theirs
+		-- to pick back up, and it stops reading as running.
+		status = "cancelled"
+	elseif type(c.failure) == "table" and c.failure.kind == "failed" then
+		-- The engine settled a turn nothing was running: failed, with why in
+		-- the thread's own transcript.
+		status = "failed"
 	elseif c.paused then
 		status = "awaitingInput"
 	elseif live and live.status == "working" then

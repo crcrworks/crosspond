@@ -285,6 +285,38 @@ ui.command {
 	end,
 }
 
+-- A collaboration whose turn the person stopped (issue #269): the engine
+-- wrote the ending down, so the row settles instead of reading as running
+-- forever. A test asks for it on its own, so the Running card above stays as
+-- the other parts' tests expect.
+ui.command {
+	id = "test.bot_pane_collaboration_stopped",
+	title = "A stopped collaboration",
+	run = function()
+		threads.seed_collaborations("z1", {
+			{
+				id = "collaboration-3",
+				chat = "k14",
+				host = "Ada",
+				hostChat = "z1",
+				title = "Chart the pond's depths",
+				brief = "Sound every pool the survey named.",
+				open = true,
+				paused = false,
+				turns = 1,
+				budget = 12,
+				members = {
+					{ id = "Ada", name = "Ada", status = "joined" },
+					{ id = "Bo", name = "Bo", status = "joined" },
+				},
+				failure = { kind = "stopped", bot = "Bo", reason = "the person stopped the turn", at = at - 60 },
+				created = at - 900,
+				closed = 0,
+			},
+		})
+	end,
+}
+
 -- Ada's tasks (issue #117, ADR 0022): one walking a workflow, with the two
 -- open threads above doing it, and one already done — the card lists the
 -- first and not the second, and the threads under the first are not loose

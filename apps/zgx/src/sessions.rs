@@ -1078,6 +1078,20 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                             ])
                         })
                         .collect();
+                    // The turn that ended without a hand-off (issue #269): a
+                    // thread whose turn was stopped or settled stops reading
+                    // as running, and says which.
+                    let failure = &c["lastTurnFailure"];
+                    let failure = if failure.is_null() {
+                        Value::Nil
+                    } else {
+                        Value::record([
+                            ("kind", Value::from(failure["kind"].as_str().unwrap_or_default())),
+                            ("bot", Value::from(failure["botId"].as_str().unwrap_or_default())),
+                            ("reason", Value::from(failure["reason"].as_str().unwrap_or_default())),
+                            ("at", secs(&failure["at"])),
+                        ])
+                    };
                     Value::record([
                         ("id", Value::from(c["id"].as_str().unwrap_or_default())),
                         ("chat", Value::from(c["chatId"].as_str().unwrap_or_default())),
@@ -1095,6 +1109,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("members", Value::List(members.into())),
                         ("created", secs(&c["createdAt"])),
                         ("closed", secs(&c["closedAt"])),
+                        ("failure", failure),
                     ])
                 })
                 .collect();
