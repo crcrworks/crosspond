@@ -24,7 +24,10 @@
 --                          arrive in the chat as `bot` rows)
 --   sessions.children(id)  a chat's side chats, newest first (tracked)
 --   sessions.archive(id), sessions.unarchive(id)
---   sessions.rename(id, title)
+--   sessions.rename(id, title)  what the chat is called, everywhere; an
+--                          emptied title is no name at all, so the chat takes
+--                          back the name the engine generates for it (a bot's
+--                          chat its number, issue #267)
 --   sessions.rename_project(id, name)
 --   sessions.set_project_icon(id, icon)  its picture, whole, everywhere: a
 --                          promise ({ emoji?, image?, hue? }; nil, its

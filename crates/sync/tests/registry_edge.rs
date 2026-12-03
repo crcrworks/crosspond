@@ -50,6 +50,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         sleep: None,
             bot_id: None,
         title_auto: None,
+        bot_chat_number: None,
     }
 }
 

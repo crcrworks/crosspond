@@ -439,9 +439,38 @@ stub.collapse = function(id: string, folded: boolean)
 	end
 	publish()
 end
+-- The name the engine generates for a chat with none of its own (issue #267):
+-- a bot's additional chat reads its bot's name and its number ("Umi 2",
+-- issue #225) — the chat's own place among the bot's chats, in the order they
+-- were made, not how many the bot has now — and every other chat has no name
+-- at all, which the host reads as its own word for an untitled chat — what
+-- `stub.rename` with "" writes.
+local function generated_title(c: any): string
+	if c.bot then
+		for _, b in model.bots or {} do
+			if b.id == c.bot and b.conversation ~= c.id and (c.bot_kind or "chat") == "chat" then
+				local nth = 0
+				for _, o in model.chats or {} do
+					if o.bot == c.bot and (o.bot_kind or "chat") == "chat" then
+						nth = nth + 1
+						if o.id == c.id then
+							return `{b.name} {nth}`
+						end
+					end
+				end
+				return `{b.name} {nth}`
+			end
+		end
+	end
+	return "New chat"
+end
+
 stub.rename = function(id: string, title: string)
 	note(`rename:{id}:{title}`)
-	find(id).title = title
+	local c = find(id)
+	if c then
+		c.title = if title == "" then generated_title(c) else title
+	end
 	publish()
 end
 -- A bot renamed from its row's menu (issue #224), as the engine's `RenameBot`

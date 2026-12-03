@@ -16,7 +16,7 @@
 //!   retries after a dropped reply gets the same chat rather than a second one.
 
 use zeron_proto::{
-    Bot, BotBinding, ChatConfig, ReasoningLevel, Space, SubbotScope, TurnLabel,
+    Bot, BotBinding, Chat, ChatConfig, ReasoningLevel, Space, SubbotScope, TurnLabel,
     WORKER_ID_SEPARATOR,
 };
 use zeron_rpc::{RpcError, RpcReply};
@@ -826,11 +826,10 @@ impl EngineRpc {
                 // read as the bot's main conversation in a tree under it. The
                 // engine's placeholder, not a name: the first turn's prompt
                 // names the chat like any other, and a person's rename still
-                // wins (issue #225).
-                let nth = self.bot_user_chat_ids(&bot)?.len();
-                self.workspace
-                    .rename_chat_auto(&chat_id, &format!("{} {}", bot.name, nth))
-                    .map_err(failed)?;
+                // wins (issue #225). The number is recorded with the name, so a
+                // rename to empty puts this chat's own number back (issue #267).
+                let number = self.next_bot_chat_number(&bot, &chat_id)?;
+                self.name_bot_chat_placeholder(&bot, &chat_id, number)?;
             }
         }
         RpcReply::value(&serde_json::json!({ "chatId": chat_id }))
@@ -1045,6 +1044,128 @@ impl EngineRpc {
             .filter(|chat| chat.is_bot_user_chat_of(bot))
             .map(|chat| chat.id)
             .collect())
+    }
+
+    /// The bot's own chats in the order it made them: its conversation first,
+    /// then the additional chats it was given.
+    ///
+    /// A chat's place among them is its number ("Ada 2", issue #225), so the
+    /// order has to be the order they were made in. A row keeps `createdAt` to
+    /// the millisecond and its id is a random UUID, so two rows made in the same
+    /// instant have no order of their own: the conversation, always the bot's
+    /// first chat, is put first by the rule rather than left to that tie (a tie
+    /// used to let an additional chat sort ahead of the conversation it was made
+    /// after), and a chat made from here on records the number it was made with
+    /// instead of being placed by one (issue #267).
+    fn bot_chats_in_order(&self, bot: &Bot) -> Result<Vec<Chat>, RpcError> {
+        let mut chats: Vec<Chat> = self
+            .workspace
+            .read_chats()
+            .map_err(failed)?
+            .into_iter()
+            .filter(|chat| chat.is_bot_user_chat_of(bot))
+            .collect();
+        // (`read_chats` sorts by id; a chat's place is where it was made.)
+        let conversation = bot.conversation_chat_id.as_deref();
+        chats.sort_by(|a, b| {
+            (conversation != Some(a.id.as_str()))
+                .cmp(&(conversation != Some(b.id.as_str())))
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(chats)
+    }
+
+    /// The number the bot's next chat is made with: one past the highest the
+    /// bot's chats carry, so no two chats read the same number and a deleted
+    /// chat's number is not handed on to a new one (issue #267). A row written
+    /// before numbers were recorded carries its place instead.
+    fn next_bot_chat_number(&self, bot: &Bot, chat_id: &str) -> Result<u32, RpcError> {
+        let highest = self
+            .bot_chats_in_order(bot)?
+            .into_iter()
+            // (The chat being named is already a row; it takes no place yet, and
+            // must not shift the places the others fall back to.)
+            .filter(|chat| chat.id != chat_id)
+            .enumerate()
+            .map(|(place, chat)| chat.bot_chat_number.unwrap_or(place as u32 + 1))
+            .max()
+            .unwrap_or(1);
+        Ok(highest + 1)
+    }
+
+    /// The number a bot's chat carries: the one it was made with, or its place
+    /// among the bot's chats for a row written before numbers were recorded.
+    /// That fallback place is recorded as the chat's number, so the next clear
+    /// finds the same number even if the bot's chats have moved since.
+    fn bot_chat_number(&self, bot: &Bot, chat_id: &str) -> Result<u32, RpcError> {
+        let chats = self.bot_chats_in_order(bot)?;
+        let Some(place) = chats.iter().position(|chat| chat.id == chat_id) else {
+            return Ok(chats.len() as u32);
+        };
+        if let Some(number) = chats[place].bot_chat_number {
+            return Ok(number);
+        }
+        let number = place as u32 + 1;
+        self.workspace
+            .set_chat_bot_number(chat_id, number)
+            .map_err(failed)?;
+        Ok(number)
+    }
+
+    /// Give a bot's additional chat its engine placeholder — the bot's name and
+    /// the chat's number ("Ada 2", issue #225) — and record that number on the
+    /// row.
+    ///
+    /// The number is the one the chat was made with (issue #267): `NewBotChat`
+    /// passes the number it made the chat with, and a rename to empty passes
+    /// the number the row carries, so clearing an older chat cannot take a
+    /// newer chat's number: the count the bot has now is not this chat's place.
+    /// The placeholder carries `titleAuto`, so the auto-titler may replace it
+    /// once the chat has content, exactly as for a chat just made (ADR 0049).
+    fn name_bot_chat_placeholder(
+        &self,
+        bot: &Bot,
+        chat_id: &str,
+        number: u32,
+    ) -> Result<bool, RpcError> {
+        self.workspace
+            .set_chat_bot_number(chat_id, number)
+            .map_err(failed)?;
+        self.workspace
+            .rename_chat_auto(chat_id, &format!("{} {}", bot.name, number))
+            .map_err(failed)
+    }
+
+    /// `RenameChat {chatId, title}` with a blank title: a person renamed the
+    /// chat to empty, which is no name rather than a name of nothing (issue
+    /// #267). The chat falls back to the name the engine generates for it. A
+    /// bot's additional chat takes its placeholder back ("Ada 2"), the number
+    /// it was made with, just as the `+` named it (issue #225) and the
+    /// auto-titler may name it again once the chat has content; every other
+    /// chat is left with no title at all, which the app reads as its own word
+    /// for an untitled chat and the auto-titler replaces from the chat's
+    /// content on its next turn.
+    ///
+    /// A bot's main conversation is the bot's row, never a row under it, so it
+    /// is left untitled like any other chat rather than named after the bot.
+    pub(super) fn clear_chat_title(&self, chat_id: &str) -> Result<bool, RpcError> {
+        let Some(chat) = self.workspace.chat(chat_id).map_err(failed)? else {
+            return Ok(false);
+        };
+        let placeholder_of = chat
+            .bot_id
+            .as_deref()
+            .and_then(|id| self.workspace.bot(id).ok().flatten())
+            .filter(|bot| {
+                chat.is_bot_user_chat_of(bot)
+                    && bot.conversation_chat_id.as_deref() != Some(chat.id.as_str())
+            });
+        let Some(bot) = placeholder_of else {
+            return self.workspace.clear_chat_title(chat_id).map_err(failed);
+        };
+        let number = self.bot_chat_number(&bot, chat_id)?;
+        self.name_bot_chat_placeholder(&bot, chat_id, number)
     }
 
     /// `RenameBot {botId, name}` → the row as it now reads.

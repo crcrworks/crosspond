@@ -1477,6 +1477,7 @@ impl WorkspaceHost {
                     .map(|_| zeron_proto::BotChatKind::Chat),
                 subbot_id: None,
                 title_auto: None,
+                bot_chat_number: None,
             })
         })?;
         Ok(())
@@ -1765,6 +1766,19 @@ impl WorkspaceHost {
     /// replace once the chat has content (issue #225). `false` when no such row.
     pub fn rename_chat_auto(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))?)
+    }
+
+    /// Record the number a bot's chat was made with, so a rename to empty puts
+    /// that same number back (issue #267). `false` when no such row.
+    pub fn set_chat_bot_number(&self, chat_id: &str, number: u32) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_bot_number(chat_id, number))?)
+    }
+
+    /// Put a chat back to having no name at all (issue #267): a rename to empty
+    /// leaves no title and no engine mark, so the row reads as untitled and the
+    /// auto-titler may name it from its content again. `false` when no such row.
+    pub fn clear_chat_title(&self, chat_id: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.clear_chat_title(chat_id))?)
     }
 
     /// Backdate a chat's activity timestamps (epoch ms). Returns false when

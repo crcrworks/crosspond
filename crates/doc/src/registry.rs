@@ -2244,6 +2244,23 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Put a chat back to having no name at all — no title and no engine mark
+    /// (issue #267: a rename to empty is no name, not a name of nothing). The
+    /// row then reads as an untitled chat again, and the auto-titler may name
+    /// it from its content. `false` when no such row.
+    pub fn clear_chat_title(&mut self, chat_id: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("title", Value::Null), ("titleAuto", Value::Null)]),
+        );
+        Ok(true)
+    }
+
     /// Name a chat with the engine's own placeholder ("Ada 2"), marked so the
     /// auto-titler may replace it once the chat has content (issue #225). A
     /// person's rename ([`Self::rename_chat`]) clears the mark.
@@ -2256,6 +2273,23 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("title", json!(title)), ("titleAuto", json!(true))]),
+        );
+        Ok(true)
+    }
+
+    /// Record the number a bot's chat was made with ("Ada 2", issue #225), so a
+    /// rename to empty puts that same number back rather than the bot's current
+    /// count (issue #267). Its own field, its own last write: a person's name
+    /// or the auto-titler's leaves it where it is.
+    pub fn set_chat_bot_number(&mut self, chat_id: &str, number: u32) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("botChatNumber", json!(number))]),
         );
         Ok(true)
     }

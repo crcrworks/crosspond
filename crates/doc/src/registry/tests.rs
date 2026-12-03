@@ -286,6 +286,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         sleep: None,
             bot_id: None,
         title_auto: None,
+        bot_chat_number: None,
     }
 }
 
@@ -630,9 +631,28 @@ fn field_mutators_round_trip() {
         "the engine's placeholder may be replaced (issue #225)"
     );
     assert!(!ws.rename_chat_auto("nope", "Ada 2").unwrap());
+    // The number a bot's chat was made with is its own field, kept through a
+    // person's name and through a clear, so a rename to empty puts that same
+    // number back (issue #267).
+    assert!(ws.set_chat_bot_number("chat-1", 2).unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().bot_chat_number, Some(2));
+    assert!(!ws.set_chat_bot_number("nope", 3).unwrap());
     assert!(chat.archived);
     assert_eq!(chat.last_message_preview.as_deref(), Some("preview text"));
     assert_eq!(chat.last_message_at, Some(ts(5_000)));
+    // Cleared back to no name at all: no title and no engine mark, so the row
+    // reads as an untitled chat and the auto-titler may name it again (issue
+    // #267).
+    assert!(ws.clear_chat_title("chat-1").unwrap());
+    let chat = ws.chat("chat-1").unwrap().unwrap();
+    assert_eq!(chat.title, None, "no name, not a name of nothing");
+    assert_eq!(chat.title_auto, None);
+    assert_eq!(
+        chat.bot_chat_number,
+        Some(2),
+        "a clear leaves the number it was made with"
+    );
+    assert!(!ws.clear_chat_title("nope").unwrap());
     let dev = &ws.read_devices().unwrap()[0];
     assert_eq!(dev.cursor_sdk_version.as_deref(), Some("1.0.31"));
     assert_eq!(dev.name, "workstation");

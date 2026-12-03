@@ -180,3 +180,22 @@ test("bot menu: Escape closes it, and the row's corner archive is untouched", fu
 	expect(app:has(`{BOT_CHAT} >> role:button "Archive"`)).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+-- (Issue #267: an emptied name is no name of its own, so the chat takes back
+-- the name the engine generates for it — a bot's chat its bot and number, as
+-- the tree shows it, and the same row, the same chat.)
+test("bot menu: a chat renamed to empty takes its generated name back", function()
+	local app = open()
+	menu(app, BOT_CHAT)
+	app:click('role:menuitem "Rename"')
+	settle(app)
+	app:fill(`{DIALOG} >> role:textbox`, "   ")
+	app:frames(5)
+	app:click(`{DIALOG} >> role:button "Rename"`)
+	settle(app)
+	expect(said(app)).to_contain("rename:bot-umi-2:")
+	expect(app:state(RENAME_OPEN)).to_be(false)
+	expect(app:has(`{SIDE} >> role:button "Umi 2"`)).to_be(true)
+	expect(app:has(BOT_CHAT)).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
