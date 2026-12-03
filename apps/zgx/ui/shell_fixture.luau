@@ -444,6 +444,18 @@ stub.rename = function(id: string, title: string)
 	find(id).title = title
 	publish()
 end
+-- A bot renamed from its row's menu (issue #224), as the engine's `RenameBot`
+-- answers: the bot's row reads the new name.
+stub.rename_bot = function(bot: string, name: string): any
+	note(`rename_bot:{bot}:{name}`)
+	for _, b in model.bots do
+		if b.id == bot then
+			b.name = name
+		end
+	end
+	publish()
+	return settle(nil)
+end
 -- Sleep, as the engine keeps it: until a time (none, awake).
 stub.sleep = function(id: string, until_at: number?): any
 	note(`sleep:{id}:{tostring(until_at)}`)

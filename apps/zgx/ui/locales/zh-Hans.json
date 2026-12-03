@@ -1189,7 +1189,8 @@
       "bots": "Bots",
       "a_bot": "A bot",
       "context": "Context used",
-      "new_chat": "与该机器人新建对话"
+      "new_chat": "与该机器人新建对话",
+      "actions": "机器人操作"
     },
     "speaker_card": {
       "label": "{name} 的发言",
@@ -2885,6 +2886,9 @@
         "rename_title": "重命名会话",
         "name": "名称",
         "name_placeholder": "会话名称"
+      },
+      "bot": {
+        "rename_title": "重命名机器人"
       }
     },
     "boundary": {

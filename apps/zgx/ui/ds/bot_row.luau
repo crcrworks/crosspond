@@ -22,7 +22,13 @@
 --            on_new_chat = fn? }
 --   BotBranch { bot = fn, chats = fn?, selected = fn?, on_click = fn?,
 --               compact = bool?, on_new_chat = fn?, on_chat = fn?,
---               on_archive = fn? }
+--               on_archive = fn?, menu = fn?, menu_bot = fn? }
+--
+-- Every row here has its menu on a secondary click (issue #224): a chat's is
+-- the same the person's own rows take (the shell's session menu, by id, so a
+-- chat in a bot's tree and one in the Chat section are one menu, never a
+-- copy), and the bot's own row's is the subset that means something for a
+-- bot (`menu_bot`, given the bot).
 --
 -- `BotBranch` is the row and what hangs under it: the additional chats the
 -- person talks to the bot in (issue #180: a bot is an identity, a chat is a
@@ -61,6 +67,7 @@
 
 local Avatar = require("@self/avatar")
 local badge = require("@self/badge")
+local ContextMenu = require("@self/context_menu")
 local FadeText = require("@self/fade_text")
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button")
@@ -122,6 +129,12 @@ export type BranchProps = {
 	-- (A chat of it archived from its corner, as a session row's archive is:
 	-- the chat's own id.)
 	on_archive: ((id: string) -> ())?,
+	-- (A chat's menu on a secondary click, by its id: the Chat section's
+	-- own session menu, entries and all (issue #224).)
+	menu: ((id: string) -> { ContextMenu.Entry }?)?,
+	-- (The bot's own row's menu on a secondary click, given the bot: the
+	-- items of a session's menu that mean something for a bot (issue #224).)
+	menu_bot: ((bot: Bot) -> { ContextMenu.Entry }?)?,
 }
 
 -- A state's tone: what needs the person first, an agent at work after it.
@@ -460,6 +473,22 @@ function M.BotBranch(props: BranchProps): Node
 			class = "bot-chat-row",
 			id = `bot-chat-{c.id}`,
 		}
+		-- (Its menu on a secondary click: the shell's session menu, by id, as a
+		-- person's own row takes it — the Chat section's own entries, issue
+		-- #224.)
+		local menu = props.menu
+		if menu then
+			body = ContextMenu {
+				label = locale.t("ds.sidebar.session_actions"),
+				ring = "$radius.md",
+				w_full = true,
+				shrink = 0,
+				items = function(): any
+					return (menu :: any)(c.id)
+				end,
+				body,
+			}
+		end
 		return SessionRow.on_tree(body, function(): SessionRow.Tree
 			return tree
 		end, function(): number
@@ -479,18 +508,34 @@ function M.BotBranch(props: BranchProps): Node
 			chat_row(c, is_last),
 		}
 	end
+	local row: Node = M.BotRow {
+		bot = bot,
+		selected = props.selected,
+		on_click = props.on_click,
+		compact = compact,
+		on_new_chat = props.on_new_chat,
+	}
+	-- (The bot's own menu on a secondary click, as a session row's: opened on
+	-- the row it is about, at the pointer, issue #224.)
+	local menu_bot = props.menu_bot
+	if menu_bot then
+		row = ContextMenu {
+			label = locale.t("ds.bot_row.actions"),
+			ring = "$radius.md",
+			w_full = true,
+			shrink = 0,
+			items = function(): any
+				return (menu_bot :: any)(bot())
+			end,
+			row,
+		}
+	end
 	return ui.column {
 		id = `bot-branch-{bot().id}`,
 		w_full = true,
 		shrink = 0,
 		gap = 0,
-		M.BotRow {
-			bot = bot,
-			selected = props.selected,
-			on_click = props.on_click,
-			compact = compact,
-			on_new_chat = props.on_new_chat,
-		},
+		row,
 		ui.each(chat_list, chat_branch, { key = function(c: Chat): string
 			return c.id
 		end, w_full = true, gap = 0 }),
