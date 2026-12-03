@@ -372,6 +372,26 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         let state = call(&thread, "workflow_state", json!({})).await;
         assert_eq!(state["run"]["taskId"], workflow_id.as_str(), "{state}");
         assert_eq!(state["run"]["stage"], "implement");
+        // `implement` declares `implementation-report`, so the thread hands it
+        // over before it moves: a stage does not cross its boundary without the
+        // deliverable the next stage and the judgment read (issue #87).
+        let refusal = refused(
+            &thread,
+            "advance",
+            json!({ "stage": "review", "edge": "implement-review" }),
+        )
+        .await;
+        assert!(refusal.contains("implementation-report"), "{refusal}");
+        call(
+            &thread,
+            "workflow_artifact",
+            json!({
+                "name": "implementation-report",
+                "summary": "the importer and its test",
+                "content": "the importer accepts the sample file; cargo test green.",
+            }),
+        )
+        .await;
         let moved = call(
             &thread,
             "advance",
