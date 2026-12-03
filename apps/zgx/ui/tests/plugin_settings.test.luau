@@ -21,11 +21,20 @@ local function open(): any
 	return app
 end
 
+-- (A plugin's page is added under Plugins, past the list's foot at this
+-- window's size: the list is scrolled to it before it is clicked.)
+local function nav_to(app: any, title: string): any
+	app:scroll(NAV, 400)
+	app:frames(10)
+	app:click(`{NAV} >> role:tab "{title}"`)
+	app:frames(30)
+	return app
+end
+
 local function greeter(app: any): any
 	app:command("plugin_on")
 	app:frames(20)
-	app:click(TAB)
-	app:frames(30)
+	nav_to(app, "Greeter")
 	return app
 end
 
@@ -63,6 +72,8 @@ test("a plugin's page is listed under Plugins while it's on, and goes when it's 
 	expect(app:has(TAB)).to_be(false)
 	app:command("plugin_on")
 	app:frames(20)
+	app:scroll(NAV, 400)
+	app:frames(10)
 	expect(app:has(TAB)).to_be(true)
 	-- Under its own heading, with its tile, ahead of the "Crosspond" group
 	-- (About and updates stay last).
@@ -128,8 +139,7 @@ test("what's set goes to the host and stays, in place, off and on again", functi
 	app:frames(20)
 	app:command("plugin_on")
 	app:frames(20)
-	app:click(TAB)
-	app:frames(30)
+	nav_to(app, "Greeter")
 	expect(line(app, 'switch "Show the greeting"')).to_contain("unchecked")
 	expect(line(app, 'radio "Excited"')).to_contain("checked")
 	expect(line(app, 'radio "Excited"')).never.to_contain("unchecked")
@@ -228,8 +238,7 @@ test("a status the plugin reports is drawn beside the control, and cleared", fun
 	app:command("status_clear")
 	app:command("plugin_on")
 	app:frames(20)
-	app:click(TAB)
-	app:frames(30)
+	nav_to(app, "Greeter")
 	expect(app:tree("#setting-keys")).never.to_contain('"Set up"')
 end)
 
