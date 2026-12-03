@@ -8,6 +8,10 @@
 - Issue: [#47](https://github.com/crcrworks/crosspond/issues/47)
 - Builds on: ADRs [0020](0020-thread-first-bot-coordination.md) (threads do the
   work) and [0021](0021-lightweight-workflows.md) (the run records a stage).
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  a task holds the implement thread and the review thread, not one thread; the
+  ledger's statuses and its "data, not an executor" rule are unchanged (issue
+  #240).
 
 ## Context
 

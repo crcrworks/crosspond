@@ -1,0 +1,308 @@
+# 0046 — A subbot is a bot entity that acts in threads, and the person never talks to it
+
+- Status: accepted (the model; the mechanism lands in #239–#244, which revise the
+  ADRs mapped below)
+- Date: 2026-12-03
+- Issue: [#238](https://github.com/crcrworks/crosspond/issues/238)
+- Amends: [0006](0006-bot-child-threads.md), [0009](0009-mvp-bot-ui.md),
+  [0011](0011-bot-memory-files-and-search-index.md),
+  [0012](0012-a-bot-works-in-its-home.md),
+  [0016](0016-a-bot-conversation-owns-the-right-sidebar.md),
+  [0019](0019-memory-write-timing.md),
+  [0021](0021-lightweight-workflows.md) (workflows),
+  [0022](0022-one-bot-s-settings-and-every-bot-s.md) (settings),
+  [0022](0022-task-entity.md) (tasks), [0023](0023-per-bot-capability.md),
+  [0028](0028-one-stage-several-independent-executions.md) (one stage, several
+  executions), [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md),
+  [0029](0029-tasks-are-shown-where-the-work-is.md),
+  [0030](0030-a-thread-runs-where-it-was-placed.md) (placement),
+  [0030](0030-a-child-runs-the-model-its-role-names.md) (role-named model),
+  [0030](0030-a-verdict-scores-its-rubric-and-a-child-reports-findings.md)
+  (verdict), [0034](0034-a-bot-pane-s-model-rows-say-values.md) (the pane's
+  model rows), [0037](0037-a-bot-is-an-identity-a-chat-a-conversation-a-thread-work.md)
+- Supersedes in part:
+  [0021](0021-a-thread-runs-a-registered-model-entry.md) — a purpose label stops
+  being how a role is routed (the registry stays as the model catalog a subbot's
+  configuration picks from) — and
+  [0025](0025-output-contracts-and-a-separated-judgment.md) — the engine-built
+  judging chat gives way to the reviewer subbot's own thread.
+- Children: [#239](https://github.com/crcrworks/crosspond/issues/239) entity +
+  lifecycle, [#240](https://github.com/crcrworks/crosspond/issues/240) workflow
+  execution, [#241](https://github.com/crcrworks/crosspond/issues/241)
+  management UI, [#242](https://github.com/crcrworks/crosspond/issues/242) woven
+  timeline, [#243](https://github.com/crcrworks/crosspond/issues/243) purpose
+  label removal, [#244](https://github.com/crcrworks/crosspond/issues/244)
+  read-only viewer.
+
+## Context
+
+Crosspond already has the three pieces the design needs, but they are pinned to
+the wrong noun.
+
+**The actor is always "the bot".** A thread is an ordinary chat carrying the
+bot's `botId`, and everything a run needs — prompt, memory, skills, MCP servers,
+instructions, binding — is read from the bot's row
+([ADR 0006](0006-bot-child-threads.md) §2–3,
+[ADR 0023](0023-per-bot-capability.md) §5,
+[ADR 0037](0037-a-bot-is-an-identity-a-chat-a-conversation-a-thread-work.md) §1).
+So a thread can be many things, but never a *different* actor: every thread of a
+bot is the same voice with the same capability, whichever job it was started
+for. The only per-thread difference the ledger can express is the model, through
+a purpose label ([ADR 0021](0021-a-thread-runs-a-registered-model-entry.md)),
+and a label routes a model and nothing else — not instructions, not skills, not
+capability, not memory.
+
+**Review is a chat the engine invents.** [ADR 0025](0025-output-contracts-and-a-separated-judgment.md)
+§4 builds a judging chat when a stage asks for a judgment: same harness and
+model as the work, `read-only`, `supervised`, no bot, stamped with
+`ZERON_WORKFLOW_JUDGE`. Its separation is real but thin — identity is a marker
+the engine writes and a comparison of chat ids (§5) — and it is deliberately
+ephemeral: it remembers nothing between stages, it cannot accumulate review
+expertise, and the person never sees who the reviewer is. ADR 0020 already calls
+a thread "a worker with no threads of its own"; the word was right before the
+entity existed.
+
+**A role is a preset, not an actor.** The purpose-label registry
+([ADR 0021](0021-a-thread-runs-a-registered-model-entry.md),
+[ADR 0022](0022-one-bot-s-settings-and-every-bot-s.md),
+[ADR 0026](0026-a-shared-bot-default-above-the-harnesss-own.md),
+[ADR 0028](0028-a-bot-s-pane-edits-its-own-thread-models.md)) models a role as
+"a model preset with a name" — a starved predecessor of what a role actually is:
+an identity that does a kind of work, over and over, across tasks.
+
+Issue #238 settled the reframing with the person on 2026-12-03. This ADR records
+the model and, because the affected decisions are spread over a dozen ADRs, the
+revision map the children (#239–#244) execute.
+
+## Decision
+
+1. **A subbot is a bot entity that never speaks to the person.** It has the same
+   kind of identity a bot does — a name and handle, model configuration,
+   instructions, memory, skills, capabilities — and it acts only inside threads
+   it is given, speaking to other bots. It owns no user-facing chat, is never a
+   row of the sidebar, and nothing it says is delivered to the person directly;
+   what the person reads is the bot's account of the work, plus the threads it
+   weaves.
+
+   It is **not a new executor**. The engine keeps its two executors — a bot and a
+   chat — and a subbot adds no scheduler, queue or state machine of its own. It
+   is identity and configuration, resolved into a run the same way a bot's
+   identity already is.
+
+2. **Every bot has a `worker` subbot, and today's thread execution is that
+   case.** A thread with no more specific subbot named runs the bot's `worker`,
+   which by default inherits the parent bot's model configuration. So the
+   migration is a reframing, not a breakage: an existing thread reads as a
+   `worker` run, no transcript moves, and a bot that never configures a subbot
+   behaves as it does now. "Inherit the parent bot's model" is an explicit
+   option on a subbot's model configuration, not an absence of one.
+
+3. **The subbot carries the identity a thread runs.** Model configuration
+   (including the inherit-parent option), instructions, memory, skills, MCP
+   servers and capabilities are the subbot's, and a run in a thread resolves them
+   from the subbot rather than from the bot whose `botId` the chat carries. A
+   capability may be narrower than the parent's — a reviewer that is
+   `read-only` is the first case — and never wider. The parent bot remains the
+   ceiling: nothing a subbot is configured with can reach past what the bot's
+   own configuration and access allow.
+
+4. **A subbot is owned by one bot or shared by many.** Ownership is scope, like
+   the registry's shared/own entries: a bot's own subbot answers only for that
+   bot, a shared one (one `implementer` serving every dev bot) answers for every
+   bot that binds it. A shared subbot is account-level, with one identity and one
+   memory across the bots that use it.
+
+5. **Role binding lives with the bot, and a workflow names only roles.** A bot's
+   settings map roles (`implementer`, `reviewer`, …) to subbots; an unassigned
+   role falls back to `worker`. A workflow template declares the roles its stages
+   need and never names a subbot, so the same template runs under whatever
+   binding each bot has. This is what replaces purpose-label routing: a role is
+   filled by a subbot, and the subbot's model configuration — not a label —
+   decides the model.
+
+6. **Threads stay, and they are venues, not actors.** A thread is the instance
+   of one piece of work: one thread per task, closed when the task's work
+   completes, kept afterward as reference. A task holds its threads
+   ([ADR 0022](0022-task-entity.md)); closing a task still ends the container,
+   not the record. What changes is who acts inside: subbots do.
+
+7. **Implement and review are separate threads, never one thread doing both.**
+   A task's implementation and its review happen in two threads of the same task,
+   driven by two subbots through role binding. The review thread is
+   **context-clean**: it never contains the implementer's working context, and it
+   never carries another task's. It receives the evidence — the diff, the test
+   results, the implementation report — as its brief and its inputs, not the
+   implementer's transcript. Within one task the review thread persists across
+   review rounds, because a reviewer must remember its own findings to verify a
+   fix; across tasks it is fresh.
+
+8. **Verdict identity is structural.** A verdict counts only when it comes from
+   the reviewer subbot's thread: the run's ledger records the thread and the
+   subbot, and the engine refuses a verdict from the thread that did the work —
+   the same guarantee ADR 0025 §5 gave, now carried by identity rather than by a
+   chat id comparison against an engine-created chat. The implementer's thread is
+   not offered the verdict tools at all, so "the worker cannot judge its own
+   work" stops being a check that has to be right and becomes a capability the
+   implementer does not hold. The engine still validates shape, not quality
+   ([ADR 0021](0021-lightweight-workflows.md) §4): whether the work is any good
+   stays with the reviewer and the skill, and the ledger keeps the reason, the
+   inputs and the scores ([ADR 0030](0030-a-verdict-scores-its-rubric-and-a-child-reports-findings.md)).
+
+9. **Execution is bot-to-bot turn passing over the machinery that exists.** The
+   implementer's result, the review request, the reviewer's verdict and the fix
+   round are turns on the existing queue and mail paths
+   ([ADR 0005](0005-bot-turn-queue-and-wake-labels.md),
+   [ADR 0008](0008-bot-to-bot-mail.md),
+   [ADR 0027](0027-a-question-between-bots-is-a-durable-expectation.md)), not a
+   new protocol. The engine stays the thin machine — ledger, state transitions,
+   gates — and there is no hidden context: every context a task runs in is a
+   thread a person can open and read.
+
+10. **Memory has three layers, and a write goes to the one that owns it.**
+    (a) A subbot's memory is cross-task expertise and persists on the subbot, so a
+    shared reviewer gets better across projects; (b) a task's thread context lives
+    for the task and dies with it; (c) the default `worker` writes to the parent
+    bot, because that is whose knowledge it is. A shared subbot's memory holds
+    what it learned as a subbot — not a task's transcript and not a bot's private
+    files — so sharing it does not become a channel between bots.
+
+11. **Presentation is a separate concern.** The task detail weaves the implement
+    and review threads into one timeline, so the person reads one flow while
+    execution stays cleanly separated ([ADR 0029](0029-tasks-are-shown-where-the-work-is.md),
+    child #242). Separation is an execution fact, not a reading burden.
+
+12. **Management is account-level, and visibly never-user-facing.** Subbots are
+    managed in Settings, near Bots, and each bot's sidepane assigns the subbots
+    that fill its roles; a role with no binding falls back to `worker`. There is
+    no subbot row in the sidebar and no subbot conversation anywhere. A read-only
+    workflow viewer — roles, the mapping, and run state in-app — is a later,
+    separate slice (#244).
+
+## The revision map
+
+The map is the point of this ADR: it says, for every thread-centric decision,
+whether subbots re-read it, replace it, or leave it alone, and which child does
+the work. "Holds" means nothing in that ADR changes; "amended" means the decision
+stands but its subject becomes a subbot (or its surface gains the binding);
+"superseded in part" means the stated mechanism is replaced while its guarantee
+is kept.
+
+| ADR | What it says today | What the subbot model does to it | Child |
+| --- | --- | --- | --- |
+| [0006](0006-bot-child-threads.md) | A child thread is a chat carrying the bot's `botId`, and inherits the bot's identity and binding | Holds in shape — a thread is still an ordinary chat, a brief still goes out once, a result still returns as a turn. Its §2–3 read "the subbot": the run resolves the subbot's identity and configuration, whose default (`worker`) inherits the bot's | #239 |
+| [0009](0009-mvp-bot-ui.md) | Bots are a sidebar section; threads ride the tray and the archive | Holds. Subbots are never a row and never a bot row; the archive still lists threads, now with the subbot that ran each | #241 |
+| [0011](0011-bot-memory-files-and-search-index.md) | A bot's memory is files plus a search index | Amended: a third owner of memory exists (the subbot), with the same file-and-index shape; the bot's own memory is untouched | #239 |
+| [0012](0012-a-bot-works-in-its-home.md) | A bot works in its home, and its threads share it | Amended: a thread runs the subbot's home and skills; the `worker`'s home is the parent bot's, so an unconfigured bot is unchanged | #239 |
+| [0016](0016-a-bot-conversation-owns-the-right-sidebar.md) | The bot's pane holds identity, running threads, automations, the archive, and its settings | Amended: the pane's ops/settings views gain the bot's role → subbot assignment; running threads name the subbot that ran them | #241 |
+| [0019](0019-memory-write-timing.md) | Memory is written when knowledge is created; a thread's result turn is the extraction hook | Amended: the hook routes by owner — a `worker` result writes to the parent bot, a distinct subbot's to the subbot | #239 |
+| [0020](0020-thread-first-bot-coordination.md) | A bot coordinates in its conversation and works in threads; a thread is "a worker with no threads of its own" | Holds, and gains its noun: that worker is the `worker` subbot. The work boundary and the brief discipline are unchanged | — |
+| [0021 workflows](0021-lightweight-workflows.md) | A workflow is stages a skill walks; the stage is the only state; a judged stage gets a verdict | Amended: the template declares the roles a stage needs; `implement` and `review` run in separate subbot threads, and the judgment arrives as the reviewer's verdict rather than an engine-built chat | #240 |
+| [0021 model entry](0021-a-thread-runs-a-registered-model-entry.md) | A spawn names a purpose label; the label routes a model preset | Superseded in part: role → subbot binding replaces label routing, and the subbot's model configuration (with inherit-parent) decides the model. The registry survives as the device model **catalog** a subbot's configuration picks from, and its own/shared scope is the shape subbot sharing reuses | #239, #243 |
+| [0022 settings](0022-one-bot-s-settings-and-every-bot-s.md) | One bot's settings in its pane, every bot's on the Bots page, with purpose labels edited there | Amended: Settings gains a Subbots section beside Bots; the per-bot surface gains role assignment. The pane and the page keep "one editor per entry", now for bindings | #241 |
+| [0022 tasks](0022-task-entity.md) | A task holds threads; `start_task` starts exactly one thread and records the task | Amended: a task holds the implement thread and the review thread; the ledger's status vocabulary and its "data, not an executor" rule are unchanged | #240 |
+| [0023](0023-per-bot-capability.md) | Skills and MCP servers are attached per bot, and a bot's threads inherit them | Amended: the attachment and its ceiling stay on the bot, and the subbot holds the narrower set a run is stamped with. A read-only reviewer is least capability by construction, not by a check | #239 |
+| [0025](0025-output-contracts-and-a-separated-judgment.md) | A stage hands over a deliverable; a judgment comes from another context, built by the engine as a read-only chat | Superseded in part: the reviewer subbot's thread replaces the constructed judging chat; the deliverable contracts, the verdict-as-a-row and "the context that did the work cannot judge it" are kept and strengthened (decision 8 above) | #240 |
+| [0026](0026-a-shared-bot-default-above-the-harnesss-own.md) | A bot's own turns resolve pinned binding → shared bot default → harness default; a thread resolves the registry's `default` | Amended in part: the bot half holds; the thread half resolves the `worker` subbot, whose model configuration defaults to inherit-parent — so the shared thread default stops being the resolver and the registry stays a catalog | #239 |
+| [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md) | The pane's Model group edits the bot's thread models (its own `default` and purpose labels) | Amended: the pane's rows become role assignment (which subbot fills which role); each subbot's model is edited where the subbot is managed | #241 |
+| [0028 one stage](0028-one-stage-several-independent-executions.md) | A stage fans out into engine-built child chats, and the machine joins them | Amended in part: the judging context this ADR describes gives way to the reviewer subbot's thread; the fan-out, each child's own report and the join hold | #240 |
+| [0029](0029-tasks-are-shown-where-the-work-is.md) | A task's chip strip over the composer (already superseded by 0034's deck) and the pane's Tasks card; the task detail is a read | Holds; what 0046 changes is the task detail's read, which becomes the woven timeline of the implement and review threads | #242 |
+| [0030 placed](0030-a-thread-runs-where-it-was-placed.md) | A thread is hosted on the device named at birth, is never moved, and a projectless thread finds the bot's home there | Amended in part: placement still decides where the run happens, but the host must also find the subbot's identity — its home, memory and skills — there; the cross-device answer belongs to #239 | #239 |
+| [0030 role model](0030-a-child-runs-the-model-its-role-names.md) | A fan-out child or judge runs the model its purpose label names, resolved through the registry | Amended: a role is filled by a subbot and the subbot configures its model; the registry is the catalog that configuration picks from. Fan-out children keep their per-child naming until #243 migrates it | #239, #243 |
+| [0030 verdict](0030-a-verdict-scores-its-rubric-and-a-child-reports-findings.md) | A verdict scores its rubric and a child reports findings; the verdict row is the record | Amended: the row also records the thread and the reviewer subbot that wrote it, which is what makes the identity structural | #240 |
+| [0034 pane rows](0034-a-bot-pane-s-model-rows-say-values.md) | The pane's Model rows say values, not the resolution rule | Amended via 0028: when those rows become role assignment, the same rule transfers — each row says the value it holds (which subbot fills the role) | #241 |
+| [0037](0037-a-bot-is-an-identity-a-chat-a-conversation-a-thread-work.md) | A bot owns identity; a chat is a conversation; a thread is work, and a bot's threads run the bot's identity | Amended: a bot owns chats and identity as before, but a thread's actor is a subbot; a subbot never owns a user-facing chat. The bot's own conversations keep running the bot's identity | #239 |
+
+**Hold unchanged, deliberately.** [0004](0004-bot-layer-attachment-and-reactivity.md)
+(a bot's identity is assembled from its layer), [0005](0005-bot-turn-queue-and-wake-labels.md)
+(the durable turn queue — the subbot's passing rides it), [0007](0007-bot-mentions.md),
+[0008](0008-bot-to-bot-mail.md) (loose mail between bots),
+[0011](0011-a-bot-conversations-model-picker-reads-its-binding.md) (a bot's own
+conversation picker still reads and writes the bot's binding; what a thread's
+picker edits under a subbot is #239/#241's to say),
+[0015](0015-bot-threads-ride-the-native-subagents-tray.md) (a thread is a child chat
+in the native tray), [0021 speakers](0021-a-bots-conversation-is-speakers-drawn-as-cards.md)
+(two voices in one chat are speaker cards — the woven timeline reuses it),
+[0024](0024-cards-keep-a-rhythm-and-mail-cards-no-note.md), [0027](0027-a-question-between-bots-is-a-durable-expectation.md)
+(a question between bots is a durable expectation),
+[0031](0031-a-fan-out-child-runs-where-the-caller-says.md) (a fan-out child is
+still an engine-built chat whose `cwd` the caller names; #240 changes the
+implement/review path, not fan-out, and #243 revisits label-named children),
+[0032](0032-a-bot-conversation-reads-as-speakers-and-its-machinery-folds-backstage.md),
+[0034](0034-the-composers-deck-lists-tasks-beside-the-threads.md),
+[0036](0036-a-collaboration-is-a-shared-thread-whose-runs-speak-as-a-member.md)
+(a collaboration's runs speak as a bot member; whether a subbot may be a member
+is not decided here), and [0043](0043-the-sidebar-tree-is-chats-and-a-thread-is-never-a-row.md)/[0044](0044-the-sidebars-tree-sits-on-one-grid-and-plus-opens-the-empty-chat.md)/[0045](0045-a-bots-main-conversation-is-its-row-not-a-row-under-it.md)
+(the sidebar tree; subbots add no row).
+
+## Consequences
+
+- A role becomes an actor with a past. A reviewer that has reviewed twenty tasks
+  is a different reviewer from one built fresh per stage, and the person can say
+  which reviewer a bot uses. That is the main gain over the ephemeral judging
+  chat, and it is why the review thread, not only the reviewer, persists within a
+  task.
+- The strongest guarantee gets cheaper: "the context that did the work cannot
+  judge it" no longer depends on the engine constructing a chat and comparing
+  ids. The implementer's subbot does not hold the verdict tools, so there is no
+  call for an honest model to make and no forgery for a dishonest one to attempt.
+- The engine gains no third executor, no scheduler and no hidden context. What it
+  gains is a resolved identity per run (which subbot, which thread) and a gate
+  that reads it. A subbot that is misconfigured is a refused run with a name in
+  it, not a silent fallback to `worker`.
+- Backward compatibility is by construction: `worker` with inherit-parent is what
+  an unconfigured bot's threads already are. Existing threads, judge chats
+  written under ADR 0025 and purpose-label entries are read as they are; nothing
+  is rewritten on upgrade.
+- Purpose labels stop being the router but not the catalog: the device's model
+  list, its shared/own scopes and the pickers that write them stay, and subbot
+  configuration picks from them. #243 removes the *routing* surface, not the
+  catalog.
+- A shared subbot is a real trust boundary. Its memory must not become a channel
+  between the bots that share it (decision 10), and its capability must not be
+  wider than the narrowest bot that binds it. Both are #239's to specify; this
+  ADR only refuses the alternative where sharing means inheriting whichever
+  parent asked last.
+- Cost: a task now spends two threads where it spent one, and its review thread
+  lives as long as the task. The implementer's transcript is no longer carried
+  into review, which is the point — the evidence is the diff, the test results
+  and the report.
+
+## Deferred to the children
+
+These are mechanism questions this ADR deliberately does not answer, and each has
+an owner:
+
+- **#239**: the subbot row (id, name, handle, scope, model configuration with the
+  inherit-parent option, instructions, memory root, skills, capabilities), where
+  its home and memory live on a device, how a shared subbot's home works when the
+  bots that bind it live on different devices — and when a thread is placed on
+  another device (ADR 0030), which must find the subbot's home there — the done
+  state, and the "refused by name" rules.
+- **#240**: which chat starts the review thread and how the evidence and the
+  verdict travel as turns, the exact tool set each role's thread is offered, how
+  the review thread persists across rounds, and how a task's two threads are
+  recorded against it.
+- **#241**: the Settings section and the pane's role-assignment surface; the
+  one-editor-per-entry rule for bindings.
+- **#242**: the woven timeline's read and its rows (speaker cards, evidence,
+  verdict, rounds).
+- **#243**: the migration order and what happens to existing purpose-label entries
+  and to fan-out children named by label.
+- **#244**: the read-only viewer.
+
+## Alternatives
+
+- **Extend purpose labels to carry instructions, skills and capability.** A label
+  is a row in a model registry: no memory, no threads, no identity, no owner. It
+  would become a subbot with a worse name and no lifecycle, and the registry
+  would stop being a catalog.
+- **Keep the engine-built judging chat and only give it a model label.** That is
+  what exists; it cannot accumulate review expertise, its identity is a marker the
+  engine writes, and the person cannot name or configure the reviewer.
+- **Make each role its own bot.** Bots are user-facing: every role would need a
+  conversation, a sidebar row and a mail address, and a shared reviewer would be
+  one bot many bots talk to — a bot-to-bot org chart where the person expected one
+  bot's workflow.
+- **Let the implementer's own thread review on a second model.** The separation is
+  the guarantee; a different model in the same context still sees the reasoning it
+  is asked to check.

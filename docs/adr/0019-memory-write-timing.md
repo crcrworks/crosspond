@@ -6,6 +6,9 @@
 - Date: 2026-11-30
 - Issue: #34
 - Builds on: ADR 0011 (memory files and the search index, #28)
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  the extraction hook routes by owner: a `worker` result writes to the parent
+  bot, a distinct subbot's to the subbot (issue #239).
 
 ## Context
 

@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-11-29
 - Issue: #38
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  the pane gains the bot's role → subbot assignment, and its running threads
+  name the subbot that ran them (issue #241).
 
 ## Context
 

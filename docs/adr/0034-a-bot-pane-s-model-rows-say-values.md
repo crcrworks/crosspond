@@ -4,6 +4,9 @@
 - Date: 2026-12-01
 - Issue: #158
 - Amends: [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md)
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  when 0028's rows become role assignment, this ADR's rule transfers to them:
+  each row says the value it holds (which subbot fills the role) — child #241.
 
 ## Context
 

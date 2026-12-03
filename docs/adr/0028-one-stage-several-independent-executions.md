@@ -5,6 +5,10 @@
 - Issue: #89
 - Builds on: 0021 (lightweight workflows), 0025 (output contracts and a separated
   judgment)
+- Amended in part by:
+  [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) — the judging
+  context it describes gives way to the reviewer subbot's thread; the fan-out,
+  each child's own report and the join hold (starts in #240).
 
 ## Context
 

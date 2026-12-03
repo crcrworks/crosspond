@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-11-29
 - Issue: #19
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  a thread runs the subbot's home and skills; the `worker`'s home is the parent
+  bot's, so an unconfigured bot behaves as it does now (issue #239).
 
 ## Context
 

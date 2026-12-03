@@ -2,6 +2,10 @@
 
 Date: 2026-12-06
 Status: accepted
+Superseded in part by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md)
+  — role → subbot binding replaces label routing, and the subbot's model
+  configuration decides the model; the registry stays as the device model
+  catalog that configuration picks from (issues #239, #243).
 
 ## Context
 

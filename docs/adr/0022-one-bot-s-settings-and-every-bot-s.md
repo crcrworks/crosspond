@@ -8,6 +8,11 @@ Amended by: [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md) — the
   the purpose labels in any scope its rows show), not only its binding
   (issue #106).
 
+Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  Settings gains a Subbots section beside Bots and the per-bot surface gains
+  role assignment; one editor per entry still holds, for bindings instead of
+  purpose labels (issue #241).
+
 ## Context
 
 A bot's settings had no surface of their own. Its binding could be changed from

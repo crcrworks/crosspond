@@ -6,10 +6,14 @@
   tools, and `extra_mcp_servers(.., only)`).
 - Date: 2026-12-04
 - Issue: [#58](https://github.com/crcrworks/crosspond/issues/58)
-- Builds on: ADRs [0012](0012-bot-home-is-its-workdir.md) (a bot runs in its
-  home), [0015](0015-settings-bot.md) (Settings is the machine-operable
-  settings surface), [0020](0020-thread-first-bot-coordination.md) (a bot's
-  threads act as the bot).
+- Builds on: ADRs [0012](0012-a-bot-works-in-its-home.md) (a bot runs in its
+  home), [0015](0015-the-settings-bot-is-built-in.md) (Settings is the
+  machine-operable settings surface),
+  [0020](0020-thread-first-bot-coordination.md) (a bot's threads act as the bot).
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  the attachment and its ceiling stay on the bot; the subbot holds the narrower
+  set a run is stamped with, so a read-only reviewer is least capability by
+  construction (issue #239).
 
 ## Context
 

@@ -5,6 +5,10 @@
   composer's native subagents tray and the right sidebar's archive, both reading
   `ListBotThreads` — [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md))
 - Date: 2026-11-29
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  the identity a thread runs is a subbot (the bot's `worker` by default), so
+  decisions 2–3 read "the subbot"; the chat, the brief and the result turn are
+  unchanged (issue #239).
 
 ## Context
 

@@ -5,6 +5,9 @@ Status: accepted
 Issue: #142
 Builds on: 0025 (a separated judgment), 0026 (the model registry a spawn
 resolves through), 0028 (one stage, several independent executions)
+Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) — a
+  role is filled by a subbot and the subbot configures its model; the registry
+  is the catalog that configuration picks from (issues #239, #243).
 
 ## Context
 

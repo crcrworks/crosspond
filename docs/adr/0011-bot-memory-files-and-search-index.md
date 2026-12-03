@@ -4,6 +4,9 @@
   FTS5 index over it, `MemorySearch` and the `memory_search` tool)
 - Date: 2026-11-29
 - Issue: #28
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  memory gains a third owner (the subbot) with the same file-and-index shape;
+  the parent bot's own memory is untouched (issue #239).
 
 ## Context
 

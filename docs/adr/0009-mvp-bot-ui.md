@@ -4,6 +4,10 @@
   archive; its strip above the composer is superseded by
   [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md))
 - Date: 2026-11-29
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  subbots are never a row here; role assignment lives in Settings and the bot's
+  pane, and the archive's rows name the subbot that ran each thread (issue
+  #241).
 
 ## Context
 

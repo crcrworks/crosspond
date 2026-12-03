@@ -3,6 +3,11 @@
 - Status: Accepted (implemented for user devices; Cloud placement deferred)
 - Date: 2026-12-01
 - Issue: [#90](https://github.com/crcrworks/crosspond/issues/90)
+- Amended in part by:
+  [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) — placement still
+  decides where the run happens and a thread is still never moved, but the host
+  must also find the subbot's identity (home, memory, skills) there; the
+  cross-device answer is #239's.
 
 ## Context
 

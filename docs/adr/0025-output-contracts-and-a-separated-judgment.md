@@ -10,6 +10,12 @@
 - Amends: [0021](0021-lightweight-workflows.md) (which left the boundary between
   stages to the skill) and [0023](0023-a-capped-loop-edge-refuses-the-crossing-past-its-limit.md)
   (which already showed that a declared number can be a guard).
+- Superseded in part by:
+  [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) — the reviewer
+  subbot's thread replaces the engine-built judging chat; the deliverable
+  contracts, the verdict row and "the context that did the work cannot judge
+  it" are kept, and the implementer is not offered the verdict tools (issue
+  #240).
 
 ## Context
 

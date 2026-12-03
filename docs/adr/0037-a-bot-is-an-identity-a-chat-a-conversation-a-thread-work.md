@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-05
 - Issue: #180
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  a bot still owns its chats and identity, but a thread's actor is a subbot;
+  a subbot never owns a user-facing chat (issue #239).
 
 ## Context
 

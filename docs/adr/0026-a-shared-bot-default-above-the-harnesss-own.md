@@ -2,6 +2,10 @@
 
 Date: 2026-11-30
 Status: accepted
+Amended in part by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md)
+  — the bot half holds; a thread resolves the `worker` subbot, whose model
+  configuration defaults to inherit-parent, so the shared thread default stops
+  being the resolver and the registry stays a catalog (issue #239).
 
 ## Context
 
