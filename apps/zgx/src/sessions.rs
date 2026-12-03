@@ -1169,6 +1169,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("id", words(&row["id"])),
                         ("bot", words(&row["botId"])),
                         ("name", words(&row["name"])),
+                        // What the run is asked to do, and how it is armed and
+                        // run: the detail the list's row opens onto (its
+                        // trigger in words, its next slot, the thread its work
+                        // happens in, and what a missed slot does).
+                        ("prompt", words(&row["prompt"])),
+                        ("kind", words(&row["trigger"]["kind"])),
+                        ("thread", words(&row["thread"])),
+                        ("whenMissed", words(&row["whenMissed"])),
                         ("trigger", words(&row["triggerText"])),
                         ("status", words(&row["status"])),
                         ("paused", Value::from(row["paused"].as_bool().unwrap_or(false))),

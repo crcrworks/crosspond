@@ -146,6 +146,12 @@ Three mechanisms in this tree decide the shape:
     (ADR 0016, `screens/panel/bot_info`) carries the section
     (`screens/panel/automations`): name, the trigger in words, the state, when
     it fires next or what came of the last run, with pause/resume and delete.
+    A row opens onto the rest of its definition, read-only (issue #250): the
+    prompt it is asked to do, the trigger in words, the moment it next fires,
+    the thread its work happens in (`child` or `main`) and the slot a missed
+    run does (`skip` / `catchUp`) — everything the entity carries, so a person
+    can check what an automation does without asking the bot. Editing stays
+    where it was (the bot's own tools).
     The pane reads them as it shows — once per chat stamp, as it reads the
     threads, never on a timer. The read lives where the section does, which is
     the whole point: an automations tab in the panel's strip could only be

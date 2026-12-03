@@ -3256,6 +3256,22 @@
     "deleted": "已删除",
     "waiting": "等待中",
     "in": "{age}后",
+    "detail": {
+      "expand": "{name} 做什么",
+      "collapse": "收起 {name}",
+      "prompt": "提示词",
+      "no_prompt": "没有提示词",
+      "fires": "触发",
+      "next": "下次",
+      "next_at": "{at}（{age}后）",
+      "no_next": "没有下次运行",
+      "thread": "运行于",
+      "thread_child": "自己的线程",
+      "thread_main": "机器人的对话",
+      "missed": "错过时",
+      "missed_skip": "跳过这一格",
+      "missed_catch_up": "能补时补上"
+    },
     "card": {
       "made": "{name} 会唤醒 {bot}",
       "wakes": "唤醒 {bot}",
