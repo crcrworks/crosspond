@@ -329,12 +329,14 @@ say at its end ends at one inset too: the words carry the line's trailing pad
 and the mark that closes a row finishes on it — a chat's state slot (the 16
 points a session row's corner is) and the `+` that ends a bot's row, which is
 the row's last box whatever the state it is in (ADR 0051). The bot's
-own corner is the ring's 14, held in a slot of its own just inside that `+`,
-and a chat's slot is held too, so a spinner coming and going moves nothing
-beside it (ADR 0046). A row whose unread count is showing draws no done check
-in that corner — the count already says the chat went unread — and the slot is
-held empty, so the count, the words and the archive under the pointer stay put
-(ADR 0050). A chat waiting on the threads under it wears the background's
+own corner is the ring's 14, held in a slot of its own at the inside of the
+marks that trail its words — the last of those marks, not the slot, ends
+against the `+`, so no empty slot stands between a count and the row's end
+(ADR 0055) — and a chat's slot is held too, so a spinner coming and going
+moves nothing beside it (ADR 0046). A row whose unread count is showing draws
+no done check in that corner — the count already says the chat went unread —
+and the slot is held empty, so the count, the words and the archive under the
+pointer stay put (ADR 0050). A chat waiting on the threads under it wears the background's
 mark — the layered glyph in the background's hue, its running threads counted
 beside it — where its own turn keeps the working ring (ADR 0053).
 The bot's main

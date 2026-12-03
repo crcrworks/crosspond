@@ -52,10 +52,11 @@
 -- row's text sits above another's (issue #212). What a row says at its end
 -- ends at the line's trailing pad: a chat's state (a 16-point slot, the box
 -- a session row's corner is), and the `+` that ends a bot's row. The bot's
--- own corner is the ring's 14, held in a slot of its own just inside that
--- `+`, and a chat's slot is held too: a spinner comes and goes without
--- moving the unread count beside it, and the `+` without moving as the bot's
--- own ring does (issue #222).
+-- own corner is the ring's 14, held in a slot of its own that is the first of
+-- the marks there — the counts stand inside it and the last of them ends at
+-- the `+`'s box (issue #280) — and a chat's slot is held too: a spinner comes
+-- and goes without moving the unread count beside it, and neither a state
+-- nor a count moves the `+` (issue #222).
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
@@ -151,12 +152,19 @@ export type BranchProps = {
 -- context shows only where context has a surface of its own.
 --
 -- The corner is the slot a sidebar row keeps for its end, held whether or not
--- there is a state: the ring's own 14 points, just inside the `+` that ends
--- the row, so the `+` stays where it is as the state comes and goes and the
--- ring never sits on the row's rounded edge (issue #222). A bot's row cannot
--- wear `SessionRow.state`'s 16-point box: the row is already at the identity
--- it can spare at the sidebar's narrowest (issue #104), and the extra points
--- were the name's.
+-- there is a state: the ring's own 14 points, the first of the marks at the
+-- inside of the `+` that ends the row, so the `+` stays where it is as the
+-- state comes and goes and the ring never sits on the row's rounded edge
+-- (issue #222). A bot's row cannot wear `SessionRow.state`'s 16-point box: the
+-- row is already at the identity it can spare at the sidebar's narrowest (issue
+-- #104), and the extra points were the name's.
+--
+-- The corner is the first of the marks, not the last: held empty just inside
+-- the `+`, it stood between the counts and the `+`, and a row with a count of
+-- running threads and no state of its own ended its marks on an empty slot's
+-- 14 points — a gap uneven with every row that has a state (issue #280). The
+-- marks stand inside the slot now, the last of them flush with the `+`, so the
+-- room right of a mark is the same whether the bot has a state or not.
 --
 -- The glyph is a picture, `aria_hidden`; the corner carries the state's name
 -- itself, as `SessionRow.state` does (`status.KINDS[kind].long`), so a reader
@@ -269,55 +277,63 @@ function M.BotRow(props: Props): Node
 			ui.row {
 				shrink = 0,
 				items = "center",
-				gap = "$zeron.space.tight",
-				-- (Where it runs, when it isn't here: the row says so rather
-				-- than offering a conversation it cannot open.)
-				if compact
-					then nil
-					else ui.show(function(): boolean
-						return bot().here == false
-					end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
-				-- (How many of its conversation's messages wait unread: the
-				-- engine counts them for every device, and reading the chat
-				-- anywhere clears them.)
-				SessionRow.unread(function(): number
-					return bot().unread or 0
-				end),
-				-- (How many of its conversation's threads run now, where an
-				-- activity row's ring stands: what a bot's row could not say
-				-- while its conversation was the only row carrying it, issue
-				-- #24.)
-				SessionRow.subagents(function(): number
-					return bot().subagents or 0
-				end),
+				-- (No gap of its own: one small gap stands between the marks
+				-- inside, and the `+` stands flush against the last mark
+				-- that shows, as the corner stood flush against it before
+				-- (issue #280).)
+				gap = 0,
+				ui.row {
+					shrink = 0,
+					items = "center",
+					gap = "$zeron.space.tight",
+					-- (Its state in its 14-point slot, held whether or not the
+					-- bot has one, and the first of its marks: the marks stand
+					-- inside the slot, so the mark beside the `+` is always
+					-- one of them and never an empty slot (issue #280). Held
+					-- where it is, so a state coming or going moves none of
+					-- them, nor the words, nor the `+` (issue #222).)
+					corner(bot),
+					-- (Where it runs, when it isn't here: the row says so rather
+					-- than offering a conversation it cannot open.)
+					if compact
+						then nil
+						else ui.show(function(): boolean
+							return bot().here == false
+						end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
+					-- (How many of its conversation's messages wait unread: the
+					-- engine counts them for every device, and reading the chat
+					-- anywhere clears them.)
+					SessionRow.unread(function(): number
+						return bot().unread or 0
+					end),
+					-- (How many of its conversation's threads run now, where an
+					-- activity row's ring stands: what a bot's row could not say
+					-- while its conversation was the only row carrying it, issue
+					-- #24.)
+					SessionRow.subagents(function(): number
+						return bot().subagents or 0
+					end),
+				},
 				-- (One more chat with it: the control that makes one, issue
 				-- #180. The row's last box, always, after every mark the row
 				-- says itself — its running threads, its unread count, its
 				-- corner's glyph — so where the `+` stands never depends on
 				-- which of those are showing (issue #249): its box ends at the
 				-- line's trailing pad, where a chat's state ends too, the one
-				-- inset every mark of a row's end shares (issue #222). The
-				-- bot's own corner stands just inside it, in its own 14-point
-				-- slot, held whether or not the bot has a state.)
-				ui.row {
-					shrink = 0,
-					items = "center",
-					gap = 0,
-					corner(bot),
-					if compact or props.on_new_chat == nil
-						then nil
-						else IconButton.IconButton {
-							icon = "plus",
-							label = locale.t("ds.bot_row.new_chat"),
-							tooltip = locale.s("ds.bot_row.new_chat"),
-							size = "sm",
-							tone = "quiet",
-							id = `bot-new-chat-{bot().id}`,
-							on_click = function()
-								(props.on_new_chat :: any)()
-							end,
-						},
-				},
+				-- inset every mark of a row's end shares (issue #222).)
+				if compact or props.on_new_chat == nil
+					then nil
+					else IconButton.IconButton {
+						icon = "plus",
+						label = locale.t("ds.bot_row.new_chat"),
+						tooltip = locale.s("ds.bot_row.new_chat"),
+						size = "sm",
+						tone = "quiet",
+						id = `bot-new-chat-{bot().id}`,
+						on_click = function()
+							(props.on_new_chat :: any)()
+						end,
+					},
 			},
 		},
 	}

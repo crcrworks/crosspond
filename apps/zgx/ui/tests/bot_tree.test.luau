@@ -426,6 +426,43 @@ test("a bot's own spinner stands just inside the `+` that ends its row", functio
 	expect(app:error()).to_be(nil)
 end)
 
+-- The marks a row has stand inside its corner's held slot, the last of them
+-- at the `+` (issue #280): held empty just inside the `+`, the slot stood
+-- between the counts and the `+`, and a bot counting three running threads
+-- with no state of its own ended its marks on an empty slot's 14 points —
+-- twice the gap between any two of its marks. The count now ends at the
+-- `+`'s own box, at rest and at work, and the slot is still held inside it.
+test("a bot's running threads end at its `+`, not on its empty corner slot", function()
+	local app = open()
+	local row = box(app, '#bot-branch-sora >> role:button "Sora"')
+	-- (Sora at work, counting three threads: its state's slot, then the
+	-- count, then the `+` that ends the row.)
+	app:command("fixture.sora_threads")
+	app:frames(30)
+	local plus = box(app, "#bot-new-chat-sora")
+	local count = box(app, '#bot-branch-sora >> "3 subagents running"')
+	local corner = box(app, "#bot-corner-sora")
+	expect(plus.x + plus.w).to_be(row.x + row.w - 8)
+	-- (The count's box meets the `+`'s box: the one small gap between them
+	-- is the button's own, as it was between the corner and the `+`.)
+	expect(count.x + count.w).to_be(plus.x)
+	expect(corner.x + corner.w).to_be(count.x - 6)
+	-- (At rest the slot is still held, empty, and nothing beside it moved:
+	-- not the count, not the `+`.)
+	app:command("fixture.sora_resting_threads")
+	app:frames(30)
+	expect(box(app, '#bot-branch-sora >> "3 subagents running"').x).to_be(count.x)
+	expect(box(app, "#bot-new-chat-sora").x).to_be(plus.x)
+	expect(box(app, "#bot-corner-sora").w).to_be(14)
+	-- (Its unread count is a mark of the row too: it ends at the `+` as the
+	-- count does, with no empty slot between.)
+	app:command("fixture.umi_main_done_unread")
+	app:frames(30)
+	local badge = box(app, '#bot-branch-umi >> role:button "Umi" >> ~"2 unread messages"')
+	expect(badge.x + badge.w).to_be(box(app, "#bot-new-chat-umi").x)
+	expect(app:error()).to_be(nil)
+end)
+
 -- A chat waiting on the work under it wears the background's mark (its
 -- layered glyph, in the background hue), never the working ring it borrows
 -- nothing from (issue #233): the mark says work runs underneath, and the

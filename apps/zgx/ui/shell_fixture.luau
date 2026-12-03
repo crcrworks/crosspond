@@ -863,6 +863,23 @@ ui.command {
 		publish()
 	end,
 }
+-- The same threads running while its conversation is at rest (issue #280):
+-- the row carries the count and its corner's slot stands empty, so the count's
+-- gap to the `+` can be read with no state's glyph between them.
+ui.command {
+	id = "fixture.sora_resting_threads",
+	title = "Fixture: Sora runs three threads at rest",
+	run = function()
+		local c = find("bot-sora")
+		if c then
+			c.status = nil
+			c.running_subagents = 2
+			c.working_side_chats = 1
+			c.side_chats = 1
+		end
+		publish()
+	end,
+}
 -- A bot's additional chat runs a thread (issue #233): its own row carries the
 -- background mark and the count, as the bot's row does, between its unread
 -- count and its corner.
