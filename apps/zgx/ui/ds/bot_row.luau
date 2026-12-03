@@ -242,8 +242,8 @@ function M.BotRow(props: Props): Node
 					},
 			},
 			-- (The row's free width, between the identity and what trails
-			-- it: the state badge and the running threads keep the row's
-			-- far edge, so where they are never moves the handle.)
+			-- it: the running threads and the corner keep the row's far
+			-- edge, so where they are never moves the handle.)
 			ui.div { grow = 1, min_w = 0 },
 			-- (What trails its identity, held at its own width: the row
 			-- narrows the name and the handle before it takes any of

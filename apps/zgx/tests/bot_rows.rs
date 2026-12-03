@@ -183,8 +183,8 @@ fn identity(app: &mut TestApp, name: &str, handle: &str) -> (zgx::scene::Rect, z
 }
 
 /// The gap between the name's right edge and the handle's left, as the row
-/// lays them out: the row's own small gap (`space.tight`, 6), wherever the
-/// bot's state and its threads put the row's trailing edge.
+/// lays them out: the row's own small gap (`space.tight`, 6), whatever state
+/// the bot is in and however many threads it runs.
 fn identity_gap(app: &mut TestApp, name: &str, handle: &str) -> f32 {
     let (name_at, handle_at) = identity(app, name, handle);
     handle_at.x - (name_at.x + name_at.width)
