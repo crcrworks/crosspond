@@ -45,20 +45,26 @@ return ui.component(function(props: { m: Message }): Node
 	local function state(): string
 		return row().card or "automation"
 	end
+	-- The row a store call acts on (`AutomationStore.pause`/`delete`), and the
+	-- one its last failure is read from.
+	local function actionable_row()
+		local r = row()
+		return {
+			id = r.id or "",
+			bot = r.bot or "",
+			name = r.name or "",
+			trigger = r.trigger or "",
+			paused = state() == "paused",
+		}
+	end
 	-- The two things the person does from here, on the row the card carries
 	-- (its id). A one-shot that ran offers neither: there is no row left to
 	-- pause or delete.
 	local function actions(): Node
 		local paused = state() == "paused"
 		local id = row().id or ""
-		local function actionable(): Row
-			return {
-				id = id,
-				bot = row().bot or "",
-				name = row().name or "",
-				trigger = row().trigger or "",
-				paused = paused,
-			}
+		local function actionable(): any
+			return actionable_row()
 		end
 		return ui.row {
 			gap = "$space.1",
@@ -176,5 +182,20 @@ return ui.component(function(props: { m: Message }): Node
 			local state = state()
 			return state ~= "ran" and state ~= "deleted" and (row().id or "") ~= ""
 		end, actions()),
+		-- (A pause or a delete the engine refused says so here, where it was
+		-- pressed — a card that answered with nothing is the bug of issue #268.)
+		ui.show(function(): boolean
+			return AutomationStore.problem(actionable_row()) ~= nil
+		end, ui.text {
+			id = `automation-card-{(row().id or "")}-problem`,
+			function(): string
+				local text = AutomationStore.problem(actionable_row())
+				return if text then locale.s("automations.action_failed", { reason = text }) else ""
+			end,
+			w_full = true,
+			wrap = true,
+			text_size = "$font.size.xs",
+			color = "$zeron.status.failed",
+		}),
 	}
 end)

@@ -1446,6 +1446,53 @@ impl SessionDoc {
         Ok(false)
     }
 
+    /// Rewrite the state one automation's card says, in the entry that carries
+    /// it: one automation keeps one row in its conversation (issue #268), so a
+    /// pause, a resume, a run's outcome or a delete moves that row's words
+    /// instead of posting a second row that says the same thing another way.
+    /// Returns `false` when no entry matches — a card that is not there yet.
+    pub fn set_automation_card(&self, message_id: &str, card: &str) -> Result<bool, DocError> {
+        let messages = self.doc.get_list("messages");
+        for i in 0..messages.len() {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
+                messages.get(i)
+            else {
+                continue;
+            };
+            let id_matches = matches!(
+                entry.get("id"),
+                Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == message_id
+            );
+            if !id_matches {
+                continue;
+            }
+            let Some(loro::ValueOrContainer::Container(loro::Container::List(parts))) =
+                entry.get("parts")
+            else {
+                return Ok(false);
+            };
+            for j in 0..parts.len() {
+                let Some(loro::ValueOrContainer::Container(loro::Container::Map(part))) =
+                    parts.get(j)
+                else {
+                    continue;
+                };
+                let is_automation = matches!(
+                    part.get("kind"),
+                    Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "automation"
+                );
+                if !is_automation {
+                    continue;
+                }
+                part.insert("automationCard", card)?;
+                self.commit();
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Ok(false)
+    }
+
     /// Append an error part to an existing entry (crash recovery: the aborted
     /// entry must SAY why it ended — "Run interrupted by engine restart…" —
     /// not just truncate silently). Returns `false` when no entry matches.
