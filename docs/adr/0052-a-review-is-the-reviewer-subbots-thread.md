@@ -1,4 +1,4 @@
-# 0051 — A review is the reviewer subbot's thread, and the ledger records which one
+# 0052 — A review is the reviewer subbot's thread, and the ledger records which one
 
 - Status: Accepted (implemented: the role on a stage contract in
   `crates/proto/src/workflow.rs`, the review thread in

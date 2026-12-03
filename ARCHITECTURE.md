@@ -838,7 +838,7 @@ move.
   data on the template: `implement` produces `implementation-report`, `fix`
   produces `fix-report`, `merge-proposal` produces `merge-proposal`;
   `implement`/`fix` name the `implementer` role, `review`/`merge-proposal` the
-  `reviewer`, and the latter two are judged (ADR 0025, ADR 0051).
+  `reviewer`, and the latter two are judged (ADR 0025, ADR 0052).
   `advance` refuses a move while a declared deliverable is missing — naming the
   one it is owed — and a judged stage refuses without an unconsumed verdict for
   that stage. The deliverable is a `WorkflowArtifact` row (`name, stage, visit,
@@ -873,7 +873,7 @@ move.
   subbot; the ledger refuses the work chat by name, a run with no reviewer
   thread, another chat, and a subbot that does not match. One reviewer thread
   per run, persistent across its rounds — a reviewer has to remember its own
-  findings to verify a fix — and fresh across tasks (ADR 0046 §7, ADR 0051).
+  findings to verify a fix — and fresh across tasks (ADR 0046 §7, ADR 0052).
   The role resolves to a subbot the caller may name (id, prefix or name); omitted,
   it is a subbot named `reviewer` this bot may run, else its `worker`, until the
   per-bot role map (ADR 0046 §5) lands. A review runs on that subbot's own model
