@@ -1539,16 +1539,9 @@ mod tests {
     fn the_card_row_is_a_system_entry_carrying_the_row_it_acts_on() {
         let row = row(WhenMissed::Skip);
         let entry = card_entry(&row, "automation", 1_700_000_000_000, "here");
-        // The id carries the automation, the card and the row's own
-        // `updated_at`: each change is a card of its own, and a retried post of
-        // one change is one card.
-        assert_eq!(
-            entry.id,
-            format!(
-                "automation-card-a1-automation-{}",
-                row.updated_at.timestamp_millis()
-            )
-        );
+        // The id is the automation's alone: one automation keeps one card, and
+        // each change rewrites that card (`post_card_in`).
+        assert_eq!(entry.id, "automation-card-a1");
         assert_eq!(entry.role, zeron_doc::MessageRole::System);
         match &entry.parts[0] {
             zeron_doc::MessagePart::Automation {
