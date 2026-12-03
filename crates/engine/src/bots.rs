@@ -38,7 +38,7 @@
 
 use std::path::{Path, PathBuf};
 
-use zeron_proto::{Bot, BotBinding, ChatConfig};
+use zeron_proto::{Bot, BotBinding, ChatConfig, Subbot};
 
 use crate::EngineError;
 
@@ -162,6 +162,41 @@ Replace this text with what the bot should do.
 /// The folder in a bot's home where the knowledge bodies live.
 pub use crate::bot_memory::MEMORY_DIR;
 
+/// Where a turn's memory lives, when it is not simply the bot's own home: a
+/// subbot's memory policy (ADR 0046, amendment 2026-12-03).
+///
+/// The run's *working* folder stays the bot's (or the subbot's) home; memory is
+/// a different folder and is allowed to be, because that is the whole point of
+/// the policy: a `worker` remembers with its bot, an `own` subbot with itself,
+/// and a reviewer-type subbot not at all.
+#[derive(Debug, Clone)]
+pub struct MemorySource {
+    /// The folder holding `MEMORY.md` and `memory/`.
+    pub home: PathBuf,
+    /// The bot whose site knowledge is kept apart, for an `own` subbot that is
+    /// shared across bots: what it learns about one bot's sites goes under
+    /// `memory/<botId>/`, so it never follows the subbot to another bot's task.
+    pub site_scope: Option<String>,
+}
+
+/// What a run with memory `off` is told instead (ADR 0046, amendment
+/// 2026-12-03): the reviewer-type policy. Silence would read as an empty
+/// memory; this says the difference — the evidence in front of it is all it has
+/// and all it should want, and continuity within one task is the thread's
+/// history, which it does have.
+pub const MEMORY_OFF: &str = "\
+## Memory: none
+
+You keep no memory between tasks, and that is deliberate: each task is judged
+from the evidence in front of you, and nothing a previous task taught you can
+colour it. Do not write `MEMORY.md` or `memory/` files — there is no memory
+folder of yours to write to.
+
+What you do have is this thread: its transcript is the task's own history, so
+an earlier round of the same task is above you, and you can rely on it and on
+anything the task itself left in its folder. Within a task, remember freely.";
+
+
 /// What a fresh `MEMORY.md` says: the discipline, not a memory.
 ///
 /// It is the index of what this bot knows — injected whole on every turn, so it
@@ -279,6 +314,10 @@ pub enum Situation {
     Thread,
     /// A collaboration thread: a shared transcript of members and the person.
     Collaboration,
+    /// A thread that runs as a bot's subbot (ADR 0046): the thread's rules, and
+    /// its own instructions — a subbot has no conversation of its own to read
+    /// them in, so `BOTS.md` is its identity wherever it acts.
+    Subbot,
 }
 
 impl Situation {
@@ -403,7 +442,19 @@ impl BotStore {
     /// it is a derivative of what is there.
     pub fn ensure_home(&self, bot_id: &str) -> Result<PathBuf, EngineError> {
         let home = self.home(bot_id);
-        std::fs::create_dir_all(&home)?;
+        self.ensure_memory(&home)?;
+        Ok(home)
+    }
+
+    /// A home with its instructions, and the memory folder and index memory
+    /// expects to find. Used for a bot's home and for a subbot's.
+    ///
+    /// Split out because a subbot's memory policy may be `off` (ADR 0046,
+    /// amendment 2026-12-03): such a home is made with `BOTS.md` only, so
+    /// nothing on disk invites a write the policy forbids, and a later switch
+    /// to `inherit`/`own` makes the files it then wants.
+    pub fn ensure_memory(&self, home: &Path) -> Result<(), EngineError> {
+        std::fs::create_dir_all(home)?;
         std::fs::create_dir_all(home.join(MEMORY_DIR))?;
         for (name, template) in [
             (INSTRUCTIONS_FILE, INSTRUCTIONS_TEMPLATE),
@@ -413,6 +464,18 @@ impl BotStore {
             if !path.exists() {
                 std::fs::write(&path, template)?;
             }
+        }
+        Ok(())
+    }
+
+    /// A home with nothing but its instructions: the working folder of a run
+    /// that keeps no memory.
+    pub fn ensure_home_without_memory(&self, bot_id: &str) -> Result<PathBuf, EngineError> {
+        let home = self.home(bot_id);
+        std::fs::create_dir_all(&home)?;
+        let path = home.join(INSTRUCTIONS_FILE);
+        if !path.exists() {
+            std::fs::write(&path, INSTRUCTIONS_TEMPLATE)?;
         }
         Ok(home)
     }
@@ -501,6 +564,37 @@ impl BotStore {
         self.prompt_for(bot, Situation::of_conversation(main_conversation), &[], None)
     }
 
+    /// A thread that runs as a subbot (ADR 0046): a thread's rules, and the
+    /// instructions that make the subbot who it is — it has no conversation of
+    /// its own, so this is the only place they reach a model.
+    pub fn prompt_as_subbot(
+        &self,
+        bot: &Bot,
+        subbot: &Subbot,
+        parent: &Bot,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+    ) -> (String, Vec<PathBuf>) {
+        // Memory is the subbot's policy, not its folder's (ADR 0046, amendment
+        // 2026-12-03): `inherit` reads and writes the parent bot's, `own` its
+        // own home — with what it learns about one bot's sites filed under that
+        // bot when it is shared — and `off` reads nothing at all.
+        let memory = subbot.memory_owner_id(parent).map(|owner| MemorySource {
+            home: self.home(owner),
+            site_scope: subbot.scopes_memory_by_bot().then(|| parent.id.clone()),
+        });
+        if bot.is_archived() {
+            return (String::new(), Vec::new());
+        }
+        self.assemble(
+            bot,
+            Situation::Subbot,
+            projects,
+            workspace,
+            memory.as_ref(),
+        )
+    }
+
     /// A collaboration thread's member (issue #159): the same identity,
     /// instructions and memory, under the shared transcript's rules instead
     /// of a thread it started. What it gets is the bot as itself — the thread
@@ -545,7 +639,12 @@ impl BotStore {
         if bot.is_archived() {
             return (String::new(), Vec::new());
         }
-        self.assemble(bot, situation, projects, workspace)
+        // A bot's own turns remember with itself: one home, one memory.
+        let memory = MemorySource {
+            home: self.home(&bot.id),
+            site_scope: None,
+        };
+        self.assemble(bot, situation, projects, workspace, Some(&memory))
     }
 
     fn assemble(
@@ -554,13 +653,17 @@ impl BotStore {
         situation: Situation,
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
+        memory_source: Option<&MemorySource>,
     ) -> (String, Vec<PathBuf>) {
         let main_conversation = situation == Situation::Conversation;
         let name = bot.name.trim();
         let name = if name.is_empty() { bot.id.as_str() } else { name };
         let home = self.home(&bot.id);
         let mut problems: Vec<PathBuf> = Vec::new();
-        let memory = self.section(bot, MEMORY_FILE, &mut problems);
+        let memory = match memory_source {
+            Some(source) => self.section_in(&source.home, MEMORY_FILE, &mut problems),
+            None => String::new(),
+        };
         let mut out = String::new();
         out.push_str(&format!("You are {name}, a Crosspond bot.\n"));
         if main_conversation {
@@ -604,7 +707,9 @@ impl BotStore {
             }
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
-        if main_conversation || situation == Situation::Collaboration {
+        if main_conversation
+            || matches!(situation, Situation::Collaboration | Situation::Subbot)
+        {
             let instructions = self.section(bot, INSTRUCTIONS_FILE, &mut problems);
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(
@@ -613,43 +718,27 @@ impl BotStore {
                 ));
             }
         }
-        if !memory.trim().is_empty() {
-            out.push_str(&format!("\n## Your memory\n\n{}\n", memory.trim()));
-        }
-        let topics = topics_of(&home.join(MEMORY_DIR));
-        if topics.is_empty() {
-            out.push_str(&format!(
-                "\n## Memory\n\n\
-                 Knowledge that outlives this turn goes in the `memory/` folder beside \
-                 `{memory_path}`: one topic per file, plain markdown, written with your \
-                 ordinary file tools. `memory_search` finds a topic by its words; \
-                 `{memory_path}` stays the short index (decisions, preferences, where \
-                 things live, lessons) and never the knowledge itself. Empty for now.\n",
-                memory_path = home.join(MEMORY_FILE).display(),
-            ));
-        } else {
-            let mut listing = String::new();
-            for topic in &topics {
-                listing.push_str(&format!("- `{}`\n", topic));
+        if let Some(source) = memory_source {
+            if !memory.trim().is_empty() {
+                out.push_str(&format!("\n## Your memory\n\n{}\n", memory.trim()));
             }
-            out.push_str(&format!(
-                "\n## Memory\n\n\
-                 `{memory_path}` is the index of what you know, not the knowledge: it is read \
-                 in full every turn, so it stays short. The bodies live in `memory/` beside it, \
-                 one topic per file (sub-folders are fine):\n\n{listing}\n\
-                 Read one with your file tools when you need the whole thing, or call \
-                 `memory_search` to find the topic a question is about; keep `{memory_path}` \
-                 listing what each file holds, and write new knowledge as a new topic file.\n",
-                memory_path = home.join(MEMORY_FILE).display(),
-            ));
+            self.memory_section(&mut out, source);
+        } else if situation == Situation::Subbot {
+            // A run that keeps no memory says so: silence would read as an
+            // empty one (ADR 0046, amendment 2026-12-03).
+            out.push_str(&format!("\n{MEMORY_OFF}\n"));
         }
         // When memory gets written (issue 34): the bot's own judgement at the
         // moment knowledge is created, and — in its own conversation, where
-        // result turns land — the thread-completion extraction duty.
-        out.push_str(&format!("\n{MEMORY_WRITE_TIMING}\n"));
+        // result turns land — the thread-completion extraction duty. A run with
+        // no memory is told nothing about writing it.
+        if memory_source.is_some() {
+            out.push_str(&format!("\n{MEMORY_WRITE_TIMING}\n"));
+        }
         if main_conversation {
             out.push_str(&format!("\n{RESULT_EXTRACTION_DUTY}\n"));
         }
+
         // The home is the folder the work happens in (design 3.6), in either
         // kind of conversation: a thread shares it, so what one leaves is what
         // the next finds.
@@ -682,12 +771,17 @@ impl BotStore {
              Anything you write outside your message to the person is a private scratchpad: \
              they read your answer, not your working notes. Answer from the result, briefly: \
              your voice is what they hear, this page is what you think on.\n\
-             Your instructions are in `{instructions_path}` and your memory in `{memory_path}` \
-             (the topics in `{memory_dir}`); \
-             edit them when they should change.\n",
+             Your instructions are in `{instructions_path}`{memory_note}.\n",
             instructions_path = home.join(INSTRUCTIONS_FILE).display(),
-            memory_path = home.join(MEMORY_FILE).display(),
-            memory_dir = home.join(MEMORY_DIR).display(),
+            memory_note = match memory_source {
+                Some(source) => format!(
+                    " and your memory in `{}` (the topics in `{}`); edit them when they \
+                     should change",
+                    source.home.join(MEMORY_FILE).display(),
+                    source.home.join(MEMORY_DIR).display(),
+                ),
+                None => "; edit it when it should change".to_string(),
+            },
         ));
         // How it hands work to its own threads: the bot is the one delegating,
         // so only its main conversation is taught the brief discipline.
@@ -713,11 +807,61 @@ impl BotStore {
 
     /// One home file for the prompt: empty when it is absent, and recorded in
     /// `problems` when it exists but cannot be read.
+    /// The `## Memory` section: the index files this run can search, and — for
+    /// an `own` subbot shared across bots — where knowledge about one bot's
+    /// sites goes, so it does not travel with the subbot.
+    fn memory_section(&self, out: &mut String, source: &MemorySource) {
+        let topics = topics_of(&source.home.join(MEMORY_DIR));
+        let memory_path = source.home.join(MEMORY_FILE);
+        if topics.is_empty() {
+            out.push_str(&format!(
+                "\n## Memory\n\n\
+                 Knowledge that outlives this turn goes in the `memory/` folder beside \
+                 `{memory_path}`: one topic per file, plain markdown, written with your \
+                 ordinary file tools. `memory_search` finds a topic by its words; \
+                 `{memory_path}` stays the short index (decisions, preferences, where \
+                 things live, lessons) and never the knowledge itself. Empty for now.\n",
+                memory_path = memory_path.display(),
+            ));
+        } else {
+            let mut listing = String::new();
+            for topic in &topics {
+                listing.push_str(&format!("- `{topic}`\n"));
+            }
+            out.push_str(&format!(
+                "\n## Memory\n\n\
+                 `{memory_path}` is the index of what you know, not the knowledge: it is read \
+                 in full every turn, so it stays short. The bodies live in `memory/` beside it, \
+                 one topic per file (sub-folders are fine):\n\n{listing}\n\
+                 Read one with your file tools when you need the whole thing, or call \
+                 `memory_search` to find the topic a question is about; keep `{memory_path}` \
+                 listing what each file holds, and write new knowledge as a new topic file.\n",
+                memory_path = memory_path.display(),
+            ));
+        }
+        if let Some(scope) = &source.site_scope {
+            out.push_str(&format!(
+                "\nWhat you learn about how one bot's sites, repositories and people work is \
+                 that bot's, not yours: write it under `{scope}/` inside that `memory/` folder and \
+                 keep it out of the craft topics at the top. What you learn about the work itself — \
+                 how to do it well — is yours, and goes in `memory/` for every bot you work for.\n",
+                scope = scope,
+            ));
+        }
+    }
+
     fn section(&self, bot: &Bot, name: &str, problems: &mut Vec<PathBuf>) -> String {
-        match self.read_file(&bot.id, name) {
+        let home = self.home(&bot.id);
+        self.section_in(&home, name, problems)
+    }
+
+    /// The same file, read out of `home` — the bot's own, or a subbot's (or a
+    /// parent bot's, when the subbot inherits its memory).
+    fn section_in(&self, home: &Path, name: &str, problems: &mut Vec<PathBuf>) -> String {
+        match std::fs::read_to_string(home.join(name)) {
             Ok(text) => text,
             Err(_) => {
-                problems.push(self.home(&bot.id).join(name));
+                problems.push(home.join(name));
                 String::new()
             }
         }

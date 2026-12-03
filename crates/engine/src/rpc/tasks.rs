@@ -117,6 +117,9 @@ impl EngineRpc {
                 // A task's thread is placed where its spawn says (issue #90);
                 // a task names no device, so it is the parent's, as before.
                 None,
+                // And it runs as the bot itself: a task's thread is the bot's
+                // work, not a subbot's (ADR 0046, #240 gives tasks subbots).
+                None,
             )
             .await?;
         // The machine layer, when the task walks a workflow: one run, whose task

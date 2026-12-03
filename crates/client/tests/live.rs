@@ -65,6 +65,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
     };
     let chat = Chat {
         bot_chat_kind: None,
+        subbot_id: None,
         id: CHAT.into(),
         device_id: HOST.into(),
         title: Some("Live chat".into()),

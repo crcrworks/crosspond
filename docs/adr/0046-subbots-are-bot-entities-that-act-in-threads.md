@@ -109,8 +109,9 @@ revision map the children (#239–#244) execute.
 4. **A subbot is owned by one bot or shared by many.** Ownership is scope, like
    the registry's shared/own entries: a bot's own subbot answers only for that
    bot, a shared one (one `implementer` serving every dev bot) answers for every
-   bot that binds it. A shared subbot is account-level, with one identity and one
-   memory across the bots that use it.
+   bot that binds it. A shared subbot is account-level, with one identity across
+   the bots that use it; whether it has one memory, one per bot it acts for, or
+   none is its memory policy ([amendment 2026-12-03](#amendment-2026-12-03-memory-policy-is-part-of-the-definition)).
 
 5. **Role binding lives with the bot, and a workflow names only roles.** A bot's
    settings map roles (`implementer`, `reviewer`, …) to subbots; an unassigned
@@ -159,12 +160,15 @@ revision map the children (#239–#244) execute.
    thread a person can open and read.
 
 10. **Memory has three layers, and a write goes to the one that owns it.**
-    (a) A subbot's memory is cross-task expertise and persists on the subbot, so a
-    shared reviewer gets better across projects; (b) a task's thread context lives
-    for the task and dies with it; (c) the default `worker` writes to the parent
-    bot, because that is whose knowledge it is. A shared subbot's memory holds
-    what it learned as a subbot — not a task's transcript and not a bot's private
-    files — so sharing it does not become a channel between bots.
+    (a) A subbot's memory is cross-task expertise and persists on the subbot, when
+    it keeps one at all — the policy is part of its definition, and a
+    reviewer-type subbot deliberately keeps none
+    ([amendment 2026-12-03](#amendment-2026-12-03-memory-policy-is-part-of-the-definition));
+    (b) a task's thread context lives for the task and dies with it; (c) the
+    default `worker` writes to the parent bot, because that is whose knowledge it
+    is. A shared subbot's memory holds what it learned as a subbot — not a task's
+    transcript and not a bot's private files — so sharing it does not become a
+    channel between bots.
 
 11. **Presentation is a separate concern.** The task detail weaves the implement
     and review threads into one timeline, so the person reads one flow while
@@ -191,7 +195,7 @@ is kept.
 | --- | --- | --- | --- |
 | [0006](0006-bot-child-threads.md) | A child thread is a chat carrying the bot's `botId`, and inherits the bot's identity and binding | Holds in shape — a thread is still an ordinary chat, a brief still goes out once, a result still returns as a turn. Its §2–3 read "the subbot": the run resolves the subbot's identity and configuration, whose default (`worker`) inherits the bot's | #239 |
 | [0009](0009-mvp-bot-ui.md) | Bots are a sidebar section; threads ride the tray and the archive | Holds. Subbots are never a row and never a bot row; the archive still lists threads, now with the subbot that ran each | #241 |
-| [0011](0011-bot-memory-files-and-search-index.md) | A bot's memory is files plus a search index | Amended: a third owner of memory exists (the subbot), with the same file-and-index shape; the bot's own memory is untouched | #239 |
+| [0011](0011-bot-memory-files-and-search-index.md) | A bot's memory is files plus a search index | Amended: a third owner of memory exists (the subbot), with the same file-and-index shape; the bot's own memory is untouched. Which of the two a run reads is the subbot's memory policy, and a reviewer-type subbot reads neither ([amendment 2026-12-03](#amendment-2026-12-03-memory-policy-is-part-of-the-definition)) | #239 |
 | [0012](0012-a-bot-works-in-its-home.md) | A bot works in its home, and its threads share it | Amended: a thread runs the subbot's home and skills; the `worker`'s home is the parent bot's, so an unconfigured bot is unchanged | #239 |
 | [0016](0016-a-bot-conversation-owns-the-right-sidebar.md) | The bot's pane holds identity, running threads, automations, the archive, and its settings | Amended: the pane's ops/settings views gain the bot's role → subbot assignment; running threads name the subbot that ran them | #241 |
 | [0019](0019-memory-write-timing.md) | Memory is written when knowledge is created; a thread's result turn is the extraction hook | Amended: the hook routes by owner — a `worker` result writes to the parent bot, a distinct subbot's to the subbot | #239 |
@@ -261,7 +265,8 @@ is not decided here), and [0043](0043-the-sidebar-tree-is-chats-and-a-thread-is-
   between the bots that share it (decision 10), and its capability must not be
   wider than the narrowest bot that binds it. Both are #239's to specify; this
   ADR only refuses the alternative where sharing means inheriting whichever
-  parent asked last.
+  parent asked last. #239 spelled the memory half as the per-bot site scope of an
+  `own` memory ([amendment 2026-12-03](#amendment-2026-12-03-memory-policy-is-part-of-the-definition)).
 - Cost: a task now spends two threads where it spent one, and its review thread
   lives as long as the task. The implementer's transcript is no longer carried
   into review, which is the point — the evidence is the diff, the test results
@@ -306,3 +311,90 @@ an owner:
 - **Let the implementer's own thread review on a second model.** The separation is
   the guarantee; a different model in the same context still sees the reasoning it
   is asked to check.
+
+## Amendment (2026-12-03): memory policy is part of the definition
+
+Decision 3 gives a subbot memory without saying what it is. It is not one thing.
+A subbot that does the work and a subbot that judges it want opposite defaults,
+and the difference is structural, not a preference — so the policy is a field of
+the definition, chosen when the subbot is made (`memory`: `inherit` | `own` |
+`off`, default `inherit`), not a device-wide setting and not something the run
+decides.
+
+**`inherit` — the `worker`, and every subbot nobody configured.** The run reads
+and writes the parent bot's `MEMORY.md` and `memory/`, which is exactly what a
+thread of that bot always did. This is the migration: an existing bot, an
+existing thread, an existing memory folder, unchanged. Naming the `worker` is
+naming the bot, so `ConfigureSubbot` refuses a memory policy on it by name; its
+memory is edited as the bot's files.
+
+**`own` — an implementer-type subbot.** Its own `MEMORY.md` and `memory/` in its
+own home, kept across the tasks it does. Craft knowledge is a good fit: doing the
+work repeatedly makes a subbot better at it, and there is no fairness to protect
+— an implementer that has seen this repository is more useful, not more biased.
+
+Its knowledge is then two kinds, and they live apart:
+
+- **Craft** — how to do this sort of work well — is the subbot's, at the top of
+  its `memory/`, and travels with it to every bot it works for.
+- **Site knowledge** — how one bot's sites, repositories and people work — is
+  scoped to (**subbot × parent bot**), filed under `memory/<botId>/`. A shared
+  `implementer` serving three dev bots learns three different sets of local
+  truths; letting one leak into another's work is the failure this prevents.
+
+An `own` subbot that is *not* shared has one bot, so its knowledge has nowhere
+else to travel and the split collapses into one folder — the prompt says nothing
+about per-bot scoping. The scope is a property of the pair, so it appears only
+where the pair is ambiguous.
+
+**`off` — a reviewer-type subbot.** No memory at all: no `MEMORY.md` to read, no
+`memory/` to write, and its home is made without either. Each task is judged from
+the evidence in front of it, and the asymmetry is the reason:
+
+- **The marginal value is low.** A review is bounded by an evidence contract —
+  the deliverable, the brief, the rubric, the diff. What a previous task taught
+  does not enter the verdict, which is why the reviewer's confidence does not
+  depend on remembering.
+- **The risk is real.** A reviewer is where task-specific facts would do the most
+  damage if they leaked across tasks: a known-bad pattern from task A becomes an
+  unearned suspicion in task B, and a verdict is exactly the output nobody else
+  checks. Memory would not make the reviewer see more; it would make it see the
+  last task.
+- **Restrictive first is cheap, the other way round is not.** Turning memory on
+  later is a field on a row; turning it off after a reviewer has accumulated
+  associations means arguing with what it already believes.
+
+Within one task the reviewer is not amnesiac: the review thread is task-lifetime
+and its transcript is the round's history, so continuity across rounds is the
+thread's, which is where a task's state belongs anyway.
+
+If reviewer memory is ever turned on, two things are the floor rather than
+polish: a write discipline that admits only generalised lessons and never a
+task, repository or person identifier, and a citation requirement that every
+finding names its evidence. Under those, contamination degrades the reviewer
+into one that raises an extra doubt — a fix round — rather than one that misses
+a defect. Without them, `off` is the honest default.
+
+**What the run reads follows the policy, not the folder.** A run's working folder
+is still its identity's home — the `worker`'s is the bot's, a subbot's is its own
+(home cwd, decision 3) — while its memory may be another folder's. So memory is
+resolved separately from `cwd`, and `memory_search` answers for the policy:
+
+- a `worker` (or an inheriting subbot) searches the parent bot's memory;
+- an `own` subbot searches its own;
+- a subbot with `off` is refused **by name**, saying it keeps none — an empty
+  listing would read as "knows nothing yet", which is a different claim;
+- a shared subbot that inherits has no single answer (its memory is whichever bot
+  it acts for), so a query by its bare id is refused and the acting bot's id is
+  what to ask for. A run always knows its own, and searches that.
+
+A row written before this amendment, or one whose `memory` value this device does
+not recognise, reads as the narrowest reading (`off` when the value is present but
+unreadable, `inherit` when the field is absent): an old row behaves as it did,
+and a newer peer's unknown policy never silently hands a subbot its parent's
+whole knowledge.
+
+**Assignment of policies to roles is not this ADR's.** A role's policy comes with
+the management surface that lets a person choose it (#241); the entity and its
+enforcement are here. Nothing in the engine reads a role name to decide memory —
+only the row.

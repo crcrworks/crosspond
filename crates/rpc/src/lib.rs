@@ -199,6 +199,58 @@ pub mod methods {
     /// with. Refuses a model or effort the backend does not declare (native
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
+    /// `CreateSubbot {subbotId, name, scope, ownerBotId?, deviceId?, model?,
+    /// skills?, mcpServers?, readOnly?}` → the subbot row (ADR 0046): an
+    /// identity that acts in threads and never talks to the person, with its
+    /// own home directory, model configuration, memory and capability.
+    ///
+    /// `scope` is `own` (the subbot answers only for `ownerBotId`, which is then
+    /// required) or `shared` (account-level: it answers for every bot that binds
+    /// it, with one identity and one memory). Ownership is fixed at birth —
+    /// re-scoping a row would silently change who may run it — and `deviceId`
+    /// names the computer that holds the subbot's home and runs the threads it
+    /// acts in (this device when omitted).
+    ///
+    /// Refused by name: an id already used by a bot or a subbot, the reserved
+    /// name `worker` (every bot has that subbot already), an `own` subbot with no
+    /// owner, an owner that does not exist, a device that is not one of the
+    /// account's, an id whose home folder on this device belongs to a bot, a
+    /// skill or MCP server this device does not offer, and a model configuration
+    /// that names no model while refusing the parent's.
+    pub const CREATE_SUBBOT: &str = "CreateSubbot";
+    /// `ListSubbots {botId?}` → `{subbots}`: the subbots `botId` may use — its
+    /// implicit `worker` first, then its own, then the shared ones — or, with no
+    /// `botId`, every subbot row this profile knows (the shared ones and the
+    /// ones owned by bots here). Retired subbots are included: they are kept as
+    /// reference, and their `doneAt` says so.
+    pub const LIST_SUBBOTS: &str = "ListSubbots";
+    /// `ConfigureSubbot {subbotId, name?, model?, skills?, mcpServers?,
+    /// readOnly?}` → the subbot row, each field applied only when named (one
+    /// call may change several).
+    ///
+    /// `model` is the whole configuration: `{inheritParent: true}` runs the
+    /// parent bot's model, `{inheritParent: false, binding}` runs its own — the
+    /// explicit inherit choice sits beside concrete catalog picks, so a subbot
+    /// follows a change to its parent instead of pinning a copy of it. Skills and
+    /// MCP servers are written whole, like a bot's, and are clamped to the acting
+    /// bot's own set at run time: a subbot is never wider than the bot it runs
+    /// for. `readOnly` narrows further still (a reviewer's least capability).
+    ///
+    /// The `worker` may be configured too — its model and capability — but not
+    /// its skills or MCP servers: those are its parent bot's, and configuring
+    /// them is configuring the bot. Refused by name: an unknown subbot, the
+    /// reserved `worker` name, a shared subbot's owner, another bot's own
+    /// subbot, a device other than the one holding the subbot's home, a skill or
+    /// server this device does not offer, and a model configuration that names
+    /// no model while refusing the parent's.
+    pub const CONFIGURE_SUBBOT: &str = "ConfigureSubbot";
+    /// `SetSubbotDone {subbotId, done, deviceId?}` → the subbot row: retire a
+    /// subbot (or bring it back). A done subbot is kept, never deleted: its row,
+    /// home and memory stay readable as reference, and a run that names it is
+    /// refused by name rather than falling back to `worker`. Runs already going
+    /// finish; nothing new starts under it. The `worker` cannot be done: it is
+    /// what a thread that names nothing runs.
+    pub const SET_SUBBOT_DONE: &str = "SetSubbotDone";
     /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
     /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),
     /// each with its id, the name its frontmatter declares, a one-line
@@ -283,8 +335,9 @@ pub mod methods {
     /// first — what the queue owes a bot (a restart, a busy chat, an engine
     /// that was down when the turn was written).
     pub const LIST_BOT_TURNS: &str = "ListBotTurns";
-    /// `SpawnBotThread {botId, brief, title?, project?, model?, device?}` → the
-    /// thread row: start a child thread of a bot's conversation. The child is an
+    /// `SpawnBotThread {botId, brief, title?, project?, model?, device?,
+    /// subbot?}` → the thread row: start a child thread of a bot's
+    /// conversation. The child is an
     /// ordinary chat on the bot's device, carrying `botId` (identity and
     /// `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, and
     /// configured with the bot's binding — unless `model` names a registered
@@ -307,6 +360,15 @@ pub mod methods {
     /// device the thread runs on, or the spawn is refused by name rather than
     /// started in a checkout that machine cannot see. Omitted, the thread runs
     /// where the bot's conversation does.
+    /// `subbot` names the identity the thread runs as (ADR 0046, issue #239):
+    /// one of the bot's subbots — its own, a shared one, or its implicit
+    /// `worker` — by id, a unique id prefix, or its name. Omitted is the
+    /// `worker`, which is what every thread ran as before subbots existed.
+    /// The subbot's model configuration decides what the thread runs (the
+    /// parent's binding when it inherits), so `model` and `subbot` are refused
+    /// together; a subbot whose home is on another device is refused by name
+    /// unless the thread is placed there; an unknown, another bot's, or retired
+    /// subbot is refused by name, never substituted for the `worker`.
     /// Written down before it is sent, so an engine that stops in between sends
     /// the brief once on its next start, and its result comes back as a
     /// `[result for …]` turn. Bounded: a few per turn, a few open.
@@ -1538,6 +1600,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_SHARED_SKILLS
             | methods::SET_BOT_SKILLS
             | methods::SET_BOT_MCP_SERVERS
+            // Subbots (ADR 0046, issue #239): the identities a bot's threads
+            // can run as. Same surface and same gate as making a bot — the
+            // engine accepts these from the settings bot's own conversation
+            // only, and `SetSubbotDone` refuses the `worker` whoever asks.
+            | methods::CREATE_SUBBOT
+            | methods::LIST_SUBBOTS
+            | methods::CONFIGURE_SUBBOT
+            | methods::SET_SUBBOT_DONE
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is
             // in no allow-list, like `WakeBot`.)

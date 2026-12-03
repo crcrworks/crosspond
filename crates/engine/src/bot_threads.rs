@@ -763,6 +763,7 @@ mod tests {
             model_requested: None,
             reasoning: None,
             workspace: None,
+            subbot_id: None,
             status: BotThreadStatus::Queued,
             message_id: "m-1".into(),
             sent_at: None,

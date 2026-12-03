@@ -44,6 +44,7 @@ pub mod bot_thread_spawn;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
+pub mod subbots;
 mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;

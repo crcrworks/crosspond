@@ -387,6 +387,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "project" => Some("A linked project."),
             "device" => Some("Run it on that device."),
             "model" => Some("A purpose label or id."),
+            "subbot" => Some("A subbot of yours (`worker` is the default)."),
             "harness" => Some("A harness id."),
             "parent" => Some("Parent chat."),
             "reasoning" => Some("low, medium, high, or max."),

@@ -835,6 +835,10 @@ pub(crate) struct RawChat {
     /// user-facing chat, or an execution thread).
     #[serde(default, deserialize_with = "zeron_proto::lenient_bot_chat_kind")]
     bot_chat_kind: Option<zeron_proto::BotChatKind>,
+    /// The subbot this chat runs as an actor (ADR 0046); absent reads as the
+    /// bot's `worker`.
+    #[serde(default)]
+    subbot_id: Option<String>,
 }
 
 /// A bot row as the registry stores it: the home directory is a path (the
@@ -891,6 +895,90 @@ impl From<RawBot> for Bot {
     }
 }
 
+/// A subbot row as the registry stores it (ADR 0046): the home directory is a
+/// path (the markdown itself is a file there), the model configuration is its
+/// own object, and an unknown scope (a newer peer's) reads as the shared one —
+/// the narrowest reading, never a silently-owned row.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawSubbot {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "lenient_subbot_scope")]
+    scope: Option<zeron_proto::SubbotScope>,
+    #[serde(default)]
+    owner_bot_id: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
+    home: Option<String>,
+    #[serde(default)]
+    model: zeron_proto::SubbotModel,
+    #[serde(default, deserialize_with = "lenient_subbot_memory")]
+    memory: zeron_proto::SubbotMemory,
+    #[serde(default)]
+    skills: Vec<String>,
+    #[serde(default)]
+    mcp_servers: Vec<String>,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default)]
+    done_at: Option<i64>,
+    #[serde(default)]
+    created_at: i64,
+    #[serde(default)]
+    updated_at: Option<i64>,
+}
+
+impl From<RawSubbot> for zeron_proto::Subbot {
+    fn from(raw: RawSubbot) -> Self {
+        Self {
+            id: raw.id,
+            name: raw.name.unwrap_or_default(),
+            scope: raw.scope.unwrap_or(zeron_proto::SubbotScope::Shared),
+            owner_bot_id: raw.owner_bot_id,
+            device_id: raw.device_id.unwrap_or_default(),
+            home: raw.home,
+            model: raw.model,
+            memory: raw.memory,
+            skills: raw.skills,
+            mcp_servers: raw.mcp_servers,
+            read_only: raw.read_only,
+            done_at: raw.done_at.map(dt),
+            created_at: dt(raw.created_at),
+            updated_at: raw.updated_at.map(dt),
+        }
+    }
+}
+
+/// A subbot's scope, leniently: a value this build does not know costs the
+/// scope, not the row (and reads as shared, the narrowest reading).
+fn lenient_subbot_scope<'de, D>(
+    deserializer: D,
+) -> Result<Option<zeron_proto::SubbotScope>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// A subbot's memory policy, leniently: a value this build does not know costs
+/// the policy, not the row — and reads as `off`, so a row this device cannot
+/// understand never silently hands a subbot its parent's whole knowledge.
+fn lenient_subbot_memory<'de, D>(deserializer: D) -> Result<zeron_proto::SubbotMemory, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = zeron_proto::SubbotMemory::deserialize(deserializer);
+    Ok(match value {
+        Ok(memory) => memory,
+        // The field is present but unreadable: the narrowest reading.
+        Err(_) => zeron_proto::SubbotMemory::Off,
+    })
+}
+
 /// Decode a chat row's `config` leniently: unknown enum values (a newer
 /// peer's harness id, reasoning level or sandbox mode) cost the CONFIG, not
 /// the row. Mirrors the transcript salvage rule: a missing field must cost
@@ -913,6 +1001,7 @@ impl From<RawChat> for Chat {
     fn from(raw: RawChat) -> Self {
         Chat {
             bot_chat_kind: raw.bot_chat_kind,
+            subbot_id: raw.subbot_id,
             id: raw.id,
             device_id: raw.device_id,
             title: raw.title,
@@ -1054,6 +1143,7 @@ mod tests {
     fn chat(id: &str, device_id: &str) -> Chat {
         Chat {
             bot_chat_kind: None,
+            subbot_id: None,
             id: id.into(),
             device_id: device_id.into(),
             title: Some("First chat".into()),

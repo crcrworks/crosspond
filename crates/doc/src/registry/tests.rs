@@ -253,6 +253,7 @@ fn device(id: &str, name: &str) -> Device {
 fn chat(id: &str, device_id: &str) -> Chat {
     Chat {
         bot_chat_kind: None,
+        subbot_id: None,
         id: id.into(),
         device_id: device_id.into(),
         title: Some("First chat".into()),
@@ -769,6 +770,177 @@ fn spaces_round_trip_and_mutate() {
         !ws.set_space_git("nope", true, None, None, None, ts(1))
             .unwrap()
     );
+}
+
+fn subbot(id: &str, name: &str, scope: zeron_proto::SubbotScope) -> zeron_proto::Subbot {
+    zeron_proto::Subbot {
+        id: id.into(),
+        name: name.into(),
+        scope,
+        owner_bot_id: None,
+        device_id: "dev-a".into(),
+        home: None,
+        model: zeron_proto::SubbotModel::default(),
+        memory: zeron_proto::SubbotMemory::Inherit,
+        skills: Vec::new(),
+        mcp_servers: Vec::new(),
+        read_only: false,
+        done_at: None,
+        created_at: ts(1_000),
+        updated_at: None,
+    }
+}
+
+#[test]
+fn subbots_round_trip_through_every_mutator() {
+    // (Issue #239, ADR 0046: a subbot is a row of its own — id, name, owner,
+    // what it runs, how far it may reach — and its retirement is a stamp, not
+    // a delete, so its memory and history stay readable.)
+    let device = "dev-a";
+    let mut ws = RegistryDoc::new(device);
+    let mut row = subbot("ada-reviewer", "reviewer", zeron_proto::SubbotScope::Own);
+    row.owner_bot_id = Some("ada".into());
+    row.read_only = true;
+    ws.upsert_subbot(&row).unwrap();
+
+    let read = ws.subbot("ada-reviewer").unwrap().expect("the row");
+    assert_eq!(read.name, "reviewer");
+    assert_eq!(read.scope, zeron_proto::SubbotScope::Own);
+    assert_eq!(read.owner_bot_id.as_deref(), Some("ada"));
+    assert_eq!(read.device_id, device);
+    assert!(read.model.inherit_parent);
+    assert!(read.read_only);
+    assert!(read.done_at.is_none());
+    assert_eq!(ws.read_subbots().unwrap().len(), 1);
+
+    assert!(ws.rename_subbot("ada-reviewer", "auditor").unwrap());
+    assert!(ws
+        .set_subbot_model(
+            "ada-reviewer",
+            &zeron_proto::SubbotModel {
+                inherit_parent: false,
+                binding: Some(zeron_proto::BotBinding {
+                    harness: zeron_proto::HarnessId::Mock,
+                    model: Some("mock-narrow".into()),
+                    reasoning: None,
+                }),
+            },
+        )
+        .unwrap());
+    assert!(ws
+        .set_subbot_skills("ada-reviewer", &["review".to_string()])
+        .unwrap());
+    assert!(ws
+        .set_subbot_mcp_servers("ada-reviewer", &["github".to_string()])
+        .unwrap());
+    assert!(ws
+        .set_subbot_memory("ada-reviewer", zeron_proto::SubbotMemory::Own)
+        .unwrap());
+    assert!(ws.set_subbot_read_only("ada-reviewer", false).unwrap());
+    assert!(ws
+        .set_subbot_home("ada-reviewer", "/home/u/.zeron/bots/ada-reviewer")
+        .unwrap());
+    assert!(ws.set_subbot_done("ada-reviewer", true).unwrap());
+
+    let read = ws.subbot("ada-reviewer").unwrap().unwrap();
+    assert_eq!(read.name, "auditor");
+    assert!(!read.model.inherit_parent);
+    assert_eq!(
+        read.model.binding.as_ref().and_then(|b| b.model.as_deref()),
+        Some("mock-narrow")
+    );
+    assert_eq!(read.skills, vec!["review".to_string()]);
+    assert_eq!(read.mcp_servers, vec!["github".to_string()]);
+    assert_eq!(read.memory, zeron_proto::SubbotMemory::Own);
+    assert!(!read.read_only);
+    assert_eq!(
+        read.home.as_deref(),
+        Some("/home/u/.zeron/bots/ada-reviewer")
+    );
+    assert!(read.is_done());
+    assert!(!read.is_worker(), "the bot's own subbot is not its worker");
+
+    // A done subbot is still a row: reading it is how its memory and history
+    // stay reachable, and bringing it back clears the stamp.
+    assert!(ws.set_subbot_done("ada-reviewer", false).unwrap());
+    assert!(!ws.subbot("ada-reviewer").unwrap().unwrap().is_done());
+
+    // Every mutator refuses an unknown id rather than planting a partial row.
+    assert!(!ws.rename_subbot("nope", "x").unwrap());
+    assert!(!ws.set_subbot_done("nope", true).unwrap());
+    assert!(ws.subbot("nope").unwrap().is_none());
+}
+
+#[test]
+fn a_shared_subbot_row_names_no_owner_and_an_old_scope_reads_as_shared() {
+    // (ADR 0046: `own` means one bot may use it, `shared` means any. A row
+    // written by a peer that spells the scope differently — or not at all —
+    // must not silently become somebody's private subbot.)
+    let mut ws = RegistryDoc::new("dev-a");
+    ws.upsert_subbot(&subbot(
+        "auditor",
+        "auditor",
+        zeron_proto::SubbotScope::Shared,
+    ))
+    .unwrap();
+    let read = ws.subbot("auditor").unwrap().unwrap();
+    assert_eq!(read.scope, zeron_proto::SubbotScope::Shared);
+    assert!(read.owner_bot_id.is_none());
+
+    // A peer that spells the scope differently still writes a row this device
+    // reads: an unknown spelling is "shared", never "somebody's own".
+    let lenient: crate::workspace::RawSubbot = serde_json::from_value(serde_json::json!({
+        "id": "legacy",
+        "name": "legacy",
+        "scope": "team",
+        "deviceId": "dev-a",
+        "createdAt": 2_000,
+    }))
+    .expect("an unknown scope is still a row");
+    let lenient = zeron_proto::Subbot::from(lenient);
+    assert_eq!(lenient.scope, zeron_proto::SubbotScope::Shared);
+    assert!(lenient.model.inherit_parent, "and it still inherits");
+    assert_eq!(
+        lenient.memory,
+        zeron_proto::SubbotMemory::Inherit,
+        "a row written before memory was part of the definition inherits, which is what a plain thread did"
+    );
+
+    // A memory policy this device cannot read is the narrowest one, not the
+    // widest: never a silent handover of the parent's knowledge.
+    let unknown: crate::workspace::RawSubbot = serde_json::from_value(serde_json::json!({
+        "id": "future",
+        "name": "future",
+        "scope": "shared",
+        "deviceId": "dev-a",
+        "memory": "distilled",
+        "createdAt": 2_001,
+    }))
+    .unwrap();
+    let unknown = zeron_proto::Subbot::from(unknown);
+    assert_eq!(unknown.memory, zeron_proto::SubbotMemory::Off);
+}
+
+#[test]
+fn a_chat_names_the_subbot_it_runs_as() {
+    // (ADR 0046: the row is what a thread placed on another device resolves its
+    // actor from, so the field has to survive the write and the read.)
+    let mut ws = RegistryDoc::new("dev-a");
+    ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    assert!(ws.chat("chat-1").unwrap().unwrap().subbot_id.is_none());
+
+    assert!(ws
+        .set_chat_subbot("chat-1", Some("ada-reviewer"))
+        .unwrap());
+    assert_eq!(
+        ws.chat("chat-1").unwrap().unwrap().subbot_id.as_deref(),
+        Some("ada-reviewer")
+    );
+    assert!(ws.set_chat_subbot("chat-1", None).unwrap());
+    assert!(ws.chat("chat-1").unwrap().unwrap().subbot_id.is_none());
+    assert!(!ws
+        .set_chat_subbot("nope", Some("ada-reviewer"))
+        .unwrap());
 }
 
 #[test]
