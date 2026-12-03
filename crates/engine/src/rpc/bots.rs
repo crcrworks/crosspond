@@ -808,10 +808,13 @@ impl EngineRpc {
             }
             _ => {
                 // Its own name, not the bot's: a chat titled after the bot would
-                // read as the bot's main conversation in a tree under it.
+                // read as the bot's main conversation in a tree under it. The
+                // engine's placeholder, not a name: the first turn's prompt
+                // names the chat like any other, and a person's rename still
+                // wins (issue #225).
                 let nth = self.bot_user_chat_ids(&bot)?.len();
                 self.workspace
-                    .rename_chat(&chat_id, &format!("{} {}", bot.name, nth))
+                    .rename_chat_auto(&chat_id, &format!("{} {}", bot.name, nth))
                     .map_err(failed)?;
             }
         }

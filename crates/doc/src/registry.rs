@@ -1803,6 +1803,9 @@ impl RegistryDoc {
                 "botChatKind",
                 opt_str(chat.bot_chat_kind.map(zeron_proto::BotChatKind::as_str)),
             ),
+            // (Its own field, so a rename and a placeholder write are each
+            // their own last write — issue #225.)
+            ("titleAuto", json!(chat.title_auto)),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -1989,7 +1992,26 @@ impl RegistryDoc {
             KIND_CHATS,
             chat_id,
             OpKind::Update,
-            fields([("title", json!(title))]),
+            // (A person's name — or a content-derived one — settles what the
+            // chat is called: it is no longer the engine's placeholder, so
+            // the auto-titler leaves it alone, issue #225.)
+            fields([("title", json!(title)), ("titleAuto", json!(false))]),
+        );
+        Ok(true)
+    }
+
+    /// Name a chat with the engine's own placeholder ("Ada 2"), marked so the
+    /// auto-titler may replace it once the chat has content (issue #225). A
+    /// person's rename ([`Self::rename_chat`]) clears the mark.
+    pub fn rename_chat_auto(&mut self, chat_id: &str, title: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("title", json!(title)), ("titleAuto", json!(true))]),
         );
         Ok(true)
     }
@@ -2421,6 +2443,7 @@ impl RegistryDoc {
                         "botChatKind",
                         opt_str(chat.bot_chat_kind.map(zeron_proto::BotChatKind::as_str)),
                     ),
+                    ("titleAuto", json!(chat.title_auto)),
                 ]),
             );
         }

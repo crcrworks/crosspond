@@ -693,6 +693,20 @@ ui.command {
 		publish()
 	end,
 }
+-- The engine's title for a bot's additional chat lands on its row (issue
+-- #225): a chat's row reads the title the engine gave it, whenever it got it,
+-- and the UI makes up no "bot name N" of its own.
+ui.command {
+	id = "fixture.bot_chat_titled",
+	title = "Fixture: a bot's chat named by its first turn",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.title = "Sort the invoices by client"
+		end
+		publish()
+	end,
+}
 -- A bot with no chat this device knows (issue #212): its conversation lives
 -- elsewhere and has not arrived, so the sidebar has its row and nothing under
 -- it — no branch, no line, no empty state. Beside it, a bot whose only chat
