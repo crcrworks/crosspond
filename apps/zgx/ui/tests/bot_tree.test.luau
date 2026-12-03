@@ -8,7 +8,9 @@
 -- #220). On the shell in ui/shell_fixture.luau, whose `fixture.bot_chats`
 -- gives Umi a second chat and seeds threads under both bots, and whose
 -- `fixture.bot_tree_shapes` gives a bot with no chat this device has, one with
--- only its main conversation and one with several chats (issue #212).
+-- only its main conversation and one with several chats (issue #212), and
+-- whose `fixture.bot_chat_order` gives a bot chats in the order the engine
+-- lists them, tied moves and all (issue #259).
 
 local SIDE = "#shell-sidebar"
 
@@ -27,6 +29,16 @@ local function shapes(): any
 	app:resize(1200, 1000)
 	app:frames(30)
 	app:command("fixture.bot_tree_shapes")
+	app:frames(30)
+	return app
+end
+
+-- The same, with a bot's chats listed as the engine lists them (issue #259).
+local function ordered(): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 1000)
+	app:frames(30)
+	app:command("fixture.bot_chat_order")
 	app:frames(30)
 	return app
 end
@@ -133,6 +145,43 @@ test("a bot's row carries its additional chats, and no thread is a row of the tr
 	expect(app:has("#bot-thread-bot-umi-2-t1")).to_be(false)
 	expect(app:has("#bot-thread-bot-sora-t1")).to_be(false)
 	expect(app:has("#bot-new-chat-umi")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a bot's chats stand newest first, wherever they sit in the engine's list", function()
+	local app = ordered()
+	-- (The engine lists a bot's chats as they were made — Q&A 2, Q&A 3, Q&A 6 —
+	-- and kept as they came, the newest sat at the bottom of the branch, under
+	-- everything the person had read past. The tree reads them newest first:
+	-- what moved last is what the person reaches for (issue #259), the id as
+	-- the tiebreak, the rule the phone's bot rows sort the same branch by
+	-- (#227). Q&A 3 and Q&A 9 moved together, so the tie goes to the id;
+	-- Q&A 9's place in the list is after Q&A 6 — neither the list's order nor
+	-- a chat's place in it is read as when it moved.)
+	local function branch(app: any): string
+		local out = {}
+		for _, r in rows(app) do
+			if r.label == "Q&A 2" or r.label == "Q&A 3" or r.label == "Q&A 6" or r.label == "Q&A 9" then
+				table.insert(out, r.label)
+			end
+		end
+		return table.concat(out, ",")
+	end
+	expect(branch(app)).to_be("Q&A 6,Q&A 3,Q&A 9,Q&A 2")
+	-- (Reordering is the list's own, not a new chat's: an existing chat that
+	-- moves takes the top, its neighbours moving down under it.)
+	app:command("fixture.bot_chat_order_moved")
+	app:frames(30)
+	expect(branch(app)).to_be("Q&A 2,Q&A 6,Q&A 3,Q&A 9")
+	-- (The tree's line still ends at the bottom row: the branch's last row is
+	-- read from the same ordered list, so the chat drawn last is where the
+	-- branch stops. The bottom here is the engine's fourth chat, and the one
+	-- above it its second — drawn in the order the two moved, not the order
+	-- the engine lists them in.)
+	local bottom, line = box(app, "#bot-chat-bot-umi-4"), box(app, "#bot-chat-bot-umi-4-line")
+	expect(line.y).to_be(bottom.y)
+	expect(line.h).to_be(bottom.h)
+	expect(box(app, "#bot-chat-bot-umi-2").y < bottom.y).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

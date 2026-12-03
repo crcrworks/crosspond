@@ -331,7 +331,12 @@ held empty, so the count, the words and the archive under the pointer stay put
 The bot's main
 conversation is the row itself — a click opens it — so only the additional
 chats made with `+` hang under it (ADR 0045). A bot with no additional chat is
-its row alone — no branch, no line and no empty state under it. A conversation's open child threads are **not** a
+its row alone — no branch, no line and no empty state under it. A bot's chats
+are drawn newest first — by when one last moved, the id as the tiebreak, the
+order the phone's bot rows settled for the same branch (ADR 0033's #227
+revision, ADR 0043) — so the chat the person worked on last stands at the top
+and an existing chat that moves takes its place there, rather than the tree
+keeping the order the engine listed them in. A conversation's open child threads are **not** a
 surface of Crosspond's own: the engine makes each as an ordinary child chat of
 the conversation with `child_kind = subagent` (`crates/engine/src/rpc/bot_threads.rs`),
 so zeron's native **Subagents** pill and tray count and list them by

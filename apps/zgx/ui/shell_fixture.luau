@@ -743,6 +743,51 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot's chats in the order the engine lists them (issue #259): made one
+-- after another, so the list arrives oldest first — what the sidebar kept
+-- before it read the branch newest first. Two of them moved at the same
+-- moment, so the id is the tiebreak; the last one in the list is not even the
+-- newest, so neither the list's order nor a chat's place in it stands for
+-- when it moved.
+ui.command {
+	id = "fixture.bot_chat_order",
+	title = "Fixture: a bot's chats in the order they were made",
+	run = function()
+		model.bots = {
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+		}
+		local chats = {
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat" },
+			{ id = "bot-umi-1", title = "Q&A 2", bot = "umi", bot_kind = "chat", updated = NOW - 3 * HOUR, created = NOW - 3 * HOUR },
+			{ id = "bot-umi-2", title = "Q&A 3", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 2 * HOUR },
+			{ id = "bot-umi-3", title = "Q&A 6", bot = "umi", bot_kind = "chat", updated = NOW - HOUR, created = NOW - HOUR },
+			{ id = "bot-umi-4", title = "Q&A 9", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 4 * HOUR },
+		}
+		for _, c in chats do
+			if not find(c.id) then
+				c.project = "atlas"
+				c.device = "mac"
+				c.agent = "claude"
+				table.insert(model.chats, c)
+			end
+		end
+		publish()
+	end,
+}
+-- The oldest chat of that branch written in now (issue #259): a chat's place
+-- is when it last moved, so an existing one takes the top where a chat made
+-- now would stand, the rows around it moving down.
+ui.command {
+	id = "fixture.bot_chat_order_moved",
+	title = "Fixture: the oldest of a bot's chats moved now",
+	run = function()
+		local c = find("bot-umi-1")
+		if c then
+			c.updated = NOW + 60
+			publish()
+		end
+	end,
+}
 -- The empty chat a `+` made has a message now (issue #212): it counts as
 -- used, so the next `+` makes a fresh chat rather than reopening it.
 ui.command {

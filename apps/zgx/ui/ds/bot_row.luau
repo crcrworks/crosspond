@@ -112,6 +112,9 @@ export type Chat = {
 	status: status.Kind?,
 	unread: number?,
 	subagents: number?,
+	-- (When it last moved: its last message, else when it was made. The
+	-- branch's order is this, newest first, the id as the tiebreak.)
+	updated: number?,
 	created: number?,
 }
 
@@ -370,12 +373,30 @@ end
 function M.BotBranch(props: BranchProps): Node
 	local bot = props.bot
 	local compact = props.compact == true
+	-- (Its chats as the shell hands them over, newest first — the rule the
+	-- phone's bot rows settled for the same branch (ADR 0033's #227 revision,
+	-- and ADR 0043's #259 revision): by when they last moved, the id as the
+	-- tiebreak. The engine lists a bot's chats in the order they were made, so
+	-- kept as they came, the newest sat at the bottom of the branch, under
+	-- everything the person had already read past. The rows are drawn from
+	-- this list and the branch's last row is read from it, so the tree's line
+	-- still ends at the bottom chat. Reordering is the list's own: a chat that
+	-- moves — or a chat made now — takes its place whether or not it was here
+	-- when the branch was first built.)
 	local function listed(): { Chat }
 		local now = props.chats
-		return if now then now() else {}
+		local out: { Chat } = table.clone(if now then now() else {})
+		table.sort(out, function(a: Chat, b: Chat): boolean
+			local x, y = a.updated or a.created or 0, b.updated or b.created or 0
+			if x ~= y then
+				return x > y
+			end
+			return a.id < b.id
+		end)
+		return out
 	end
-	-- (Its chats as the shell hands them over: followed in place, so a chat
-	-- made under the bot appears without the row being built again.)
+	-- (Its chats, followed in place, so a chat made under the bot appears —
+	-- in its own place, newest first — without the row being built again.)
 	local chat_list = ui.computed(listed)
 	local function current(c: Chat): Chat
 		for _, now in listed() do
