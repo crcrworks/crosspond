@@ -642,8 +642,11 @@ ui.command {
 		local chats = {
 			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 1 },
 			-- (Its main conversation: the bot's own row, never a row under it,
-			-- so its `empty` is not a chat `+` opens (issue #220).)
-			{ id = "bot-umi", title = "Umi's conversation", status = "input", empty = true },
+			-- so its `empty` is not a chat `+` opens (issue #220). It carries
+			-- the engine's kind for a main conversation — `bot_kind = "chat"`
+			-- — so the tree's id guard is what keeps it out of the chats, not
+			-- the kind test.)
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input", empty = true },
 			-- (A second chat the person talks to Umi in: its own transcript,
 			-- its own unread count, without being Sora's or the list's.)
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
@@ -693,8 +696,11 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-sora", title = "Sora's conversation", status = "working" },
-			{ id = "bot-umi", title = "Umi's conversation", status = "input" },
+			-- (A main conversation, as the engine writes it: a chat of its bot
+			-- by kind, so only the row's own id keeps it out of the chats
+			-- (issue #220).)
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working" },
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
 			{ id = "bot-umi-3", title = "Changelog draft", bot = "umi", bot_kind = "chat", status = "input" },
 		}
