@@ -208,7 +208,7 @@ is askable, and a filtered name is named:
 The rules live in `tools::appears_rule`, beside the filter in `tools::offered`,
 and `every_filtered_tool_says_where_it_appears` fails when one is filtered
 without a sentence or a sentence names nothing filtered. See
-[ADR 0053](adr/0053-a-tool-of-another-context-says-where-it-appears.md).
+[ADR 0054](adr/0054-a-tool-of-another-context-says-where-it-appears.md).
 
 ### Forks and the session card
 

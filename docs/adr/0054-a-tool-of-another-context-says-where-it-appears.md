@@ -1,4 +1,4 @@
-# 0053 — A tool of another context says where it appears
+# 0054 — A tool of another context says where it appears
 
 Date: 2026-12-03
 Status: accepted
