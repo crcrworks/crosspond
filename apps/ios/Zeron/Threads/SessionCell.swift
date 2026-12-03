@@ -47,6 +47,10 @@ struct SessionRowVM: Hashable {
     var wokeAt: Date?
     /// Its last move (the recency sort key).
     var lastActivity = Date(timeIntervalSince1970: 0)
+    /// The bot whose chat it is, when a search finds a bot-owned chat: the
+    /// result says whose it is rather than reading as an ordinary chat
+    /// (issue #227). `nil` on every chat the person started.
+    var botName: String? = nil
 }
 
 /// Folder row ("Pinned 2 ›", "P0 3 ›").
@@ -141,6 +145,10 @@ final class SessionCell: UICollectionViewListCell {
         if let waitingOn = vm.waitingOn {
             // Waiting on its subagents: what on, in place of project · branch.
             metaText.append(NSAttributedString(string: "  Waiting on " + waitingOn, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
+        } else if let botName = vm.botName {
+            // A bot-owned chat a search found: whose it is, then where it
+            // runs (issue #227).
+            metaText.append(NSAttributedString(string: "  \(botName) · \(vm.projectName)", attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
         } else {
             metaText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
         }
@@ -181,7 +189,7 @@ final class SessionCell: UICollectionViewListCell {
             status.kind = .none
             status.isHidden = true
         }
-        accessibilityLabel = [vm.title, vm.projectName, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel].compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = [vm.title, vm.botName, vm.projectName, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel].compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "session-\(vm.id)"
         setNeedsLayout()
     }

@@ -1099,6 +1099,19 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
             "OKLCH conversion drifts from the desktop.",
             "Gamma encode matches now.",
         ),
+        // A bot's additional chats (issue #227): enough to open and read.
+        "chat-atlas-sweep" => short(
+            host,
+            now,
+            "Sweep the home tree for regressions after the bot rows changed.",
+            "Two rows still differ from the desktop: the child indent and the offline badge. Do I fix both here?",
+        ),
+        "chat-veil-pinning" => short(
+            host,
+            now,
+            "The transcript jumps when the second layout pass lands.",
+            "Clamping the offset after that pass holds the bottom; the veil keeps its curve.",
+        ),
         "chat-presence" => short(
             host,
             now,

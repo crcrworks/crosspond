@@ -1,0 +1,254 @@
+import UIKit
+
+/// One of a bot's additional chats, hung under the bot's own row (issue #227,
+/// ADR 0045): indented by 28pt with a hairline branch from the bot's avatar,
+/// two lines — its title and where it runs (and the threads it has under way)
+/// — and, at the trailing edge, what it is doing and the one count that needs
+/// the person.
+///
+///   [AT]  Atlas  @atlas ··················· Input
+///    │    Audit #141 の残り ·················· (1)
+///    └    zeron @ MacBook Pro · 1 thread
+///
+/// Laid out by hand like `BotCell` and `SessionCell` (fixed height, no Auto
+/// Layout solving), so a bot's tree costs the same to scroll as the chats
+/// below it.
+final class BotChildCell: UICollectionViewListCell {
+    static var height: CGFloat { (46 * TypeScale.factor).rounded() }
+    /// The bot avatar's centre (BotCell: 20pt lead + a 38pt avatar), where
+    /// the branch line hangs.
+    static let branchX: CGFloat = 39
+    /// How far the child's text sits inside the row's edge.
+    static let indent: CGFloat = 28
+
+    private let branch = BranchLineView()
+    private let title = FadingLabel()
+    private let subline = FadingLabel()
+    private let state = UILabel()
+    private let glyph = StatusGlyph()
+    private let badge = BotBadgeView()
+    private var vm: BotChildRowVM?
+    /// The session open beside this list (iPad sidebar): drawn as current.
+    var isCurrent = false { didSet { if isCurrent != oldValue { setNeedsUpdateConfiguration() } } }
+    /// The last row under its bot: the branch stops at its middle instead of
+    /// running on to the next row.
+    var isLast = true { didSet { branch.isLast = isLast } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        title.textColor = Palette.text
+        subline.textColor = Palette.tertiary
+        state.textAlignment = .right
+        for v in [branch, title, subline, state, glyph, badge] as [UIView] { contentView.addSubview(v) }
+        var bg = UIBackgroundConfiguration.listCell()
+        bg.backgroundColor = .clear
+        backgroundConfiguration = bg
+        // The state's tone and the monogram are resolved colours: redraw them
+        // in the new mode.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: BotChildCell, _) in
+            if let vm = cell.vm { cell.configure(vm, last: cell.isLast) }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        var bg = UIBackgroundConfiguration.listCell().updated(for: state)
+        bg.backgroundColor = state.isHighlighted || state.isSelected ? Palette.controlFill : isCurrent ? Palette.rowActive : .clear
+        bg.cornerRadius = 16
+        bg.backgroundInsets = NSDirectionalEdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8)
+        backgroundConfiguration = bg
+    }
+
+    /// Fixed height: skip Auto Layout self-sizing entirely.
+    override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        attrs.size.height = Self.height
+        return attrs
+    }
+
+    /// The corner's word, tone and glyph: what it is doing, or — idle — when
+    /// it last moved. An offline host's chat claims nothing but `Offline`.
+    static func corner(_ vm: BotChildRowVM) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind) {
+        switch vm.state {
+        case .working: return ("Working", StatusTone.working, .spinner)
+        case .needsInput: return ("Input", StatusTone.input, .dot(StatusTone.input))
+        case .failed: return ("Failed", StatusTone.failed, .dot(StatusTone.failed))
+        case .idle: return (vm.timeLabel, StatusTone.time, .none)
+        case .offline: return ("Offline", Palette.tertiary, .none)
+        }
+    }
+
+    func configure(_ vm: BotChildRowVM, last: Bool) {
+        self.vm = vm
+        isLast = last
+        branch.isLast = last
+        title.text = vm.title
+        title.font = Fonts.ui(vm.unseen ? .sansSemibold : .sansMedium, TypeScale.size(15.5))
+        title.textColor = Palette.text
+        subline.text = vm.subline
+        subline.font = Fonts.ui(.sans, TypeScale.size(12.5))
+
+        let corner = Self.corner(vm)
+        state.text = corner.word
+        state.textColor = corner.color
+        state.font = Fonts.ui(.sansMedium, TypeScale.size(11.5))
+        switch vm.state {
+        case .idle, .offline:
+            glyph.kind = .none
+            glyph.isHidden = true
+        default:
+            glyph.kind = corner.glyph
+            glyph.isHidden = false
+        }
+        if let badge = vm.badge {
+            self.badge.configure(badge)
+            self.badge.isHidden = false
+        } else {
+            badge.isHidden = true
+        }
+        // An offline host's chats step back like its bot's row: last words,
+        // nothing that reads as live.
+        let dim: CGFloat = vm.state == .offline ? 0.5 : 1
+        [title, subline, state, glyph, badge].forEach { $0.alpha = dim }
+
+        accessibilityLabel = [vm.title, vm.subline, corner.word, vm.badge.map { "\($0.count)" }]
+            .compactMap { $0 }.joined(separator: ", ")
+        accessibilityIdentifier = "bot-chat-\(vm.id)"
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = contentView.bounds
+        let k = TypeScale.factor
+        let left: CGFloat = 20
+        let right: CGFloat = 20
+        branch.frame = CGRect(x: Self.branchX - 0.5, y: 0, width: 9.5, height: b.height)
+
+        let textX = left + Self.indent
+        let titleH = (20 * k).rounded()
+        let subH = (16 * k).rounded()
+        let blockH = titleH + subH
+        let top = ((b.height - blockH) / 2).rounded()
+
+        // The trailing column keeps the row's far edge at its own width: the
+        // state line above, the one badge below.
+        let stateH = (15 * k).rounded()
+        let badgeSide = (20 * k).rounded()
+        let stateWidth = ceil(state.sizeThatFits(CGSize(width: 160, height: stateH)).width)
+        let glyphSide = glyph.isHidden ? 0 : (12 * k).rounded()
+        var column = stateWidth + glyphSide + (glyph.isHidden ? 0 : 5)
+        if !badge.isHidden { column = max(column, ceil(badge.intrinsicContentSize.width)) }
+        let columnX = b.width - right - column
+        let badgeTop = top + titleH + (subH - badgeSide) / 2
+        let stateY = top
+
+        if glyph.isHidden {
+            state.frame = CGRect(x: columnX, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
+        } else {
+            glyph.frame = CGRect(x: columnX, y: stateY + (stateH - glyphSide) / 2, width: glyphSide, height: glyphSide)
+            state.frame = CGRect(x: glyph.frame.maxX + 5, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
+        }
+        if !badge.isHidden {
+            let w = ceil(badge.intrinsicContentSize.width)
+            badge.frame = CGRect(x: b.width - right - w, y: badgeTop, width: w, height: badgeSide)
+        }
+        let textRight = columnX - 10
+        title.frame = CGRect(x: textX, y: top, width: max(0, textRight - textX), height: titleH)
+        subline.frame = CGRect(x: textX, y: top + titleH, width: max(0, textRight - textX), height: subH)
+    }
+}
+
+/// "＋ 2 more" at the foot of a bot's branch: one line, the folded chats named
+/// quietly at its right. Tapping it opens that bot's branch only.
+final class BotMoreCell: UICollectionViewListCell {
+    static var height: CGFloat { (34 * TypeScale.factor).rounded() }
+
+    private let branch = BranchLineView()
+    private let label = UILabel()
+    private let detail = UILabel()
+    private var shown: (count: Int, detail: String)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.textColor = Palette.secondary
+        detail.textColor = Palette.tertiary
+        detail.textAlignment = .right
+        for v in [branch, label, detail] as [UIView] { contentView.addSubview(v) }
+        var bg = UIBackgroundConfiguration.listCell()
+        bg.backgroundColor = .clear
+        backgroundConfiguration = bg
+        branch.isLast = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        var bg = UIBackgroundConfiguration.listCell().updated(for: state)
+        bg.backgroundColor = state.isHighlighted || state.isSelected ? Palette.controlFill : .clear
+        bg.cornerRadius = 16
+        bg.backgroundInsets = NSDirectionalEdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8)
+        backgroundConfiguration = bg
+    }
+
+    override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        attrs.size.height = Self.height
+        return attrs
+    }
+
+    func configure(count: Int, detail titles: String, botId: String) {
+        label.text = "＋ \(count) more"
+        detail.text = titles
+        label.font = Fonts.ui(.sansMedium, TypeScale.size(13))
+        detail.font = Fonts.ui(.sans, TypeScale.size(12))
+        if shown?.count != count || shown?.detail != titles {
+            shown = (count, titles)
+            setNeedsLayout()
+        }
+        accessibilityLabel = "\(count) more chats: \(titles)"
+        accessibilityIdentifier = "bot-more-\(botId)"
+        accessibilityTraits = .button
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = contentView.bounds
+        let k = TypeScale.factor
+        let left: CGFloat = 20
+        let right: CGFloat = 20
+        branch.frame = CGRect(x: BotChildCell.branchX - 0.5, y: 0, width: 9.5, height: b.height)
+        let h = (17 * k).rounded()
+        let y = ((b.height - h) / 2).rounded()
+        let detailW = detail.text?.isEmpty == false ? min(b.width * 0.45, ceil(detail.sizeThatFits(CGSize(width: b.width * 0.45, height: h)).width)) : 0
+        detail.frame = CGRect(x: b.width - right - detailW, y: y, width: detailW, height: h)
+        let textX = left + BotChildCell.indent
+        let labelW = detailW > 0 ? max(0, detail.frame.minX - 10 - textX) : max(0, b.width - right - textX)
+        label.frame = CGRect(x: textX, y: y, width: labelW, height: h)
+    }
+}
+
+/// The hairline that hangs a bot's chats off its row: a vertical line at the
+/// avatar's centre, and a short horizontal line into the child's text. The
+/// last row under a bot stops at its middle, so the branch closes rather than
+/// pointing at nothing.
+final class BranchLineView: UIView {
+    var isLast = true { didSet { if isLast != oldValue { setNeedsDisplay() } } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        Palette.text.withAlphaComponent(0.12).setFill()
+        let line: CGFloat = 1
+        let mid = (bounds.midY).rounded()
+        UIBezierPath(rect: CGRect(x: 0, y: 0, width: line, height: isLast ? mid : bounds.height)).fill()
+        UIBezierPath(rect: CGRect(x: 0, y: mid - line / 2, width: 9, height: line)).fill()
+    }
+}

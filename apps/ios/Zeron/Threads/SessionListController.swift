@@ -9,6 +9,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         case session(String)
         /// A bot's home row: the bot's own section, above the chats.
         case bot(String)
+        /// One of a bot's additional chats, hung under its row (issue #227).
+        case botChild(String)
+        /// "＋ N more" under a bot whose chats do not all fit (issue #227).
+        case botMore(String)
         case header(String)
         /// "Show N more" at a section's foot (Activity's Archived).
         case more(String)
@@ -21,6 +25,16 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     var dataSource: UICollectionViewDiffableDataSource<String, Item>!
     private(set) var sessions: [String: SessionRowVM] = [:]
     private(set) var botRows: [String: BotRowVM] = [:]
+    /// The bot chats drawn under their bot's row, by chat id.
+    private(set) var botChildren: [String: BotChildRowVM] = [:]
+    /// Which of them closes its bot's branch (the last row under it).
+    private var botChildLast = Set<String>()
+    /// How many chats a bot's branch folds, and the first of them named
+    /// quietly at the "N more" row's right.
+    private var botMore: [String: (count: Int, detail: String)] = [:]
+    /// The bots whose whole branch is open (a tap on "N more"). Held for the
+    /// process, as the mock decides: a restart shows the first three again.
+    private var expandedBots = Set<String>()
     private(set) var folders: [String: FolderRowVM] = [:]
     private var headers: [String: String] = [:]
     /// One-line notes drawn in place of a section's rows.
@@ -36,7 +50,12 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             guard oldValue != currentChatId, dataSource != nil else { return }
             var s = dataSource.snapshot()
             let ids = Set([oldValue, currentChatId].compactMap { $0 })
-            s.reconfigureItems(s.itemIdentifiers.filter { if case let .session(id) = $0 { return ids.contains(id) } else { return false } })
+            s.reconfigureItems(s.itemIdentifiers.filter { item in
+                switch item {
+                case let .session(id), let .botChild(id): return ids.contains(id)
+                default: return false
+                }
+            })
             dataSource.apply(s, animatingDifferences: false)
         }
     }
@@ -93,6 +112,15 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             guard let vm = self?.botRows[id] else { return }
             cell.configure(vm)
         }
+        let botChildReg = UICollectionView.CellRegistration<BotChildCell, String> { [weak self] cell, _, id in
+            guard let self, let vm = self.botChildren[id] else { return }
+            cell.configure(vm, last: self.botChildLast.contains(id))
+            cell.isCurrent = id == self.currentChatId
+        }
+        let botMoreReg = UICollectionView.CellRegistration<BotMoreCell, String> { [weak self] cell, _, id in
+            guard let self, let more = self.botMore[id] else { return }
+            cell.configure(count: more.count, detail: more.detail, botId: id)
+        }
         let noteReg = UICollectionView.CellRegistration<ListNoteCell, String> { [weak self] cell, _, id in
             guard let note = self?.notes[id] else { return }
             cell.configure(note.title, detail: note.detail)
@@ -133,6 +161,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             switch item {
             case let .session(id): cv.dequeueConfiguredReusableCell(using: sessionReg, for: path, item: id)
             case let .bot(id): cv.dequeueConfiguredReusableCell(using: botReg, for: path, item: id)
+            case let .botChild(id): cv.dequeueConfiguredReusableCell(using: botChildReg, for: path, item: id)
+            case let .botMore(id): cv.dequeueConfiguredReusableCell(using: botMoreReg, for: path, item: id)
             case let .note(id): cv.dequeueConfiguredReusableCell(using: noteReg, for: path, item: id)
             case let .folder(id): cv.dequeueConfiguredReusableCell(using: folderReg, for: path, item: id)
             case let .header(id) where self?.collapsible == true: cv.dequeueConfiguredReusableCell(using: sectionReg, for: path, item: id)
@@ -184,6 +214,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         var nextSessions: [String: SessionRowVM] = [:]
         var nextFolders: [String: FolderRowVM] = [:]
         var nextBots: [String: BotRowVM] = [:]
+        var nextBotChildren: [String: BotChildRowVM] = [:]
+        var nextBotLast = Set<String>()
+        var nextBotMore: [String: (count: Int, detail: String)] = [:]
         var nextNotes: [String: (title: String, detail: String)] = [:]
         var changed: [Item] = []
         for s in sections {
@@ -215,6 +248,30 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 if let old = botRows[b.id], old != b { changed.append(.bot(b.id)) }
                 nextBots[b.id] = b
                 items.append(.bot(b.id))
+                // Its additional chats, indented under it (issue #227): the
+                // first three, or the whole branch once it was opened.
+                let collapsed = b.children.count > BotChildRowVM.shownWhenCollapsed && !expandedBots.contains(b.id)
+                let shown = collapsed ? Array(b.children.prefix(BotChildRowVM.shownWhenCollapsed)) : b.children
+                let rest = b.children.count - shown.count
+                for (i, child) in shown.enumerated() {
+                    // The branch closes on the last row drawn under the bot. A
+                    // child that starts or stops being last is redrawn even
+                    // when its own row did not change, or the hairline would
+                    // keep closing in the old place (issue #227).
+                    let last = rest == 0 && i == shown.count - 1
+                    if let old = botChildren[child.id], old != child || botChildLast.contains(child.id) != last {
+                        changed.append(.botChild(child.id))
+                    }
+                    nextBotChildren[child.id] = child
+                    if last { nextBotLast.insert(child.id) }
+                    items.append(.botChild(child.id))
+                }
+                if rest > 0 {
+                    let detail = b.children.dropFirst(shown.count).prefix(2).map(\.title).joined(separator: " · ")
+                    if botMore[b.id]?.count != rest || botMore[b.id]?.detail != detail { changed.append(.botMore(b.id)) }
+                    nextBotMore[b.id] = (count: rest, detail: detail)
+                    items.append(.botMore(b.id))
+                }
             }
             for f in s.folders {
                 if folders[f.id] != nil, folders[f.id] != f { changed.append(.folder(f.id)) }
@@ -242,6 +299,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         sessions = nextSessions
         folders = nextFolders
         botRows = nextBots
+        botChildren = nextBotChildren
+        botChildLast = nextBotLast
+        botMore = nextBotMore
         notes = nextNotes
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
@@ -267,6 +327,16 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             openSession(id)
         case let .bot(id):
             openBot(id)
+        case let .botChild(id):
+            // A bot's additional chat opens its transcript directly (issue
+            // #227): the bot's row is its main conversation, these are the
+            // others.
+            openSession(id)
+        case let .botMore(id):
+            // Opens that bot's branch only; the row itself is not a place.
+            expandedBots.insert(id)
+            UISelectionFeedbackGenerator().selectionChanged()
+            reload(animated: true)
         case let .folder(id):
             openFolder(id)
         case let .header(id) where collapsible:

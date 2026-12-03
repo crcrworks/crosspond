@@ -4,10 +4,10 @@
 use chrono::Utc;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
-    ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig, CheckoutChangeRequestStatus,
-    ChildKind, ConversationSourceContext, Device, HarnessId, ReasoningLevel, SandboxLevel, Session,
-    SessionStatus, SessionWaiting, SidebarPinChange, SidebarSectionChange, Space, WaitingKind,
-    WaitingOn,
+    Bot, BotBinding, BotChatKind, ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig,
+    CheckoutChangeRequestStatus, ChildKind, ConversationSourceContext, Device, HarnessId,
+    ReasoningLevel, SandboxLevel, Session, SessionStatus, SessionWaiting, SidebarPinChange,
+    SidebarSectionChange, Space, WaitingKind, WaitingOn,
 };
 
 use crate::client::ms;
@@ -43,6 +43,10 @@ pub(crate) struct DemoChat {
     pub sleep: Option<(i64, i64)>,
     /// A child its parent's agent delegated to ([`ChildKind::Subagent`]).
     pub delegated: bool,
+    /// The bot that owns it, and which of its chats it is: `None` kind for
+    /// the bot's one main conversation, `Chat` for an additional chat the
+    /// person talks to it in, `Thread` for work it started (ADR 0045).
+    pub bot: Option<(&'static str, Option<BotChatKind>)>,
 }
 
 /// What a parent waits on: its delegated children still at work (working,
@@ -99,6 +103,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
         waiting_on: None,
         sleep: None,
         delegated: false,
+        bot: None,
     };
     vec![
         DemoChat {
@@ -380,6 +385,173 @@ pub(crate) fn chats() -> Vec<DemoChat> {
                 "Batched to one beat per 25s.",
             )
         },
+        // ── The bots' own chats (issue #227) ─────────────────────────────
+        // A bot's main conversation is the bot's row; the chats after each
+        // one hang under it. None of these is in the person's Chats lists.
+        DemoChat {
+            bot: Some(("bot-hermes", None)),
+            last_ago_ms: 12 * MIN,
+            created_ago_ms: 12 * DAY,
+            ..chat("chat-hermes", None, MAC, "Hermes", "Both builds are green.")
+        },
+        DemoChat {
+            bot: Some(("bot-atlas", None)),
+            status: Some(SessionStatus::Working),
+            last_ago_ms: 3 * MIN,
+            created_ago_ms: 9 * DAY,
+            ..chat("chat-atlas", None, MAC, "Atlas", "Reading the diff for #221.")
+        },
+        DemoChat {
+            bot: Some(("bot-atlas", Some(BotChatKind::Chat))),
+            status: Some(SessionStatus::AwaitingInput),
+            last_ago_ms: 90_000,
+            created_ago_ms: 2 * DAY,
+            seen: false,
+            ..chat(
+                "chat-atlas-sweep",
+                None,
+                MAC,
+                "Regression sweep for the home tree",
+                "Two rows still differ: do I fix both?",
+            )
+        },
+        DemoChat {
+            // A subagent the chat above delegated to: its running thread.
+            bot: Some(("bot-atlas", Some(BotChatKind::Thread))),
+            parent: Some("chat-atlas-sweep"),
+            delegated: true,
+            status: Some(SessionStatus::Working),
+            last_ago_ms: 60_000,
+            created_ago_ms: 40 * MIN,
+            ..chat(
+                "chat-atlas-sweep-diff",
+                None,
+                MAC,
+                "Diff the two rows",
+                "Comparing the row models…",
+            )
+        },
+        DemoChat {
+            bot: Some(("bot-veil", None)),
+            last_ago_ms: 26 * MIN,
+            created_ago_ms: 8 * DAY,
+            ..chat("chat-veil-bot", None, MAC, "Veil", "The veil is holding at 60fps.")
+        },
+        DemoChat {
+            bot: Some(("bot-veil", Some(BotChatKind::Chat))),
+            status: Some(SessionStatus::Working),
+            last_ago_ms: 20_000,
+            created_ago_ms: 3 * DAY,
+            ..chat(
+                "chat-veil-pinning",
+                None,
+                MAC,
+                "Transcript pinning on the home tree",
+                "Clamping the offset after the second layout pass.",
+            )
+        },
+        DemoChat {
+            bot: Some(("bot-veil", Some(BotChatKind::Chat))),
+            last_ago_ms: 2 * HOUR,
+            created_ago_ms: 3 * DAY,
+            ..chat(
+                "chat-veil-pr",
+                None,
+                MAC,
+                "PR description for #221",
+                "Tightened the summary and added the test note.",
+            )
+        },
+        DemoChat {
+            bot: Some(("bot-veil", Some(BotChatKind::Chat))),
+            status: Some(SessionStatus::Errored),
+            last_ago_ms: 4 * HOUR,
+            created_ago_ms: 4 * DAY,
+            seen: false,
+            ..chat(
+                "chat-veil-mock",
+                None,
+                MAC,
+                "Review the mobile mock",
+                "The mock's host went away mid-review.",
+            )
+        },
+        DemoChat {
+            // Folded behind "＋ 1 more" until it is opened.
+            bot: Some(("bot-veil", Some(BotChatKind::Chat))),
+            last_ago_ms: DAY,
+            created_ago_ms: 5 * DAY,
+            ..chat(
+                "chat-veil-post",
+                None,
+                MAC,
+                "Notes for the release post",
+                "Three bullets, one screenshot.",
+            )
+        },
+        DemoChat {
+            bot: Some(("bot-kepler", None)),
+            last_ago_ms: 3 * DAY,
+            created_ago_ms: 20 * DAY,
+            ..chat("chat-kepler", None, STUDIO, "Kepler", "Parked until the studio is back.")
+        },
+        DemoChat {
+            bot: Some(("bot-kepler", Some(BotChatKind::Chat))),
+            last_ago_ms: 4 * DAY,
+            created_ago_ms: 18 * DAY,
+            ..chat(
+                "chat-kepler-settings",
+                None,
+                STUDIO,
+                "Rename the settings bot",
+                "Picked a name; waiting on the studio.",
+            )
+        },
+        DemoChat {
+            bot: Some(("bot-kepler", Some(BotChatKind::Chat))),
+            last_ago_ms: 5 * DAY,
+            created_ago_ms: 17 * DAY,
+            seen: false,
+            ..chat(
+                "chat-kepler-memory",
+                None,
+                STUDIO,
+                "Memory pruning pass",
+                "Cut three stale entries.",
+            )
+        },
+    ]
+}
+
+/// The account's bots (issue #227): one with no additional chat, one with a
+/// chat that asks, one whose branch folds, and one on an offline host. Their
+/// main conversations are the chats above carrying their id.
+pub(crate) fn bots() -> Vec<Bot> {
+    use HarnessId::*;
+    use ReasoningLevel::*;
+    let bot = |id: &str, name: &str, device: &str, conversation: &str, harness: HarnessId, model: &str, ago: i64| Bot {
+        id: id.into(),
+        name: name.into(),
+        device_id: device.into(),
+        home: Some(format!("/Users/dev/bots/{id}")),
+        backend: BotBinding {
+            harness,
+            model: Some(model.into()),
+            reasoning: Some(XHigh),
+        },
+        conversation_chat_id: Some(conversation.into()),
+        projects: Vec::new(),
+        skills: Vec::new(),
+        mcp_servers: Vec::new(),
+        created_at: Utc::now() - chrono::Duration::days(ago),
+        updated_at: None,
+        archived_at: None,
+    };
+    vec![
+        bot("bot-hermes", "Hermes", MAC, "chat-hermes", ClaudeCode, "claude-fable-5", 40),
+        bot("bot-atlas", "Atlas", MAC, "chat-atlas", ClaudeCode, "claude-opus-5", 30),
+        bot("bot-veil", "Veil", MAC, "chat-veil-bot", ClaudeCode, "claude-fable-5", 20),
+        bot("bot-kepler", "Kepler", STUDIO, "chat-kepler", Codex, "gpt-5.6-terra", 12),
     ]
 }
 
@@ -536,6 +708,11 @@ pub(crate) fn seed(
     for device in &all_devices {
         doc.upsert_device(device)?;
     }
+    // The bots before their chats: a chat's `bot_id` reads back through the
+    // bot row, and its main conversation is the one the bot names.
+    for bot in bots() {
+        doc.upsert_bot(&bot)?;
+    }
     let spaces = spaces(now);
     for space in &spaces {
         doc.upsert_space(space)?;
@@ -556,7 +733,7 @@ pub(crate) fn seed(
             _ => None,
         };
         let chat = Chat {
-            bot_chat_kind: None,
+            bot_chat_kind: demo.bot.and_then(|(_, kind)| kind),
             id: demo.id.into(),
             device_id: demo.device.into(),
             title: Some(demo.title.into()),
@@ -590,7 +767,7 @@ pub(crate) fn seed(
             parent_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.delegated.then_some(ChildKind::Subagent),
             sleep: None,
-            bot_id: None,
+            bot_id: demo.bot.map(|(id, _)| id.into()),
         };
         doc.upsert_chat(&chat)?;
         if let Some(status) = demo.status {
