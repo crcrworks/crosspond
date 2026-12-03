@@ -218,9 +218,10 @@ end)
 
 test("a row's words and marks cross its middle, so no row's text sits above another's", function()
 	local app = shapes()
-	-- (A chat's glyph (14 points), its state (12) and its unread count (16) all
-	-- centre on the row's own middle, as the bot's words do above them: no
-	-- row's text jitters off the baseline of the row beside it (issue #212).)
+	-- (A chat's glyph (14 points), its state (14, in the row's 16-point corner
+	-- slot) and its unread count (16) all centre on the row's own middle, as
+	-- the bot's words do above them: no row's text jitters off the baseline of
+	-- the row beside it (issue #212).)
 	local function centred(target: string, size: number)
 		local r = box(app, target)
 		local y = image_y(app, target, size)
@@ -228,7 +229,7 @@ test("a row's words and marks cross its middle, so no row's text sits above anot
 		expect((y :: number) + size / 2).to_be(r.y + r.h / 2)
 	end
 	centred("#bot-chat-bot-umi-2", 14)
-	centred("#bot-chat-bot-umi-3", 12)
+	centred("#bot-chat-bot-umi-3", 14)
 	centred("#bot-chat-bot-umi-2", 14)
 	-- (The unread count is a badge, not an image: its box centres on the row
 	-- too, and the numeral rides it.)
@@ -238,6 +239,61 @@ test("a row's words and marks cross its middle, so no row's text sits above anot
 	local branch = box(app, "#bot-branch-nova")
 	local handle = box(app, '#bot-branch-nova >> ~"@nova"')
 	expect(handle.y + handle.h / 2).to_be(branch.y + 15)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a working chat's spinner takes the row's corner, and the unread count beside it does not move", function()
+	local app = shapes()
+	-- (Umi's wiki chat at rest: its unread count is the last mark on its row,
+	-- and the row's trailing inset is the slot a working spinner takes — the
+	-- 16 points a session row's corner keeps at the line's 8-point `pr`.)
+	local row = box(app, "#bot-chat-bot-umi-2")
+	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
+	expect(app:has('#bot-chat-bot-umi-2 >> role:group "Working"')).to_be(false)
+	app:command("fixture.umi_chat_working")
+	app:frames(30)
+	-- (Working, its spinner stands in that corner — the same mark the person's
+	-- own working row wears, its edge at the row's trailing inset, never on
+	-- the row's rounded edge — and its centre is the row's middle (issue #222).)
+	local corner = box(app, '#bot-chat-bot-umi-2 >> role:group "Working"')
+	expect(corner.w).to_be(16)
+	expect(corner.h).to_be(16)
+	expect(corner.x + corner.w).to_be(row.x + row.w - 8)
+	expect(corner.y + corner.h / 2).to_be(row.y + row.h / 2)
+	-- (The unread count and the row's words keep their place: the spinner's
+	-- slot is held when it is not working, so nothing shifts as it appears.)
+	expect(box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"').x).to_be(badge.x)
+	expect(box(app, "#bot-chat-bot-umi-2").x).to_be(row.x)
+	-- (The person's own working row keeps its corner on the same inset: one
+	-- trailing edge for every row of the tree.)
+	local own = box(app, '.session-row >> ~"Fix the build"')
+	local own_corner = box(app, '.session-row >> ~"Working"')
+	expect(own_corner.x + own_corner.w).to_be(own.x + own.w - 8)
+	-- (Back at rest, it is gone again and nothing has moved.)
+	app:command("fixture.umi_chat_resting")
+	app:frames(30)
+	expect(app:has('#bot-chat-bot-umi-2 >> role:group "Working"')).to_be(false)
+	expect(box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"').x).to_be(badge.x)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a bot's own spinner sits in the corner its `+` keeps clear", function()
+	local app = shapes()
+	-- (Umi at rest: its corner is the empty slot at the row's trailing inset,
+	-- and the `+` that makes another chat of it stands just before it.)
+	app:command("fixture.umi_main_resting")
+	app:frames(30)
+	local row = box(app, "#bot-branch-umi >> role:button \"Umi\"")
+	local plus = box(app, "#bot-new-chat-umi")
+	-- (At work, its ring takes that corner — the row's own middle, the row's
+	-- trailing inset — and the `+` has not moved (issue #222).)
+	app:command("fixture.umi_main_working")
+	app:frames(30)
+	local corner = box(app, '#bot-branch-umi >> role:group "Working"')
+	expect(corner.w).to_be(16)
+	expect(corner.x + corner.w).to_be(row.x + row.w - 8)
+	expect(corner.y + corner.h / 2).to_be(row.y + row.h / 2)
+	expect(box(app, "#bot-new-chat-umi").x).to_be(plus.x)
 	expect(app:error()).to_be(nil)
 end)
 

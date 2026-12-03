@@ -38,7 +38,11 @@
 -- that one is the row (issue #220). Its chats sit on the sidebar's one indent
 -- grid — a step in from the bot, their glyph where a session row's under a
 -- project stands — and every row's words cross the row's own middle, so no
--- row's text sits above another's (issue #212).
+-- row's text sits above another's (issue #212). What a row says at its end
+-- ends at the line's trailing pad, in the 16-point corner slot every row
+-- keeps there, which is held whether or not it holds a state: a chat's
+-- spinner comes and goes without moving the unread count beside it, and the
+-- bot's `+` without moving as the bot's own ring does (issue #222).
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
@@ -153,24 +157,23 @@ end
 -- noise in a row already dense with the bot's name, handle, state and
 -- running threads (issue #59), so the bot's context shows only where context
 -- has a surface of its own.
+--
+-- The corner is the slot a sidebar row keeps there (`SessionRow.Corner`'s 16
+-- points), held whether or not there is a state, and the state in it is that
+-- row's own mark (`SessionRow.state`: the ring, its name a tooltip) — the
+-- same box a chat's row and the person's session rows wear (issue #222). The
+-- `+` beside it stays where it is as the state comes and goes, and the ring
+-- never sits on the row's rounded edge.
 local function corner(bot: () -> Bot): Node
-	local function corner_build(kind: string): Node
-		if kind == "state" then
-			return ui.row { h = SessionRow.SLOT, items = "center", status.StatusIcon {
-				kind = function(): status.Kind
-					return bot().status or "working"
-				end,
-				size = 14,
-			} }
-		end
-		return ui.div { w = 0, h = SessionRow.SLOT }
-	end
 	return ui.presence(function(): string
-		if bot().status == nil then
-			return "none"
+		return bot().status or "none"
+	end, function(kind: string): Node
+		if kind == "none" then
+			return ui.div { w = 16, h = SessionRow.SLOT }
 		end
-		return "state"
-	end, corner_build)
+		return ui.row { w = 16, h = SessionRow.SLOT, items = "center", justify = "center",
+			SessionRow.state(kind :: status.Kind) }
+	end)
 end
 
 -- Its avatar: the placeholder every bot starts with, a wash drawn from its
@@ -192,10 +195,15 @@ function M.BotRow(props: Props): Node
 	-- the row whatever the glyph beside it is tall. The leading slot is as
 	-- tall as the row, so a block that merely starts at its top would sit
 	-- above the text of every other row.)
+	-- (Its trailing inset, as every row's line has one (`SessionRow.line`'s
+	-- `pr`): what trails its words — its state, its unread count, its `+` —
+	-- ends at the same 8 points from the row's edge a session row's corner
+	-- does, so no mark of it stands on the row's rounded edge (issue #222).)
 	local words = ui.column {
 		w_full = true,
 		h_full = true,
 		justify = "center",
+		pr = "$space.2",
 		gap = "$zeron.space.hair",
 		ui.row {
 			w_full = true,
@@ -366,6 +374,10 @@ function M.BotBranch(props: BranchProps): Node
 				w_full = true,
 				h_full = true,
 				justify = "center",
+				-- (The row's trailing inset, as the bot's row above: its state
+				-- and its unread count end 8 points in from its edge, where a
+				-- session row's corner does (issue #222).)
+				pr = "$space.2",
 				gap = 0,
 				ui.row {
 					w_full = true,
@@ -380,14 +392,18 @@ function M.BotBranch(props: BranchProps): Node
 					SessionRow.unread(function(): number
 						return current(c).unread or 0
 					end),
-					ui.show(function(): boolean
-						return current(c).status ~= nil
-					end, status.StatusIcon {
-						kind = function(): status.Kind
-							return current(c).status or "idle"
-						end,
-						size = 12,
-					}),
+					-- (Its state in the row's corner slot, the box held when it has
+					-- none: the spinner is centred on the row's middle and the
+					-- unread count beside it does not move as it comes and goes
+					-- (issue #222).)
+					ui.presence(function(): string
+						return current(c).status or "none"
+					end, function(kind: string): Node
+						if kind == "none" then
+							return ui.div { w = 16, h = 16 }
+						end
+						return SessionRow.state(kind :: status.Kind)
+					end),
 				},
 			},
 			h = SessionRow.SLOT,
