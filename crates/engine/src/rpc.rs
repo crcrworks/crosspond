@@ -4963,7 +4963,9 @@ impl RpcService for EngineRpc {
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
             methods::RECORD_WORKFLOW_ARTIFACT => self.record_workflow_artifact(params),
-            methods::START_WORKFLOW_JUDGMENT => self.start_workflow_judgment(params).await,
+            // A review thread's creation is a large future (chat, subbot row,
+            // brief, ledger): box it so the dispatcher's own frame stays small.
+            methods::START_WORKFLOW_REVIEW => Box::pin(self.start_workflow_review(params)).await,
             methods::RECORD_WORKFLOW_VERDICT => self.record_workflow_verdict(params),
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),

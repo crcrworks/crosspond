@@ -522,7 +522,7 @@ mod tests {
                 },
             ),
             ("bot thread", Origin { bot_id: None, ..bot.clone() }),
-            ("judge", Origin { workflow_judge: Some("run-1".into()), ..bot.clone() }),
+            ("review", Origin { workflow_review: Some("run-1".into()), ..bot.clone() }),
             ("child", Origin { workflow_child: Some("child-1".into()), ..bot.clone() }),
             (
                 "delegating parent",

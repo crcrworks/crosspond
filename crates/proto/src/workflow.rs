@@ -26,6 +26,15 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// The role the bundled workflow's `implement` and `fix` stages name (ADR 0046
+/// §5, issue #240): a template declares the roles its stages need and never a
+/// subbot, so the same template runs under whatever binding each bot has.
+pub const IMPLEMENTER_ROLE: &str = "implementer";
+
+/// The role its `review` and `merge-proposal` stages name: the thread whose
+/// verdict is the only one a judged stage accepts.
+pub const REVIEWER_ROLE: &str = "reviewer";
+
 /// One stage's contract: what it hands over, and whether leaving it needs a
 /// judgment from another context (issue #87). Data on the template, so a bot's
 /// own YAML and the bundled `development` say the same thing the same way
@@ -35,6 +44,13 @@ use serde::{Deserialize, Serialize};
 pub struct StageContract {
     /// The stage it belongs to.
     pub stage: String,
+    /// The role that runs this stage (ADR 0046, issue #240): `implementer` or
+    /// `reviewer` in the bundled workflow. A role is filled by a subbot the bot
+    /// binds to it, and the template never names a subbot — the same template
+    /// runs under whatever binding each bot has. A stage that names no role is
+    /// walked by the run's own chat, as every stage was before subbots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     /// Deliverable names the stage must record before it may move on. A name
     /// the contract does not declare is refused by name, so an artifact the
     /// next stage is not told about cannot be invented halfway through.
@@ -159,6 +175,14 @@ impl WorkflowTemplate {
             .find(|known| known.eq_ignore_ascii_case(name.trim()))
     }
 
+    /// The role that runs `stage`, when the template names one.
+    pub fn role_of(&self, stage: &str) -> Option<&str> {
+        self.contract(stage)
+            .and_then(|contract| contract.role.as_deref())
+            .map(str::trim)
+            .filter(|role| !role.is_empty())
+    }
+
     /// Whether leaving this stage needs a judgment from a separate context.
     pub fn is_judged(&self, stage: &str) -> bool {
         self.contract(stage).is_some_and(|contract| contract.judged)
@@ -199,12 +223,20 @@ impl WorkflowTemplate {
             // What each stage hands over and whether it is judged (issue #87):
             // the same data `advance` enforces, so a caller reads the contract
             // rather than inferring it from a refusal.
-            "contracts": self.contracts.iter().map(|contract| serde_json::json!({
-                "stage": contract.stage,
-                "produces": contract.produces,
-                "judged": contract.judged,
-                "fanout": contract.fanout,
-            })).collect::<Vec<serde_json::Value>>(),
+            "contracts": self.contracts.iter().map(|contract| {
+                let mut view = serde_json::json!({
+                    "stage": contract.stage,
+                    "produces": contract.produces,
+                    "judged": contract.judged,
+                    "fanout": contract.fanout,
+                });
+                // The role is shown only where one is named: a workflow that
+                // names none is walked by the run's own chat, as before.
+                if let Some(role) = &contract.role {
+                    view["role"] = serde_json::json!(role);
+                }
+                view
+            }).collect::<Vec<serde_json::Value>>(),
         })
     }
 }
@@ -336,9 +368,11 @@ pub struct WorkflowScore {
 /// A judgment of one stage's completion, recorded in the ledger with the
 /// context that produced it, why, and which deliverables it rested on.
 ///
-/// It is produced in a **separate context** (issue #87): the engine builds the
-/// judging chat itself, and refuses a verdict from the chat that did the work.
-/// The separation is construction, not instruction text.
+/// It is produced in a **separate thread** (ADR 0025, revised by ADR 0046): the
+/// run's reviewer thread, run as the reviewer subbot, and the engine refuses a
+/// verdict from the chat that did the work. The separation is identity — the
+/// ledger records the reviewer thread and the subbot, and the implementer is
+/// not offered the verdict tools at all (issue #240).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowVerdict {
@@ -357,45 +391,57 @@ pub struct WorkflowVerdict {
     /// optional, never a condition of the move.
     #[serde(default)]
     pub scores: Vec<WorkflowScore>,
-    /// The judging context's identity: the judge chat the engine built, or
-    /// `person` for a verdict the person recorded.
+    /// The judging context's identity: the reviewer subbot that wrote it, or
+    /// `person` for a verdict the person recorded. An older row names the chat
+    /// the engine built to judge with; the fields below are the structural half
+    /// that replaced it.
     pub judge: String,
+    /// The reviewer thread the verdict was written from (ADR 0046 §8, issue
+    /// #240). Absent on a verdict the person recorded, and on a row written
+    /// before the reviewer had a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    /// The reviewer subbot whose thread wrote it: what makes the separation an
+    /// identity rather than a comparison of chat ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subbot: Option<String>,
     pub at: DateTime<Utc>,
 }
 
-/// The separate context a stage's completion is judged in, as the ledger keeps
-/// it: which chat was built, for which stage, and whether its brief went out.
+/// One thread a run works in, by role (ADR 0046 §7, issue #240): the thread the
+/// implementer works in, the thread the reviewer judges in.
+///
+/// One thread per role per run: it persists across rounds (a reviewer has to
+/// remember its own findings to verify a fix), and a task's threads are its own
+/// — across tasks the role is a fresh thread. The row is what makes the
+/// separation structural: a verdict counts only from the reviewer thread the
+/// ledger recorded, and the implementer's chat is not a reviewer for any run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkflowJudgment {
-    pub id: String,
-    /// The stage it was built to judge.
-    pub stage: String,
-    /// The judging chat — never the run's own chat.
+pub struct WorkflowThread {
+    /// The role the thread fills (`implementer`, `reviewer`).
+    pub role: String,
+    /// The chat the role works in — its own thread, never another role's.
     pub chat_id: String,
-    /// The model the judging chat was built on (issue #142), when it was routed
-    /// through a registry entry: the entry pins one, so a judge on another
-    /// model than the work is a fact of the ledger rather than a claim in prose.
-    /// `None` with `model_label` set means the entry names a harness and leaves
-    /// the model at that harness's own default — a real choice, not a gap. Both
-    /// `None` means it inherited the parent's configuration, exactly as before.
+    /// The subbot the thread runs as. `None` is the bot's implicit `worker`,
+    /// which is what a thread that names none has always been.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// The registry entry the judging chat was routed through — the purpose
-    /// label a person wrote — so the row says *why* it ran there. `Some`
-    /// whenever the caller named a model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_label: Option<String>,
-    /// The name the caller asked for when the registry's `default` answered it
-    /// instead of an entry of that name — the record a spawn keeps too, so "you
-    /// asked for X and ran the default" is readable rather than inferred.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_requested: Option<String>,
+    pub subbot_id: Option<String>,
     pub started_at: DateTime<Utc>,
-    /// When its brief was handed to the durable queue. `None` on a crash
-    /// between the row and the send, so a retry sends it once.
+    /// When the brief for the stage it was started for was handed to the durable
+    /// queue. `None` on a crash between the row and the send, so a retry sends
+    /// it once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<DateTime<Utc>>,
+    /// The stage whose brief the thread was last sent, and that stage's visit.
+    /// The review loop revisits `review`, so the stage name alone cannot tell a
+    /// new round from a repeat request (issue #240): a stage and visit the
+    /// thread has not been briefed for is a brief to send, and a pair it has is
+    /// a duplicate request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub briefed_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub briefed_visit: Option<u32>,
 }
 
 /// How a fan-out's children are joined (issue #89). The machine only counts
@@ -735,9 +781,12 @@ pub struct WorkflowRun {
     /// The judgments recorded on it, oldest first.
     #[serde(default)]
     pub verdicts: Vec<WorkflowVerdict>,
-    /// The separate context judging the stage it is in, while one is running.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judgment: Option<WorkflowJudgment>,
+    /// The threads the run works in, one per role (ADR 0046 §7, issue #240).
+    /// The implementer's is recorded at start; the reviewer's when the review
+    /// is asked for. A row written before subbots has none, and its own chat is
+    /// read as the implementer's.
+    #[serde(default)]
+    pub threads: Vec<WorkflowThread>,
     /// The fan-outs this run spawned, oldest first (issue #89).
     #[serde(default)]
     pub fanouts: Vec<WorkflowFanOut>,
@@ -822,20 +871,19 @@ impl WorkflowRun {
         (!spent.contains(&newest.id.as_str())).then_some(newest)
     }
 
-    /// The judgment of the stage the run is in, while it is still unanswered:
-    /// the stage it was built for is the current stage, and no verdict for that
-    /// stage has been recorded since it started. A judgment whose verdict is in
-    /// is finished — asking again is a new judgment, not a duplicate.
-    pub fn live_judgment(&self) -> Option<&WorkflowJudgment> {
-        let judgment = self.judgment.as_ref()?;
-        if !judgment.stage.eq_ignore_ascii_case(&self.stage) {
-            return None;
-        }
-        let answered = self
-            .verdicts
+    /// The thread filling `role`, when the run has one.
+    pub fn thread(&self, role: &str) -> Option<&WorkflowThread> {
+        self.threads
             .iter()
-            .any(|verdict| verdict.stage.eq_ignore_ascii_case(&judgment.stage) && verdict.at >= judgment.started_at);
-        (!answered).then_some(judgment)
+            .find(|thread| thread.role.eq_ignore_ascii_case(role.trim()))
+    }
+
+    /// The thread `chat_id` is, when it is one of the run's: what makes a
+    /// reviewer's session a reviewer rather than a claim.
+    pub fn thread_of_chat(&self, chat_id: &str) -> Option<&WorkflowThread> {
+        self.threads
+            .iter()
+            .find(|thread| thread.chat_id == chat_id)
     }
 
     /// The fan-out the run is collecting children for right now: the open one
@@ -909,7 +957,7 @@ mod tests {
             }],
             artifacts: Vec::new(),
             verdicts: Vec::new(),
-            judgment: None,
+            threads: Vec::new(),
             fanouts: Vec::new(),
             template: None,
             created_at: now,
@@ -946,7 +994,9 @@ mod tests {
             reason: "every criterion checked".into(),
             inputs: vec!["implementation-report".into()],
             scores: Vec::new(),
-            judge: "judge-chat".into(),
+            judge: "reviewer".into(),
+            thread: Some("review-chat".into()),
+            subbot: Some("ada:reviewer".into()),
             at: now,
         });
         assert!(row.unspent_verdict("review").is_some());
@@ -986,7 +1036,9 @@ mod tests {
             reason: "the person has to decide this one".into(),
             inputs: Vec::new(),
             scores: Vec::new(),
-            judge: "judge-chat".into(),
+            judge: "reviewer".into(),
+            thread: Some("review-chat".into()),
+            subbot: None,
             at: now,
         });
         assert_eq!(
@@ -1003,6 +1055,8 @@ mod tests {
             inputs: vec!["implementation-report".into()],
             scores: Vec::new(),
             judge: "person".into(),
+            thread: None,
+            subbot: None,
             at: now,
         });
         assert_eq!(
@@ -1231,7 +1285,9 @@ mod tests {
                     note: "1 of 4".into(),
                 },
             ],
-            judge: "judge-chat".into(),
+            judge: "reviewer".into(),
+            thread: Some("review-chat".into()),
+            subbot: None,
             at: Utc::now(),
         };
         let value = serde_json::to_value(&verdict).unwrap();

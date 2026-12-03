@@ -23,8 +23,8 @@
 use chrono::Utc;
 use serde_json::json;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, Verdict, WorkflowChild, WorkflowFanOut, WorkflowJudgment,
-    WorkflowRun, WorkflowScore,
+    ChildOutcome, ChildStatus, JoinRule, REVIEWER_ROLE, Verdict, WorkflowChild, WorkflowFanOut,
+    WorkflowRun, WorkflowScore, WorkflowThread,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -53,14 +53,14 @@ impl EngineRpc {
         // An agent walks its own chat's task: the chat is not the caller's to
         // choose, and an unnamed task is that chat.
         if let Some(calling) = super::bot_threads::calling_chat() {
-            if self
-                .doc_host
-                .workflows()
-                .is_some_and(|store| store.of_judge(&calling).is_some())
+            if let Some(store) = self.doc_host.workflows()
+                && let Some(reviewed) = store.of_review(&calling)
             {
-                return Err(RpcError::Failed(
-                    "a judging context starts no run: it judges the one it was built for".into(),
-                ));
+                return Err(RpcError::Failed(format!(
+                    "this is run {}'s review thread: it starts no run of its own — read the run \
+                     with `workflow_state`, read the evidence, and record the verdict you reach",
+                    reviewed.id
+                )));
             }
             if self
                 .doc_host
@@ -220,17 +220,9 @@ impl EngineRpc {
         }
         let p: Params = super::parse_params(params)?;
         let store = self.workflow_store()?;
-        // A judging context writes nothing: it reads the deliverables and
-        // records the one thing it was built to produce (its verdict).
-        if let Some(calling) = super::bot_threads::calling_chat()
-            && store.of_judge(&calling).is_some()
-        {
-            return Err(RpcError::Failed(
-                "a judging context writes no deliverables: read them, and record your verdict \
-                 with `workflow_verdict`"
-                    .into(),
-            ));
-        }
+        // A review thread writes nothing: it reads the evidence and records the
+        // one thing it was built to produce (its verdict).
+        self.refuse_review_write(&store, "record a deliverable")?;
         let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
         let author = super::bot_threads::calling_chat()
             .or_else(|| run.chat_id.clone())
@@ -263,15 +255,27 @@ impl EngineRpc {
         }))
     }
 
-    /// `StartWorkflowJudgment {run? | task?}` → `{judgment, run}`: build the
-    /// separate context that judges the stage the run is in (issue #87).
+    /// `StartWorkflowReview {run? | task?, subbot?}` → `{thread, run}`: open the
+    /// reviewer subbot's thread on the stage the run is in (ADR 0046 §7-9,
+    /// issue #240).
     ///
-    /// The chat is made here — read-only, no bot, child of the chat that did the
-    /// work — and marked as this run's judging context, so its session is offered
-    /// the read tools and the verdict and nothing that writes. That is the
-    /// separation: a work chat is refused a verdict on its own run by the
-    /// ledger, and the judge is refused everything else here.
-    pub(super) async fn start_workflow_judgment(
+    /// The thread is a chat of the task — a child of the chat that did the work,
+    /// running as the reviewer subbot, read-only and supervised by construction —
+    /// and the ledger records it by role before its brief is sent, so a crash in
+    /// the window is a brief to send once rather than a thread nothing speaks in.
+    /// It persists across review rounds (a reviewer has to remember its own
+    /// findings to verify a fix) and is fresh for another task: a later round or
+    /// the next judged stage is a new brief in the same thread, and only a
+    /// repeat request for a stage visit it was already sent is not sent again.
+    ///
+    /// The role's subbot is the caller's `subbot` when it names one; otherwise a
+    /// subbot whose name is the role (`reviewer`), and the bot's `worker` when
+    /// the bot has none — ADR 0046 §5's "an unassigned role falls back to
+    /// `worker`", until the bot's own role map lands. The implementer's thread is
+    /// never offered the verdict, and this thread is offered nothing that moves
+    /// or writes: separation is the session's construction, not a rule it is
+    /// asked to follow.
+    pub(super) async fn start_workflow_review(
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
@@ -282,41 +286,23 @@ impl EngineRpc {
             run: Option<String>,
             #[serde(default)]
             task: Option<String>,
-            /// The model the judge runs on (issue #142): a registry entry's
-            /// label or id. Omitted keeps the parent's configuration.
+            /// The subbot that reviews, by id, id prefix or name. Omitted
+            /// resolves the role's binding (ADR 0046 §5).
             #[serde(default)]
-            model: Option<String>,
+            subbot: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         let store = self.workflow_store()?;
         if let Some(calling) = super::bot_threads::calling_chat()
-            && store.of_judge(&calling).is_some()
+            && let Some(reviewed) = store.of_review(&calling)
         {
-            return Err(RpcError::Failed(
-                "a judging context asks for no judgment of its own: read the run with \
-                 `workflow_state` and record the verdict you reach"
-                    .into(),
-            ));
+            return Err(RpcError::Failed(format!(
+                "this is run {}'s review thread: it asks for no review of its own — read the run \
+                 with `workflow_state` and record the verdict you reach",
+                reviewed.id
+            )));
         }
         let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
-        let now = Utc::now();
-        // Asking twice is not an error: the same judgment is returned, and its
-        // brief is sent if a crash left the row without one.
-        if let Some(existing) = run.live_judgment() && run.unspent_verdict(&run.stage).is_none() {
-            let existing = existing.clone();
-            if existing.sent_at.is_none() {
-                self.send_judgment_brief(&run, &existing)?;
-                store
-                    .mark_judgment_sent(&run.id, Utc::now())
-                    .map_err(RpcError::Failed)?;
-            }
-            let run = store.get(&run.id).unwrap_or(run);
-            return RpcReply::value(&json!({
-                "judgment": existing,
-                "run": self.workflow_view(&run),
-                "note": "This judgment is already running: its verdict lands in this run and `workflow_state` reads it back.",
-            }));
-        }
         // Refused before a chat is made, so a refusal leaves no stray one.
         let template = workflows::template_of(&run);
         if !template.is_judged(&run.stage) {
@@ -334,16 +320,54 @@ impl EngineRpc {
         if !missing.is_empty() {
             return Err(RpcError::Failed(format!(
                 "stage `{}` has not handed over {}: record {} with `workflow_artifact` before a \
-                 judgment is asked for",
+                 review is asked for",
                 run.stage,
                 missing.join(", "),
                 if missing.len() == 1 { "it" } else { "them" }
             )));
         }
+        if let Some(verdict) = run.unspent_verdict(&run.stage) {
+            return Err(RpcError::Failed(format!(
+                "stage `{}` already has a verdict ({}, {}): advance on it or work it — another \
+                 review would judge the same work twice",
+                run.stage,
+                verdict.verdict.as_str(),
+                verdict.id
+            )));
+        }
+        // One review thread per run (issue #240): the same thread takes the
+        // next round and the next judged stage. A stage name is not enough —
+        // the loop revisits `review` — so the brief is sent when the thread has
+        // not been briefed for this stage's visit. A duplicate request for a
+        // visit it has is answered without sending it twice.
+        if let Some(existing) = run.thread(REVIEWER_ROLE).cloned() {
+            let stage = run.stage.as_str();
+            let briefed = existing.briefed_stage.as_deref() == Some(stage)
+                && existing.briefed_visit == Some(run.visit_of(stage));
+            if !briefed || existing.sent_at.is_none() {
+                self.send_review_brief(&run, &existing)?;
+                let run = store
+                    .mark_thread_sent(&run.id, REVIEWER_ROLE, Utc::now())
+                    .map_err(RpcError::Failed)?;
+                let thread = run.thread(REVIEWER_ROLE).cloned().unwrap_or(existing);
+                tracing::info!(run = %run.id, review = %thread.chat_id, stage = %run.stage,
+                    "the review thread was briefed for a new round");
+                return RpcReply::value(&json!({
+                    "thread": thread,
+                    "run": self.workflow_view(&run),
+                    "note": "This review thread was briefed for the run's current stage: its verdict lands in this run and `workflow_state` reads it back.",
+                }));
+            }
+            return RpcReply::value(&json!({
+                "thread": existing,
+                "run": self.workflow_view(&run),
+                "note": "This review thread is already open for the run's current stage: its verdict lands in this run and `workflow_state` reads it back.",
+            }));
+        }
         let parent_chat_id = run.chat_id.clone().ok_or_else(|| {
             RpcError::Failed(format!(
-                "run {} names no working chat: a judgment is built beside the chat that did the \
-                 work",
+                "run {} names no working chat: a review thread is opened beside the chat that \
+                 did the work",
                 run.id
             ))
         })?;
@@ -352,40 +376,55 @@ impl EngineRpc {
             .chat(&parent_chat_id)
             .map_err(|error| RpcError::Failed(error.to_string()))?
             .ok_or_else(|| {
-                RpcError::Failed(format!("chat {parent_chat_id} is gone: no work to judge"))
+                RpcError::Failed(format!(
+                    "chat {parent_chat_id} is gone: no work to review"
+                ))
             })?;
-        let judge_chat_id = crate::new_id();
-        // What it runs (issue #142): the parent's configuration unless the
-        // caller named a model — then the registry entry's, resolved and
-        // catalog-checked exactly as a spawn's is, and written on the row so
-        // the ledger says which model judged the work.
-        let named_model = self
-            .workflow_model(parent.bot_id.as_deref(), p.model.as_deref())
-            .await?;
-        // A chat of its own, built for judging: the construction is what makes
-        // it a judge — no bot, read-only sandbox, supervised access, and a
-        // session marker that offers it the judge's tools. Its agent and model
-        // are this chat's unless the caller routed it to a registry entry. The
-        // editing ability is gone by configuration, not by asking the model to
-        // refrain.
-        let mut config = parent.config.clone().unwrap_or(zeron_proto::ChatConfig {
-            harness: zeron_proto::HarnessId::Mock,
-            model: None,
-            reasoning: None,
-            model_options: Default::default(),
-            sandbox: zeron_proto::SandboxLevel::ReadOnly,
-            access: zeron_proto::AccessMode::Supervised,
-            plan: false,
-        });
-        if let Some(model) = &named_model {
-            apply_model(&mut config, model);
-        }
+        let bot_id = parent.bot_id.clone().ok_or_else(|| {
+            RpcError::Failed(format!(
+                "chat {parent_chat_id} runs no bot: a review thread runs as one of its subbots"
+            ))
+        })?;
+        let bot = self
+            .workspace
+            .bot(&bot_id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+        // Who reviews (ADR 0046 §5): the subbot the caller named, else the one
+        // named for the role, else the bot's `worker`. A reviewer named for the
+        // role is the binding available before the bot's own role map lands.
+        let role_subbot = if p.subbot.is_none() {
+            self.workspace
+                .read_subbots()
+                .map_err(|error| RpcError::Failed(error.to_string()))?
+                .into_iter()
+                .find(|row| {
+                    !row.is_worker()
+                        && !row.is_done()
+                        && row.name.trim().eq_ignore_ascii_case(REVIEWER_ROLE)
+                        && row.serves(&bot.id)
+                })
+                .map(|row| row.id)
+        } else {
+            None
+        };
+        let subbot = self
+            .resolve_subbot(&bot, p.subbot.as_deref().or(role_subbot.as_deref()))?;
+        let binding = crate::subbots::binding(&subbot, &bot)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let review_chat_id = crate::new_id();
+        // The thread's construction is what makes it a reviewer: the subbot's
+        // binding, the work chat's own place (a review reads the checkout the
+        // work was done in), and read-only, supervised access whatever the
+        // subbot's row says — a reviewer that cannot write is a capability, not
+        // a promise.
+        let mut config = crate::bots::conversation_config(&binding);
         config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         config.access = zeron_proto::AccessMode::Supervised;
         config.plan = false;
         self.workspace
             .create_chat_hosted(
-                &judge_chat_id,
+                &review_chat_id,
                 parent.space_id.as_deref(),
                 Some(&parent.device_id),
                 Some(&parent.device_id),
@@ -395,53 +434,70 @@ impl EngineRpc {
                 Some(zeron_proto::ChildKind::Subagent),
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
-        self.workspace
-            .rename_chat(
-                &judge_chat_id,
-                &format!("Judgment · {} · {}", run.stage, run.task_id),
-            )
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
-        let assigned = match store.begin_judgment(
+        let built = (|| -> Result<(), RpcError> {
+            self.workspace
+                .set_chat_bot(&review_chat_id, &bot.id)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            // Written even for the `worker`: the ledger records the identity
+            // the thread runs as, so the verdict's identity check compares
+            // subbots rather than trusting a chat id alone.
+            self.workspace
+                .set_chat_subbot(&review_chat_id, Some(&subbot.id))
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            self.workspace
+                .rename_chat(
+                    &review_chat_id,
+                    &format!("Review · {} · {}", run.stage, run.task_id),
+                )
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            Ok(())
+        })();
+        if let Err(error) = built {
+            let _ = self.workspace.delete_chat(&review_chat_id);
+            return Err(error);
+        }
+        let assigned = match store.begin_review(
             &run.id,
-            &judge_chat_id,
-            named_model
-                .as_ref()
-                .and_then(|model| model.binding.model.clone()),
-            named_model.as_ref().map(|model| model.label.clone()),
-            named_model
-                .as_ref()
-                .and_then(|model| model.requested.clone()),
-            now,
+            &review_chat_id,
+            Some(subbot.id.clone()),
+            Utc::now(),
         ) {
             Ok(assigned) => assigned,
             Err(error) => {
                 // Nothing was written to the ledger: the chat made for it would
                 // be a session nobody asked for.
-                let _ = self.workspace.delete_chat(&judge_chat_id);
+                let _ = self.workspace.delete_chat(&review_chat_id);
                 return Err(RpcError::Failed(error));
             }
         };
-        let judgment = assigned
-            .judgment
-            .clone()
-            .ok_or_else(|| RpcError::Failed("the judgment was not recorded".into()))?;
-        if let Err(error) = self.send_judgment_brief(&assigned, &judgment) {
+        let thread = assigned
+            .thread(REVIEWER_ROLE)
+            .cloned()
+            .ok_or_else(|| RpcError::Failed("the review thread was not recorded".into()))?;
+        if let Err(error) = self.send_review_brief(&assigned, &thread) {
             return Err(error);
         }
         let run = store
-            .mark_judgment_sent(&assigned.id, Utc::now())
+            .mark_thread_sent(&assigned.id, REVIEWER_ROLE, Utc::now())
             .map_err(RpcError::Failed)?;
-        tracing::info!(run = %run.id, judge = %judge_chat_id, stage = %judgment.stage,
-            "a workflow judgment was started in its own context");
+        let thread = run.thread(REVIEWER_ROLE).cloned().unwrap_or(thread);
+        tracing::info!(run = %run.id, review = %review_chat_id, subbot = %subbot.id,
+            stage = %run.stage, "a workflow review was opened in the reviewer subbot's thread");
         RpcReply::value(&json!({
-            "judgment": judgment,
+            "thread": thread,
             "run": self.workflow_view(&run),
-            "note": "The judgment runs in a chat of its own, built read-only for this stage: read it back with `workflow_state`, and act on the verdict it records.",
+            "note": "The review runs in the reviewer subbot's thread, read-only and a child of this one: read it back with `workflow_state`, and act on the verdict it records.",
         }))
     }
 
     /// `RecordWorkflowVerdict {verdict, reason, inputs?, run? | task?, judge?}`
     /// → the run: record a judgment of the stage the run is in (issue #87).
+    ///
+    /// An agent's verdict is recorded from the chat it was written in — never
+    /// from a name it claims — and the ledger accepts it only from the run's
+    /// `reviewer` thread (ADR 0046 §8). An app caller records the person's own
+    /// verdict (`judge: "person"`), which is the escalation path and not an
+    /// agent's.
     pub(super) fn record_workflow_verdict(
         &self,
         params: serde_json::Value,
@@ -457,12 +513,12 @@ impl EngineRpc {
             reason: String,
             #[serde(default)]
             inputs: Vec<String>,
-            /// The per-criterion results, when the judge scored a rubric
+            /// The per-criterion results, when the reviewer scored a rubric
             /// (issue #144). Optional: a verdict given as one line stays valid.
             #[serde(default)]
             scores: Vec<WorkflowScore>,
-            /// The person's own verdict, recorded by the app: the judging
-            /// context's identity is the chat for an agent, never its claim.
+            /// The person's own verdict, recorded by the app: the reviewing
+            /// thread's identity is the chat for an agent, never its claim.
             #[serde(default)]
             judge: Option<String>,
         }
@@ -475,16 +531,29 @@ impl EngineRpc {
             ))
         })?;
         let calling = super::bot_threads::calling_chat();
-        let (run, judge) = match calling.as_deref() {
-            // A judging context judges the one run it was built for, whatever
-            // it names — and cannot name another.
-            Some(calling) => match store.of_judge(calling) {
-                Some(judged) => (judged, calling.to_string()),
-                None => {
-                    let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
-                    (run, calling.to_string())
+        let (run, judge, thread, subbot) = match calling.as_deref() {
+            // An agent's verdict counts only from its own chat, and the ledger
+            // refuses a chat that is not the run's reviewer thread — the work
+            // chat by name.
+            Some(calling) => {
+                let subbot = self
+                    .workspace
+                    .chat(calling)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                    .and_then(|chat| chat.subbot_id);
+                match store.of_review(calling) {
+                    Some(reviewed) => (
+                        reviewed,
+                        calling.to_string(),
+                        Some(calling.to_string()),
+                        subbot,
+                    ),
+                    None => {
+                        let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+                        (run, calling.to_string(), Some(calling.to_string()), subbot)
+                    }
                 }
-            },
+            }
             None => {
                 let named_run = named(p.run.as_deref())
                     .or_else(|| named(p.task.as_deref()))
@@ -497,7 +566,7 @@ impl EngineRpc {
                     })?;
                 let run = store.resolve(named_run).map_err(RpcError::Failed)?;
                 let judge = named(p.judge.as_deref()).unwrap_or("person").to_string();
-                (run, judge)
+                (run, judge, None, None)
             }
         };
         let judged = store
@@ -508,6 +577,8 @@ impl EngineRpc {
                 &p.inputs,
                 &p.scores,
                 &judge,
+                thread.as_deref(),
+                subbot.as_deref(),
                 Utc::now(),
             )
             .map_err(RpcError::Failed)?;
@@ -520,12 +591,12 @@ impl EngineRpc {
         }))
     }
 
-    /// The brief a judging chat is sent: the frozen criteria, the deliverables
-    /// it judges (with where their content lives), and the one call it makes.
-    fn send_judgment_brief(
+    /// The brief a review thread is sent: the frozen criteria, the deliverables
+    /// it reads (with where their content lives), and the one call it makes.
+    fn send_review_brief(
         &self,
         run: &WorkflowRun,
-        judgment: &WorkflowJudgment,
+        thread: &WorkflowThread,
     ) -> Result<(), RpcError> {
         let template = workflows::template_of(run);
         let root = self
@@ -535,12 +606,18 @@ impl EngineRpc {
             .unwrap_or_default();
         let mut prompt = String::new();
         prompt.push_str(&format!(
-            "You are the judgment context for workflow run {} (`{}` workflow), stage `{}`.\n\n\
-             This chat was built for that judgment alone. You did not do this work and you \
-             cannot change it: the sandbox is read-only and your only write is the verdict \
-             below. Read the deliverables in full — the whole file, not its summary — then judge \
-             whether the stage is complete against the frozen acceptance criteria.\n\n",
-            run.id, run.workflow, judgment.stage
+            "You are the reviewer thread for workflow run {} (`{}` workflow), stage `{}` \
+             (visit {}).\n\n\
+             This thread is yours and persists across this task's review rounds. You did not do \
+             this work and you cannot change it: the sandbox is read-only and your only write is \
+             the verdict below. Your memory does not carry between tasks — this thread is the \
+             continuity, and each brief restates the evidence for the stage under review. Read \
+             the deliverables in full — the whole file, not its summary — then judge whether the \
+             stage is complete against the frozen acceptance criteria.\n\n",
+            run.id,
+            run.workflow,
+            run.stage,
+            run.visit_of(&run.stage)
         ));
         prompt.push_str("Frozen acceptance criteria (agreed before the work started):\n");
         if run.criteria.is_empty() {
@@ -551,11 +628,11 @@ impl EngineRpc {
         }
         prompt.push_str(&format!(
             "\nDeliverables handed over (stage `{}` declares {}):\n",
-            judgment.stage,
-            if template.produces(&judgment.stage).is_empty() {
+            run.stage,
+            if template.produces(&run.stage).is_empty() {
                 "no deliverable of its own".to_string()
             } else {
-                template.produces(&judgment.stage).join(", ")
+                template.produces(&run.stage).join(", ")
             }
         ));
         if run.artifacts.is_empty() {
@@ -588,17 +665,14 @@ impl EngineRpc {
              the history) and the procedure with `workflow_skill`. Do not edit anything, do not \
              try to move the run, and do not record a verdict you did not reach by reading.",
         );
-        let Some(request) = self
-            .doc_host
-            .request_from_chat_row(&judgment.chat_id, &prompt)
-        else {
+        let Some(request) = self.doc_host.request_from_chat_row(&thread.chat_id, &prompt) else {
             return Err(RpcError::Failed(
-                "the judging chat has no run configuration: nothing can be sent to it".into(),
+                "the review thread has no run configuration: nothing can be sent to it".into(),
             ));
         };
         self.doc_host
             .queue_command(
-                &judgment.chat_id,
+                &thread.chat_id,
                 super::SessionCommandPayload::Run {
                     request,
                     message_id: crate::new_id(),
@@ -606,6 +680,24 @@ impl EngineRpc {
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         Ok(())
+    }
+
+    /// Refuse a write from a run's review thread, by name: the thread exists to
+    /// read the evidence and record the verdict, and its session is offered
+    /// nothing that writes — this is the ledger's half of the same guarantee
+    /// (ADR 0046 §8).
+    fn refuse_review_write(&self, store: &WorkflowStore, action: &str) -> Result<(), RpcError> {
+        let Some(calling) = super::bot_threads::calling_chat() else {
+            return Ok(());
+        };
+        let Some(reviewed) = store.of_review(&calling) else {
+            return Ok(());
+        };
+        Err(RpcError::Failed(format!(
+            "this is run {}'s review thread: it reads the evidence and records the verdict — \
+             {action} belongs to the thread that does the work",
+            reviewed.id
+        )))
     }
 
     /// `StartWorkflowFanOut {run? | task?, children, join?, quorum?}` →
@@ -666,11 +758,20 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         let store = self.workflow_store()?;
         if let Some(calling) = super::bot_threads::calling_chat()
-            && (store.of_judge(&calling).is_some() || store.child_of_chat(&calling).is_some())
+            && let Some(reviewed) = store.of_review(&calling)
+        {
+            return Err(RpcError::Failed(format!(
+                "this is run {}'s review thread: it fans nothing out — read the evidence and \
+                 record the verdict you reach",
+                reviewed.id
+            )));
+        }
+        if let Some(calling) = super::bot_threads::calling_chat()
+            && store.child_of_chat(&calling).is_some()
         {
             return Err(RpcError::Failed(
-                "only the chat walking a run fans it out: a judging context judges, and a child \
-                 does the one brief it was built for"
+                "a fan-out child fans nothing out: it does the one brief it was built for and \
+                 reports it with `workflow_child_report`"
                     .into(),
             ));
         }
@@ -1335,10 +1436,10 @@ impl EngineRpc {
         chat_id: Option<&str>,
     ) -> Result<Option<WorkflowRun>, RpcError> {
         if let Some(calling) = super::bot_threads::calling_chat() {
-            // The judging context reads the one run it judges, and reads it
+            // The review thread reads the one run it reviews, and reads it
             // whatever it names: it has no position of its own to miss.
-            if let Some(judging) = store.of_judge(&calling) {
-                return Ok(Some(judging));
+            if let Some(reviewed) = store.of_review(&calling) {
+                return Ok(Some(reviewed));
             }
             // A fan-out child reads the run its stage belongs to — the parent
             // whose join its outcome feeds — and nothing else (issue #89).
@@ -1373,14 +1474,14 @@ impl EngineRpc {
         task: Option<&str>,
     ) -> Result<WorkflowRun, RpcError> {
         if let Some(calling) = super::bot_threads::calling_chat() {
-            // A judging context is not a work context: it judges here and moves
+            // A review thread is not a work context: it reviews here and moves
             // nothing, so every write but the verdict is refused by name.
-            if store.of_judge(&calling).is_some() {
-                return Err(RpcError::Failed(
-                    "a judging context moves nothing: read the run with `workflow_state` and \
-                     record your verdict with `workflow_verdict`"
-                        .into(),
-                ));
+            if let Some(reviewed) = store.of_review(&calling) {
+                return Err(RpcError::Failed(format!(
+                    "this is run {}'s review thread: it moves nothing — read the run with \
+                     `workflow_state` and record your verdict with `workflow_verdict`",
+                    reviewed.id
+                )));
             }
             if store.child_of_chat(&calling).is_some() {
                 return Err(RpcError::Failed(
@@ -1464,23 +1565,35 @@ impl EngineRpc {
             .map(String::as_str)
             .filter(|name| run.owed_artifact(&run.stage, name).is_none())
             .collect();
-        object.insert(
-            "contract".into(),
-            json!({
-                "stage": run.stage,
-                "produces": produces,
-                "judged": template.is_judged(&run.stage),
-            }),
-        );
+        let mut contract = json!({
+            "stage": run.stage,
+            "produces": produces,
+            "judged": template.is_judged(&run.stage),
+        });
+        // A workflow that names no role has no key to show: only the bundled
+        // template names roles, and a YAML one stays exactly as its author
+        // wrote it.
+        if let Some(role) = template.role_of(&run.stage) {
+            contract["role"] = json!(role);
+        }
+        object.insert("contract".into(), contract);
         object.insert("owed".into(), json!(owed));
         object.insert(
             "unspentVerdict".into(),
             serde_json::to_value(run.unspent_verdict(&run.stage)).unwrap_or_default(),
         );
-        object.insert(
-            "judgmentRunning".into(),
-            json!(run.live_judgment().is_some()),
-        );
+        // Issue #240: the threads this task's run reviews in, by role, and
+        // whether a review of the current stage is still out. The thread
+        // outlives a verdict — it takes the next round — so its existence is
+        // not the answer: it is running when it was briefed for this stage's
+        // visit and no verdict for that visit has been recorded yet.
+        let review_running = run.thread(REVIEWER_ROLE).is_some_and(|thread| {
+            thread.sent_at.is_some()
+                && thread.briefed_stage.as_deref() == Some(run.stage.as_str())
+                && thread.briefed_visit == Some(run.visit_of(&run.stage))
+                && run.unspent_verdict(&run.stage).is_none()
+        });
+        object.insert("reviewRunning".into(), json!(review_running));
         // Issue #89: the children this stage fanned out, the rule the join
         // collects them on, and whether the stage may fan out at all — the same
         // data `advance` refuses on, so a reader sees the debt rather than

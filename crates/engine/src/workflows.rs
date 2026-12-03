@@ -32,9 +32,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, Verdict, WorkflowArtifact, WorkflowChild,
-    WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowJudgment, WorkflowRun, WorkflowScore,
-    WorkflowStep, WorkflowVerdict,
+    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, REVIEWER_ROLE, Verdict,
+    WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowRun,
+    WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 
 /// How many stage transitions one run's history keeps (the audit trail a
@@ -132,11 +132,14 @@ pub fn development_template() -> WorkflowTemplate {
         // The deliverables are the handover between stages; the judgements are
         // the two places where the work is certified rather than done — the
         // review of what was built, and the review of the merge proposal. Both
-        // are performed in a context the engine builds (a separate chat,
-        // read-only), never by the chat that did the work (issue #87).
+        // are performed in the run's reviewer thread, never by the thread that
+        // did the work (issue #87, ADR 0046 §7-8, issue #240). A contract names
+        // the **role** that runs its stage, never a subbot: the same template
+        // runs under whatever binding each bot has.
         contracts: vec![
             StageContract {
                 stage: "implement".to_string(),
+                role: Some(IMPLEMENTER_ROLE.to_string()),
                 produces: vec!["implementation-report".to_string()],
                 judged: false,
                 // Independent attempts at the same change, joined before it is
@@ -145,6 +148,7 @@ pub fn development_template() -> WorkflowTemplate {
             },
             StageContract {
                 stage: "review".to_string(),
+                role: Some(REVIEWER_ROLE.to_string()),
                 produces: Vec::new(),
                 judged: true,
                 // Independent reviewers: the strongest use of the primitive,
@@ -153,6 +157,7 @@ pub fn development_template() -> WorkflowTemplate {
             },
             StageContract {
                 stage: "fix".to_string(),
+                role: Some(IMPLEMENTER_ROLE.to_string()),
                 produces: vec!["fix-report".to_string()],
                 judged: false,
                 // One child per finding, when the findings are independent.
@@ -160,6 +165,7 @@ pub fn development_template() -> WorkflowTemplate {
             },
             StageContract {
                 stage: "merge-proposal".to_string(),
+                role: Some(REVIEWER_ROLE.to_string()),
                 produces: vec!["merge-proposal".to_string()],
                 judged: true,
                 // The proposal is one person's decision document, not a fan-out.
@@ -167,6 +173,7 @@ pub fn development_template() -> WorkflowTemplate {
             },
             StageContract {
                 stage: "done".to_string(),
+                role: None,
                 produces: Vec::new(),
                 judged: false,
                 fanout: false,
@@ -272,6 +279,9 @@ struct RawLoop {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct RawContract {
     stage: String,
+    /// The role that runs the stage (`implementer`, `reviewer`): data a bot's
+    /// own template declares exactly as the bundled one does (issue #240).
+    role: Option<String>,
     produces: Vec<String>,
     judged: bool,
     fanout: bool,
@@ -471,6 +481,12 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
             .into_iter()
             .map(|contract| StageContract {
                 stage: contract.stage.trim().to_string(),
+                role: contract
+                    .role
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|role| !role.is_empty())
+                    .map(str::to_string),
                 produces: contract
                     .produces
                     .iter()
@@ -915,6 +931,21 @@ impl WorkflowStore {
                     existing.stage, existing.id
                 ));
             }
+            // The thread the entry stage runs in, recorded by role (ADR 0046
+            // §7, issue #240): a run's chat is its implementer's, and the
+            // reviewer's thread is recorded when the review is asked for.
+            let threads: Vec<WorkflowThread> = match (&chat_id, template.role_of(&template.entry)) {
+                (Some(chat), Some(role)) => vec![WorkflowThread {
+                    role: role.to_string(),
+                    chat_id: chat.clone(),
+                    subbot_id: None,
+                    started_at: now,
+                    sent_at: Some(now),
+                    briefed_stage: Some(template.entry.clone()),
+                    briefed_visit: Some(1),
+                }],
+                _ => Vec::new(),
+            };
             let run = WorkflowRun {
                 id: format!("workflow-{}", crate::new_id()),
                 task_id: task_id.to_string(),
@@ -935,7 +966,7 @@ impl WorkflowStore {
                 }],
                 artifacts: Vec::new(),
                 verdicts: Vec::new(),
-                judgment: None,
+                threads,
                 fanouts: Vec::new(),
                 created_at: now,
                 updated_at: now,
@@ -1096,13 +1127,17 @@ impl WorkflowStore {
         })
     }
 
-    /// Record a judgment of the stage the run is in, with the context that
+    /// Record a judgment of the stage the run is in, with the thread that
     /// produced it, why, and which deliverables it rested on.
     ///
     /// Nothing here decides whether the work is good: it refuses a verdict on
     /// a stage that declares no judgment, one with no reason, one citing a
-    /// deliverable the run never recorded, and one from the run's own chat —
-    /// that last refusal is the primitive, not advice (issue #87).
+    /// deliverable the run never recorded, and one that did not come from the
+    /// stage's own role thread — that last refusal is the primitive, not advice
+    /// (issue #87, ADR 0046 §8, issue #240). A `thread` of `None` is the
+    /// person's own verdict (`judge: "person"`), recorded through the app's
+    /// connection; an agent's verdict is the thread it was written from, never
+    /// its claim about itself.
     pub fn record_verdict(
         &self,
         id: &str,
@@ -1111,12 +1146,14 @@ impl WorkflowStore {
         inputs: &[String],
         scores: &[WorkflowScore],
         judge: &str,
+        thread: Option<&str>,
+        subbot: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
         let reason = reason.trim().to_string();
         if reason.is_empty() {
             return Err(
-                "a verdict needs its reason: what the judging context checked, in its words"
+                "a verdict needs its reason: what the reviewing thread checked, in its words"
                     .into(),
             );
         }
@@ -1125,6 +1162,14 @@ impl WorkflowStore {
         if judge.is_empty() {
             return Err("a verdict needs the context that produced it".into());
         }
+        let thread = thread
+            .map(str::trim)
+            .filter(|thread| !thread.is_empty())
+            .map(str::to_string);
+        let subbot = subbot
+            .map(str::trim)
+            .filter(|subbot| !subbot.is_empty())
+            .map(str::to_string);
         // The rubric's rows are optional, and when given each one has to be a
         // score: a criterion to score, and a pass or a grade for it (issue
         // #144). Scores never decide the move — `advance` validates shape, not
@@ -1194,13 +1239,53 @@ impl WorkflowStore {
                     }
                 ));
             }
-            if run.chat_id.as_deref() == Some(judge.as_str()) {
-                return Err(format!(
-                    "the context that did this work cannot judge it: run {} is walked by chat \
-                     {judge} — the judgment has to come from a context built for it \
-                     (`workflow_judgment` starts one)",
-                    run.id
-                ));
+            // Identity, not a claim (ADR 0046 §8): a verdict from an agent
+            // counts only from the reviewer thread this run recorded. The work
+            // chat is refused by name — it is the one context that cannot
+            // judge the work — and every other chat is refused by name as not
+            // being the reviewer.
+            if let Some(thread) = thread.as_deref() {
+                if run.chat_id.as_deref() == Some(thread) {
+                    return Err(format!(
+                        "the context that did this work cannot judge it: run {} is walked by \
+                         chat {thread} — the judgment has to come from its reviewer thread \
+                         (`workflow_review` starts one)",
+                        run.id
+                    ));
+                }
+                // A judged stage is judged by the reviewer role, whatever its
+                // contract names: a bot-written template that says `judged:
+                // true` and no role (or another one) was reviewable before
+                // subbots and stays reviewable now. The contract's `role` says
+                // who runs the stage; judging is the reviewer's job.
+                let role = REVIEWER_ROLE;
+                let Some(reviewer) = run.thread(role) else {
+                    return Err(format!(
+                        "run {} has no `{role}` thread recorded: start the reviewer thread with \
+                         `workflow_review` — a verdict counts only from the thread the run says \
+                         reviews it, and a stage does not move on a claim",
+                        run.id
+                    ));
+                };
+                if reviewer.chat_id != thread {
+                    return Err(format!(
+                        "a verdict counts only from the run's `{role}` thread ({}): {thread} is \
+                         not the context that reviewed this work",
+                        reviewer.chat_id
+                    ));
+                }
+                // The subbot is part of the identity too (ADR 0046 §8): a chat
+                // that claims a different one is not the reviewer the run
+                // recorded, however its id reads.
+                if let Some(expected) = reviewer.subbot_id.as_deref()
+                    && subbot.as_deref() != Some(expected)
+                {
+                    return Err(format!(
+                        "a verdict from the run's `{role}` thread comes from the `{expected}` \
+                         subbot: it runs as {expected}, and a verdict names the identity that \
+                         wrote it",
+                    ));
+                }
             }
             // The evidence references are the run's own deliverables: a verdict
             // citing something the run never handed over is refused by name.
@@ -1241,6 +1326,8 @@ impl WorkflowStore {
                 inputs,
                 scores: cleaned_scores,
                 judge,
+                thread,
+                subbot,
                 at: now,
             });
             if run.verdicts.len() > KEEP_VERDICTS {
@@ -1252,24 +1339,34 @@ impl WorkflowStore {
         })
     }
 
-    /// Write down the separate context built to judge the stage the run is in,
-    /// before its brief is sent (the caller marks it sent). Refused by name
-    /// when the stage declares no judgment, when a deliverable the stage must
-    /// hand over is missing, and when a judgment for this stage is already
-    /// running or already recorded — one stage, one judge.
-    pub fn begin_judgment(
+    /// Write down the reviewer thread the run judges in — the thread is built
+    /// by the caller (a thread of the task, run as the reviewer subbot), and the
+    /// row is written before its brief is sent, so a crash in the window is a
+    /// brief to send once rather than a thread nothing ever speaks in (issue
+    /// #240).
+    ///
+    /// One reviewer thread per run, and it persists across rounds: a reviewer
+    /// has to remember its own findings to verify a fix, so asking again for the
+    /// same run returns the same thread. A later round or the next judged stage
+    /// is a new brief in that thread, recorded by `mark_thread_sent`. Refused by
+    /// name when the stage declares no judgment, when the chat is the run's own
+    /// work thread, and when a different reviewer thread is already recorded.
+    /// (A missing deliverable or an unspent verdict is refused before this is
+    /// called, by `workflow_review`.)
+    pub fn begin_review(
         &self,
         id: &str,
         chat_id: &str,
-        model: Option<String>,
-        model_label: Option<String>,
-        model_requested: Option<String>,
+        subbot_id: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
         let chat_id = chat_id.trim().to_string();
         if chat_id.is_empty() {
-            return Err("a judgment needs the context built for it".into());
+            return Err("a review needs the thread built for it".into());
         }
+        let subbot_id = subbot_id
+            .map(|subbot| subbot.trim().to_string())
+            .filter(|subbot| !subbot.is_empty());
         let id = id.to_string();
         self.update(move |state| {
             let run = state
@@ -1280,7 +1377,7 @@ impl WorkflowStore {
             let template = template_of(run);
             if template.is_finished(&run.stage) {
                 return Err(format!(
-                    "workflow run {id} is in `{}`, which ends it: there is nothing left to judge",
+                    "workflow run {id} is in `{}`, which ends it: there is nothing left to review",
                     run.stage
                 ));
             }
@@ -1306,7 +1403,7 @@ impl WorkflowStore {
             if !missing.is_empty() {
                 return Err(format!(
                     "stage `{}` has not handed over {}: record {} with `workflow_artifact` \
-                     before a judgment is asked for — the judge reads the deliverables",
+                     before a review is asked for — the reviewer reads the deliverables",
                     run.stage,
                     missing.join(", "),
                     if missing.len() == 1 { "it" } else { "them" }
@@ -1315,47 +1412,65 @@ impl WorkflowStore {
             if let Some(verdict) = run.unspent_verdict(&run.stage) {
                 return Err(format!(
                     "stage `{}` already has a verdict ({}, {}): advance on it or work it — \
-                     another judgment would judge the same work twice",
+                     another review would judge the same work twice",
                     run.stage,
                     verdict.verdict.as_str(),
                     verdict.id
                 ));
             }
-            if let Some(running) = run.live_judgment() {
+            if let Some(existing) = run.thread(REVIEWER_ROLE) {
+                if existing.chat_id == chat_id {
+                    return Ok(run.clone());
+                }
                 return Err(format!(
-                    "a judgment of stage `{}` is already running in chat {}: read its verdict \
-                     with `workflow_state`",
-                    run.stage, running.chat_id
+                    "run {id} already reviews in thread {}: within one task the reviewer thread \
+                     persists across rounds, so its findings are there next time",
+                    existing.chat_id
                 ));
             }
-            run.judgment = Some(WorkflowJudgment {
-                id: format!("judgment-{}", crate::new_id()),
-                stage: run.stage.clone(),
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
+            run.threads.push(WorkflowThread {
+                role: REVIEWER_ROLE.to_string(),
                 chat_id,
-                model,
-                model_label,
-                model_requested,
+                subbot_id,
                 started_at: now,
                 sent_at: None,
+                briefed_stage: Some(stage),
+                briefed_visit: Some(visit),
             });
             run.updated_at = now;
             Ok(run.clone())
         })
     }
 
-    /// Mark a judgment's brief as handed to the durable queue: the row is
-    /// written first, so a crash in the window is a judgment to send once
-    /// rather than a chat nothing ever speaks in.
-    pub fn mark_judgment_sent(&self, id: &str, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
+    /// Mark a role thread's brief as handed to the durable queue: the row is
+    /// written first, so a crash in the window is a brief to send once rather
+    /// than a thread nothing ever speaks in.
+    pub fn mark_thread_sent(
+        &self,
+        id: &str,
+        role: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
         let id = id.to_string();
+        let role = role.trim().to_string();
         self.update(move |state| {
             let run = state
                 .runs
                 .iter_mut()
                 .find(|run| run.id == id)
                 .ok_or_else(|| format!("no such workflow run: {id}"))?;
-            if let Some(judgment) = run.judgment.as_mut() {
-                judgment.sent_at = Some(now);
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
+            if let Some(thread) = run
+                .threads
+                .iter_mut()
+                .find(|thread| thread.role.eq_ignore_ascii_case(&role))
+            {
+                thread.sent_at = Some(now);
+                thread.briefed_stage = Some(stage);
+                thread.briefed_visit = Some(visit);
             }
             run.updated_at = now;
             Ok(run.clone())
@@ -1866,23 +1981,19 @@ impl WorkflowStore {
         Some((run, child))
     }
 
-    /// The run a chat is the judging context of, when it is one: what makes a
-    /// judge session a judge (a session marker, and every answer scoped to the
-    /// one run it was built for).
-    pub fn of_judge(&self, chat_id: &str) -> Option<WorkflowRun> {
-        let runs = lock(&self.inner.state);
-        runs.runs
-            .iter()
-            .find(|run| {
-                run.judgment
-                    .as_ref()
-                    .is_some_and(|judgment| judgment.chat_id == chat_id)
-            })
-            .cloned()
+    /// The run `chat_id` is the reviewer thread of, when it is one: what makes
+    /// a reviewer's session a reviewer (a marker read back from the ledger, not
+    /// a claim), and what pins its verdict to its own run.
+    pub fn of_review(&self, chat_id: &str) -> Option<WorkflowRun> {
+        self.latest(
+            |run| {
+                run.thread(REVIEWER_ROLE)
+                    .is_some_and(|thread| thread.chat_id == chat_id)
+            },
+            true,
+        )
     }
 
-    /// The directory a run's deliverables live in (not one per run: the caller
-    /// joins the row's `file`, which already starts with the run id).
     pub fn artifact_root(&self) -> PathBuf {
         self.inner
             .path
@@ -2005,8 +2116,8 @@ impl WorkflowStore {
                 let Some(verdict) = run.unspent_verdict(&run.stage).cloned() else {
                     return Err(format!(
                         "stage `{}` needs a judgment verdict before it can move and has none: \
-                         the context that did the work cannot judge it — start one with \
-                         `workflow_judgment` and let it record `workflow_verdict`",
+                         the context that did the work cannot judge it — start the reviewer \
+                         thread with `workflow_review` and let it record `workflow_verdict`",
                         run.stage
                     ));
                 };
@@ -2246,9 +2357,14 @@ mod tests {
         if !template_of(run).is_judged(&run.stage) {
             return run.clone();
         }
-        store
-            .begin_judgment(&run.id, "judge-chat", None, None, None, now)
-            .expect("a judgment is allowed");
+        if store
+            .get(&run.id)
+            .is_some_and(|now| now.unspent_verdict(&run.stage).is_none())
+        {
+            store
+                .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+                .expect("a review is allowed");
+        }
         store
             .record_verdict(
                 &run.id,
@@ -2256,7 +2372,9 @@ mod tests {
                 "checked every frozen criterion",
                 &[],
                 &[],
-                "judge-chat",
+                "person",
+                None,
+                None,
                 now,
             )
             .unwrap()
@@ -2360,7 +2478,7 @@ mod tests {
             .advance(&run.id, "fix", Some("review-fix"), None, now)
             .unwrap_err();
         assert!(refused.contains("needs a judgment verdict"), "{refused}");
-        assert!(refused.contains("workflow_judgment"), "{refused}");
+        assert!(refused.contains("workflow_review"), "{refused}");
         let unchanged = store.get(&run.id).unwrap();
         assert_eq!(unchanged.stage, "review");
         assert_eq!(unchanged.loop_count("review-fix"), 3);
@@ -2374,7 +2492,9 @@ mod tests {
                 "the same finding is still open",
                 &[],
                 &[],
-                "judge-chat",
+                "person",
+                None,
+                None,
                 now,
             )
             .unwrap();
@@ -2416,7 +2536,7 @@ mod tests {
         // A fourth round: the verdict is recorded (the judge spelled the edge
         // the caller's way) and the cap still refuses the crossing.
         store
-            .record_verdict(&run.id, Verdict::LoopBack, "still open", &[], &[], "judge-chat", now)
+            .record_verdict(&run.id, Verdict::LoopBack, "still open", &[], &[],  "judge-chat", Some("judge-chat"), Some("reviewer"), now)
             .unwrap();
         let refused = store
             .advance(&run.id, "fix", Some("REVIEW-FIX"), None, now)
@@ -2585,7 +2705,7 @@ mod tests {
         // that satisfy them, so the markdown and the ledger cannot drift apart
         // without a test saying so.
         assert!(skill.contains("workflow_artifact"));
-        assert!(skill.contains("workflow_judgment"));
+        assert!(skill.contains("workflow_review"));
         assert!(skill.contains("workflow_verdict"));
         for contract in &template.contracts {
             assert!(
@@ -2790,6 +2910,7 @@ skill: procedure.md
         assert!(
             refused(|t| t.contracts.push(StageContract {
                 stage: "shipping".into(),
+                role: Some(IMPLEMENTER_ROLE.to_string()),
                 produces: vec!["report".into()],
                 judged: false,
                 fanout: false,
@@ -2799,6 +2920,7 @@ skill: procedure.md
         assert!(
             refused(|t| t.contracts.push(StageContract {
                 stage: "fix".into(),
+                role: Some(IMPLEMENTER_ROLE.to_string()),
                 produces: vec!["duplicate".into()],
                 judged: false,
                 fanout: false,
@@ -2897,16 +3019,19 @@ skill: procedure.md
             .advance(&run.id, "fix", Some("review-fix"), None, now)
             .unwrap_err();
         assert!(refused.contains("needs a judgment verdict"), "{refused}");
-        assert!(refused.contains("workflow_judgment"), "{refused}");
+        assert!(refused.contains("workflow_review"), "{refused}");
         // The context that did the work cannot produce it — not by instruction,
         // by identity.
         let refused = store
-            .record_verdict(&run.id, Verdict::Advance, "looks good to me", &[], &[], "t1", now)
+            .record_verdict(&run.id, Verdict::Advance, "looks good to me", &[], &[], "t1", Some("t1"), Some("reviewer"), now)
             .unwrap_err();
         assert!(refused.contains("cannot judge it"), "{refused}");
         assert!(store.get(&run.id).unwrap().verdicts.is_empty());
+        store
+            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
         let judged = store
-            .record_verdict(&run.id, Verdict::Advance, "every criterion checked", &[], &[], "judge-chat", now)
+            .record_verdict(&run.id, Verdict::Advance, "every criterion checked", &[], &[],  "judge-chat", Some("judge-chat"), Some("reviewer"), now)
             .unwrap();
         let verdict = judged.verdicts.last().unwrap();
         assert_eq!(verdict.stage, "review");
@@ -2944,6 +3069,9 @@ skill: procedure.md
         let now = Utc::now();
         let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
+        store
+            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
         let escalated = store
             .record_verdict(
                 &run.id,
@@ -2952,6 +3080,8 @@ skill: procedure.md
                 &[],
                 &[],
                 "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
                 now,
             )
             .unwrap();
@@ -2974,6 +3104,8 @@ skill: procedure.md
                 &[],
                 &[],
                 "person",
+                None,
+                None,
                 now,
             )
             .unwrap();
@@ -3000,39 +3132,131 @@ skill: procedure.md
     }
 
     #[test]
-    fn a_judgment_is_built_for_one_stage_and_read_back_by_its_chat() {
+    fn a_review_thread_is_recorded_for_one_stage_and_read_back_by_its_chat() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
         let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
-        // `implement` declares no judgment: asking for one is refused by name.
+        // The entry stage runs as the implementer (issue #240): the run's own
+        // chat, recorded by role, so the review thread is never that chat.
+        let implementer = run.thread(IMPLEMENTER_ROLE).expect("the entry thread");
+        assert_eq!(implementer.chat_id, "t1");
+        assert_eq!(implementer.started_at, now);
+        // `implement` declares no judgment: asking for a review is refused by
+        // name.
         let refused = store
-            .begin_judgment(&run.id, "judge-chat", None, None, None, now)
+            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
             .unwrap_err();
         assert!(refused.contains("declares no judgment"), "{refused}");
         let run = step(&store, &run, "review", Some("implement-review"), now);
-        // The run's own chat is not a judging context.
+        // The run's own chat is not a review thread.
         let refused = store
-            .begin_judgment(&run.id, "t1", None, None, None, now)
+            .begin_review(&run.id, "t1", Some("reviewer".into()), now)
             .unwrap_err();
         assert!(refused.contains("cannot judge it"), "{refused}");
         let assigned = store
-            .begin_judgment(&run.id, "judge-chat", None, None, None, now)
+            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
             .unwrap();
-        let judgment = assigned.judgment.as_ref().expect("assigned");
-        assert_eq!(judgment.stage, "review");
-        assert_eq!(judgment.chat_id, "judge-chat");
-        assert!(judgment.sent_at.is_none());
-        assert_eq!(store.of_judge("judge-chat").map(|run| run.id), Some(run.id.clone()));
-        assert!(store.of_judge("t1").is_none());
-        // One stage, one judge: a second assignment while the first runs is a
-        // refusal that names the chat already working on it.
+        let thread = assigned.thread(REVIEWER_ROLE).expect("assigned");
+        assert_eq!(thread.chat_id, "judge-chat");
+        assert_eq!(thread.subbot_id.as_deref(), Some("reviewer"));
+        assert!(thread.sent_at.is_none());
+        assert_eq!(store.of_review("judge-chat").map(|run| run.id), Some(run.id.clone()));
+        assert!(store.of_review("t1").is_none());
+        // Asking again for the same thread is the same thread, not a second
+        // one.
+        let again = store
+            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        assert_eq!(again.threads.len(), assigned.threads.len());
+        // A different thread is refused by name: the reviewer's continuity is
+        // the thread it already has.
         let refused = store
-            .begin_judgment(&run.id, "another-judge", None, None, None, now)
+            .begin_review(&run.id, "another-judge", Some("reviewer".into()), now)
             .unwrap_err();
-        assert!(refused.contains("already running"), "{refused}");
-        let sent = store.mark_judgment_sent(&run.id, now).unwrap();
-        assert!(sent.judgment.as_ref().unwrap().sent_at.is_some());
+        assert!(refused.contains("already reviews in thread"), "{refused}");
+        let sent = store.mark_thread_sent(&run.id, REVIEWER_ROLE, now).unwrap();
+        assert!(sent.thread(REVIEWER_ROLE).unwrap().sent_at.is_some());
+    }
+
+    #[test]
+    fn a_verdict_counts_only_from_the_runs_recorded_review_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = step(&store, &run, "review", Some("implement-review"), now);
+        store
+            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        // An agent's verdict from a chat that is not the recorded review thread
+        // is refused by name, thread and subbot both.
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "read the report",
+                &[],
+                &[],
+                "stranger",
+                Some("stranger"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("counts only from the run's `reviewer` thread"), "{refused}");
+        // The work chat is refused by name, not merely "not the reviewer".
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "looks good to me",
+                &[],
+                &[],
+                "t1",
+                Some("t1"),
+                Some("implementer"),
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("cannot judge it"), "{refused}");
+        // The recorded thread's verdict is accepted, and the row says which
+        // thread and subbot wrote it (ADR 0046 §8).
+        let accepted = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "read the report",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let verdict = accepted.verdicts.last().expect("recorded");
+        assert_eq!(verdict.thread.as_deref(), Some("judge-chat"));
+        assert_eq!(verdict.subbot.as_deref(), Some("reviewer"));
+        // A verdict from the review thread that claims another subbot is
+        // refused: identity is the row, not the claim.
+        let run = step(&store, &run, "fix", Some("review-fix"), now);
+        let run = step(&store, &run, "review", Some("fix-review"), now);
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "read the report",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("someone-else"),
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("`reviewer` subbot"), "{refused}");
+        let _ = run;
     }
 
     /// Two independent children of the current stage, built as the RPC does.
@@ -3323,9 +3547,10 @@ skill: procedure.md
                             note: "1 of 4 items".into(),
                         },
                     ],
-                    "judge-chat",
-                    now,
-                )
+                    "person",
+                    None,
+                    None,
+                    now,                )
                 .unwrap();
             let verdict = scored.verdicts.last().unwrap();
             assert_eq!(verdict.scores.len(), 2);
@@ -3417,7 +3642,9 @@ skill: procedure.md
                     score: None,
                     note: "trust me".into(),
                 }],
-                "judge-chat",
+                "person",
+                None,
+                None,
                 now,
             )
             .unwrap_err();
@@ -3435,7 +3662,9 @@ skill: procedure.md
                     score: Some(120),
                     note: "above the scale".into(),
                 }],
-                "judge-chat",
+                "person",
+                None,
+                None,
                 now,
             )
             .unwrap_err();
@@ -3452,7 +3681,9 @@ skill: procedure.md
                     score: None,
                     note: String::new(),
                 }],
-                "judge-chat",
+                "person",
+                None,
+                None,
                 now,
             )
             .unwrap_err();
