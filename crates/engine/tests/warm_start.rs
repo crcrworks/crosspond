@@ -11,8 +11,8 @@ use futures::stream::BoxStream;
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode,
+    AccessMode, AgentEvent, BotChatKind, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
+    SandboxLevel, SteeringMode,
 };
 
 /// What the fixtures saw.
@@ -337,6 +337,44 @@ impl Rig {
         let mut request = ask(model, &self.cwd());
         request.prompt = prompt.into();
         self.send_with(chat, request).await;
+    }
+
+    /// A bot whose row names `conversation` as its main conversation (the
+    /// chat itself may not exist yet: `CreateBot` takes the id).
+    async fn make_bot(&self, bot: &str, conversation: &str) {
+        self.rpc(
+            "CreateBot",
+            serde_json::json!({
+                "botId": bot,
+                "name": bot,
+                "backend": { "harness": "mock" },
+                "conversationChatId": conversation,
+            }),
+        )
+        .await;
+    }
+
+    /// Enter on a chat the row does not know yet: `createChat`, then its run.
+    /// Waits for a run of that chat without matching the prompt — a bot's
+    /// chat is handed more than what was typed.
+    async fn send_new_chat(&self, chat: &str, model: &str, prompt: &str) {
+        let mut request = ask(model, &self.cwd());
+        request.prompt = prompt.into();
+        let device = self.core.device_id.clone();
+        self.rpc(
+            "Mutate",
+            serde_json::json!({ "op": "createChat", "chatId": chat, "deviceId": device, "cwd": request.cwd }),
+        )
+        .await;
+        self.rpc(
+            "QueueCommand",
+            serde_json::json!({ "chatId": chat, "command": { "kind": "run", "messageId": format!("m-{prompt}"), "request": serde_json::to_value(request).unwrap() } }),
+        )
+        .await;
+        wait_for(&format!("the run of {prompt:?}"), || {
+            !self.seen.lock().unwrap().runs.is_empty()
+        })
+        .await;
     }
 
     fn warm_key(&self, n: usize) -> String {
@@ -890,4 +928,89 @@ async fn a_switch_of_code_mode_is_never_run_on_the_old_setting() {
     assert_eq!(seen.discarded, vec![seen.prewarms[0].0.clone()]);
     assert_eq!(seen.runs[0].0, "", "a runtime of its own");
     assert!(seen.runs[0].1.code_mode, "run receives code_mode=true");
+}
+
+/// A bot whose row names a chat the client has not made yet (`CreateBot` may
+/// name its conversation before `createChat` lands): nothing can warm that
+/// chat as a plain one. Its identity — the bot, its home, its MCP surface —
+/// comes from the row, so a runtime launched before the row would be another
+/// agent's, and it would work in a scratch folder instead of the bot's home.
+#[tokio::test]
+async fn a_chat_a_bot_names_is_never_warmed_as_a_plain_chat() {
+    let rig = rig(true);
+    rig.make_bot("ada", CHAT).await;
+    assert!(rig.core.workspace.chat(CHAT).unwrap().is_none(), "no row yet");
+    assert_eq!(rig.warm(CHAT, "mock-1", true).await["outcome"], "unsupported");
+    assert!(rig.core.sessions.warm_chats().is_empty());
+    // Its send starts its one runtime, as any first message does.
+    rig.send_new_chat(CHAT, "mock-1", "hello").await;
+    let seen = rig.seen.lock().unwrap();
+    assert!(seen.prewarms.is_empty(), "nothing launched before its row");
+    assert_eq!(seen.runs.len(), 1);
+    assert_eq!(seen.runs[0].0, "", "a runtime of its own");
+}
+
+/// A run whose claim outruns the client's `createChat` (the command plane is
+/// nudged and races the registry channel) for a chat a bot row names: the
+/// claim is the chat's first row, so it carries the bot the conversation's
+/// identity is read from — and the plain runtime parked for the id before the
+/// bot named it is not handed to the bot's run.
+#[tokio::test]
+async fn a_claimed_bot_conversation_is_not_handed_the_plain_warm_start() {
+    let rig = rig(true);
+    assert_eq!(rig.warm(CHAT, "mock-1", true).await["outcome"], "started");
+    rig.make_bot("ada", CHAT).await;
+    let mut request = ask("mock-1", &rig.cwd());
+    request.prompt = "the bot's first message".into();
+    // No `createChat`: the run's claim makes the row.
+    rig.rpc(
+        "QueueCommand",
+        serde_json::json!({ "chatId": CHAT, "command": { "kind": "run", "messageId": "m-first", "request": serde_json::to_value(request).unwrap() } }),
+    )
+    .await;
+    wait_for("the bot's first run", || {
+        !rig.seen.lock().unwrap().runs.is_empty()
+    })
+    .await;
+    let key = {
+        let seen = rig.seen.lock().unwrap();
+        assert_eq!(seen.discarded, vec![seen.prewarms[0].0.clone()]);
+        assert_eq!(seen.runs.len(), 1);
+        assert_eq!(seen.runs[0].0, "", "a runtime of its own");
+        seen.prewarms[0].0.clone()
+    };
+    assert!(key.starts_with(CHAT));
+    // The row the claim wrote is the bot's from its first write.
+    let row = rig
+        .core
+        .workspace
+        .chat(CHAT)
+        .unwrap()
+        .expect("the claimed row");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(row.bot_chat_kind, Some(BotChatKind::Chat));
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some("~/.zeron/bots/ada"),
+        "the bot's home, not a scratch folder"
+    );
+}
+
+/// A chat warmed as a plain new chat, which a bot then names as its
+/// conversation before the chat is made: the parked runtime was launched
+/// without the bot (no `botId`, no bot workspace, no home), so its first run
+/// must not take it — it starts a runtime with the identity its chat now has.
+#[tokio::test]
+async fn a_warm_start_launched_before_a_bot_named_the_chat_is_not_run_on() {
+    let rig = rig(true);
+    assert_eq!(rig.warm(CHAT, "mock-1", true).await["outcome"], "started");
+    rig.make_bot("ada", CHAT).await;
+    rig.send_new_chat(CHAT, "mock-1", "a bot's first message").await;
+    let seen = rig.seen.lock().unwrap();
+    assert_eq!(seen.discarded, vec![seen.prewarms[0].0.clone()]);
+    assert_eq!(seen.runs.len(), 1);
+    assert_eq!(
+        seen.runs[0].0, "",
+        "a runtime of its own, with the bot's identity"
+    );
 }

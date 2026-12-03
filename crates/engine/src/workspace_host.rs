@@ -821,6 +821,16 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.chat(chat_id))?)
     }
 
+    /// The bot whose row names `chat_id` as its main conversation, when one
+    /// does: `CreateBot` may name a chat a client makes afterwards, so the bot
+    /// row can stand before the chat's. `None` once that bot row is gone.
+    pub fn bot_naming_conversation(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<Bot>, EngineError> {
+        Ok(self.read(|doc| doc.bot_for_conversation(chat_id))?)
+    }
+
     /// Whether `chat_id`'s parent is unknown here yet: this host claimed its
     /// row for a command that arrived first ([`Self::claim_chat`]), and its
     /// `createChat` hasn't landed ([`RegistryDoc::chat_parent_recorded`]).
@@ -1169,11 +1179,14 @@ impl WorkspaceHost {
         }
         let now = Utc::now();
         // A bot's conversation runs in its home even when its row is not here
-        // yet: the claim is the first row, so it has to carry the folder the
-        // conversation will keep (the client's `createChat` only confirms it).
+        // yet: the claim is the first row, so it has to carry both the folder
+        // the conversation will keep (the client's `createChat` only confirms
+        // it) and the bot's marker, which is where its identity is read from
+        // (its `botId`, its home, its MCP surface) — a row without it would be
+        // an ordinary chat's.
         if let Some(bot) = self.read(|doc| doc.bot_for_conversation(chat_id))? {
             let cwd = crate::bots::BotStore::home_cwd(&bot.id);
-            self.mutate(|doc| doc.claim_chat(chat_id, Some(&cwd), None, now));
+            self.mutate(|doc| doc.claim_chat(chat_id, Some(&cwd), None, Some(&bot.id), now));
             lock(&self.inner.claimed).insert(chat_id.to_owned());
             return Ok(());
         }
@@ -1187,7 +1200,9 @@ impl WorkspaceHost {
             Some(cwd) => (Some(cwd.to_string()), Some(self.space_for_path(cwd)?)),
             None => (None, None),
         };
-        self.mutate(|doc| doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), now));
+        self.mutate(|doc| {
+            doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), None, now)
+        });
         lock(&self.inner.claimed).insert(chat_id.to_owned());
         Ok(())
     }
