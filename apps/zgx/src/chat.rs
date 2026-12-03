@@ -9208,6 +9208,49 @@ mod tests {
         assert_eq!(split_comments(plain), (plain.to_owned(), Vec::new()));
     }
 
+    /// One or two Japanese characters through everything a sent row shapes —
+    /// attachments, comments, quotes, annotations. #272's panic ("end byte
+    /// index 5 is out of bounds for string of length 3") is a byte offset
+    /// read as another string's; a prompt this short is where it would show.
+    #[test]
+    fn a_prompt_of_a_japanese_character_or_two_is_shaped() {
+        for words in ["あ", "あい", "漢", "…"] {
+            let (rest, paths) = split_attachments(words);
+            assert_eq!((rest.as_str(), paths), (words, Vec::<String>::new()));
+            let (rest, comments) = split_comments(&rest);
+            assert!(comments.is_empty(), "{rest}");
+            let (rest, quotes) = split_quotes(&rest);
+            assert!(quotes.is_empty(), "{rest}");
+            let (body, picks) = split_annotations(&rest);
+            assert_eq!((body.as_str(), picks.len()), (words, 0));
+        }
+        // A pick whose page, element and words are Japanese, after words of
+        // one character: the token is read out and the words stay.
+        let hex: String = r#"{"index":2,"element":"ボタン","url":"https://example.com/あ","text":"送信"}"#
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sent = format!("あ\n[あ](zeron-annotation:{hex})");
+        let (rest, paths) = split_attachments(&sent);
+        assert_eq!((rest.as_str(), paths), (sent.as_str(), Vec::<String>::new()));
+        let (rest, comments) = split_comments(&rest);
+        assert!(comments.is_empty());
+        let (rest, quotes) = split_quotes(&rest);
+        assert!(quotes.is_empty());
+        let (body, picks) = split_annotations(&rest);
+        assert!(body.starts_with('あ'), "{body}");
+        assert!(!body.contains("zeron-annotation"), "{body}");
+        assert_eq!(picks.len(), 1);
+        assert_eq!((picks[0].index, picks[0].element.as_str(), picks[0].words.as_str()), (2, "ボタン", "送信"));
+        let chip = annotation_chip(&picks[0]);
+        assert_eq!(chip.field("name").map(crate::auth::text).as_deref(), Some("example.com/あ"));
+        assert_eq!(chip.field("meta").map(crate::auth::text).as_deref(), Some("Annotation 2 · 送信"));
+        // A passage quoted in reply: a place and its words of one character each.
+        let chip = quote_chip("あ", "い");
+        assert_eq!(chip.field("name").map(crate::auth::text).as_deref(), Some("あ"));
+        assert_eq!(chip.field("meta").map(crate::auth::text).as_deref(), Some("い"));
+    }
+
     #[test]
     fn comments_on_a_diff_part_from_the_prompt_with_their_sides_and_ranges() {
         // As screens/chat/comments writes them (production's
