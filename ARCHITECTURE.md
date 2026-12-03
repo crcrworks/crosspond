@@ -745,20 +745,29 @@ it, stays the bot's.
   message lets them go. `keepRunning` opts out, and an engine that never saw the
   person is not away.
 - **Creation is conversational, and the card is the row.** The `automation` tool
-  is offered only in a bot's own conversation, and the IPC calls behind it pin
-  an agent to that bot. Creating posts a `system` row carrying one
-  `MessagePart::Automation` into the conversation it was made from — the card in
-  the chat and the row in the right sidebar's section are one row, and pause and
-  delete act on its id from either. Each change is its own card (its entry id
-  carries the automation, the card and the row's `updated_at`), so two
-  automations of one conversation each have theirs, and a one-shot ends as a
-  card that says it ran.
+  is offered in any chat of a bot, and the IPC calls behind it pin an agent to
+  that bot. Creating posts a `system` row carrying one `MessagePart::Automation`
+  into the conversation it was made from — the card in the chat and the row in
+  the right sidebar's section are one row, and pause and delete act on its id
+  from either. The row carries that conversation (`Automation.chat_id`, ADR
+  0053): a pause, a resume, a delete and a one-shot's "ran" card are written
+  there, and a run whose `thread = child` starts its thread there; only a row
+  whose chat is gone falls back to the bot's own conversation. One automation
+  keeps one card — its entry id is the automation's alone, and each change
+  rewrites that entry's card part in place (ADR 0053) — so a pause and a resume
+  do not leave three rows behind, and two automations of one conversation each
+  keep theirs. A pause or delete the engine refuses says why, under the row it
+  was pressed on.
 - **The section is the bot's pane.** Automations are listed where the bot's own
   surface is (ADR 0016, `screens/panel/bot_info`): under a heading with a count,
   the same rows, with pause/resume and delete, and the empty line while there are
   none. The pane reads them as it shows, once per chat stamp, as it reads the
   threads — the read belongs where the section is, so no tab and no panel row can
-  gate it out of reach.
+  gate it out of reach. An action the person took asks for that read again at
+  once, a read that failed is tried again rather than remembered as answered, and
+  the rows are de-duplicated by id (ADR 0053: one automation, one row). A row's
+  state word is the row's state alone; a failed run is its own line under the
+  trigger, with when it failed, and a blocked or held row says what holds it.
 
 ### What a bot still owes: a ledger row and an `[owed]` watchdog (ADR 0018)
 

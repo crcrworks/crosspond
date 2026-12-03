@@ -26,6 +26,48 @@ test("the section lists what will wake the bot, and how each stands", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("a failed last run and a refused action are said where they happened", function()
+	local app = mount("panel_automations_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	-- The active row whose run failed keeps its headline: it is active, and its
+	-- last run is the separate fact under it (issue #268: a bare triangle beside
+	-- "Active" said two things and explained neither).
+	expect(app:has("#automation-au4-note")).to_be(true)
+	expect(app:has("#automation-au4-note >> ~\"Last run failed\"")).to_be(true)
+	-- What a refused pause or delete came back with, under its row.
+	expect(app:has("#automation-au4-problem")).to_be(true)
+	expect(app:has("#automation-au4-problem >> ~\"the automation ledger is not wired here\"")).to_be(true)
+	-- A row with nothing wrong says nothing extra.
+	expect(app:has("#automation-au1-note")).to_be(false)
+	expect(app:has("#automation-au1-problem")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("one automation is one row, however often the list repeats it", function()
+	local app = mount("panel_automations_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	-- The seed repeats au1: the section lists it once.
+	expect(app:count("#automation-au1")).to_be(1)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a row's open detail says what came of the last run", function()
+	local app = mount("panel_automations_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:click("#automation-au4-toggle")
+	app:frames(30)
+	expect(app:has("#automation-au4-detail >> ~\"Last run\"")).to_be(true)
+	expect(app:has("#automation-au4-detail >> ~\"Failed\"")).to_be(true)
+	-- A row that never ran says that, rather than nothing.
+	app:click("#automation-au2-toggle")
+	app:frames(30)
+	expect(app:has("#automation-au2-detail >> ~\"Hasn't run yet\"")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("pause and delete act on the row the card acts on", function()
 	local app = mount("panel_automations_fixture.luau")
 	app:resize(1200, 800)
@@ -90,6 +132,17 @@ test("a card says what fires, for which bot, and offers pause and delete", funct
 	-- An active automation's card offers Pause; a paused one offers Resume.
 	expect(app:has('role:button "Pause"')).to_be(true)
 	expect(app:has('role:button "Resume"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a card says why its pause or delete was refused", function()
+	local app = mount("automation_card_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	expect(app:has("#automation-card-au2-problem")).to_be(true)
+	expect(app:has("#automation-card-au2-problem >> ~\"the automation's bot is archived\"")).to_be(true)
+	-- The card that was not refused says nothing extra.
+	expect(app:has("#automation-card-au1-problem")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 

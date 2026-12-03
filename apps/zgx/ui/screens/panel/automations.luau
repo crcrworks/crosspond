@@ -68,6 +68,21 @@ local function missed_word(row: AutomationStore.Row): string
 	return locale.s("automations.detail.missed_skip")
 end
 
+-- What its last run came to, and when — or that it has not run yet.
+local function last_word(row: AutomationStore.Row): string
+	if row.lastStatus == nil or row.lastStatus == "" then
+		return locale.s("automations.detail.no_runs")
+	end
+	local said = if row.lastStatus == "completed"
+		then locale.s("automations.detail.run_ran")
+		else locale.s("automations.detail.run_failed")
+	if row.lastAt <= 0 then
+		return said
+	end
+	local when = locale.s("automations.ago", { age = status.ago(math.max(0, os.time() - row.lastAt)) })
+	return `{said} · {when}`
+end
+
 -- One fact of the detail: its name, then what it is, wrapped so a long prompt
 -- crosses no edge of a narrow pane.
 local function fact(id: string, label: string, value: string): Node
@@ -108,11 +123,17 @@ local function detail(row: AutomationStore.Row): Node
 		fact(`automation-{row.id}-prompt`, locale.s("automations.detail.prompt"), if prompt ~= "" then prompt else locale.s("automations.detail.no_prompt")),
 		fact(`automation-{row.id}-fires`, locale.s("automations.detail.fires"), row.trigger),
 		fact(`automation-{row.id}-next`, locale.s("automations.detail.next"), next_word(row)),
+		fact(`automation-{row.id}-last`, locale.s("automations.detail.last_run"), last_word(row)),
 		fact(`automation-{row.id}-thread`, locale.s("automations.detail.thread"), thread_word(row)),
 		fact(`automation-{row.id}-missed`, locale.s("automations.detail.missed"), missed_word(row)),
 	}
 end
 
+-- What the row's headline says: the state the row itself is in (paused, held
+-- while the person is away, blocked by a restart's settle, or active). What its
+-- last run came to is never folded into this word — it is said on its own line
+-- under the trigger, so a red glyph and the word "Active" never stand for two
+-- different facts (issue #268).
 local function state_kind(row: AutomationStore.Row): status.Kind
 	if row.status == "paused" then
 		return "waiting"
@@ -120,10 +141,6 @@ local function state_kind(row: AutomationStore.Row): status.Kind
 		return "waiting"
 	elseif row.status == "blocked" then
 		return "failed"
-	elseif row.lastStatus == "failed" then
-		return "failed"
-	elseif row.lastStatus == "completed" then
-		return "done"
 	end
 	return "working"
 end
@@ -140,12 +157,45 @@ local function state_word(row: AutomationStore.Row): string
 end
 
 local function tone(row: AutomationStore.Row): badge.Tone
-	if row.status == "blocked" or row.lastStatus == "failed" then
+	if row.status == "blocked" then
 		return "danger"
 	elseif row.status == "held" or row.status == "paused" then
 		return "warning"
 	end
 	return "neutral"
+end
+
+-- What the row is in and why, in words under it, whenever the state or the last
+-- run is not simply "active and nothing wrong": a failure says when, and a
+-- blocked or held row says what is holding it. nil when there is nothing to
+-- explain.
+local function note(row: AutomationStore.Row): { text: string, tone: badge.Tone }?
+	if row.status == "blocked" then
+		return { text = locale.s("automations.blocked_why"), tone = "danger" }
+	elseif row.status == "held" then
+		return { text = locale.s("automations.held_why"), tone = "warning" }
+	elseif row.lastStatus == "failed" and row.lastAt > 0 then
+		local when = locale.s("automations.ago", { age = status.ago(math.max(0, os.time() - row.lastAt)) })
+		return { text = locale.s("automations.last_failed", { when = when }), tone = "danger" }
+	end
+	return nil
+end
+
+-- A failed pause, resume or delete: what the engine refused, where the person
+-- pressed it (issue #268: silence is not an answer).
+local function problem(row: AutomationStore.Row): Node?
+	local text = AutomationStore.problem(row)
+	if text == nil then
+		return nil
+	end
+	return ui.text {
+		id = `automation-{row.id}-problem`,
+		locale.s("automations.action_failed", { reason = text }),
+		w_full = true,
+		wrap = true,
+		text_size = "$font.size.xs",
+		color = "$zeron.status.failed",
+	}
 end
 
 -- When it fires next ("in 2h", "in 3d"); a one-shot that has run has no next
@@ -272,6 +322,26 @@ function M.Automations(props: Props): Node
 				},
 			},
 			ui.show(function(): boolean
+				return note(r) ~= nil
+			end, ui.text {
+				id = `automation-{r.id}-note`,
+				function(): string
+					local n = note(r)
+					return if n then n.text else ""
+				end,
+				w_full = true,
+				wrap = true,
+				px = "$space.2",
+				text_size = "$font.size.xs",
+				color = function(): string
+					local n = note(r)
+					if n and n.tone == "danger" then
+						return "$zeron.status.failed"
+					end
+					return "$text.secondary"
+				end,
+			}),
+			ui.show(function(): boolean
 				return open(r)
 			end, detail(r)),
 			-- (The two things a person does from the list: pause or resume, and
@@ -333,6 +403,11 @@ function M.Automations(props: Props): Node
 					},
 				},
 			},
+			ui.show(function(): boolean
+				return AutomationStore.problem(r) ~= nil
+			end, function(): Node
+				return problem(r) or ui.row {}
+			end),
 		}
 	end
 	return ui.column {
