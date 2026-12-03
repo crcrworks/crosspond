@@ -39,11 +39,12 @@
 -- grid — a step in from the bot, their glyph where a session row's under a
 -- project stands — and every row's words cross the row's own middle, so no
 -- row's text sits above another's (issue #212). What a row says at its end
--- ends at the line's trailing pad and in the corner slot the row keeps there
--- — a chat's the 16 points a session row's corner is, the bot's own the
--- ring's 14 — which is held whether or not it holds a state: a chat's spinner
--- comes and goes without moving the unread count beside it, and the bot's `+`
--- without moving as the bot's own ring does (issue #222).
+-- ends at the line's trailing pad: a chat's state (a 16-point slot, the box
+-- a session row's corner is), and the `+` that ends a bot's row. The bot's
+-- own corner is the ring's 14, held in a slot of its own just inside that
+-- `+`, and a chat's slot is held too: a spinner comes and goes without
+-- moving the unread count beside it, and the `+` without moving as the bot's
+-- own ring does (issue #222).
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
@@ -160,8 +161,8 @@ end
 -- has a surface of its own.
 --
 -- The corner is the slot a sidebar row keeps for its end, held whether or not
--- there is a state: the ring's own 14 points, at the line's trailing pad, so
--- the `+` beside it stays where it is as the state comes and goes and the
+-- there is a state: the ring's own 14 points, just inside the `+` that ends
+-- the row, so the `+` stays where it is as the state comes and goes and the
 -- ring never sits on the row's rounded edge (issue #222). A bot's row cannot
 -- wear `SessionRow.state`'s 16-point box: the row is already at the identity
 -- it can spare at the sidebar's narrowest (issue #104), and the extra points
@@ -282,14 +283,15 @@ function M.BotRow(props: Props): Node
 					return bot().subagents or 0
 				end),
 				-- (One more chat with it: the control that makes one, issue
-				-- #180. With the corner in a box of its own, so the `+` keeps
-				-- its distance from the ring rather than from the empty slot:
-				-- the state's 14 points and the row's trailing pad are what
-				-- the row's end spends on it (issue #222).)
+				-- #180. Last in the row, so its box ends at the line's trailing
+				-- pad, where a chat's state ends too: the one inset every mark
+				-- of a row's end shares (issue #222). The bot's own corner
+				-- stands just inside it, in its own 14-point slot.)
 				ui.row {
 					shrink = 0,
 					items = "center",
 					gap = 0,
+					corner(bot),
 					if compact or props.on_new_chat == nil
 						then nil
 						else IconButton.IconButton {
@@ -303,7 +305,6 @@ function M.BotRow(props: Props): Node
 								(props.on_new_chat :: any)()
 							end,
 						},
-					corner(bot),
 				},
 			},
 		},

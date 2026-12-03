@@ -260,6 +260,10 @@ test("a working chat's spinner takes the row's corner, and the unread count besi
 	expect(corner.h).to_be(16)
 	expect(corner.x + corner.w).to_be(row.x + row.w - 8)
 	expect(corner.y + corner.h / 2).to_be(row.y + row.h / 2)
+	-- (And that inset is the one the bot's `+` above ends at: a chat's state
+	-- and a bot's `+` share the row's trailing edge (issue #222).)
+	local plus = box(app, "#bot-new-chat-umi")
+	expect(corner.x + corner.w).to_be(plus.x + plus.w)
 	-- (The unread count and the row's words keep their place: the spinner's
 	-- slot is held when it is not working, so nothing shifts as it appears.)
 	expect(box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"').x).to_be(badge.x)
@@ -277,26 +281,28 @@ test("a working chat's spinner takes the row's corner, and the unread count besi
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's own spinner sits in the corner its `+` keeps clear", function()
+test("a bot's own spinner stands just inside the `+` that ends its row", function()
 	local app = shapes()
-	-- (Umi at rest: its corner is the empty slot at the row's trailing inset,
-	-- and the `+` that makes another chat of it stands just before it.)
+	-- (Umi at rest: its corner is the empty slot just inside the `+` that
+	-- ends the row, and the `+` ends at the row's trailing pad.)
 	app:command("fixture.umi_main_resting")
 	app:frames(30)
 	local row = box(app, "#bot-branch-umi >> role:button \"Umi\"")
 	local plus = box(app, "#bot-new-chat-umi")
 	local rest = box(app, "#bot-corner-umi")
 	expect(rest.w).to_be(14)
-	-- (At work, its ring takes that corner — the row's own middle, the row's
-	-- trailing inset, the same 8 points a chat's spinner and a session row's
-	-- corner end at — and the `+` has not moved (issue #222).)
+	expect(plus.x + plus.w).to_be(row.x + row.w - 8)
+	-- (At work, its ring takes that corner — the row's own middle, just
+	-- inside the `+`, which has not moved (issue #222).)
 	app:command("fixture.umi_main_working")
 	app:frames(30)
 	local corner = box(app, "#bot-corner-umi")
 	expect(corner.w).to_be(14)
-	expect(corner.x + corner.w).to_be(row.x + row.w - 8)
+	expect(corner.x + corner.w).to_be(plus.x)
 	expect(corner.y + corner.h / 2).to_be(row.y + row.h / 2)
-	expect(box(app, "#bot-new-chat-umi").x).to_be(plus.x)
+	local working_plus = box(app, "#bot-new-chat-umi")
+	expect(working_plus.x).to_be(plus.x)
+	expect(working_plus.x + working_plus.w).to_be(row.x + row.w - 8)
 	-- (The slot is the same box at rest, so nothing beside it moved.)
 	expect(corner.x).to_be(rest.x)
 	expect(app:error()).to_be(nil)
