@@ -9,7 +9,7 @@ use futures::StreamExt;
 
 use zeron_harness::{CancellationToken, RunControls, SteerMessage};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
+    AgentEvent, Bot, Chat, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     UserInputAnswer, UserInputQuestion,
 };
 
@@ -86,8 +86,12 @@ impl TitleGenerator {
             .workspace
             .chat(chat_id)?
             .ok_or_else(|| EngineError::Other("chat has no workspace row".into()))?;
-        if chat.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-            return Ok(()); // already named
+        let bot = chat
+            .bot_id
+            .as_deref()
+            .and_then(|id| self.inner.workspace.bot(id).ok().flatten());
+        if !waiting_for_title(&chat, bot.as_ref()) {
+            return Ok(()); // already named, and by someone whose name stays
         }
 
         tracing::debug!(target: "first_word", chat = %chat_id, "title: start");
@@ -109,11 +113,7 @@ impl TitleGenerator {
         // Re-read after the model call: a user may have named the chat or checked
         // out another branch while the throwaway generation was live.
         let latest = self.inner.workspace.chat(chat_id)?.unwrap_or(chat);
-        if latest
-            .title
-            .as_deref()
-            .is_some_and(|t| !t.trim().is_empty())
-        {
+        if !waiting_for_title(&latest, bot.as_ref()) {
             return Ok(());
         }
 
@@ -304,6 +304,42 @@ impl Drop for TitleAfterFirstOutput {
     }
 }
 
+/// Whether a chat is still waiting for a name from its content: it has no
+/// title, or the engine made its title and no person has renamed it since.
+///
+/// The engine names a bot's additional chat with a placeholder ("Ada 2") when
+/// it makes it, so a name is not proof the chat was named; `titleAuto` says the
+/// engine wrote it and the first turn's prompt may replace it (issue #225).
+/// Rows written before that mark existed carry it as false, so a bot's
+/// additional chat still wearing its `+` name is read off the placeholder's own
+/// shape instead. A person's rename clears the mark, so it always wins.
+fn waiting_for_title(chat: &Chat, bot: Option<&Bot>) -> bool {
+    let Some(title) = chat.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        return true;
+    };
+    if chat.title_auto == Some(true) {
+        return true;
+    }
+    if chat.title_auto == Some(false) {
+        return false; // a real name landed, and it stays
+    }
+    bot.is_some_and(|bot| {
+        chat.is_bot_user_chat_of(bot)
+            && bot.conversation_chat_id.as_deref() != Some(chat.id.as_str())
+            && is_placeholder_title(title, &bot.name)
+    })
+}
+
+/// The name `NewBotChat` gives a bot's additional chat until its content names
+/// it: the bot's name, a space, and the chat's number ("Ada 2").
+fn is_placeholder_title(title: &str, bot_name: &str) -> bool {
+    let Some(rest) = title.strip_prefix(bot_name.trim()) else {
+        return false;
+    };
+    rest.strip_prefix(' ')
+        .is_some_and(|nth| !nth.is_empty() && nth.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// The cheapest model a harness offers (zeron's `cheapestModel` heuristic):
 /// prefer a small-tier name (haiku/mini/nano/flash/small/lite), else the last
 /// listed model; `None` when the catalog is empty (harness picks its default).
@@ -418,6 +454,65 @@ mod tests {
         let no_small = vec![model("opus-4", "Opus"), model("sonnet-4", "Sonnet")];
         assert_eq!(cheapest_model(&no_small).as_deref(), Some("sonnet-4"));
         assert_eq!(cheapest_model(&[]), None);
+    }
+
+    #[test]
+    fn a_bot_chats_placeholder_is_not_yet_a_name() {
+        let bot: Bot = serde_json::from_value(serde_json::json!({
+            "id": "ada",
+            "name": "Ada",
+            "deviceId": "dev",
+            "backend": { "harness": "mock" },
+            "conversationChatId": "ada-main",
+            "createdAt": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        let chat = |row: serde_json::Value| -> Chat { serde_json::from_value(row).unwrap() };
+        let row = |title: Option<&str>, auto: Option<bool>| {
+            chat(serde_json::json!({
+                "id": "ada-2",
+                "deviceId": "dev",
+                "title": title,
+                "titleAuto": auto,
+                "archived": false,
+                "botId": "ada",
+                "botChatKind": "chat",
+                "createdAt": "2026-01-01T00:00:00Z",
+            }))
+        };
+
+        // Made with `+`: the placeholder is the engine's, so a first turn names
+        // it — including one made before the mark existed, whose row has no
+        // mark at all and is read by the placeholder's shape.
+        assert!(waiting_for_title(&row(Some("Ada 2"), Some(true)), Some(&bot)));
+        assert!(waiting_for_title(&row(Some("Ada 2"), None), Some(&bot)));
+        // Nothing to name it from yet.
+        assert!(waiting_for_title(&row(None, None), Some(&bot)));
+        // Any real name is a name: a person's, or one already derived — even
+        // one that happens to look like the placeholder.
+        assert!(!waiting_for_title(
+            &row(Some("Sort the invoices"), Some(false)),
+            Some(&bot)
+        ));
+        assert!(!waiting_for_title(&row(Some("Ada 2"), Some(false)), Some(&bot)));
+        // The bot's main conversation is its row, never renamed by a titler.
+        let main = chat(serde_json::json!({
+            "id": "ada-main",
+            "deviceId": "dev",
+            "title": "Ada 2",
+            "archived": false,
+            "botId": "ada",
+            "botChatKind": "chat",
+            "createdAt": "2026-01-01T00:00:00Z",
+        }));
+        assert!(!waiting_for_title(&main, Some(&bot)));
+
+        assert!(is_placeholder_title("Ada 2", "Ada"));
+        assert!(is_placeholder_title("Ada 12", "Ada"));
+        assert!(!is_placeholder_title("Ada", "Ada"));
+        assert!(!is_placeholder_title("Ada 2x", "Ada"));
+        assert!(!is_placeholder_title("Adaline 2", "Ada"));
+        assert!(!is_placeholder_title("Ada  two", "Ada"));
     }
 
     #[tokio::test]

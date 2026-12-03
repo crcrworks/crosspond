@@ -60,6 +60,7 @@ fn chat() -> Chat {
         child_kind: None,
         sleep: None,
             bot_id: None,
+            title_auto: None,
     }
 }
 

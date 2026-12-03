@@ -88,6 +88,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         child_kind: None,
         sleep: None,
             bot_id: None,
+            title_auto: None,
     }
 }
 

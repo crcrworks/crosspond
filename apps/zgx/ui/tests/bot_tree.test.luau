@@ -136,6 +136,17 @@ test("a bot's row carries its additional chats, and no thread is a row of the tr
 	expect(app:error()).to_be(nil)
 end)
 
+-- The engine names a bot's additional chat from its first turn (issue #225);
+-- its row shows that title as it lands, as any chat's row does.
+test("a bot's additional chat row reads the title the engine gave it", function()
+	local app = open()
+	app:command("fixture.bot_chat_titled")
+	app:frames(30)
+	expect(row(app, "Sort the invoices by client") ~= nil).to_be(true)
+	expect(row(app, "Umi 2")).to_be(nil)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a bot's main conversation is not a child row, and the bot's row opens it", function()
 	local app = open()
 	-- (The main conversation is what clicking the bot's row opens, so it has

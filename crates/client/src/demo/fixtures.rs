@@ -768,6 +768,7 @@ pub(crate) fn seed(
             child_kind: demo.delegated.then_some(ChildKind::Subagent),
             sleep: None,
             bot_id: demo.bot.map(|(id, _)| id.into()),
+            title_auto: None,
         };
         doc.upsert_chat(&chat)?;
         if let Some(status) = demo.status {
