@@ -55,7 +55,8 @@ slid 14 points left every time the bot's conversation changed state.
   The bot's corner is its 14-point slot at rest and at work, in a row of its
   own just inside the `+`; with the `+` last, its box finishes at the pad and
   does not move at all as the bot's conversation starts or stops working. The
-  corner's right edge is then 22 points in, where a chat's unread count ends.
+  corner's right edge is then 30 points in — the pad's 8 and the `+`'s 22 box —
+  where a chat's unread count ends.
 - The chat's spinner is the corner's mark, not a bare icon: a working chat's
   ring is 14 points (it was 12), and it carries its state's name, so a reader
   hears "Working" in the chat's row as in any other.
