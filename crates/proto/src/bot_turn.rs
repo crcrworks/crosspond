@@ -64,6 +64,10 @@ pub enum TurnLabel {
     /// A member spoke to this bot inside a collaboration thread (issue #159):
     /// the shared transcript's addressing, naming who is asking. The thread is
     /// the chat the turn lands in, so the label only has to say who.
+    ///
+    /// Since issue #254 the body is normally empty: what the member said is
+    /// its own turn's final text, just above in the thread, and this turn is
+    /// the hand-off. A body is a short addressed note the sender chose to add.
     #[serde(rename_all = "camelCase")]
     Collaboration { from: String },
     /// A collaboration thread's host invited this bot into it (issue #159).

@@ -272,3 +272,43 @@ backstage notice row, not speech (ADR 0032).
   thread, truncated to 2000 characters each, not the transcript: the person has
   the thread, one click away under the conversation, and what they are owed
   here is the outcome.
+
+## Errata (issue #254)
+
+- **The turn's final text is the utterance; `collaboration_say` is the
+  hand-off.** Decision 4 read as if the addressed turn *carried* what the member
+  said (`collaboration_say {to, text}`), while decision 2's stamp already made
+  the run's own entries that member's speech. Both were drawn, so one
+  research-and-report turn became two bubbles in a row from the same bot: the
+  content under the tool call, then the closing line a bot habitually writes
+  ("報告しました") — which in every other chat *is* the utterance, and here was
+  meta-narration. A collaboration now follows the ordinary-chat model. The
+  turn's final assistant text is the member's utterance in the shared
+  transcript, exactly as in any other chat, and `collaboration_say` is the
+  addressing and hand-off instrument: `to` plus `expectsReply` / `reply` /
+  `expectationId`, with `text` optional and normally absent — a short addressed
+  note for the case that genuinely needs one mid-turn. A report is therefore
+  written once, in the words the run ends with.
+- **A label with no words under it is a hand-off.** An addressed turn is
+  `[collaboration from <sender>]`, and since the sender's words are its own
+  turn just above, the turn the addressee is woken with normally has an empty
+  body. The collaboration section of every run's prompt says how to read that,
+  so the instruction lives in the prompt and not as machinery prose in the
+  person's transcript; an addressee takes the turn, does the work, and answers
+  in its own final message. The app draws such a turn as nothing at all (the
+  desktop transcript drops it once the expectation note is stripped): an empty
+  speaker card under the real speech would be the second row this change exists
+  to remove. A sender that needs words to travel *as addressed words* passes
+  `text`, and then it is drawn as that member's card as before.
+- **Asking and answering are unchanged in shape.** ADR 0027's wait still
+  travels with the hand-off (`expectsReply` opens the row, `reply` +
+  `expectationId` close it, `decline_reply` refuses), and the answer is now the
+  answerer's final text with the tool call handing the turn back. A wait asked
+  with no `text` has no subject of its own: the row names the two bots and the
+  thread, and the answer is read where it was written.
+- **Joining is what decision 3 made it.** The first turn a guest *sends* joins
+  it, and the hand-off is still the act that sends one (`collaboration_say`
+  accepts the member, as a delivered non-invitation turn already did); the
+  utterance itself is written by the run, not by a tool call, so a guest that
+  only writes and hands over is no less a member. Nothing about `bot_turns`,
+  the budget, or the identity stamp moves.

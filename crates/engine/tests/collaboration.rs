@@ -1017,3 +1017,185 @@ async fn a_close_hands_the_outcome_to_the_hosts_own_conversation() {
 
     rig.core.shutdown().await;
 }
+
+/// The words an entry actually carries.
+fn words(entry: &zeron_doc::SessionMessageEntry) -> String {
+    entry
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            zeron_doc::MessagePart::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Issue #254: a member's utterance is its own turn's final text — the one
+/// assistant entry the run writes, named by `speakerBotId` — and
+/// `collaboration_say` is only the hand-off. A research-and-report turn
+/// therefore leaves exactly one bubble carrying what it found, and the turn
+/// that wakes the next member carries no words of its own: no second bubble
+/// and no meta-narration, which is what a live collaboration showed when the
+/// tool call *was* the report (`text`) and the bot closed with "報告しました".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_is_one_utterance_and_the_hand_off_carries_no_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Find the failing input",
+                "brief": "the fuzz target is red; find the input that breaks it and report it",
+                "members": [{ "bot": "bo" }],
+            }),
+        )
+        .await
+        .expect("the host opens a collaboration");
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+
+    // The guest's own turn: what it says is its final text, stamped with the
+    // speaker (ADR 0036 decision 2).
+    rig.wait_for("the guest's utterance is in the shared transcript", |rig| {
+        rig.entries(&collab_chat).iter().any(|entry| {
+            entry.role == zeron_doc::MessageRole::Assistant
+                && entry.speaker_bot_id.as_deref() == Some("bo")
+                && !words(entry).trim().is_empty()
+        })
+    })
+    .await;
+    // What Bo said, the one bubble it gets for the turn (issue #254).
+    fn spoken(entry: &zeron_doc::SessionMessageEntry, who: &str) -> bool {
+        entry.role == zeron_doc::MessageRole::Assistant
+            && entry.speaker_bot_id.as_deref() == Some(who)
+            && !words(entry).trim().is_empty()
+    }
+    let bo_spoke = |rig: &Rig| {
+        rig.entries(&collab_chat)
+            .iter()
+            .filter(|entry| spoken(entry, "bo"))
+            .count()
+    };
+    let before = bo_spoke(&rig);
+    assert_eq!(before, 1, "the report is one utterance");
+
+    // It hands the turn back with nothing to say in the call itself.
+    let handed = rig
+        .as_agent(
+            &collab_chat,
+            methods::COLLABORATION_SAY,
+            json!({ "to": "Ada" }),
+        )
+        .await
+        .expect("a hand-off needs no text");
+    assert_eq!(handed["botId"], "ada");
+    assert!(handed["turnId"].is_string(), "{handed}");
+
+    // The member it names is woken by the label alone — nothing more is put in
+    // its turn — and its prompt says how to read that: the sender's words are
+    // its own turn just above in the thread.
+    rig.wait_for("the hand-off reached Ada", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("[collaboration from Bo]"))
+    })
+    .await;
+    let woke = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[collaboration from Bo]"))
+        .expect("Ada's turn ran");
+    assert!(woke.starts_with("You are Ada, a Crosspond bot."), "{woke}");
+    // The thread's earlier turns travel with the run (the resume context), the
+    // guest's own final text among them; what is added for this turn is the
+    // label alone.
+    let turn = woke
+        .rsplit("</conversation>\n\n")
+        .next()
+        .expect("the turn's own words");
+    assert_eq!(
+        turn.trim(),
+        "[collaboration from Bo]",
+        "the hand-off carries no words of its own: {turn:?}"
+    );
+    assert!(
+        woke.contains("\"text\":\"noted\""),
+        "the sender's own turn is the context the hand-off wakes: {woke}"
+    );
+    assert!(
+        woke.contains("no words under it is a hand-off"),
+        "the run is told how to read a hand-off: {woke}"
+    );
+
+    // In the transcript the hand-off is the label and nothing under it, and the
+    // hand-off did not run a turn of its own: the only speech is still the
+    // member's own utterance.
+    let entries = rig.entries(&collab_chat);
+    let addressed: Vec<&zeron_doc::SessionMessageEntry> = entries
+        .iter()
+        .filter(|entry| words(entry).starts_with("[collaboration from Bo]"))
+        .collect();
+    assert_eq!(addressed.len(), 1, "one addressed turn");
+    assert_eq!(
+        words(addressed[0]).trim(),
+        "[collaboration from Bo]",
+        "nothing under the label: {:?}",
+        words(addressed[0])
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| spoken(entry, "bo"))
+            .count(),
+        before,
+        "the hand-off writes no second bubble in its sender's name"
+    );
+    // One utterance per turn that ran, each in the name of the member that
+    // said it: Bo's report, then Ada's answer.
+    let utterances: Vec<&zeron_doc::SessionMessageEntry> = entries
+        .iter()
+        .filter(|entry| {
+            entry.role == zeron_doc::MessageRole::Assistant && !words(entry).trim().is_empty()
+        })
+        .collect();
+    assert_eq!(utterances.len(), 2, "two turns, two utterances: {utterances:?}");
+    assert!(
+        utterances
+            .iter()
+            .all(|entry| entry.speaker_bot_id.is_some()),
+        "every utterance in a shared thread names its speaker"
+    );
+    assert_eq!(
+        utterances
+            .iter()
+            .map(|entry| entry.speaker_bot_id.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["bo", "ada"],
+        "in the order they took the turn"
+    );
+    assert!(words(utterances[0]).contains("noted"), "the report is the member's own final text");
+
+    // `text` is still there for the case that needs it: a short addressed note
+    // travels with the hand-off, as one more thing that member reads.
+    rig.as_agent(
+        &collab_chat,
+        methods::COLLABORATION_SAY,
+        json!({ "to": "bo", "text": "fixed: an empty operator stack" }),
+    )
+    .await
+    .expect("a short addressed note still travels");
+    rig.wait_for("the note reached Bo", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.contains("[collaboration from Ada]")
+                && prompt.contains("an empty operator stack")
+        })
+    })
+    .await;
+
+    rig.core.shutdown().await;
+}

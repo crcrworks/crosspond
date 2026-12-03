@@ -248,16 +248,24 @@ impl EngineRpc {
         }))
     }
 
-    /// `CollaborationSay {collaborationId?, to, text, reply?, expectsReply?,
+    /// `CollaborationSay {collaborationId?, to, text?, reply?, expectsReply?,
     /// expectationId?}` → `{turnId, chatId, botId, botTurns, turnBudget,
-    /// expectationId?, expectationClosed?, alreadyClosed?}`: one member
-    /// addresses another in the shared thread.
+    /// expectationId?, expectationClosed?, alreadyClosed?}`: one member hands the
+    /// thread's turn to another.
     ///
     /// Only the chat that is the collaboration speaks here, and it speaks as
     /// the member whose turn the queue stamped — a call cannot claim another
     /// bot's name. A turn wakes exactly one addressee, which is the structural
     /// reason two bots cannot talk past each other: an unaddressed message does
     /// not exist.
+    ///
+    /// What the sender *said* is its run's final text, which the segment writer
+    /// already put in the shared transcript under its `speakerBotId` (issue
+    /// #254): this call is the hand-off, so `text` is optional and normally
+    /// absent, and an addressed turn with no words under its label is read by
+    /// the addressee as "the member above handed you the turn". Passing `text`
+    /// is for a short note that has to travel as addressed words inside the
+    /// turn.
     ///
     /// A turn can also ask for an answer or give one (ADR 0027 inside a thread,
     /// issue #159): `message_bot` writes into a bot's own conversation, which is
@@ -272,6 +280,9 @@ impl EngineRpc {
             collaboration_id: Option<String>,
             /// The member to address: id, unique prefix, or exact name.
             to: String,
+            /// A short addressed note, when the turn needs one: the sender's
+            /// words are normally its own final text, not this.
+            #[serde(default)]
             text: String,
             /// This turn asks the addressee for an answer: the wait becomes a
             /// durable row the person sees.
@@ -301,9 +312,10 @@ impl EngineRpc {
                     .into(),
             ));
         }
-        if p.text.trim().is_empty() {
-            return Err(RpcError::BadParams("a collaboration turn needs text".into()));
-        }
+        // No text is required (issue #254): the sender's words are its turn's
+        // final message, and this call is the hand-off. `text` is the short
+        // addressed note for the case that needs one.
+        let body = p.text.trim().to_string();
         let caller_chat = self.collaboration_caller(p.from_chat_id.as_deref())?;
         let store = self.collaboration_store()?;
         let row = self.collaboration_here(&store, &caller_chat)?;
@@ -398,7 +410,7 @@ impl EngineRpc {
             label: zeron_proto::TurnLabel::Collaboration {
                 from: display_name(&sender),
             },
-            body: p.text,
+            body,
             reply_to: None,
             expectation_id: expectation_id.clone(),
         });

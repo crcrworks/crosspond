@@ -674,14 +674,19 @@ pub mod methods {
     /// woken in the shared chat by one `[invitation from …]` turn, and the
     /// person reads the thread as one conversation they are part of.
     pub const START_COLLABORATION: &str = "StartCollaboration";
-    /// `CollaborationSay {collaborationId?, to, text}` → `{turnId, chatId,
-    /// botId, botTurns, turnBudget}`: one member addresses another inside the
-    /// shared thread (issue #159).
+    /// `CollaborationSay {collaborationId?, to, text?, reply?, expectsReply?,
+    /// expectationId?}` → `{turnId, chatId, botId, botTurns, turnBudget}`: one
+    /// member hands the shared thread's turn to another (issue #159).
     ///
     /// Only the chat that is the collaboration speaks here, and as the member
     /// whose turn the queue stamped: a call cannot claim another bot's name.
     /// A turn wakes exactly its addressee, which is why two bots cannot talk
     /// past each other — an unaddressed turn does not exist.
+    ///
+    /// What the sender said is its run's final text, already its own utterance
+    /// in the transcript (issue #254). The call is the hand-off and `text` is
+    /// optional — a short addressed note — so a report is written once, in the
+    /// words the turn ends with.
     pub const COLLABORATION_SAY: &str = "CollaborationSay";
     /// `DeclineCollaboration {collaborationId?, reason?}` → `{collaboration,
     /// hostTold}`: an invited member says it will not join (issue #159), and
