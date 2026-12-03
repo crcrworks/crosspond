@@ -500,13 +500,13 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "to": { "type": "string", "description": "The member this turn is for: its id, a unique id prefix, or its exact name." },
-                    "text": { "type": "string", "description": "What to say to it, in your own words." },
+                    "text": { "type": "string", "description": "Optional, and normally left out: what you say is your turn's final message. A short addressed note to go with the hand-off, for the rare case that needs one." },
                     "expects_reply": { "type": "boolean", "default": false, "description": "Set when this turn asks that member for an answer: the wait becomes a durable row (the person sees `waiting for Pond · 12m`), its turn says how to answer or decline, and a quiet wait is raised back to you as an `[owed]` turn." },
                     "reply": { "type": "boolean", "default": false, "description": "Set when this turn answers a `[reply requested: …]` from the member you address: it closes that wait once, and the asker reads it here in the thread." },
                     "expectation_id": { "type": "string", "description": "With `reply: true`: the id from the `[reply requested: …]` block. Without it the answer closes the one open wait that member has on you in this thread." },
                     "collaboration_id": { "type": "string", "description": "The thread, when you are not calling from the shared chat itself." }
                 },
-                "required": ["to", "text"]
+                "required": ["to"]
             }),
         },
         ToolDef {
@@ -1136,11 +1136,12 @@ archived bot takes no turns), and whether its turns run on this device (mail rea
 The person reads every bot-to-bot exchange.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
-Write to another bot, loosely and in your own words: a question, a finding, a heads-up — one note, \
-landing in that bot's own conversation. This is the loose channel, not the one work travels on: \
-anything that takes more than one exchange — handing a bot a piece of work, or being handed one — \
-belongs in a collaboration thread you host (`start_collaboration`), so the back-and-forth is not \
-split across two conversations. The person \
+Write one loose note to another bot, in your own words: a heads-up, a pointer, a finding it will pick \
+up on its own — it lands in that bot's own conversation. This is the loose channel, not where a \
+question for the person travels: a question they asked you to put to a bot belongs in a \
+collaboration thread you host (`start_collaboration`), even one that closes in its answer, so the \
+question and the answer live in one thread they can follow instead of a relay across two \
+conversations. The person \
 reads it (it shows in both conversations), and the bot is woken with it as a `[message from …]` \
 turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
 of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
@@ -1150,10 +1151,12 @@ belongs in your own answer to them.";
 
 const START_COLLABORATION_DESCRIPTION: &str = "\
 Open a collaboration thread: one shared conversation, with you as its host, that you invite other \
-bots into so you can work on a piece of work together — ask one, are asked back, hand over, answer, \
-put two heads on it. This is the default for work with another bot: anything that takes more than one \
-exchange belongs here, not in that bot's conversation; `message_bot` is only the loose one-shot \
-note. The thread is a chat of its \
+bots into so you can ask one, are asked back, hand over, answer, put two heads on it. This is the \
+default for anything with another bot that the person is involved in — a question they asked you to \
+put to a bot even when it closes in its answer, and work handed over or handed to you — because the \
+question and the answer then live in one thread they read instead of a relay across two \
+conversations; `message_bot` is only the loose one-shot note they do not need to follow. The thread \
+is a chat of its \
 own (the person sees it under your conversation, reads every word, and can write in it), each member \
 runs with its own identity and model there, and nothing is copied into anyone's conversation. Name \
 the `members` to invite (ids or exact names; `list_bots` shows them) and put the work in `brief`: the \
@@ -1162,15 +1165,23 @@ whole ask, one paragraph, links instead of copies. You are woken with their answ
 thread with `collaboration_close`.";
 
 const COLLABORATION_SAY_DESCRIPTION: &str = "\
-Say something in this collaboration thread to one named member: the next ask, a finding it needs, the \
-answer it is waiting for. Naming exactly one member is the whole rule — it is what wakes that bot and \
-what stops two bots talking past each other into a loop — so a turn you do not address to anyone does \
-not exist. Write what you have to say in `text`; the person reads it in the shared thread.
+Hand this collaboration thread's turn to one named member: the next ask, a finding you have just \
+written, the answer it is waiting for. Naming exactly one member is the whole rule — it is what wakes \
+that bot and what stops two bots talking past each other into a loop — so a turn you do not address to \
+anyone does not exist.
+
+What you say is your turn's own final message, exactly as in any other chat: write the report, the \
+finding or the answer as normal output, and stop there. This call is the hand-off, not the message. \
+`text` is optional and normally left out — pass it only for a short note that member must read as an \
+addressed message inside your turn (a pointer it must not miss). Never repeat in `text` what your final \
+message says, and never add a closing line announcing the hand-off: the words are read once, from your \
+turn, and a second bubble is noise.
 
 Questions between members live here, not in `message_bot`: pass `expects_reply: true` when your turn \
 asks for an answer (the wait becomes a row the person sees, and the member's turn says how to answer \
 or decline it), and `reply: true` — with the `expectation_id` from its `[reply requested: …]` block — \
-when your turn is the answer. A reply asked for in the thread is answered in the thread; \
+when your turn is the answer: your final message is the answer, and the call closes the wait as it \
+hands the turn back. A reply asked for in the thread is answered in the thread; \
 `message_bot` would write into that bot's own conversation, which is what this thread exists to keep \
 apart.
 
@@ -1259,6 +1270,8 @@ struct CollaborationMemberArg {
 #[derive(Deserialize)]
 struct CollaborationSayArgs {
     to: String,
+    /// Normally absent: the turn's final message is what the thread reads.
+    #[serde(default)]
     text: String,
     #[serde(default)]
     collaboration_id: Option<String>,
@@ -2902,12 +2915,16 @@ impl Tools {
         }))
     }
 
-    /// Address one member in a collaboration thread. The engine takes the
-    /// speaker from the ledger (whose turn it is), never from this call.
+    /// Hand the turn to one member in a collaboration thread. The engine takes
+    /// the speaker from the ledger (whose turn it is), never from this call.
+    /// `text` is normally absent (issue #254): what the member said is its own
+    /// turn's final message, and this call only addresses and hands over.
     async fn collaboration_say(&self, args: CollaborationSayArgs) -> anyhow::Result<Value> {
         anyhow::ensure!(!args.to.trim().is_empty(), "name the member this turn is for");
-        anyhow::ensure!(!args.text.trim().is_empty(), "a collaboration turn needs text");
-        let mut params = json!({ "to": args.to, "text": args.text });
+        let mut params = json!({ "to": args.to });
+        if !args.text.trim().is_empty() {
+            params["text"] = json!(args.text);
+        }
         if let Some(id) = args.collaboration_id.as_deref().filter(|id| !id.trim().is_empty()) {
             params["collaborationId"] = json!(id);
         }
@@ -2935,8 +2952,9 @@ impl Tools {
             "expectationId": sent["expectationId"],
             "expectationClosed": sent["expectationClosed"],
             "alreadyClosed": sent["alreadyClosed"],
-            "note": "Addressed. That member is woken in this thread; make this the last thing \
-                     you send this turn rather than waiting here.",
+            "note": "Addressed: that member is woken in this thread once your turn ends, and it \
+                     reads what you said as your final message. Don't wait here — write what is \
+                     still yours to say and end your turn.",
         }))
     }
 
@@ -3616,6 +3634,29 @@ mod tests {
     use futures::StreamExt;
     use std::sync::Mutex;
     use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+
+    /// Issue #273: `message_bot` describes itself as the loose note, and sends a
+    /// question the person is involved in — even one with one answer — to a
+    /// collaboration thread instead.
+    #[test]
+    fn the_mail_description_leaves_questions_to_collaboration_threads() {
+        assert!(MESSAGE_BOT_DESCRIPTION.contains("loose note"), "{MESSAGE_BOT_DESCRIPTION}");
+        assert!(
+            MESSAGE_BOT_DESCRIPTION.contains("even one that closes in its answer"),
+            "{MESSAGE_BOT_DESCRIPTION}"
+        );
+        assert!(
+            START_COLLABORATION_DESCRIPTION.contains("even when it closes in its answer"),
+            "{START_COLLABORATION_DESCRIPTION}"
+        );
+        for old in ["a question, a finding", "more than one exchange"] {
+            assert!(!MESSAGE_BOT_DESCRIPTION.contains(old), "{MESSAGE_BOT_DESCRIPTION}");
+            assert!(
+                !START_COLLABORATION_DESCRIPTION.contains(old),
+                "{START_COLLABORATION_DESCRIPTION}"
+            );
+        }
+    }
 
     /// Two devices with distinct catalogs and repeated project paths, plus
     /// two chats with a two-message transcript. Writes are recorded for assertions.

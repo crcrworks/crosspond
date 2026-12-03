@@ -146,11 +146,13 @@
 			// An agent's status: a palette hue a state, light steps on the dark.
 			"status": {
 				"working": "{text.secondary}", "connecting": "{palette.blue.400}", "waiting": "{palette.gray.400}",
+				"background": "{palette.cyan.400}",
 				"input": "{palette.indigo.400}", "approval": "{palette.amber.400}", "plan": "{palette.violet.400}",
 				"done": "{palette.emerald.400}", "failed": "{palette.red.400}", "limited": "{palette.orange.400}",
 				"woke": "{palette.yellow.400}",
 				"dot": {
 					"working": "{text.secondary}", "connecting": "{palette.blue.400}", "waiting": "{palette.gray.400}",
+					"background": "{palette.cyan.400}",
 					"input": "{palette.indigo.400}", "approval": "{palette.amber.400}", "plan": "{palette.violet.400}",
 					"done": "{palette.emerald.400}", "failed": "{palette.red.400}", "limited": "{palette.orange.400}",
 					"woke": "{palette.yellow.400}"

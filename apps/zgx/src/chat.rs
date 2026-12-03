@@ -6053,6 +6053,18 @@ pub(crate) fn message_in(
                         // prose on the card. The row keeps it for nobody: the
                         // prompt the bot was handed still carries it.
                         text = zeron_proto::reply_expectation::strip_request_block(body).to_owned();
+                        // A collaboration turn with no words under its label is
+                        // a hand-off, not speech (issue #254): what the member
+                        // said is its own turn's final text, drawn above as its
+                        // speaker card, and the addressing call only woke the
+                        // next one. Drawn, it would be an empty bubble in that
+                        // member's name — the second of the two rows the
+                        // hand-off exists to remove.
+                        if matches!(label, zeron_proto::TurnLabel::Collaboration { .. })
+                            && text.trim().is_empty()
+                        {
+                            return None;
+                        }
                     }
                     // Every other label is Crosspond's machinery (a thread's
                     // result, a mention, a promise, an automation, a message
@@ -9404,6 +9416,22 @@ mod tests {
         assert!(is(m.field("mail"), "collaboration"));
         assert!(is(m.field("text"), "it is the lexer"));
         assert!(!backstage_row(&m), "{m:?}");
+        // A hand-off (issue #254) carries no words: the member said what it had
+        // to say as its own turn's final message, drawn above as its card. The
+        // row is not drawn at all — an empty bubble under that speech would be
+        // the second of the two rows this model exists to remove.
+        assert!(
+            in_bot(&said(&zeron_proto::TurnLabel::Collaboration { from: "Bo".into() }.message("")))
+                .is_none()
+        );
+        // (A question asked with the hand-off keeps its machinery block, which
+        // is stripped before the row is judged: still nothing to draw.)
+        let handed = format!(
+            "{}\n\n{}",
+            zeron_proto::TurnLabel::Collaboration { from: "Bo".into() }.message(""),
+            zeron_proto::reply_expectation::collaboration_request_block("reply-expectation-9", "Bo")
+        );
+        assert!(in_bot(&said(&handed)).is_none());
         let m = in_bot(&said(&zeron_proto::TurnLabel::Invitation { from: "Ada".into() }.message("join us"))).unwrap();
         assert!(is(m.field("speaker").and_then(|s| s.field("name")), "Ada"));
         assert!(is(m.field("mail"), "invitation"));

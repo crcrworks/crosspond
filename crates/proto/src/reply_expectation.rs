@@ -256,6 +256,10 @@ const REQUEST_OPEN: &str = "\n\n[reply requested: ";
 /// recipient's own conversation, which is exactly what a collaboration keeps
 /// out — so it names `collaboration_say` and the same stored wait.
 ///
+/// Since issue #254 the answer is the turn's own final message, and the tool
+/// call that closes the wait is the hand-off back to the asker (which is
+/// normally called with no `text` at all).
+///
 /// Appended by the queue after the body is quoted, like [`request_block`].
 pub fn collaboration_request_block(id: &str, sender: &str) -> String {
     let sender = sender.trim();
@@ -266,10 +270,11 @@ pub fn collaboration_request_block(id: &str, sender: &str) -> String {
     };
     format!(
         "[reply requested: {id}]\n\
-         {sender} is waiting for an answer to this. Answer it in the thread with \
-         `collaboration_say` (`reply: true`, `expectationId: \"{id}\"`), addressed to that member \
-         — that closes the wait once. If you will not answer, say so with `decline_reply` \
-         (`expectationId: \"{id}\"`, and why). Silence is not a decline: it keeps the wait open."
+         {sender} is waiting for an answer to this. Answer it in the thread: write your answer as \
+         your turn's final message, then hand the turn back with `collaboration_say` \
+         (`reply: true`, `expectationId: \"{id}\"`), addressed to that member — that closes the wait \
+         once. If you will not answer, say so with `decline_reply` (`expectationId: \"{id}\"`, and \
+         why). Silence is not a decline: it keeps the wait open."
     )
 }
 
@@ -495,6 +500,10 @@ mod tests {
         // a collaboration exists to avoid.
         assert!(block.contains("`collaboration_say`"), "{block}");
         assert!(block.contains("`reply: true`"), "{block}");
+        // Issue #254: the answer is the turn's own final message; the tool
+        // call is the hand-off that closes the wait.
+        assert!(block.contains("your turn's final message"), "{block}");
+        assert!(block.contains("hand the turn back"), "{block}");
         assert!(block.contains("`expectationId"), "{block}");
         assert!(block.contains("`decline_reply`"), "{block}");
         assert!(!block.contains("message_bot"), "{block}");
