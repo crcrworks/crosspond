@@ -469,10 +469,12 @@ end)
 -- it knows.
 --
 -- A bot may own more than one chat the person talks to it in (issue #180):
--- its main conversation first, then any made under it, each with its own
--- state. Threads are execution internals, not a row of this tree or of the
--- person's list anywhere (issue #211); what one does is read in the chat that
--- started it.
+-- its main conversation, then any made under it, each with its own state. The
+-- main conversation is the bot's row itself — clicking the row opens it — so
+-- it is never a row under the row (issue #220); only the chats made with `+`
+-- hang there. Threads are execution internals, not a row of this tree or of
+-- the person's list anywhere (issue #211); what one does is read in the chat
+-- that started it.
 --
 -- Every such chat is the bot's row's, so the lists of chats leave them out
 -- (`bot_chats` below): one bot, its chats under it.
@@ -490,13 +492,10 @@ local bots = ui.computed(function(): { any }
 			here = b.here,
 			chats = {},
 		}
-		local seen: { [string]: boolean } = {}
-		local function add(c: any)
-			if seen[c.id] then
-				return
-			end
-			seen[c.id] = true
-			table.insert(row.chats, {
+		-- (One chat's row shape: what its own row says, and what the bot's row
+		-- says when it is the main conversation.)
+		local function entry(c: any): any
+			return {
 				id = c.id,
 				title = c.title,
 				status = (ASKED[asked[c.id] or ""] or c.status) :: any,
@@ -511,35 +510,40 @@ local bots = ui.computed(function(): { any }
 				created = c.created,
 				-- (Nothing said in it yet — the host reads it off the chat row's
 				-- `lastMessageAt` — so the row can be one the bot's `+` opens
-				-- instead of making another, issue #212.)
+				-- instead of making another, issue #212. The bot's main
+				-- conversation is never one of them: `+` makes an additional
+				-- chat, so it reads this flag on those alone, issue #220.)
 				empty = c.empty == true,
-			})
+			}
 		end
-		-- (Its main conversation first, then the chats made under it, in the
-		-- list's own order.)
+		-- (Its main conversation: the row itself, not a row under it — the
+		-- click on the bot's row opens it (issue #220).)
+		local main: any = nil
 		for _, c in now.chats do
 			if c.id == b.conversation then
-				add(c)
+				main = entry(c)
 			end
 		end
+		-- (Then the chats made under it, in the list's own order: only those
+		-- hang under the bot's row. A bot-owned chat is user-facing by its
+		-- kind; with no kind — a row written before a bot could have more than
+		-- one chat — only its main conversation is, and that is read above.
+		-- Reading "not thread" as a chat here would list a legacy thread.)
+		local seen: { [string]: boolean } = {}
 		for _, c in now.chats do
-			-- (A bot-owned chat is user-facing by its kind; with no kind — a row
-			-- written before a bot could have more than one chat — only its main
-			-- conversation is, and that is added above. Reading "not thread" as
-			-- a chat here would list a legacy thread.)
-			if c.bot == b.id and c.bot_kind == "chat" then
-				add(c)
+			if c.bot == b.id and c.bot_kind == "chat" and c.id ~= b.conversation and not seen[c.id] then
+				seen[c.id] = true
+				table.insert(row.chats, entry(c))
 			end
 		end
 		-- (The row itself speaks for the main conversation, as it did when a
 		-- bot had only that one: its state, its unread count and its threads
 		-- running.)
-		local first = row.chats[1]
-		if first then
-			row.status = first.status
-			row.title = first.title
-			row.subagents = first.subagents
-			row.unread = first.unread
+		if main then
+			row.status = main.status
+			row.title = main.title
+			row.subagents = main.subagents
+			row.unread = main.unread
 		end
 		table.insert(out, row)
 	end
@@ -552,11 +556,13 @@ end)
 --
 -- A chat with nothing said in it yet is a chat the person has not used: `+`
 -- on a bot that already has one opens that chat instead of making another,
--- however often it is pressed (issue #212). Once a chat has a message it
--- counts as used, and the next `+` makes a fresh chat. While the engine is
--- making a chat, a further press opens nothing: its row is not here yet, so
--- asking twice would make two (`NewBotChat` is idempotent only when the
--- caller names the id).
+-- however often it is pressed (issue #212). Only the additional chats count:
+-- the bot's main conversation is the bot's row itself, so an empty one is
+-- never what `+` opens (issue #220). Once a chat has a message it counts as
+-- used, and the next `+` makes a fresh chat. While the engine is making a
+-- chat, a further press opens nothing: its row is not here yet, so asking
+-- twice would make two (`NewBotChat` is idempotent only when the caller names
+-- the id).
 local making: { [string]: boolean } = {}
 local function new_bot_chat(b: any)
 	if making[b.id] then

@@ -23,15 +23,19 @@
 --   BotBranch { bot = fn, chats = fn?, selected = fn?, on_click = fn?,
 --               compact = bool?, on_new_chat = fn?, on_chat = fn? }
 --
--- `BotBranch` is the row and what hangs under it: the chats the person talks
--- to the bot in, its main conversation first (issue #180: a bot is an identity,
--- a chat is a conversation the person has with it). Its `+` makes one more
--- chat (`on_new_chat`); a chat row opens that chat. Threads are execution
--- internals and hang under no row of the sidebar (issue #211): their work is
--- read where it was asked for, in the chat that started them.
+-- `BotBranch` is the row and what hangs under it: the additional chats the
+-- person talks to the bot in (issue #180: a bot is an identity, a chat is a
+-- conversation the person has with it). The bot's main conversation is the
+-- row itself — clicking the bot's row opens it — so it is never a row here
+-- (issue #220): a bot with no additional chat is its row alone, and only the
+-- chats its `+` makes hang under it. Its `+` makes one more chat
+-- (`on_new_chat`); a chat row opens that chat. Threads are execution internals
+-- and hang under no row of the sidebar (issue #211): their work is read where
+-- it was asked for, in the chat that started them.
 --
--- A bot with no chat this device knows draws its row alone (issue #212): no
--- empty branch, no line under it. Its chats sit on the sidebar's one indent
+-- A bot with no additional chat draws its row alone (issue #212): no empty
+-- branch, no line under it — also when its main conversation is here, since
+-- that one is the row (issue #220). Its chats sit on the sidebar's one indent
 -- grid — a step in from the bot, their glyph where a session row's under a
 -- project stands — and every row's words cross the row's own middle, so no
 -- row's text sits above another's (issue #212).
@@ -324,9 +328,10 @@ local function chat_tree(last: () -> boolean): SessionRow.Tree
 	}
 end
 
--- A bot's own row, and under it the chats the person talks to it in (its main
--- conversation first) — issue #180's tree, and chats only (issue #211). The
--- bot's row is where the bot is opened, a chat's where that conversation is.
+-- A bot's own row, and under it the additional chats the person talks to it
+-- in — issue #180's tree, and chats only (issue #211). The bot's row is where
+-- the bot is opened (its main conversation), a chat's where that chat is
+-- (issue #220).
 function M.BotBranch(props: BranchProps): Node
 	local bot = props.bot
 	local compact = props.compact == true
@@ -390,15 +395,14 @@ function M.BotBranch(props: BranchProps): Node
 			indent = function(): number
 				return SessionRow.gutter(tree)
 			end,
+			-- (Which chat is open, by id: the main conversation is no chat row
+			-- here, so this asks only about the ones that hang under the bot,
+			-- issue #220.)
 			selected = if props.open
 				then function(): boolean
 					return (props.open :: any)(c.id)
 				end
-				elseif props.selected
-					then function(): boolean
-						return bot().conversation == c.id and (props.selected :: any)()
-					end
-					else nil,
+				else nil,
 			on_click = if props.on_chat
 				then function()
 					(props.on_chat :: any)(current(c))

@@ -4,14 +4,16 @@
 //! were in could go without its wash — the sidebar read as all rows lit.
 //! Mounted headless on the shell's fixture, whose `fixture.bot_chats` gives
 //! Umi a second chat (issue #211: its chats, and no thread row of any).
+//! The bot's own row is its main conversation — the main chat is no row under
+//! it (issue #220), so the row is what the wash is read on there.
 //!
 //! (What a row paints is how it is seen here: a wash is a colour.)
 
 use zgx::scene::{Color, NodeKind};
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
-/// Umi's own conversation, and the second chat the fixture gives it.
-const MAIN: &str = "#bot-chat-bot-umi";
+/// Umi's own row (its main conversation), and the chat the fixture gives it.
+const MAIN: &str = "#shell-sidebar >> #sidebar-bots >> role:button \"Umi\"";
 const CHAT: &str = "#bot-chat-bot-umi-2";
 
 fn mount() -> TestApp {
