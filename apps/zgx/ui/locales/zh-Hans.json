@@ -51,7 +51,8 @@
       "woke": "已唤醒",
       "woke_long": "已从休眠中唤醒",
       "queued": "待开始",
-      "queued_long": "尚未开始"
+      "queued_long": "尚未开始",
+      "open": "进行中"
     },
     "file_tree": {
       "status": {
@@ -1197,7 +1198,25 @@
       "a_bot": "一个 bot"
     },
     "backstage": {
-      "waiting": "Waiting for {to}'s reply"
+      "waiting": "Waiting for {to}'s reply",
+      "label": "Backstage",
+      "more": "{n, plural, one {# more event} other {# more events}}",
+      "needs_you": "Needs you",
+      "show": "Show details",
+      "hide": "Hide details",
+      "a_thread": "a thread",
+      "a_bot": "a bot",
+      "an_automation": "an automation",
+      "delegation": "Threads woke it",
+      "threads": "{n, plural, one {# thread came back} other {# threads came back}}",
+      "task": {
+        "done": "{title} finished",
+        "failed": "{title} failed",
+        "stopped": "{title} stopped",
+        "input": "{title} asks you",
+        "queued": "{title} is queued",
+        "running": "{title} is still running"
+      }
     },
     "task_chip": {
       "open": "Open task {title}",
@@ -1213,6 +1232,21 @@
     },
     "thread_chip": {
       "open": "Open thread {title}"
+    },
+    "chat": {
+      "collaboration_members": "{n, plural, one {# 个智能体} other {# 个智能体}}",
+      "collaboration_child": "协作会话"
+    },
+    "reply_ref": {
+      "replying_to": "回复 {who}",
+      "the_person": "此人",
+      "the_agent": "智能体",
+      "a_notice": "一条提示",
+      "its_message": "它的消息",
+      "answering": "回复 {who}：{excerpt}",
+      "answer_hint": "回复这条消息",
+      "open": "跳到它所回复的消息",
+      "cancel_reply": "取消回复"
     }
   },
   "settings": {
@@ -4481,31 +4515,5 @@
       "imported_toast": "{count, plural, one {已导入主题} other {已导入 # 个主题}}",
       "imported_body": "它在“你的”中。"
     }
-  },
-  "ds.reply_ref.replying_to": "回复 {who}",
-  "ds.reply_ref.the_person": "此人",
-  "ds.reply_ref.the_agent": "智能体",
-  "ds.reply_ref.a_notice": "一条提示",
-  "ds.reply_ref.its_message": "它的消息",
-  "ds.reply_ref.answering": "回复 {who}：{excerpt}",
-  "ds.reply_ref.answer_hint": "回复这条消息",
-  "ds.reply_ref.open": "跳到它所回复的消息",
-  "ds.reply_ref.cancel_reply": "取消回复",
-  "ds.backstage.label": "Backstage",
-  "ds.backstage.more": "{n, plural, one {# more event} other {# more events}}",
-  "ds.backstage.needs_you": "Needs you",
-  "ds.backstage.show": "Show details",
-  "ds.backstage.hide": "Hide details",
-  "ds.backstage.a_thread": "a thread",
-  "ds.backstage.a_bot": "a bot",
-  "ds.backstage.an_automation": "an automation",
-  "ds.backstage.delegation": "Threads woke it",
-  "ds.backstage.threads": "{n, plural, one {# thread came back} other {# threads came back}}",
-  "ds.backstage.task.done": "{title} finished",
-  "ds.backstage.task.failed": "{title} failed",
-  "ds.backstage.task.stopped": "{title} stopped",
-  "ds.backstage.task.input": "{title} asks you",
-  "ds.backstage.task.queued": "{title} is queued",
-  "ds.backstage.task.running": "{title} is still running",
-  "ds.chat.collaboration_child": "协作会话"
+  }
 }

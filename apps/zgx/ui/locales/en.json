@@ -51,7 +51,8 @@
       "woke": "Woke",
       "woke_long": "Woke from sleep",
       "queued": "Queued",
-      "queued_long": "Queued"
+      "queued_long": "Queued",
+      "open": "Open"
     },
     "file_tree": {
       "status": {
@@ -1213,6 +1214,9 @@
     },
     "thread_chip": {
       "open": "Open thread {title}"
+    },
+    "chat": {
+      "collaboration_members": "{n, plural, one {# bot} other {# bots}}"
     }
   },
   "settings": {

@@ -82,6 +82,48 @@ BotThreads.seed("s2", {
 	},
 })
 
+-- The archive's collaborations (issue #253): an open one, and one the engine
+-- closed — its chat archived with it, so only this ledger still names it.
+BotThreads.seed_collaborations("s2", {
+	{
+		id = "collaboration-1",
+		chat = "k12",
+		host = "ada",
+		hostChat = "s2",
+		title = "Settle the parser's error codes",
+		brief = "Agree on the codes a failed parse reports.",
+		open = true,
+		paused = false,
+		turns = 2,
+		budget = 12,
+		members = {
+			{ id = "ada", name = "Ada", status = "joined" },
+			{ id = "bo", name = "Bo", status = "joined" },
+			{ id = "cy", name = "Cy", status = "invited" },
+		},
+		created = at - 1200,
+		closed = 0,
+	},
+	{
+		id = "collaboration-2",
+		chat = "k13",
+		host = "ada",
+		hostChat = "s2",
+		title = "Audit the docs' examples",
+		brief = "Run every example in the guide.",
+		open = false,
+		paused = false,
+		turns = 4,
+		budget = 12,
+		members = {
+			{ id = "ada", name = "Ada", status = "joined" },
+			{ id = "bo", name = "Bo", status = "joined" },
+		},
+		created = at - 7300,
+		closed = at - 7100,
+	},
+})
+
 return ui.column {
 	w_full = true,
 	h_full = true,
