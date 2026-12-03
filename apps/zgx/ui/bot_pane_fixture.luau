@@ -237,46 +237,53 @@ threads.seed("z1", {
 -- Ada's collaboration threads (issue #159, shown by issue #253): one still
 -- open with three bots in it, one the engine has closed — its chat archived
 -- with it, so the thread ledger never lists it and the row can only come
--- from `ListCollaborations`.
-threads.seed_collaborations("z1", {
-	{
-		id = "collaboration-1",
-		chat = "k12",
-		host = "Ada",
-		hostChat = "z1",
-		title = "Settle the parser's error codes",
-		brief = "Agree on the codes a failed parse reports.",
-		open = true,
-		paused = false,
-		turns = 2,
-		budget = 12,
-		members = {
-			{ id = "Ada", name = "Ada", status = "joined" },
-			{ id = "Bo", name = "Bo", status = "joined" },
-			{ id = "Cy", name = "Cy", status = "invited" },
-		},
-		created = at - 1200,
-		closed = 0,
-	},
-	{
-		id = "collaboration-2",
-		chat = "k13",
-		host = "Ada",
-		hostChat = "z1",
-		title = "Audit the docs' examples",
-		brief = "Run every example in the guide.",
-		open = false,
-		paused = false,
-		turns = 4,
-		budget = 12,
-		members = {
-			{ id = "Ada", name = "Ada", status = "joined" },
-			{ id = "Bo", name = "Bo", status = "joined" },
-		},
-		created = at - 7300,
-		closed = at - 7100,
-	},
-})
+-- from `ListCollaborations`. A test asks for them: their rows stand in the
+-- Running card, which another part's test may want empty.
+ui.command {
+	id = "test.bot_pane_collaborations",
+	title = "Ada's collaboration threads",
+	run = function()
+		threads.seed_collaborations("z1", {
+			{
+				id = "collaboration-1",
+				chat = "k12",
+				host = "Ada",
+				hostChat = "z1",
+				title = "Settle the parser's error codes",
+				brief = "Agree on the codes a failed parse reports.",
+				open = true,
+				paused = false,
+				turns = 2,
+				budget = 12,
+				members = {
+					{ id = "Ada", name = "Ada", status = "joined" },
+					{ id = "Bo", name = "Bo", status = "joined" },
+					{ id = "Cy", name = "Cy", status = "invited" },
+				},
+				created = at - 1200,
+				closed = 0,
+			},
+			{
+				id = "collaboration-2",
+				chat = "k13",
+				host = "Ada",
+				hostChat = "z1",
+				title = "Audit the docs' examples",
+				brief = "Run every example in the guide.",
+				open = false,
+				paused = false,
+				turns = 4,
+				budget = 12,
+				members = {
+					{ id = "Ada", name = "Ada", status = "joined" },
+					{ id = "Bo", name = "Bo", status = "joined" },
+				},
+				created = at - 7300,
+				closed = at - 7100,
+			},
+		})
+	end,
+}
 
 -- Ada's tasks (issue #117, ADR 0022): one walking a workflow, with the two
 -- open threads above doing it, and one already done — the card lists the
