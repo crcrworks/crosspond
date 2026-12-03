@@ -1219,28 +1219,35 @@ pub fn post_card(
 }
 
 /// Repost an automation's card with a new state (`automation`, `paused`,
-/// `ran`), in the bot's own conversation — what a pause from the card or the
-/// sidebar says. The conversation keeps a truthful record of a row the person
-/// changed.
+/// `ran`), in the conversation it was made in — what a pause from the card or
+/// the sidebar says. The conversation keeps a truthful record of a row the
+/// person changed, and it is that conversation's row that changes (issue #268);
+/// a row with no anchor, or whose chat is gone, falls back to the bot's own
+/// conversation.
 pub fn post_card_changed(
     doc_host: &DocHost,
     workspace: &WorkspaceHost,
     row: &Automation,
     card: &str,
 ) {
-    let chat_id = match workspace
-        .bot(&row.bot_id)
-        .ok()
-        .flatten()
-        .and_then(|bot| bot.conversation_chat_id)
-    {
-        Some(chat_id) => chat_id,
-        None => return,
+    let chat_id = match row.chat_id.clone() {
+        Some(chat_id) if matches!(workspace.chat(&chat_id), Ok(Some(_))) => chat_id,
+        _ => match workspace
+            .bot(&row.bot_id)
+            .ok()
+            .flatten()
+            .and_then(|bot| bot.conversation_chat_id)
+        {
+            Some(chat_id) => chat_id,
+            None => return,
+        },
     };
     post_card_in(doc_host, &chat_id, row, card);
 }
 
-/// The card itself, in one chat.
+/// The card itself, in one chat. One automation keeps one row there: a card
+/// already posted says its new state in place (issue #268: "one automation,
+/// one row, everywhere it is listed"), and only the first post appends.
 fn post_card_in(doc_host: &DocHost, chat_id: &str, row: &Automation, card: &str) {
     let handle = match doc_host.open(chat_id) {
         Ok(handle) => handle,
@@ -1250,37 +1257,28 @@ fn post_card_in(doc_host: &DocHost, chat_id: &str, row: &Automation, card: &str)
             return;
         }
     };
-    let entry = card_entry(row, card, Utc::now().timestamp_millis(), &doc_host.device_id());
-    // (Idempotent by entry id: a retried post of *this* change is not written
-    // twice. `push_message` appends unconditionally, so the check is here. The
-    // id carries the automation, the card's state and the row's own
-    // `updated_at`, so two automations each get their card, and a pause or a
-    // resume after it is a card of its own.)
-    let posted = {
-        let entries = handle.doc().read_entries_shared();
-        entries
-            .map(|entries| entries.iter().any(|existing| existing.id == entry.id))
-            .unwrap_or(false)
-    };
-    if posted {
-        return;
+    let id = entry_id(row, card);
+    match handle.doc().set_automation_card(&id, card) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(automation = %row.id, chat = %chat_id, %error,
+                "an automation's card couldn't be updated: posting it anew");
+        }
     }
+    let entry = card_entry(row, card, Utc::now().timestamp_millis(), &doc_host.device_id());
     if let Err(error) = handle.doc().push_message(&entry) {
         tracing::warn!(automation = %row.id, chat = %chat_id, %error,
             "an automation's card couldn't be posted");
     }
 }
 
-/// The card's entry id: the automation, the state it says, and the row's own
-/// `updated_at` (which moves on every change) — so one automation's cards are
-/// distinct rows in order (made, paused, resumed, ran, deleted), and a retried
-/// post of one change is one card.
+/// The card's entry id: the automation, so its card is one row however many
+/// times its state moves (each change rewrites that row), and two automations
+/// of one conversation each keep theirs.
 pub fn entry_id(row: &Automation, card: &str) -> String {
-    format!(
-        "automation-card-{}-{card}-{}",
-        row.id,
-        row.updated_at.timestamp_millis()
-    )
+    let _ = card;
+    format!("automation-card-{}", row.id)
 }
 
 /// The card row: a `system` entry whose only part is the seam (the same shape
@@ -1342,6 +1340,19 @@ fn answering_chat(
         tracing::info!(automation = %row.id, bot = %bot.id,
             "an automation's bot is archived: it fires nothing");
         return Ok(None);
+    }
+    // The conversation it was made in is where it works (issue #268): its runs
+    // report there, and a child thread is that chat's. A chat that is gone,
+    // archived, on another device, or no longer a chat of this bot hands the
+    // run back to the bot's own conversation — the rule a row made before the
+    // anchor had, so such a row fires where it always did.
+    if let Some(anchor) = row.chat_id.clone()
+        && let Ok(Some(chat)) = workspace.chat(&anchor)
+        && chat.is_bot_user_chat_of(&bot)
+        && chat.device_id == device_id
+        && !chat.archived
+    {
+        return Ok(Some((bot, anchor)));
     }
     let Some(chat_id) = bot.conversation_chat_id.clone() else {
         tracing::info!(automation = %row.id, bot = %bot.id,
@@ -1466,6 +1477,7 @@ mod tests {
             bot_id: "ada".into(),
             name: "morning report".into(),
             prompt: "Report yesterday's commits.".into(),
+            chat_id: None,
             trigger: Trigger::Recurring {
                 cron: "0 7 * * *".into(),
                 timezone: "Asia/Tokyo".into(),

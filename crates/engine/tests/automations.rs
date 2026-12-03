@@ -393,11 +393,13 @@ async fn a_bot_makes_a_one_shot_and_it_fires_once() {
     rig.core.shutdown().await;
 }
 
-/// Every automation of a conversation is its own card, and each change to a row
-/// is a card of its own. (A card's entry id used to be the automation's alone,
-/// so a second automation's card was "already posted": never written.)
+/// One automation is one card, and every change to the row moves that card's
+/// words instead of posting a second row that says the same thing another way
+/// (issue #268): a pause, a resume and a delete are read in the row that was
+/// already there. (A card entry id used to carry the state, so a paused and then
+/// resumed automation was three rows.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_automation_gets_a_card_and_each_change_says_it() {
+async fn each_automation_keeps_one_card_and_each_change_moves_it() {
     let rig = Rig::new(tempfile::tempdir().unwrap());
     let chat_id = rig.bot("ada").await;
     // The engine is held: the recurrences fire nothing, so the cards are the
@@ -434,7 +436,7 @@ async fn each_automation_gets_a_card_and_each_change_says_it() {
         "one card each"
     );
 
-    // A pause is a card that says so, and the row it is about.
+    // A pause says so in that automation's own row, and nothing new appears.
     rig.as_agent(
         &chat_id,
         methods::SET_AUTOMATION_PAUSED,
@@ -443,10 +445,14 @@ async fn each_automation_gets_a_card_and_each_change_says_it() {
     .await
     .expect("pause");
     assert_eq!(
-        rig.cards(&chat_id).last().cloned(),
-        Some((first.clone(), "paused".to_string()))
+        rig.cards(&chat_id),
+        vec![
+            (first.clone(), "paused".to_string()),
+            (second.clone(), "automation".to_string()),
+        ],
+        "the pause is the same row, saying the row was paused"
     );
-    // Resuming says it too: a new card, not a rewrite of the pause.
+    // Resuming moves it back, in place.
     rig.as_agent(
         &chat_id,
         methods::SET_AUTOMATION_PAUSED,
@@ -455,10 +461,14 @@ async fn each_automation_gets_a_card_and_each_change_says_it() {
     .await
     .expect("resume");
     assert_eq!(
-        rig.cards(&chat_id).last().cloned(),
-        Some((first.clone(), "automation".to_string()))
+        rig.cards(&chat_id),
+        vec![
+            (first.clone(), "automation".to_string()),
+            (second.clone(), "automation".to_string()),
+        ],
+        "a resume is the pause row, resumed"
     );
-    // And a delete ends the record the conversation keeps.
+    // And a delete ends the record in the row it was about.
     rig.as_agent(
         &chat_id,
         methods::DELETE_AUTOMATION,
@@ -467,12 +477,15 @@ async fn each_automation_gets_a_card_and_each_change_says_it() {
     .await
     .expect("deleteAutomation");
     assert_eq!(
-        rig.cards(&chat_id).last().cloned(),
-        Some((second.clone(), "deleted".to_string()))
+        rig.cards(&chat_id),
+        vec![
+            (first.clone(), "automation".to_string()),
+            (second.clone(), "deleted".to_string()),
+        ],
+        "a delete says it in the row that was deleted"
     );
 
-    // Every card is its own entry: the transcript drops a repeated id, which is
-    // how a second automation's card went missing.
+    // One entry per automation: the transcript keeps one row each.
     let entries = rig
         .core
         .doc_host
@@ -491,7 +504,7 @@ async fn each_automation_gets_a_card_and_each_change_says_it() {
         })
         .map(|entry| entry.id.as_str())
         .collect();
-    assert_eq!(card_ids.len(), 5, "{card_ids:?}");
+    assert_eq!(card_ids.len(), 2, "{card_ids:?}");
     let mut unique = card_ids.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -500,6 +513,119 @@ async fn each_automation_gets_a_card_and_each_change_says_it() {
         card_ids.len(),
         "distinct entry ids: {card_ids:?}"
     );
+    rig.core.shutdown().await;
+}
+
+/// An automation belongs to the conversation that made it (issue #268): a bot
+/// with a second chat sets one up there, and its card, its pause and its run all
+/// stay in that chat instead of appearing in the bot's own conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automation_stays_in_the_chat_that_made_it() {
+    let rig = Rig::new(tempfile::tempdir().unwrap());
+    let main = rig.bot("ada").await;
+    let made = rig
+        .rpc(
+            methods::NEW_BOT_CHAT,
+            json!({ "botId": "ada", "kind": "chat" }),
+        )
+        .await
+        .expect("a second chat with the bot");
+    let side = made["chatId"]
+        .as_str()
+        .or_else(|| made["id"].as_str())
+        .expect("the new chat's id")
+        .to_string();
+
+    let automation = rig
+        .as_agent(
+            &side,
+            methods::CREATE_AUTOMATION,
+            json!({
+                "name": "evening sweep",
+                "prompt": "Say what changed today.",
+                "trigger": { "kind": "recurring", "cron": "0 19 * * *", "timezone": "UTC" },
+                "keepRunning": true,
+            }),
+        )
+        .await
+        .expect("createAutomation from the bot's second chat");
+    let id = automation["id"].as_str().expect("an id").to_string();
+    assert_eq!(
+        automation["chatId"], side,
+        "the engine says which conversation the automation belongs to"
+    );
+
+    // Its card is in that chat, and the bot's own conversation has none.
+    assert_eq!(
+        rig.cards(&side),
+        vec![(id.clone(), "automation".to_string())],
+        "the card is in the chat that made it"
+    );
+    assert!(rig.cards(&main).is_empty(), "and not in the bot's own");
+
+    // A pause says so there, not in the bot's own conversation.
+    rig.as_agent(
+        &side,
+        methods::SET_AUTOMATION_PAUSED,
+        json!({ "automationId": id, "paused": true }),
+    )
+    .await
+    .expect("pause");
+    assert_eq!(
+        rig.cards(&side),
+        vec![(id.clone(), "paused".to_string())],
+        "the pause is in the chat that made it"
+    );
+    assert!(rig.cards(&main).is_empty(), "and not in the bot's own");
+
+    rig.as_agent(
+        &side,
+        methods::SET_AUTOMATION_PAUSED,
+        json!({ "automationId": id, "paused": false }),
+    )
+    .await
+    .expect("resume");
+
+    // A run works in that chat too: a one-shot made there fires, its result
+    // lands in its chat, and its "ran" card is read there.
+    let once = rig
+        .as_agent(
+            &side,
+            methods::CREATE_AUTOMATION,
+            json!({
+                "name": "look at the plants",
+                "prompt": "Say what the plants need.",
+                "trigger": { "kind": "once", "at": soon() },
+                "thread": "main",
+                "keepRunning": true,
+            }),
+        )
+        .await
+        .expect("a one-shot from the bot's second chat");
+    let once_id = once["id"].as_str().expect("an id").to_string();
+    rig.wait_for("the one-shot ran", |rig| {
+        futures::executor::block_on(rig.runs(&once_id))
+            .first()
+            .and_then(|run| run["status"].as_str())
+            == Some("completed")
+    })
+    .await;
+    let runs = rig.runs(&once_id).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0]["chatId"], side,
+        "the run belongs to the chat that made it"
+    );
+    assert_eq!(
+        rig.cards(&side)
+            .iter()
+            .find(|(row, _)| row == &once_id)
+            .map(|(_, card)| card.as_str()),
+        Some("ran"),
+        "and says it ran there: {:?}",
+        rig.cards(&side)
+    );
+    assert!(rig.cards(&main).is_empty(), "the bot's own conversation stays out of it");
     rig.core.shutdown().await;
 }
 
@@ -589,6 +715,7 @@ async fn a_missed_slot_follows_its_policy() {
         bot_id: "ada".into(),
         name: "hourly digest".into(),
         prompt: "Summarise the last hour.".into(),
+        chat_id: None,
         trigger: zeron_proto::Trigger::Recurring {
             cron: "0 * * * *".into(),
             timezone: "UTC".into(),
@@ -688,6 +815,7 @@ async fn a_restart_settles_open_runs_before_anything_fires() {
             bot_id: "ada".into(),
             name: "lost".into(),
             prompt: "old work".into(),
+            chat_id: None,
             trigger: zeron_proto::Trigger::Recurring {
                 cron: "0 * * * *".into(),
                 timezone: "UTC".into(),

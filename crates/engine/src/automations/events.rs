@@ -201,6 +201,7 @@ mod tests {
             bot_id: "ada".into(),
             name: "ci watch".into(),
             prompt: "Look at the failure and say what to do.".into(),
+            chat_id: None,
             trigger: Trigger::Event {
                 source: source.map(str::to_string),
                 filters,
