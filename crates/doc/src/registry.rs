@@ -2040,11 +2040,18 @@ impl RegistryDoc {
     /// real `createChat` upsert — racing behind on the registry channel with
     /// older clocks — still lands its `config`/`title` under per-field LWW
     /// instead of losing them to `Null` deletes.
+    ///
+    /// `bot_id` is the bot whose main conversation this chat is, when one
+    /// names it: the claim is the chat's first row, and the identity (the
+    /// bot's, its home, its MCP surface) is read off the row, so it has to be
+    /// there from the first write — the `createChat` that may still land
+    /// afterwards only confirms it.
     pub fn claim_chat(
         &mut self,
         chat_id: &str,
         cwd: Option<&str>,
         space_id: Option<&str>,
+        bot_id: Option<&str>,
         created_at: DateTime<Utc>,
     ) {
         let mut set = fields([
@@ -2057,6 +2064,15 @@ impl RegistryDoc {
         }
         if let Some(space_id) = space_id {
             set.insert("spaceId".into(), json!(space_id));
+        }
+        if let Some(bot_id) = bot_id {
+            // (A bot's main conversation is a user-facing chat of it — the
+            // one rule `Chat::is_bot_user_chat` reads, from its first row.)
+            set.insert("botId".into(), json!(bot_id));
+            set.insert(
+                "botChatKind".into(),
+                json!(zeron_proto::BotChatKind::Chat.as_str()),
+            );
         }
         self.write(KIND_CHATS, chat_id, OpKind::Upsert, set);
     }

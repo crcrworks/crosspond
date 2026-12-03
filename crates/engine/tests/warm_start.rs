@@ -11,8 +11,8 @@ use futures::stream::BoxStream;
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode,
+    AccessMode, AgentEvent, BotChatKind, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
+    SandboxLevel, SteeringMode,
 };
 
 /// What the fixtures saw.
@@ -948,6 +948,52 @@ async fn a_chat_a_bot_names_is_never_warmed_as_a_plain_chat() {
     assert!(seen.prewarms.is_empty(), "nothing launched before its row");
     assert_eq!(seen.runs.len(), 1);
     assert_eq!(seen.runs[0].0, "", "a runtime of its own");
+}
+
+/// A run whose claim outruns the client's `createChat` (the command plane is
+/// nudged and races the registry channel) for a chat a bot row names: the
+/// claim is the chat's first row, so it carries the bot the conversation's
+/// identity is read from — and the plain runtime parked for the id before the
+/// bot named it is not handed to the bot's run.
+#[tokio::test]
+async fn a_claimed_bot_conversation_is_not_handed_the_plain_warm_start() {
+    let rig = rig(true);
+    assert_eq!(rig.warm(CHAT, "mock-1", true).await["outcome"], "started");
+    rig.make_bot("ada", CHAT).await;
+    let mut request = ask("mock-1", &rig.cwd());
+    request.prompt = "the bot's first message".into();
+    // No `createChat`: the run's claim makes the row.
+    rig.rpc(
+        "QueueCommand",
+        serde_json::json!({ "chatId": CHAT, "command": { "kind": "run", "messageId": "m-first", "request": serde_json::to_value(request).unwrap() } }),
+    )
+    .await;
+    wait_for("the bot's first run", || {
+        !rig.seen.lock().unwrap().runs.is_empty()
+    })
+    .await;
+    let key = {
+        let seen = rig.seen.lock().unwrap();
+        assert_eq!(seen.discarded, vec![seen.prewarms[0].0.clone()]);
+        assert_eq!(seen.runs.len(), 1);
+        assert_eq!(seen.runs[0].0, "", "a runtime of its own");
+        seen.prewarms[0].0.clone()
+    };
+    assert!(key.starts_with(CHAT));
+    // The row the claim wrote is the bot's from its first write.
+    let row = rig
+        .core
+        .workspace
+        .chat(CHAT)
+        .unwrap()
+        .expect("the claimed row");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(row.bot_chat_kind, Some(BotChatKind::Chat));
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some("~/.zeron/bots/ada"),
+        "the bot's home, not a scratch folder"
+    );
 }
 
 /// A chat warmed as a plain new chat, which a bot then names as its
