@@ -11,6 +11,9 @@
   the verdict a separate context's write) and
   [0028](0028-one-stage-several-independent-executions.md) (which made a child's
   report the join's input).
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  the verdict row also records the thread and the reviewer subbot that wrote
+  it, which is what makes the identity structural (issue #240).
 
 ## Context
 

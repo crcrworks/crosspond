@@ -8,6 +8,10 @@
   #162)
 - Builds on: 0022 (a task holds the threads), 0021 (a task's stage), 0016 (the
   bot's own pane), 0015 (a bot's threads are child chats)
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  the chips and the pane's Tasks card hold their mechanism; the task detail's
+  read becomes the woven timeline of the implement and review threads (issue
+  #242).
 
 ## Context
 

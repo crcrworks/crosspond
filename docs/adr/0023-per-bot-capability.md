@@ -10,6 +10,10 @@
   home), [0015](0015-settings-bot.md) (Settings is the machine-operable
   settings surface), [0020](0020-thread-first-bot-coordination.md) (a bot's
   threads act as the bot).
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  the attachment and its ceiling stay on the bot; the subbot holds the narrower
+  set a run is stamped with, so a read-only reviewer is least capability by
+  construction (issue #239).
 
 ## Context
 

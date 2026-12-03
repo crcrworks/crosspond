@@ -7,6 +7,10 @@
 - Issue: [#46](https://github.com/crcrworks/crosspond/issues/46)
 - Amended by: [0023](0023-a-capped-loop-edge-refuses-the-crossing-past-its-limit.md)
   (a declared `limit` on a loop edge is now enforced, not only reported)
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
+  a template declares the roles a stage needs; `implement` and `review` run in
+  separate subbot threads, and the judgment arrives as the reviewer's verdict
+  (issue #240).
 
 ## Context
 
