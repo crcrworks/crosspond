@@ -1,24 +1,14 @@
 -- The model registry as the app reads it (`ListModelRegistry`,
--- crates/engine/src/rpc/model_registry.rs, ADR 0021): the purpose labels a
--- bot's threads may be started on. An entry is a label in the person's words
+-- crates/engine/src/rpc/model_registry.rs, ADR 0021, ADR 0046): the device's
+-- **model catalog**. An entry is a name in the person's words
 -- (`implementation`, `review`, `japanese`) plus the agent, model and effort it
 -- means; shared entries (no bot) are every bot's, and a bot's own wins over a
--- shared one with the same label.
---
--- One label is reserved: `default` (issue #78) is the fallback a bot's threads
--- run when a spawn names no purpose, or names one nothing answers. It is an
--- entry like the others — the bot's own default wins over the shared one, and
--- the engine checks what it names — but it is not a purpose, so the pages show
--- it on its own rather than in the label list.
+-- shared one with the same name. A subbot's model configuration picks from
+-- here; an entry no longer names what a thread runs (issue #243).
 --
 --   models.now:get()        { state = "looking" | "ready" | "failed", entries }
 --   models.load()           read them again (the page's first look, and after
 --                           a write)
---   models.of_bot(bot)      what that bot may start a thread on: shared entries
---                           and its own, by label
---   models.purposes_of_bot(bot)  the same, without the default
---   models.default_of(bot)  the default that answers it: `{ entry, scope }`,
---                           `scope` being "bot" (its own) or "shared"
 --   models.bot_default      the device's shared **bot default** (issue #85):
 --                           the binding an unpinned bot's own conversation
 --                           runs; nil when the person set none (the agent's
@@ -36,7 +26,7 @@
 -- store holds no rule of its own: the engine is the one that decides.
 --
 -- An entry: `{ id, label, bot?, harness, model?, reasoning? }` (`bot`: whose
--- own arrangement it is; nil, a shared preset).
+-- own arrangement it is; nil, a shared one).
 
 local M = {}
 
@@ -60,15 +50,6 @@ M.now = ui.shared("models.registry", { state = "looking", entries = {} } :: Now)
 -- The device's shared bot default (issue #85): what a bot whose own binding
 -- pins no model runs in its conversation. nil: the agent's own default does.
 M.bot_default = ui.shared("models.bot_default", nil :: Binding?)
-
--- The reserved label of the fallback entry (issue #78).
-M.DEFAULT = "default"
-
--- Whether an entry is the scope's default rather than a purpose (the engine
--- stores it in this one spelling, however it was typed).
-function M.is_default(e: Entry): boolean
-	return string.lower(e.label) == M.DEFAULT
-end
 
 -- The engine's row as this store keeps it (`botId` in, `bot` out).
 local function entry(row: any): Entry
@@ -100,70 +81,6 @@ function M.load()
 	end, function()
 		M.now:set({ state = "failed", entries = M.now:peek().entries })
 	end)
-end
-
--- What `bot` may start a thread on: every shared entry and its own, by label
--- (a bot's own wins, as the engine resolves it).
-function M.of_bot(bot: string?): { Entry }
-	if bot == nil or bot == "" then
-		return {}
-	end
-	local out: { Entry } = {}
-	for _, e in M.now:get().entries do
-		if e.bot == nil then
-			table.insert(out, e)
-		end
-	end
-	for _, e in M.now:get().entries do
-		if e.bot == bot then
-			table.insert(out, e)
-		end
-	end
-	return out
-end
-
--- The purpose labels `bot` may start a thread on: every shared entry and its
--- own, by label (a bot's own wins, as the engine resolves it), without the
--- default — that has its own row on both pages.
-function M.purposes_of_bot(bot: string?): { Entry }
-	local out: { Entry } = {}
-	for _, e in M.of_bot(bot) do
-		if not M.is_default(e) then
-			table.insert(out, e)
-		end
-	end
-	return out
-end
-
--- The shared default entry (every bot's, unless the bot has one of its own),
--- nil when none is set.
-function M.shared_default(): Entry?
-	for _, e in M.now:get().entries do
-		if e.bot == nil and M.is_default(e) then
-			return e
-		end
-	end
-	return nil
-end
-
--- The default entry `bot`'s threads fall back to: the bot's own first, then the
--- shared one — the order the engine resolves a spawn in. `scope` says which it
--- was, so a page can tell an override from an inheritance; nil when the person
--- set neither, which leaves a thread on the bot's binding.
-function M.default_of(bot: string?): { entry: Entry, scope: string }?
-	if bot == nil or bot == "" then
-		return nil
-	end
-	for _, e in M.now:get().entries do
-		if e.bot == bot and M.is_default(e) then
-			return { entry = e, scope = "bot" }
-		end
-	end
-	local shared = M.shared_default()
-	if shared then
-		return { entry = shared, scope = "shared" }
-	end
-	return nil
 end
 
 -- One entry as a person reads it: its agent and model, and its effort when it

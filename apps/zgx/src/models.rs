@@ -1,5 +1,7 @@
-//! The model registry, for Settings → Bots and a bot's own pane (ADR 0021,
-//! issue #33): the purpose labels a bot's threads may be started on.
+//! The model registry, for Settings → Bots (ADR 0021, issue #33): the device's
+//! model catalog — the entries a subbot's model configuration picks from (ADR
+//! 0046). An entry no longer routes a thread: a thread runs the subbot it was
+//! started as (issue #243).
 //!
 //!   models.list                        `{ entries }` (shared and per-bot)
 //!   models.set { id?, label, botId, harness, model?, reasoning? }
@@ -15,7 +17,7 @@
 //! refused by name (`SetModelRegistryEntry`), and its words are what the page
 //! shows. A bot's own entry wins over a shared one with the same label, so the
 //! scope names whose arrangement is written (none: a shared preset every bot
-//! may name).
+//! may use).
 //!
 //! This is the app's door to the same calls a bot makes with `register_model`
 //! (`crates/mcp/src/tools.rs`): everything Settings → Bots does is on the IPC

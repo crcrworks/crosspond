@@ -1802,22 +1802,20 @@
     },
     "bots": {
       "title": "机器人",
-      "description": "这个配置档认识的所有机器人：它自己回合使用的模型，以及它的会话可以按用途启动的模型。",
+      "description": "此配置档认识的所有机器人：它们自己对话所用的模型。",
       "terms": "机器人 智能体 模型 会话 设置",
       "defaults": {
         "title": "默认值",
-        "terms": "默认 回退 机器人 线程 模型 未固定",
-        "description": "整个设备的两项设置，位于所有机器人之上：机器人自身模型为「Agent 默认」时运行什么，以及线程没有匹配的用途标签时运行什么。",
+        "terms": "默认 回退 机器人 模型 未固定时",
+        "description": "整个设备的一项设置，位于每个机器人之上：当机器人自己的模型是“代理默认”时，它运行什么。",
         "bot": "机器人默认模型",
         "bot_description": "自身模型为「Agent 默认」的机器人运行它——从下一轮开始，无需重启。机器人固定的模型优先；这里留空则由该 agent 自己的默认决定。",
         "bot_none": "Agent 默认",
-        "bot_failed": "机器人默认值未能更改",
-        "thread": "线程默认模型",
-        "thread_description": "线程未指定用途、或指定的用途无人应答时运行什么——也就是线程模型注册表中那个共享的 `default` 条目。用途标签优先，其次是机器人自己的默认值，再次是这里，最后是机器人自身的模型；这里留空时，未知用途会按名字被拒绝，并列出已注册的标签。"
+        "bot_failed": "机器人默认值未能更改"
       },
       "table": {
         "title": "所有机器人",
-        "description": "机器人自己的回合使用它的模型；它的会话使用派生时指定的模型，没指定时用机器人的模型。",
+        "description": "机器人自己的对话运行它的模型；线程运行它启动时所作为的子机器人的模型。",
         "terms": "模型 智能体 机器人 选择 批量",
         "hint": "选择一个机器人来改它的模型；选择多个可以一次设置同一个模型。"
       },
@@ -1830,42 +1828,25 @@
         "for_selected": "所选机器人的模型",
         "failed": "模型没有改变"
       },
-      "threads": {
-        "none": "没有会话模型",
-        "by_default": "没有用途标签：它的会话按默认（{model}）启动"
-      },
-      "default": {
-        "title": "默认会话模型",
-        "terms": "默认 回退 没有用途时的会话模型",
-        "description": "会话在启动时没有指定用途，或指定的用途无人应答时所用的模型。用途标签优先，其次是这个机器人自己的默认，再其次是共享默认；两者都没有时用它自己的模型，未知的用途则在没有任何默认时按名字拒绝，并列出已注册的标签。",
-        "model": "默认模型",
-        "none": "未设置",
-        "everyone": "所有机器人",
-        "everyone_description": "共享默认：所有没有自己默认的机器人都回退到它。",
-        "own": "这个机器人自己的默认——优先于共享默认。",
-        "shared": "继承共享默认（{model}）。",
-        "inherits_binding": "任何地方都没有默认：它的会话用它自己的模型。",
-        "failed": "默认没有改变"
-      },
       "everyone": "所有机器人",
       "none": "这里还没有内容。",
-      "thread_models": {
-        "title": "会话模型",
-        "description": "机器人的会话可以按用途名启动：共享的属于所有机器人，机器人自己的同名条目优先。",
-        "terms": "注册表 用途 标签 实现 评审 日语 派生",
-        "failed": "会话模型没有改变",
-        "remove": "删除 {label}"
-      },
       "add": {
-        "title": "添加会话模型",
-        "description": "用你的话起的名字，以及它的会话使用的模型。",
-        "label": "用途",
+        "title": "添加目录条目",
+        "description": "用你的话起的名字，以及它对应的模型——子机器人的模型配置从这里挑选。",
+        "name": "名称",
         "placeholder": "implementation",
         "model": "模型",
         "choose": "选择模型",
         "scope": "归属",
         "action": "添加",
-        "failed": "会话模型没有添加"
+        "failed": "条目未添加"
+      },
+      "catalog": {
+        "title": "模型目录",
+        "description": "这台设备上的模型，按用途命名。子机器人（subbot）的模型配置从这里挑选；条目本身不决定线程运行什么。",
+        "terms": "registry catalog 模型 目录 条目 implementation review japanese",
+        "failed": "条目未更改",
+        "remove": "删除 {label}"
       }
     },
     "devices": {
@@ -3897,8 +3878,7 @@
         "bot_row": "模型"
       },
       "model_part": {
-        "bot": "机器人",
-        "thread": "会话"
+        "bot": "机器人"
       },
       "mcp": {
         "summary": "{connected}/{total} 已连接",
@@ -3917,33 +3897,6 @@
         "placeholder": "机器人的名称",
         "save": "保存",
         "failed": "名称没有改变"
-      },
-      "threads": {
-        "default": "默认",
-        "default_unset": "未设置",
-        "default_failed": "默认没有改变",
-        "presets": "用途标签",
-        "empty": "无",
-        "scope_bot": "这个机器人",
-        "scope_shared": "所有机器人",
-        "scope_this_bot": "仅 {name}",
-        "scope": "给谁的",
-        "overridden": "已覆盖",
-        "preset_none": "代理默认",
-        "preset_model": "预设模型",
-        "preset_choose": "选择模型",
-        "preset_failed": "“{label}”没有改变",
-        "rename": "重命名 {label}",
-        "rename_failed": "“{label}”没有重命名",
-        "remove": "删除 {label}",
-        "remove_failed": "“{label}”没有删除",
-        "add": "添加用途标签",
-        "add_action": "添加",
-        "add_failed": "用途标签没有添加",
-        "label": "用途",
-        "label_placeholder": "review",
-        "save": "保存",
-        "cancel": "取消"
       },
       "tasks": "Tasks",
       "tasks_empty": "No task yet.",
@@ -3964,8 +3917,7 @@
         "title": "角色",
         "note": "每个角色的工作在对应子机器人自己的线程里运行。没有指定子机器人的角色，由这个机器人自己的 worker 运行。",
         "worker": "Worker—机器人本身",
-        "failed": "这个角色没有改成",
-        "legacy_note": "用途标签为你命名的线程指定模型；角色决定谁来行动，两者分开理解。"
+        "failed": "这个角色没有改成"
       }
     }
   },

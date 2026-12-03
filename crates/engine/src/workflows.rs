@@ -700,8 +700,9 @@ pub struct NewRun {
 }
 
 /// One child a fan-out builds: the chat the engine made for it, what it was
-/// told, whether it was built read-only, the checkout it runs in (issue #89,
-/// #143), and — when the caller named one — the model it runs (issue #142).
+/// told, whether it was built read-only, and the checkout it runs in (issue #89,
+/// #143). It runs the parent's configuration: a child no longer names a model
+/// (issue #243).
 #[derive(Debug, Clone)]
 pub struct NewChildSlot {
     pub label: String,
@@ -712,15 +713,6 @@ pub struct NewChildSlot {
     /// caller's own shell work.
     pub cwd: Option<String>,
     pub brief: String,
-    /// The model the child's config was built on, resolved by the caller
-    /// through the registry. `None` inherits the parent's configuration.
-    pub model: Option<String>,
-    /// The registry entry that model came from (its purpose label).
-    pub model_label: Option<String>,
-    /// The name the caller asked for when the registry's `default` answered it
-    /// instead: `None` when the name resolved, so a label that did not is on the
-    /// row rather than inferred.
-    pub model_requested: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1594,9 +1586,6 @@ impl WorkflowStore {
                         slot: index as u32 + 1,
                         label: child.label.trim().to_string(),
                         chat_id: child.chat_id.trim().to_string(),
-                        model: child.model,
-                        model_label: child.model_label,
-                        model_requested: child.model_requested,
                         read_only: child.read_only,
                         cwd: child.cwd,
                         brief: child.brief.trim().to_string(),
@@ -3269,9 +3258,6 @@ skill: procedure.md
                 read_only: true,
                 cwd: None,
                 brief: format!("verify it, as {label}"),
-                model: None,
-                model_label: None,
-                model_requested: None,
             })
             .collect()
     }

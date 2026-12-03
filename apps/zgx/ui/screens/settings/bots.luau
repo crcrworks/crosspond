@@ -1,8 +1,10 @@
 --!strict
 -- Settings → Bots: every bot this profile knows, side by side — the model its
--- own turns run (its binding, ADR 0011/0021), and the purpose labels its
--- threads may be started on (the model registry, ADR 0021, issue #33) — with
--- room to retune one bot, or several at once.
+-- own turns run (its binding, ADR 0011/0021) — with room to retune one bot, or
+-- several at once; and this device's model catalog (the model registry, ADR
+-- 0021, issue #33), which a subbot's model configuration picks from (ADR 0046).
+-- The catalog no longer routes a thread (issue #243): a thread runs the subbot
+-- it was started as.
 --
 -- The pane on a bot's conversation (screens/panel/bot_info, ADR 0016) is the
 -- per-bot view of the same rows; this page is the cross-bot one. Both write
@@ -39,8 +41,7 @@ M.TITLE = "Bots"
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
-	{ key = "default", title = ui.t("settings.bots.default.title"), terms = ui.t("settings.bots.default.terms") },
-	{ key = "thread_models", title = ui.t("settings.bots.thread_models.title"), terms = ui.t("settings.bots.thread_models.terms") },
+	{ key = "catalog", title = ui.t("settings.bots.catalog.title"), terms = ui.t("settings.bots.catalog.terms") },
 })
 
 -- Which bots are selected for a bulk change, by id (nothing: none).
@@ -48,14 +49,14 @@ local selected = ui.state("settings_bots_selected", {} :: { [string]: boolean })
 -- Bumped after a bulk pick, its picker (which holds no value of its own: what
 -- it applies went to the bots) goes back to saying what to do.
 local bulk_at = ui.state("settings_bots_bulk", 0)
--- The add form's fields: a purpose, the model it means (and the reasoning it
+-- The add form's fields: a name, the model it means (and the reasoning it
 -- names, where that model declares one), and whose it is ("" every bot's).
 local new_label = ui.state("settings_bots_new_label", "")
 local new_model = ui.state("settings_bots_new_model", "")
 local new_effort = ui.state("settings_bots_new_effort", nil :: string?)
 local new_scope = ui.state("settings_bots_new_scope", "")
 local adding = ui.state("settings_bots_adding", false)
--- (A purpose the engine refused, under its field.)
+-- (An entry the engine refused, under its field.)
 local add_error = ui.state("settings_bots_add_error", "")
 
 local function agent_label(harness: string?): string
@@ -235,27 +236,9 @@ local function model_picker(id: string): Node
 	}
 end
 
--- The purpose labels a bot's threads may be named, as the row says them. With
--- none, the row says what its threads start on instead: the default, when one
--- is set, else the bot's own model.
-local function thread_models(bot: string): string
-	local labels: { string } = {}
-	for _, e in models.purposes_of_bot(bot) do
-		table.insert(labels, e.label)
-	end
-	if #labels > 0 then
-		return table.concat(labels, " · ")
-	end
-	local default = models.default_of(bot)
-	if default then
-		return ui.t("settings.bots.threads.by_default", { model = models.describe(default.entry) }):get()
-	end
-	return ui.t("settings.bots.threads.none"):get()
-end
-
 -- A bot's row: the box that selects it for a bulk change, its face, who it is,
--- its thread-usable labels, and its own model. (`now` is the bot as the list
--- holds it, so a rename or a new binding shows without the page rebuilding.)
+-- and its own model. (`now` is the bot as the list holds it, so a rename or a
+-- new binding shows without the page rebuilding.)
 local function bot_row(bot: sessions.Bot, now: State<sessions.Bot>): Node
 	return ds.Settings.Row {
 		lead = ui.row {
@@ -285,7 +268,7 @@ local function bot_row(bot: sessions.Bot, now: State<sessions.Bot>): Node
 			local live = now:get()
 			local device = device_name(live.device)
 			local where = if device then ` · {device}` else ""
-			return `@{live.handle}{where} · {thread_models(live.id)}`
+			return `@{live.handle}{where}`
 		end,
 		control = model_picker(bot.id),
 	}
@@ -379,90 +362,6 @@ local function trail(): Node
 	}
 end
 
--- The default thread model (issue #78): what a bot's threads fall back to
--- when the spawn names no purpose, or names one nothing answers. One picker
--- for every bot (the shared default) and one per bot (its own, which wins):
--- the per-bot picker is empty when the bot has none of its own, and its row
--- says what it inherits instead, so an override and an inheritance are never
--- confused. "Not set" deletes that scope's entry and lets the next scope
--- (or the bot's own model) answer again.
-local function default_picker(bot: string?, id: string?): Node
-	local scope = if bot and bot ~= "" then bot else nil
-	-- The entry this picker writes and clears: its own for a bot, the shared one
-	-- for the every-bot row. (A bot's picker does not show the shared default it
-	-- inherits — the row's description says that instead.)
-	local function mine(): models.Entry?
-		if scope == nil then
-			return models.shared_default()
-		end
-		local found = models.default_of(scope)
-		return if found and found.scope == "bot" then found.entry else nil
-	end
-	local function failed(err: any)
-		toast.show {
-			title = ui.t("settings.bots.default.failed"):get(),
-			body = said(err),
-			tone = "danger",
-		}
-	end
-	-- A refused pick goes back to what is stored, so the picker only ever
-	-- shows a default the engine kept.
-	local function refused(revert: (() -> ())?)
-		return function(err: any)
-			failed(err)
-			if revert then
-				revert()
-			end
-			models.load()
-		end
-	end
-	local function write(value: string, effort: string?, revert: (() -> ())?)
-		if value == "" then
-			local entry = mine()
-			-- (Nothing to clear at this scope: the inherited one is not this
-			-- row's to remove.)
-			if entry then
-				models.remove(entry.id, entry.bot):after(function()
-					models.load()
-				end, refused(revert))
-			end
-			return
-		end
-		local m = catalog_model(value)
-		if m == nil then
-			return
-		end
-		models.set({
-			label = models.DEFAULT,
-			bot = scope,
-			harness = m.harness or "",
-			model = declared(m.harness, value),
-			reasoning = effort,
-		}):after(function()
-			models.load()
-		end, refused(revert))
-	end
-	return ds.ModelSetting {
-		id = id or if scope then `settings-bots-default-{scope}` else "settings-bots-default-shared",
-		model = function(): string
-			local entry = mine()
-			return if entry and entry.model then wired(entry) else ""
-		end,
-		effort = function(): string?
-			return level_of(mine())
-		end,
-		none = ui.t("settings.bots.default.none"),
-		label = ui.t("settings.bots.default.model"),
-		harnesses = harnesses,
-		models = catalog_models,
-		loading = catalog_loading,
-		on_write = write,
-		on_clear = function(revert: (() -> ())?)
-			write("", nil, revert)
-		end,
-	}
-end
-
 -- The device's shared **bot default** (issue #85): the binding a bot whose
 -- own binding pins no model runs in its conversation — above the agent's own
 -- default, under a bot's pinned model. The engine resolves it on every turn,
@@ -523,47 +422,20 @@ local function bot_default_picker(): Node
 	}
 end
 
--- What a bot's row says about its default: its own (an override), the shared
--- one it inherits, or none at all (its own model answers a thread).
-local function default_note(bot: string): string
-	local found = models.default_of(bot)
-	if found == nil then
-		return ui.t("settings.bots.default.inherits_binding"):get()
-	end
-	if found.scope == "bot" then
-		return ui.t("settings.bots.default.own"):get()
-	end
-	return ui.t("settings.bots.default.shared", { model = models.describe(found.entry) }):get()
-end
-
--- One bot's default row: its picker writes its own entry, and the row says
--- whether that is what its threads run or the shared default is.
-local function default_row(bot: sessions.Bot, _i: number, now: State<sessions.Bot>): Node
-	return ds.Settings.Row {
-		label = function(): string
-			return now:get().name
-		end,
-		description = function(): string
-			return default_note(bot.id)
-		end,
-		control = default_picker(bot.id),
-	}
-end
-
 local function remove_entry(entry: models.Entry)
 	models.remove(entry.id, entry.bot):after(function()
 		models.load()
 	end, function(err: any)
 		toast.show {
-			title = ui.t("settings.bots.thread_models.failed"):get(),
+			title = ui.t("settings.bots.catalog.failed"):get(),
 			body = said(err),
 			tone = "danger",
 		}
 	end)
 end
 
--- One registry entry: its purpose, what it means and whose it is, and the way
--- to delete it.
+-- One catalog entry: its name, what it means and whose it is, and the way to
+-- delete it.
 local function entry_row(entry: models.Entry): Node
 	local scope = if entry.bot then (if bot_of(entry.bot) then (bot_of(entry.bot) :: any).name else entry.bot) else ui.t("settings.bots.everyone"):get()
 	local reasoning = if entry.reasoning then ` · {entry.reasoning}` else ""
@@ -575,7 +447,7 @@ local function entry_row(entry: models.Entry): Node
 		control = ds.IconButton {
 			id = `settings-bots-remove-{entry.id}`,
 			icon = "trash-bin-minimalistic",
-			label = ui.t("settings.bots.thread_models.remove", { label = entry.label }),
+			label = ui.t("settings.bots.catalog.remove", { label = entry.label }),
 			size = "sm",
 			tone = "quiet",
 			on_click = function()
@@ -585,9 +457,9 @@ local function entry_row(entry: models.Entry): Node
 	}
 end
 
--- Adding a purpose label: its words, the model it means (its agent comes with
--- the model) and whose arrangement it is. The engine checks the pick, so a
--- model this device does not offer is refused there, not guessed here.
+-- Adding an entry: its name, the model it means (its agent comes with the
+-- model) and whose arrangement it is. The engine checks the pick, so a model
+-- this device does not offer is refused there, not guessed here.
 local function add_entry()
 	local label = new_label:get()
 	local value = new_model:get()
@@ -632,7 +504,7 @@ local function add_row(): Node
 				w_full = true,
 				ds.TextField {
 					value = new_label,
-					label = ui.t("settings.bots.add.label"),
+					label = ui.t("settings.bots.add.name"),
 					placeholder = ui.t("settings.bots.add.placeholder"),
 					error = add_error,
 				},
@@ -697,15 +569,12 @@ local function nothing(): Node
 	return ds.Settings.Row { label = ui.t("settings.bots.none") }
 end
 
--- The registry's purpose entries, as `SetModelRegistryEntry` answered them
--- last (a shared one first, then each bot's own). The default has its own
--- section above, so it is not repeated here.
+-- The catalog, as `SetModelRegistryEntry` answered it last (the shared entries
+-- first, then each bot's own).
 local entries = ui.computed(function(): { models.Entry }
 	local out: { models.Entry } = {}
 	for _, e in models.now:get().entries do
-		if not models.is_default(e) then
-			table.insert(out, e)
-		end
+		table.insert(out, e)
 	end
 	return out
 end)
@@ -735,9 +604,9 @@ function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
 		description = ui.t("settings.bots.description"),
-		-- The two device-wide defaults, above every per-bot row: the obvious
-		-- place to say what "not pinned" means (issue #85). One card, apart
-		-- from the bots table, because these are not one bot's settings.
+		-- The device-wide default, above every per-bot row: the obvious place to
+		-- say what "not pinned" means (issue #85). One card, apart from the bots
+		-- table, because it is not one bot's setting.
 		ds.Settings.Section {
 			title = ui.t("settings.bots.defaults.title"),
 			description = ui.t("settings.bots.defaults.description"),
@@ -748,11 +617,6 @@ function M.view(): Node
 						label = ui.t("settings.bots.defaults.bot"),
 						description = ui.t("settings.bots.defaults.bot_description"),
 						control = bot_default_picker(),
-					},
-					ds.Settings.Row {
-						label = ui.t("settings.bots.defaults.thread"),
-						description = ui.t("settings.bots.defaults.thread_description"),
-						control = default_picker(nil, "settings-bots-default-thread"),
 					},
 				}
 			),
@@ -782,35 +646,10 @@ function M.view(): Node
 			),
 		},
 		ds.Settings.Section {
-			title = ui.t("settings.bots.default.title"),
-			description = ui.t("settings.bots.default.description"),
+			title = ui.t("settings.bots.catalog.title"),
+			description = ui.t("settings.bots.catalog.description"),
 			search.anchor(
-				"default",
-				ui.column {
-					w_full = true,
-					gap = "$space.2",
-					-- (The every-bot row and the Defaults card's thread picker write the
-					-- same shared `default` entry: one storage, two doors.)
-					ds.Settings.Group {
-						ds.Settings.Row {
-							label = ui.t("settings.bots.default.everyone"),
-							description = ui.t("settings.bots.default.everyone_description"),
-							control = default_picker(nil),
-						},
-						ds.Settings.Each(sessions.bots, default_row, {
-							key = function(bot: sessions.Bot): string
-								return bot.id
-							end,
-						}),
-					},
-				}
-			),
-		},
-		ds.Settings.Section {
-			title = ui.t("settings.bots.thread_models.title"),
-			description = ui.t("settings.bots.thread_models.description"),
-			search.anchor(
-				"thread_models",
+				"catalog",
 				ui.column {
 					w_full = true,
 					gap = "$space.2",

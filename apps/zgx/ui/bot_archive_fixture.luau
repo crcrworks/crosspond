@@ -13,7 +13,6 @@ ds.setup()
 
 local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
-local models = require("@account/models")
 local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
 
@@ -45,10 +44,8 @@ chat_store.catalog:set(({
 		{ value = "claude-code/opus-4.5", label = "Opus 4.5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
 	},
 }) :: any)
-models.seed({
-	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
-	{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
-})
+-- (The model registry is no longer the pane's: a thread runs the model of the
+-- subbot it was started as, issue #243.)
 
 -- Ada's threads as the engine lists them, oldest first: two still open, one
 -- long settled. Created in an order that is not their titles', so a list

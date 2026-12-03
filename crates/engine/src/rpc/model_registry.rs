@@ -1,13 +1,16 @@
-//! The model registry on the IPC: the purpose labels a thread may be started on
-//! (design 3.7.5, issue #33).
+//! The model registry on the IPC: the device's model catalog (design 3.7.5,
+//! issue #33).
 //!
 //! The registry is a *choice set* over the harness catalog, not a second
 //! catalog: an entry names a harness, a model and an effort, all of which must be
 //! what this device actually offers — checked at registration with the same
-//! `check_binding` a bot's binding goes through — and checked again when a spawn
-//! names the entry, because a model can leave a catalog after it was registered.
-//! Nothing is guessed and nothing is substituted: a refusal names the entry and
-//! what the harness offers instead.
+//! `check_binding` a bot's binding goes through. Nothing is guessed and nothing is
+//! substituted: a refusal names the entry and what the harness offers instead.
+//!
+//! It no longer routes a thread (ADR 0046, issue #243): a thread runs the subbot
+//! it was started as, and the subbot's model configuration picks from this
+//! catalog. What remains here is the person's saved arrangement — listed, written
+//! and deleted — plus the device's shared bot default (issue #85, ADR 0026).
 //!
 //! **Registration is open to the person and to bots.** An app can drive the
 //! same calls a bot's `register_model` tool uses (settings work is delegated to
@@ -57,8 +60,8 @@ impl EngineRpc {
     }
 
     /// `ListModelRegistry {}` → `{entries}`: every entry, shared and per-bot, by
-    /// label. Read-only, and the same for every caller: what a thread may be
-    /// started as is not a secret (the spawn gate is what narrows it).
+    /// label. Read-only, and the same for every caller: the device's catalog is
+    /// not a secret.
     pub(super) fn list_model_registry(&self, _params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let entries = self.model_registry()?.list();
         RpcReply::value(&serde_json::json!({ "entries": entries }))
@@ -71,13 +74,6 @@ impl EngineRpc {
     /// one is added and the engine mints its id. `model` and `reasoning` are
     /// optional in the same sense a binding's are: absent means *the harness's
     /// own default*, never a guess.
-    ///
-    /// One label is **reserved**: `default` (in any case or spacing, stored in
-    /// that one spelling) is the registry's fallback, not a purpose (issue
-    /// #78): a thread started with no purpose, or with one nothing answers,
-    /// runs the default of its bot's scope — the bot's own first, then the
-    /// shared one. It is one entry like the others, so it is checked the same
-    /// way and two scopes hold at most one each.
     ///
     /// Refused by name: an empty label, a harness this device does not run, a
     /// model or effort level that harness does not declare, and (for an agent) a
@@ -199,8 +195,6 @@ impl EngineRpc {
 
     /// `DeleteModelRegistryEntry {entry}` → the entry that went: `entry` names
     /// one by id, a unique id prefix, or its label (in the caller's scope).
-    /// Threads already started keep running what they were started on; only a
-    /// later spawn naming this entry is refused.
     ///
     /// An agent deletes within its own scope (shared entries, and its own
     /// bot's), naming another bot's refused by name; the settings bot names a

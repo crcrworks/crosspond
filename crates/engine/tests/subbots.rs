@@ -881,27 +881,6 @@ async fn creation_and_configuration_refuse_by_name() {
         .expect_err("no such subbot");
     assert!(unknown.contains("ghost"), "{unknown}");
 
-    // A purpose label and a subbot decide different things about a run; naming
-    // both is refused rather than one silently winning.
-    rig.create_subbot(json!({
-        "subbotId": "ada-reviewer",
-        "name": "reviewer",
-        "scope": "own",
-        "ownerBotId": "ada",
-    }))
-    .await
-    .expect("createSubbot");
-    let both = rig
-        .spawn(json!({
-            "botId": "ada",
-            "brief": "review the fix",
-            "subbot": "reviewer",
-            "model": "review",
-        }))
-        .await
-        .expect_err("a subbot decides its own model");
-    assert!(both.contains("reviewer"), "{both}");
-
     // The worker is the bot: a memory policy on it would be a second memory for
     // the same identity, so it is refused by name — while `inherit`, which is
     // what it already does, is accepted as a no-op.

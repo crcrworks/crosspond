@@ -82,13 +82,6 @@ impl EngineRpc {
             title: Option<String>,
             #[serde(default)]
             project: Option<String>,
-            // The purpose-labelled model this thread runs instead of the bot's
-            // binding (design 3.7.5, issue #33): one of the registry's entries,
-            // named by id, a unique id prefix, or its label. Absent falls back
-            // to the scope's default entry, and with none set it inherits the
-            // bot's binding (issue #78).
-            #[serde(default)]
-            model: Option<String>,
             // Where it runs (issue #90, ADR 0030): the account's device to place
             // the thread on, by id, a unique id prefix, or its name. Absent is
             // the default and today's behavior — the parent conversation's
@@ -102,10 +95,23 @@ impl EngineRpc {
             // existed, so an unconfigured bot spawns as it always did.
             #[serde(default)]
             subbot: Option<String>,
+            // The per-thread model choice #33 added is gone (issue #243): a
+            // thread runs the subbot it was started as, and the subbot's model
+            // configuration decides. A caller that still names one is refused
+            // by name rather than quietly given a model it did not ask for.
+            #[serde(default)]
+            model: Option<String>,
             #[serde(default, alias = "chatId")]
             parent_chat_id: Option<String>,
         }
         let mut p: Params = super::parse_params(params)?;
+        if p.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+            return Err(RpcError::BadParams(
+                "a spawn no longer names a model: a thread runs the subbot it is started as, \
+                 so set that subbot's model (ConfigureSubbot) and name the subbot"
+                    .into(),
+            ));
+        }
         // An agent starts a thread as the bot whose conversation it is running
         // in, never as another bot (the token names the chat; this is the
         // engine's own reading of it, not something the caller asserts). The
@@ -117,9 +123,7 @@ impl EngineRpc {
         }
         let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
         let thread = self
-            .start_thread(
-                &bot, &parent, p.brief, p.title, p.project, p.model, p.device, p.subbot,
-            )
+            .start_thread(&bot, &parent, p.brief, p.title, p.project, p.device, p.subbot)
             .await?;
         RpcReply::value(&thread)
     }
@@ -275,14 +279,12 @@ impl EngineRpc {
     /// and the durable row the supervisor sends.
     ///
     /// `StartTask` starts its thread through this too, so a task's thread is an
-    /// ordinary thread — the same limits, the same send, the same model choice,
-    /// the same result turn — and the task adds only the container around it.
+    /// ordinary thread — the same limits, the same send, the same model — and
+    /// the task adds only the container around it.
     ///
-    /// `model` is the per-thread override #33 added (a registry entry's label or
-    /// id), and #78's fallback: `None` takes the scope's `default` entry when
-    /// one is registered (the bot's own first, then the shared one), and the
-    /// bot's own binding when none is; a name nothing answers is answered by
-    /// the default when there is one, and refused by name when there is not.
+    /// What it runs is the subbot's model configuration (ADR 0046): the subbot
+    /// named here, or the bot's `worker`, which inherits the bot's binding. A
+    /// spawn no longer names a registry entry (issue #243).
     pub(super) async fn start_thread(
         &self,
         bot: &Bot,
@@ -290,7 +292,6 @@ impl EngineRpc {
         brief: String,
         title: Option<String>,
         project: Option<String>,
-        model: Option<String>,
         // Where it runs (issue #90): the device the spawn named, else the
         // parent's own. `StartTask` names none — a task's thread is local
         // unless its spawn says otherwise.
@@ -341,19 +342,6 @@ impl EngineRpc {
         // an empty home and reporting work it never had.
         let subbot = self.resolve_subbot(&bot, subbot.as_deref())?;
         let distinctive = !subbot.is_worker();
-        // What a run uses (ADR 0046): the subbot's model configuration decides —
-        // the parent's binding when it inherits, its own when it does not — so a
-        // purpose label and a subbot that pins a model are refused together
-        // rather than one silently winning. A `worker` that inherits is the bot
-        // itself, so it keeps answering to a label as every thread did.
-        let decides_model = distinctive || !subbot.model.inherit_parent;
-        if decides_model && model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
-            return Err(RpcError::Failed(format!(
-                "subbot {} decides what it runs: set its model on the subbot, and leave `model` \
-                 off the spawn",
-                subbot.name.trim()
-            )));
-        }
         if distinctive && subbot.device_id != placement {
             return Err(RpcError::Failed(format!(
                 "subbot {} has its home on {}: a thread running as it runs there — place the \
@@ -430,57 +418,10 @@ impl EngineRpc {
             }
             (None, None) => None,
         };
-        // What it runs (issue #33, issue #78): the bot's own binding, or the
-        // entry the caller named — and, when nothing was named or nothing
-        // answers the name, the scope's default (the bot's own default first,
-        // then the shared one). The choice set is closed — an entry that is not
-        // registered is refused by name (never treated as a model id) unless a
-        // default answers it — and what the entry names is checked against
-        // this device's catalog again, because a model can leave a harness's
-        // catalog after it was registered. Refusing is the whole point: a
-        // thread silently running on something else would be a lie about where
-        // the work went. A default whose model has left the catalog is refused
-        // too, rather than falling back to the bot's binding.
-        let (binding, label, model_entry_id, model_requested) = match self.doc_host.model_registry() {
-            Some(registry) => {
-                let resolved = registry
-                    .resolve_spawn(&bot.id, model.as_deref())
-                    .map_err(failed)?;
-                match resolved.entry {
-                    Some(entry) => {
-                        self.check_binding(&entry.binding()).await?;
-                        (
-                            entry.binding(),
-                            Some(entry.label.clone()),
-                            Some(entry.id.clone()),
-                            resolved.requested,
-                        )
-                    }
-                    None => (bot.backend.clone(), None, None, None),
-                }
-            }
-            // No registry wired: a name has nothing to resolve against, and a
-            // spawn naming nothing is the bot's binding as before.
-            None => match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-                Some(_) => {
-                    return Err(RpcError::Failed(
-                        "this engine has no model registry wired: start the thread on the bot's binding (omit `model`)"
-                            .into(),
-                    ))
-                }
-                None => (bot.backend.clone(), None, None, None),
-            },
-        };
-        let (binding, label, model_entry_id, model_requested) = if decides_model {
-            (
-                crate::subbots::binding(&subbot, &bot).map_err(failed)?,
-                None,
-                None,
-                None,
-            )
-        } else {
-            (binding, label, model_entry_id, model_requested)
-        };
+        // What it runs (ADR 0046): the subbot's model configuration decides —
+        // the parent's binding when it inherits (the `worker`, and every subbot
+        // nobody configured), its own when it does not.
+        let binding = crate::subbots::binding(&subbot, &bot).map_err(failed)?;
         let child_chat_id = crate::new_id();
         // The child is the bot's: that binding is the child's config, its folder
         // is the project's checkout (the named one, else the parent's — the
@@ -536,9 +477,6 @@ impl EngineRpc {
             brief,
             harness: binding.harness,
             model: binding.model.clone(),
-            label,
-            model_entry_id,
-            model_requested,
             reasoning: binding.reasoning,
             workspace,
             subbot_id: distinctive.then(|| subbot.id.clone()),

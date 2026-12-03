@@ -813,8 +813,8 @@ return ui.component(function(props: Props): Node
 	type Owned = { model: Model, option: Option }
 	-- (A model's options are a chat's: the picker keeps a choice of each only
 	-- in the `options` state it is given. A setting holds a model and its
-	-- reasoning alone — a bot's binding, a purpose label, a default — so there
-	-- it shows no option rows at all: a pick would have nowhere to go.)
+	-- reasoning alone — a bot's binding, a catalog entry, a subbot's model — so
+	-- there it shows no option rows at all: a pick would have nowhere to go.)
 	local owned = ui.computed(function(): { Owned }
 		local m = current()
 		local out: { Owned } = {}

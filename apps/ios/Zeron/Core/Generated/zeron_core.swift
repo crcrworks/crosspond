@@ -8591,10 +8591,6 @@ public struct BotThreadSummary: Equatable, Hashable {
     public var harness: String?
     public var model: String?
     /**
-     * The purpose label it was started as, when a registry entry named one.
-     */
-    public var label: String?
-    /**
      * The linked project it worked in; `None` = the bot's home.
      */
     public var workspace: BotThreadWorkspace?
@@ -8623,9 +8619,6 @@ public struct BotThreadSummary: Equatable, Hashable {
          * The child chat — the thread itself (an ordinary `SessionRow`).
          */childChatId: String, deviceId: String, title: String, brief: String, harness: String?, model: String?, 
         /**
-         * The purpose label it was started as, when a registry entry named one.
-         */label: String?, 
-        /**
          * The linked project it worked in; `None` = the bot's home.
          */workspace: BotThreadWorkspace?, 
         /**
@@ -8645,7 +8638,6 @@ public struct BotThreadSummary: Equatable, Hashable {
         self.brief = brief
         self.harness = harness
         self.model = model
-        self.label = label
         self.workspace = workspace
         self.status = status
         self.createdAtMs = createdAtMs
@@ -8679,7 +8671,6 @@ public struct FfiConverterTypeBotThreadSummary: FfiConverterRustBuffer {
                 brief: FfiConverterString.read(from: &buf), 
                 harness: FfiConverterOptionString.read(from: &buf), 
                 model: FfiConverterOptionString.read(from: &buf), 
-                label: FfiConverterOptionString.read(from: &buf), 
                 workspace: FfiConverterOptionTypeBotThreadWorkspace.read(from: &buf), 
                 status: FfiConverterString.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
@@ -8699,7 +8690,6 @@ public struct FfiConverterTypeBotThreadSummary: FfiConverterRustBuffer {
         FfiConverterString.write(value.brief, into: &buf)
         FfiConverterOptionString.write(value.harness, into: &buf)
         FfiConverterOptionString.write(value.model, into: &buf)
-        FfiConverterOptionString.write(value.label, into: &buf)
         FfiConverterOptionTypeBotThreadWorkspace.write(value.workspace, into: &buf)
         FfiConverterString.write(value.status, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)

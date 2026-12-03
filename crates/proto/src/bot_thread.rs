@@ -100,27 +100,9 @@ pub struct BotThread {
     pub harness: HarnessId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The registry entry the spawn named, if any: the purpose label the thread
-    /// was started as ("review", "implementation") — or the reserved default
-    /// label (`default`, issue #78) when the fallback answered. Kept so the
-    /// thread's row says *why* it runs that model, and so a person reading the
-    /// list sees the arrangement, not just the id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// The registry row that ran, when one did: its id, so the row says exactly
-    /// which arrangement it was (shared, or this bot's own) and does not have
-    /// to be guessed from a label two scopes may both hold.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_entry_id: Option<String>,
-    /// The name the spawn asked for when the default answered instead of it
-    /// (issue #78): absent when `label` is what was asked for, and when nothing
-    /// was named at all. A person reading the row can tell a label that
-    /// resolved from one that did not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_requested: Option<String>,
-    /// The effort the thread runs with, when it was given its own (a registry
-    /// entry that pins one). Absent: the model's or the harness's default, the
-    /// same reading `BotBinding::reasoning` has.
+    /// The effort the thread runs with, when it was given its own (the subbot's
+    /// model configuration, or its parent's binding). Absent: the model's or the
+    /// harness's default, the same reading `BotBinding::reasoning` has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<crate::ReasoningLevel>,
     /// Where it ran: the checkout it worked in (design 3.6's override) — the
@@ -307,9 +289,6 @@ mod tests {
             brief: "fix the failing test".into(),
             harness: HarnessId::Mock,
             model: None,
-            label: None,
-            model_entry_id: None,
-            model_requested: None,
             reasoning: None,
             workspace: None,
             subbot_id: None,

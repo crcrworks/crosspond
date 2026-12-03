@@ -168,7 +168,7 @@ const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread, when
 
 const WORKFLOW_VERDICT_DESCRIPTION: &str = "Record the verdict of the stage this review thread was opened for. `verdict` is `advance` if it is complete against the frozen criteria, `loopBack` if it needs another round, `escalate` if it cannot be judged here or the person has to decide. Read the deliverables in full first — the run's artifacts are files, and their summaries are not a substitute. `reason` is what you checked and what you found, and `inputs` names the deliverables the verdict rests on. `scores` is the rubric itself: one row per acceptance criterion you can judge, each with the `criterion`, a `pass` (true/false) or a 0-100 `score`, and a `note` saying what you found — so the ledger shows what was scored instead of a sentence claiming it was. Leave `scores` out only when the criteria cannot be scored one by one, and say why in `reason`. This is a review thread's one write: it does not edit or advance the run, and a verdict counts only from the run's recorded review thread — one from the thread that did the work is refused by name.";
 
-const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` names the checkout it runs in (make the worktree yourself); omitted, it runs in this chat's cwd. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again. A child may name a `model` — a registered purpose label or entry id — so one fan-out can run several models (arena runners, reviewers per model) and the ledger records which each child ran on; a name nothing answers takes the registry's `default` when one is set, and the row keeps both the entry that ran and the name you asked for. Asking again for the same stage and visit returns the children already built: a model named the second time does not retune a child that is already running.";
+const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` names the checkout it runs in (make the worktree yourself); omitted, it runs in this chat's cwd. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again. Asking again for the same stage and visit returns the children already built.";
 
 const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the parent whose fan-out you are one child of. Call it once, when the work is done or stopped: `outcome` is `succeeded` (you produced the work), `failed` (you could not) or `cancelled`; `status` is `pass` (nothing outstanding), `issues` (you found things the parent has to read) or `blocked` (you could not finish); `findings` lists what you found, one item each, so the parent joins them without re-reading your prose; `reason` says what you did or what stopped you; `content` is the work itself — the change, the findings, the evidence — not a promise to write it. The engine writes it to the parent run's own directory and records it against your child row, and the parent's join reads it with the other children's reports. This is your one write: you cannot move the run, record deliverables, judge it or fan it out — the parent joins and moves, and independence is what makes your report worth reading.";
 
@@ -176,11 +176,11 @@ const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the
 /// conversation (a plain chat has no bot to report back to), and described with
 /// the boundary and brief discipline the engine states in the bot's prompt
 /// (issue 67: threads are the default place for work, not only for large tasks).
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Acknowledge the work in one line, start the thread, then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. Name a `model` (a registered purpose label such as `implementation` or `review`) when the work should run on a different model than the thread it would otherwise get: leave it out and the thread runs the registered `default` (yours, then the shared one), or your own binding when none is set. The registry is what your person set up; a label nothing answers takes the default, and is refused by name only when there is none. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Acknowledge the work in one line, start the thread, then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. What the thread runs is the `subbot` it runs as (leave it out for your `worker`, which is you); a subbot's model configuration picks from the device's model catalog, so name the subbot rather than a model. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
 
 
-const MODEL_ENTRIES_DESCRIPTION: &str = "The registered model entries: purpose labels (`implementation`, `review`, `japanese`) your person or you set up, each naming an agent, a model and an effort, plus one reserved `default` entry per scope (yours, then the shared one) that is the fallback for threads started without a purpose or with one nothing answers. They are the closed choice set a `create_thread` may run on: a label that is not here is refused rather than guessed, so read this before naming one. Shared presets and your own are listed together.";
-const REGISTER_MODEL_DESCRIPTION: &str = "Register a purpose label for `create_thread` to run on — or retune one by registering its label again. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a thread silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it, except the reserved `default`: that entry is what a thread runs when the spawn names no purpose or names one nothing answers, so registering it changes the fallback for every thread in its scope — say so. Registering a label without `botId` makes a shared preset every bot may name — say so, since it changes what the others can be started on. `remove` deletes one entry, and threads already running keep what they were started on.";
+const MODEL_ENTRIES_DESCRIPTION: &str = "The device's model catalog: entries (`implementation`, `review`, `japanese`) your person or you set up, each naming an agent, a model and an effort. They are what a subbot's model configuration picks from — a subbot runs on its own entry, or on yours when it inherits — so this is not a list of what a thread may be started on: a thread runs the subbot it was started as. Shared presets and your own are listed together.";
+const REGISTER_MODEL_DESCRIPTION: &str = "Register an entry in the device's model catalog — or retune one by registering its label again. This is what a subbot's model configuration picks from (set a subbot's model with the subbot tools); it does not choose what a thread runs. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a subbot silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it. Registering a label without `botId` makes a shared preset every bot may use — say so, since it changes what the others can pick from. `remove` deletes one entry, and a subbot already configured on it keeps what it holds.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
 const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
@@ -253,8 +253,9 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // thread's (issue #47, ADR 0022). Offered only where the engine
             // stamps the bot's identity, exactly like `create_thread`.
             START_TASK | TASKS | UPDATE_TASK => own.is_some(),
-            // The purpose labels a thread can be started on are the bot's
-            // own choice set (issue #33): offered where a thread can start.
+            // The device's model catalog is the bot's own choice set (issue
+            // #33): offered where a thread can start, and a subbot's model
+            // configuration picks from it (issue #243).
             MODEL_ENTRIES | REGISTER_MODEL => own.is_some(),
             // An automation wakes a bot: only a bot's own conversation
             // holds them (ADR 0017).
@@ -854,7 +855,7 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["start", "join", "record", "abandon"], "description": "`start` (default): build the children and send them their briefs. `join`: collect them once they have reported. `record`: write down that one child failed or was cancelled, for a child that cannot report for itself. `abandon`: give up on the rest on the record, with a reason." },
-                    "children": { "type": "array", "description": "For start: two or more independent children, each with its own `label` (how the join names it) and `brief` (what it is to do, self-contained — it sees none of the others' work).", "items": { "type": "object", "properties": { "label": { "type": "string", "description": "Unique within the fan-out, e.g. `verifier-a`." }, "brief": { "type": "string", "description": "The one thing this child does, self-contained." }, "readOnly": { "type": "boolean", "description": "Default true: a read-only child cannot edit what it checks. `false` lets it edit within this chat's sandbox — for parallel implementation, not for review." }, "cwd": { "type": "string", "description": "The checkout this child runs in, e.g. a worktree you made for it with `git worktree add`. Omitted: this chat's cwd, as before." }, "model": { "type": "string", "description": "A registered purpose label or id: this child runs on it instead of this chat's model. Different children may name different entries — that is what makes a fan-out several models rather than several copies of one. A name nothing answers takes the registry's `default` when one is set; the row keeps both the entry that ran and the name you asked for." } }, "required": ["label", "brief"] } },
+                    "children": { "type": "array", "description": "For start: two or more independent children, each with its own `label` (how the join names it) and `brief` (what it is to do, self-contained — it sees none of the others' work).", "items": { "type": "object", "properties": { "label": { "type": "string", "description": "Unique within the fan-out, e.g. `verifier-a`." }, "brief": { "type": "string", "description": "The one thing this child does, self-contained." }, "readOnly": { "type": "boolean", "description": "Default true: a read-only child cannot edit what it checks. `false` lets it edit within this chat's sandbox — for parallel implementation, not for review." }, "cwd": { "type": "string", "description": "The checkout this child runs in, e.g. a worktree you made for it with `git worktree add`. Omitted: this chat's cwd, as before." } }, "required": ["label", "brief"] } },
                     "join": { "type": "string", "enum": ["all", "any", "quorum"], "description": "For start: how the children must end for the stage to move. `all` (default): every child succeeded. `any`: one success is enough. `quorum`: `quorum` successes are." },
                     "quorum": { "type": "integer", "description": "For start with `join: \"quorum\"`: how many children must succeed." },
                     "child": { "type": "string", "description": "For record: the child whose outcome this is — its label (as `workflow_state` → `fanout` lists it), its id or its chat." },
@@ -887,9 +888,8 @@ fn catalog() -> Vec<ToolDef> {
                     "brief": { "type": "string", "description": "The whole task, one paragraph: what to achieve and how you will know it is done. Link existing state instead of copying it." },
                     "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the thread then works in that checkout instead of your home. Code work belongs in a checkout; leave it out to work here." },
-                    "model": { "type": "string", "description": "One of the registered model entries (its purpose label, or its id): the thread then runs that instead of the default. Leave it out to run the default thread model when one is registered (yours, then the shared one), and your own binding when none is. An unknown label takes the default; with no default it is refused, and no other model is ever swapped in." },
                     "device": { "type": "string", "description": "One of your person's other computers (`list_devices`, its id or name), when the work has to happen on that machine — the files are there, or the checkout is. The thread then runs there (its own worktree is made there) and its result still comes back here. Leave it out to run on this device. A device that is offline, a phone or a Cloud machine is refused now, not queued." },
-                    "subbot": { "type": "string", "description": "The identity this thread runs as: one of your subbots (its id, or its name) — your own, a shared one, or your `worker`. Leave it out to run as your `worker`, which is what a thread always was. A subbot has its own model configuration, memory and folder, and is never wider than you: an unknown subbot, one that is retired, another bot's own, and one whose home is on another device are each refused by name. A subbot decides what it runs, so name either `subbot` or `model`, not both." }
+                    "subbot": { "type": "string", "description": "The identity this thread runs as: one of your subbots (its id, or its name) — your own, a shared one, or your `worker`. Leave it out to run as your `worker`, which is what a thread always was. A subbot has its own model configuration, memory and folder, and is never wider than you: an unknown subbot, one that is retired, another bot's own, and one whose home is on another device are each refused by name. A subbot decides what it runs." }
                 },
                 "required": ["brief"]
             }),
@@ -905,7 +905,6 @@ fn catalog() -> Vec<ToolDef> {
                     "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
-                    "model": { "type": "string", "description": "One of the registered model entries (its purpose label, or its id): the task's thread then runs that instead of the default. Leave it out to run the default thread model when one is registered, and your own binding when none is." }
                 },
                 "required": ["title", "brief"]
             }),
@@ -5169,6 +5168,24 @@ mod tests {
             .expect("join");
         assert_eq!(joined["joined"], true, "{joined}");
 
+        // A child that still names a `model` is the real engine's to refuse by
+        // name (ADR 0054, issue #243) — so this boundary has to hand it over
+        // rather than drop it: a serde field this struct lacks would make the
+        // refusal unreachable. This engine is a mock and accepts it.
+        tools
+            .call(
+                WORKFLOW_FANOUT,
+                json!({
+                    "action": "start",
+                    "children": [
+                        { "label": "verifier-a", "brief": "check the diff", "model": "review" },
+                        { "label": "verifier-b", "brief": "run the suite" },
+                    ],
+                }),
+            )
+            .await
+            .expect("the mock engine takes what it is sent");
+
         // The parent records a child that cannot report for itself. The join
         // and advance refusals, the skill and ADR 0028 all tell this chat to do
         // it, so the chat's own tool list has to be able to: `record` is the
@@ -5269,6 +5286,18 @@ mod tests {
         assert_eq!(
             by_method(methods::START_WORKFLOW_FAN_OUT)["children"][1]["cwd"],
             json!(null)
+        );
+        // The name a parent still asks for travels, so the engine can refuse it
+        // by name instead of the fan-out quietly running on this chat's model.
+        let named = writes
+            .iter()
+            .rev()
+            .find(|(method, _)| method == methods::START_WORKFLOW_FAN_OUT)
+            .map(|(_, params)| params.clone())
+            .expect("the second start");
+        assert_eq!(
+            named["children"][0]["model"], "review",
+            "a named model is the engine's to refuse, not this crate's to drop"
         );
         let reported = writes
             .iter()
@@ -6726,6 +6755,16 @@ mod tests {
             .expect("the agent guard admits a bot's own thread");
         assert_eq!(started["thread"]["childChatId"], "chat-child-9");
         assert!(started["note"].as_str().unwrap().contains("end your turn"));
+        // A caller that still names a `model` reaches the engine's refusal by
+        // name (ADR 0054, issue #243): the field travels, so the boundary does
+        // not silently ignore what a thread no longer takes. This engine is a
+        // mock and starts the thread anyway.
+        bot.call(
+            "create_thread",
+            json!({ "brief": "fix the parser", "model": "review" }),
+        )
+        .await
+        .expect("the mock engine takes what it is sent");
         let writes = world.writes.lock().unwrap();
         let (method, params) = writes
             .iter()
@@ -6736,6 +6775,21 @@ mod tests {
         // bot. The guard also pins the request to the calling chat.
         assert!(params.get("botId").is_none(), "{params}");
         assert_eq!(params["brief"], "fix the failing parser test");
+        assert_eq!(
+            params["model"],
+            json!(null),
+            "a spawn that names none says so"
+        );
+        let named = writes
+            .iter()
+            .rev()
+            .find(|(method, _)| method == methods::SPAWN_BOT_THREAD)
+            .map(|(_, params)| params.clone())
+            .expect("the second spawn");
+        assert_eq!(
+            named["model"], "review",
+            "a named model is the engine's to refuse, not this crate's to drop"
+        );
         drop(writes);
 
         // A brief that says nothing is refused by the tool itself, on any
@@ -6820,7 +6874,6 @@ mod tests {
                     "brief": "Make it accept the sample file.",
                     "workflow": "development",
                     "criteria": ["the importer accepts the sample file"],
-                    "model": "review",
                 }),
             )
             .await
@@ -6837,10 +6890,19 @@ mod tests {
             json!(["the importer accepts the sample file"]),
             "the criteria go out with the task, as given"
         );
+
+        // A task that still names a `model` reaches the engine's refusal by
+        // name (ADR 0054, issue #243) — the field is not silently dropped here.
+        ada.call(
+            START_TASK,
+            json!({ "title": "named", "brief": "the same work", "model": "review" }),
+        )
+        .await
+        .expect("the mock engine takes what it is sent");
         assert_eq!(
             world.writes.lock().unwrap().last().unwrap().1["model"],
             json!("review"),
-            "the per-thread model choice reaches the engine with the task (#33)"
+            "a named model is the engine's to refuse, not this crate's to drop"
         );
 
         // The list, newest first, and narrowed by id or title.
@@ -6874,8 +6936,9 @@ mod tests {
         );
     }
 
-    /// The registry is machine-operable, not UI-only: a bot lists the labels it
-    /// may start a thread on and registers one for itself (issue #33).
+    /// The catalog is machine-operable, not UI-only: a bot lists the entries and
+    /// registers one for itself (issue #33). It no longer names what a thread
+    /// runs (issue #243) — a subbot's model configuration picks from it.
     #[tokio::test]
     async fn a_bot_lists_and_registers_model_entries() {
         let world = Arc::new(World::default());

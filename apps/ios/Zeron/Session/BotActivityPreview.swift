@@ -81,9 +81,9 @@ final class BotActivityPreviewController: UIViewController {
     private static let now = Int64(Date().timeIntervalSince1970 * 1000)
 
     static let threads: [BotThreadSummary] = [
-        BotThreadSummary(threadId: "t1", botId: "b1", parentChatId: "c0", parentTurnId: "u1", childChatId: "c1", deviceId: "d1", title: "zgx ui tests", brief: "Run the shell's UI tests", harness: "codex", model: nil, label: nil, workspace: nil, status: "running", createdAtMs: now - 12 * 60_000, settledAtMs: nil, resultTurnId: nil),
-        BotThreadSummary(threadId: "t2", botId: "b1", parentChatId: "c0", parentTurnId: "u1", childChatId: "c2", deviceId: "d1", title: "cargo check", brief: "Check the workspace", harness: "codex", model: nil, label: nil, workspace: nil, status: "awaitingInput", createdAtMs: now - 4 * 60_000, settledAtMs: nil, resultTurnId: nil),
-        BotThreadSummary(threadId: "t3", botId: "b1", parentChatId: "c0", parentTurnId: "u2", childChatId: "c3", deviceId: "d1", title: "desktop task pane", brief: "Port the chip row", harness: "claude", model: nil, label: nil, workspace: nil, status: "queued", createdAtMs: now - 60_000, settledAtMs: nil, resultTurnId: nil),
+        BotThreadSummary(threadId: "t1", botId: "b1", parentChatId: "c0", parentTurnId: "u1", childChatId: "c1", deviceId: "d1", title: "zgx ui tests", brief: "Run the shell's UI tests", harness: "codex", model: nil, workspace: nil, status: "running", createdAtMs: now - 12 * 60_000, settledAtMs: nil, resultTurnId: nil),
+        BotThreadSummary(threadId: "t2", botId: "b1", parentChatId: "c0", parentTurnId: "u1", childChatId: "c2", deviceId: "d1", title: "cargo check", brief: "Check the workspace", harness: "codex", model: nil, workspace: nil, status: "awaitingInput", createdAtMs: now - 4 * 60_000, settledAtMs: nil, resultTurnId: nil),
+        BotThreadSummary(threadId: "t3", botId: "b1", parentChatId: "c0", parentTurnId: "u2", childChatId: "c3", deviceId: "d1", title: "desktop task pane", brief: "Port the chip row", harness: "claude", model: nil, workspace: nil, status: "queued", createdAtMs: now - 60_000, settledAtMs: nil, resultTurnId: nil),
     ]
 
     static let tasks: [TaskSummary] = [

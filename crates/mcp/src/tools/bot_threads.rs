@@ -34,11 +34,6 @@ pub(super) struct CreateThreadArgs {
     /// the thread then runs in that checkout instead of the bot's home. The
     /// engine refuses a project the bot is not linked to, by name.
     project: Option<String>,
-    /// One of the registered model entries (its label, id, or a unique id
-    /// prefix): the thread then runs that model instead of the bot's binding
-    /// (issue #33). The engine refuses a name the registry does not hold and a
-    /// model this device's harness does not offer — never a substitution.
-    model: Option<String>,
     /// One of the account's other computers (`list_devices`), when the work has
     /// to run there (issue #90): the thread is hosted by that device, so its
     /// engine runs the brief and its worktree is made there, while the result
@@ -51,9 +46,14 @@ pub(super) struct CreateThreadArgs {
     /// prefix, or its name. Omitted is the `worker`, which is what a thread
     /// always was. The engine refuses a subbot this bot may not use, a retired
     /// one, and one whose home is on another device, each by name; a subbot's
-    /// own model configuration decides what the thread runs, so `model` cannot
-    /// be named alongside it.
+    /// own model configuration decides what the thread runs (ADR 0046).
     subbot: Option<String>,
+    /// Not offered in the schema and not used: a thread runs the subbot it is
+    /// started as, so its model is that subbot's configuration (ADR 0054).
+    /// Kept here so a caller that still names one reaches the engine's refusal
+    /// by name — with where the choice now lives — instead of being dropped by
+    /// serde.
+    model: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -63,7 +63,7 @@ pub(super) struct BotThreadStatusArgs {
 
 #[derive(Deserialize, Default)]
 pub(super) struct RegisterModelArgs {
-    /// The purpose label: the free-form nickname a spawn names (`implementation`,
+    /// The name of the entry in the device's model catalog (`implementation`,
     /// `review`). Registering a label that already exists retunes that entry.
     label: String,
     /// The agent it runs on (`list_harnesses`). Required unless `remove`.
@@ -110,9 +110,9 @@ impl Tools {
                     "brief": brief,
                     "title": args.title,
                     "project": args.project,
-                    "model": args.model,
                     "device": args.device,
                     "subbot": args.subbot,
+                    "model": args.model,
                 }),
             )
             .await?;
@@ -122,8 +122,8 @@ impl Tools {
         }))
     }
 
-    /// The registered purpose labels — the closed choice set a `create_thread`
-    /// may name in `model` (issue #33). Shared presets and this bot's own.
+    /// The device's model catalog: the entries a subbot's model configuration
+    /// picks from (ADR 0046). Shared presets and this bot's own.
     pub(super) async fn model_entries(&self) -> anyhow::Result<Value> {
         let reply = self
             .zeron
@@ -131,11 +131,11 @@ impl Tools {
             .await?;
         Ok(json!({
             "entries": reply["entries"],
-            "note": "These are the labels a `create_thread` may run on (`model`). One learns a label by its purpose, not its model id: the engine refuses a label the registry does not hold.",
+            "note": "The catalog a subbot's model configuration picks from (set a subbot's model with the subbot tools). It does not name what a thread runs: a thread runs the subbot it was started as.",
         }))
     }
 
-    /// Register (or retune) a purpose label, or remove one.
+    /// Register (or retune) a model catalog entry, or remove one.
     pub(super) async fn register_model(&self, args: RegisterModelArgs) -> anyhow::Result<Value> {
         let label = args.label.trim();
         anyhow::ensure!(!label.is_empty(), "a model entry needs a label");

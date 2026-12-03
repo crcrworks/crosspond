@@ -8,6 +8,10 @@ resolves through), 0028 (one stage, several independent executions)
 Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) — a
   role is filled by a subbot and the subbot configures its model; the registry
   is the catalog that configuration picks from (issues #239, #243).
+Superseded in part by: [0054](0054-the-registry-is-a-catalog-not-a-router.md) —
+  a fan-out child names no `model` at all (the row's `model` / `modelLabel` /
+  `modelRequested` and the resolution below are gone); a child runs the work
+  chat's configuration, and naming a model is refused by name (issue #243).
 
 ## Context
 

@@ -361,16 +361,16 @@ pub mod methods {
     /// first — what the queue owes a bot (a restart, a busy chat, an engine
     /// that was down when the turn was written).
     pub const LIST_BOT_TURNS: &str = "ListBotTurns";
-    /// `SpawnBotThread {botId, brief, title?, project?, model?, device?,
-    /// subbot?}` → the thread row: start a child thread of a bot's
-    /// conversation. The child is an
-    /// ordinary chat on the bot's device, carrying `botId` (identity and
+    /// `SpawnBotThread {botId, brief, title?, project?, device?, subbot?}` →
+    /// the thread row: start a child thread of a bot's conversation. The child
+    /// is an ordinary chat on the bot's device, carrying `botId` (identity and
     /// `MEMORY.md`, never `BOTS.md`), parented by the bot's conversation, and
-    /// configured with the bot's binding — unless `model` names a registered
-    /// model entry (its label, id, or a unique id prefix), which the thread then
-    /// runs instead; the bot's own binding is not touched. An entry that is not
-    /// registered, one whose model this device no longer offers, and another
-    /// bot's own entry are each refused by name, never substituted (ADR 0021). `project` names one of the bot's linked projects (id, a
+    /// configured with the binding of the subbot it runs as (ADR 0046). There is
+    /// no `model` to name: a thread runs the subbot it was started as, so its
+    /// model is that subbot's own configuration, and a call that still passes
+    /// `model` — the registry routing ADR 0021 added — is refused by name with
+    /// where the choice lives now (ADR 0054). `project` names one of the bot's
+    /// linked projects (id, a
     /// unique id prefix, or its exact name): the thread then runs in that
     /// checkout, and the row records the workspace; with no project it inherits
     /// the parent's folder, which for a bot's conversation is its home. An
@@ -391,8 +391,8 @@ pub mod methods {
     /// `worker` — by id, a unique id prefix, or its name. Omitted is the
     /// `worker`, which is what every thread ran as before subbots existed.
     /// The subbot's model configuration decides what the thread runs (the
-    /// parent's binding when it inherits), so `model` and `subbot` are refused
-    /// together; a subbot whose home is on another device is refused by name
+    /// parent's binding when it inherits); a subbot whose home is on another
+    /// device is refused by name
     /// unless the thread is placed there; an unknown, another bot's, or retired
     /// subbot is refused by name, never substituted for the `worker`.
     /// Written down before it is sent, so an engine that stops in between sends
@@ -403,16 +403,18 @@ pub mod methods {
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
-    /// `ListModelRegistry {}` → `{entries}`: the purpose-labelled models a
-    /// thread may be started on (design 3.7.5, issue #33), shared and per-bot.
-    /// The harness catalog is the universe; an entry is one selection from it.
+    /// `ListModelRegistry {}` → `{entries}`: the device's model catalog
+    /// (design 3.7.5, issue #33; a catalog rather than a router since issue
+    /// #243), shared and per-bot. The harness catalog is the universe; an entry
+    /// is one selection from it, and what a subbot's model configuration picks.
     pub const LIST_MODEL_REGISTRY: &str = "ListModelRegistry";
     /// `SetModelRegistryEntry {entry}` → the stored entry: register (or retune)
-    /// a purpose label — `{id?, label, botId?, harness, model?, reasoning?}` —
+    /// a catalog entry — `{id?, label, botId?, harness, model?, reasoning?}` —
     /// naming a harness, model and effort this device actually offers. Open to
     /// the person's app and to bots (a bot's own conversation arranges shared
     /// entries or its own; never another bot's). Refused by name, never
-    /// guessed: a model the harness does not declare is not registered.
+    /// guessed: a model the harness does not declare is not registered, and an
+    /// entry decides no thread's model (issue #243).
     pub const SET_MODEL_REGISTRY_ENTRY: &str = "SetModelRegistryEntry";
     /// `DeleteModelRegistryEntry {entry, botId?}` → the entry that went.
     /// `entry` names one by id, a unique id prefix, or its label; threads

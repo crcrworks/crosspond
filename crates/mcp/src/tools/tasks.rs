@@ -45,8 +45,10 @@ pub(super) struct StartTaskArgs {
     criteria: Option<Vec<String>>,
     /// One of the bot's linked projects (id, unique id prefix, or its name).
     project: Option<String>,
-    /// The registered model entry the task's thread runs instead of the
-    /// default (its label or id), the same choice `create_thread` takes.
+    /// Not offered in the schema and not used: the task's thread runs the
+    /// subbot it is started as, so its model is that subbot's configuration
+    /// (ADR 0054). Kept here so a caller that still names one reaches the
+    /// engine's refusal by name instead of being dropped by serde.
     model: Option<String>,
 }
 

@@ -970,8 +970,6 @@ pub struct BotThreadSummary {
     pub brief: String,
     pub harness: Option<String>,
     pub model: Option<String>,
-    /// The purpose label it was started as, when a registry entry named one.
-    pub label: Option<String>,
     /// The linked project it worked in; `None` = the bot's home.
     pub workspace: Option<BotThreadWorkspace>,
     /// Wire status: `queued`, `running`, `awaitingInput`, `completed`,
@@ -1004,7 +1002,6 @@ impl From<&zc::BotThreadSummary> for BotThreadSummary {
             brief: t.brief.clone(),
             harness: t.harness.clone(),
             model: t.model.clone(),
-            label: t.label.clone(),
             workspace: t.workspace.as_ref().map(|w| BotThreadWorkspace {
                 space_id: w.space_id.clone(),
                 name: w.name.clone(),
@@ -1770,7 +1767,6 @@ mod tests {
             brief: "Fix the failing parser test.".into(),
             harness: Some("claude-code".into()),
             model: None,
-            label: Some("implementation".into()),
             workspace: Some(zc::BotThreadWorkspaceRow {
                 space_id: "pond".into(),
                 name: "pond".into(),
