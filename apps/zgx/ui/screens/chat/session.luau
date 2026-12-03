@@ -409,12 +409,13 @@ local function Session(id: Id?): Node
 						on_attach = shared.attach_quote,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
-						-- The threads a prompt's turn started (issue #234): a chip at
-						-- the foot of the message that spawned it, that opens the
-						-- thread's child chat. Settled ones are chips too — the
-						-- transcript is the record of what was handed out (the tray
-						-- and the archive are the running lists). Read from the
-						-- chat's own thread store, which the effect above follows.
+						-- The threads a turn started (issue #234, #256): a chip at
+						-- the foot of the bot's message that handed the work out,
+						-- which opens the thread's child chat. Settled ones are
+						-- chips too — the transcript is the record of what was
+						-- handed out (the tray and the archive are the running
+						-- lists). Read from the chat's own thread store, which the
+						-- effect above follows.
 						threads_of = function(turn: string): { BotThreads.Thread }
 							local s = which()
 							local out: { BotThreads.Thread } = {}

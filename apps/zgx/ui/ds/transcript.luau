@@ -303,10 +303,11 @@ export type Props = {
 	-- target — its id, and the snapshot taken now — for the composer to hold
 	-- over the draft. Without it, no message offers Reply.
 	on_reply: ((t: ReplyRef.Target) -> ())?,
-	-- The threads a prompt's turn started (issue #234): a chip each, at the
-	-- foot of the message whose turn spawned it (`turn` is the prompt's id, as
-	-- a thread's `parentTurnId` is). Settled ones stay: they are the
-	-- transcript's record, not a running indicator. Without it, no chips.
+	-- The threads a turn started (issue #234, #256): a chip each, at the foot
+	-- of the bot's own message — the turn's reply (`turn` is the entry that
+	-- reply answers, as a thread's `parentTurnId` is the turn it was spawned
+	-- in). Settled ones stay: they are the transcript's record, not a running
+	-- indicator. Without it, no chips.
 	threads_of: ((turn: string) -> { ThreadChip.Chip })?,
 	-- What a chip's click opens: the thread's child chat, as the tray's and the
 	-- sidebar's rows open one (`lanes.open`).
@@ -943,6 +944,9 @@ type View = {
 	open_chat: ((chat: string, title: string) -> ())?,
 	-- A message text's find (its key: `<id>:u`, `<id>:<block>`, `<id>:r`).
 	find: ((key: string) -> any)?,
+	-- What stands at the reply's foot, inside its own box: the threads its turn
+	-- handed out (issue #256).
+	footer: Node?,
 }
 
 -- A reply's thought being written, for its row (ds/activity's `thought`): the
@@ -1546,6 +1550,9 @@ local function reply(
 			group = `reply:{m.id}`,
 			track = track(m.id),
 		},
+		-- (The threads its turn handed out (issue #256): at the foot of the
+		-- reply's words, where the bot announced the work.)
+		if view then view.footer else nil,
 		-- Its foot, one lane: while the turn runs, that it's working and how
 		-- long; once it settles, its time and Copy on hover. The lane keeps
 		-- its height through the change, so the end of a turn moves nothing.
@@ -2983,24 +2990,42 @@ local function Transcript(props: Props): Node
 			end)()
 			elseif props.speaker then props.speaker()
 			else nil
-		-- The threads this prompt's turn started (issue #234): a chip each, at
-		-- the foot of the message's box — inside the bubble when it has words,
-		-- over the row when it hasn't (as its reference is). A bot mail and a
-		-- wake open a turn too (both are user entries, as `chat.rs` reads a
-		-- turn), so they carry the chips of the threads their turn started. It
-		-- reads the store as it draws, so a thread spawned after the prompt went
-		-- is a chip too, and a settled one keeps its own.
+		-- The threads this reply's turn started (issue #234, #256): a chip each,
+		-- at the foot of the bot's own message. The work is the bot's, so the
+		-- chip stands where it announced the thread, never on the prompt it
+		-- answered — a prompt, a wake and a bot's mail open a turn too, and none
+		-- of them handed anything out. A turn is the entry the reply answers
+		-- (`answers`, stamped on every assistant entry); a bot that wrote twice
+		-- in one turn keeps them under its first reply, where the handing out
+		-- reads. It reads the store as it draws, so a thread spawned after the
+		-- reply went is a chip too, and a settled one keeps its own.
 		local threads_of = props.threads_of
 		local open_thread = props.on_open_thread
-		local opens = mine or m.role == "wake"
+		local spawned = if m.role == "assistant" and m.answers ~= nil and m.answers ~= "" then m.answers else nil
 		local chips: Node? = nil
-		if opens and threads_of ~= nil and open_thread ~= nil then
-			chips = ThreadChip.ThreadChips {
-				threads = function()
-					return threads_of(m.id)
-				end,
-				open = open_thread,
-			}
+		if spawned ~= nil and threads_of ~= nil and open_thread ~= nil then
+			-- (One row of the turn carries them: its first reply, which a reply
+			-- written later in the same turn never moves.)
+			local first = true
+			for i = index:get() - 1, 1, -1 do
+				local other = messages:at(i)
+				if other == nil then
+					break
+				end
+				if other.role == "assistant" and other.answers == spawned then
+					first = false
+					break
+				end
+			end
+			if first then
+				local turn: string = spawned
+				chips = ThreadChip.ThreadChips {
+					threads = function()
+						return threads_of(turn)
+					end,
+					open = open_thread,
+				}
+			end
 		end
 		return ui.row {
 			ref = outer,
@@ -3071,10 +3096,6 @@ local function Transcript(props: Props): Node
 						Backstage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
-						-- (A wake is a turn's start too (`chat.rs` takes the turn from
-						-- the newest user entry, and a wake is one): a thread started
-						-- in its turn is its chip (issue #234).)
-						chips,
 					}
 					-- Mail from another bot (issue #112): the sender speaking, in
 					-- their own card — never the person's bubble, and not a
@@ -3086,10 +3107,6 @@ local function Transcript(props: Props): Node
 						BotMessage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
-						-- (Mail from a bot is the person's own turn too (it is a user
-						-- entry): a thread started in its turn is its chip, at the
-						-- foot of the card (issue #234).)
-						chips,
 					}
 					elseif mine then ui.column {
 						hook = "chat.message.prompt",
@@ -3100,10 +3117,8 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
 						-- (A prompt with no words has no bubble to hold its
-						-- reference (issue #111) nor the chips of its threads
-						-- (issue #234): both stand over the row.)
+						-- reference (issue #111): it stands over the row.)
 						if m.text == "" then reference() else nil,
-						if m.text == "" then chips else nil,
 						UserMessage {
 							id = m.id,
 							text = m.text,
@@ -3120,9 +3135,6 @@ local function Transcript(props: Props): Node
 							link_menu = props.link_menu,
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
-							-- (The threads this turn started (issue #234): at the foot
-							-- of the message's own bubble.)
-							footer = chips,
 						},
 						strip(m, state, hovered, if answerable() then choose_reply else nil),
 						waiting_line(state, props.on_retry, props.turn_state),
@@ -3145,7 +3157,7 @@ local function Transcript(props: Props): Node
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil }, true)
+							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, footer = chips }, true)
 						end,
 						},
 					}
@@ -3153,7 +3165,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil }),
+						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, footer = chips }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it

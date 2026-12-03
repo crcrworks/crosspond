@@ -80,6 +80,9 @@ local TRANSCRIPTS: { [string]: { any } } = {
 			at = "9:03 AM",
 			copy = "Hi! What shall we work on?",
 			ms = 1700000060000,
+			-- (The turn it answers: issue #256 draws the threads it handed
+			-- out on this reply, never on the prompt above.)
+			answers = "x1",
 			blocks = { { id = "x2:t", kind = "text", text = "Hi! What shall we work on?" } },
 		},
 	},
@@ -237,12 +240,14 @@ do
 			})
 		end,
 	}
-	-- The threads a prompt's turn started (issue #234): s2's prompt "Hello
-	-- there" (`x1`, a message the transcript holds) started three — one
-	-- working, one asking with no title of its own (its brief's first line
-	-- stands in for one), and one already settled (its chip stays) — and one
-	-- whose turn is no message at all (`t9`, as an automation's would be):
-	-- that one has no chip anywhere.
+	-- The threads a bot's turn started (issue #234, #256): s2's prompt "Hello
+	-- there" (`x1`, a message the transcript holds) opened the turn and the
+	-- bot's reply (`x2`) hands them out — three on that reply: one working, one
+	-- asking with no title of its own (its brief's first line stands in for
+	-- one), and one already settled (its chip stays) — and one whose turn is no
+	-- message at all (`t9`, as an automation's would be): that one has no chip
+	-- anywhere. The thread rows keep the prompt's id as their `turn`, as the
+	-- engine writes them (issue #256).
 	local function threads_of_x1(running: string, settled_at: number): { any }
 		local at = os.time()
 		return {
@@ -319,11 +324,23 @@ do
 			bot_threads.seed("s2", threads_of_x1("completed", os.time()))
 		end,
 	}
+	-- The bot carried the turn on with a second reply (a run after an
+	-- interrupt: same `answers`, so the same turn): the threads it handed out
+	-- stay under its first reply, so one turn reads as one handing out
+	-- (issue #256).
+	ui.command {
+		id = "thread_chips_continued",
+		title = "The bot's turn was carried on with a second reply",
+		run = function()
+			store.messages:push { id = "x3", role = "assistant", text = "One more thing: the audit is the long pole here.", model = "Opus", answers = "x1" }
+		end,
+	}
 	-- A thread a turn began without the person's words: s2 was woken with
 	-- what its children came back with (`delegated_woke` pushes that wake as
-	-- `wake1`), and started one from there. A wake opens a turn in the doc
-	-- (`chat.rs` takes the turn from the newest user entry), so its row is the
-	-- spawning message (issue #234).
+	-- `wake1`, and its reply `wake2` as the turn's answer), and started one
+	-- from there. A wake opens a turn in the doc (`chat.rs` takes the turn from
+	-- the newest user entry), so the chips stand on the reply that answered it
+	-- (issue #234, #256).
 	ui.command {
 		id = "thread_chips_wake",
 		title = "A wake started a thread",
@@ -790,7 +807,7 @@ do
 				detail = "Draft the release notes failed: Cursor isn't signed in on this device.",
 				attention = true,
 			}
-			store.messages:push { id = "wake2", role = "assistant", text = "The parser audit came back clean. The release notes run failed, so I'm writing those here while the benchmark finishes.", model = "Opus" }
+			store.messages:push { id = "wake2", role = "assistant", text = "The parser audit came back clean. The release notes run failed, so I'm writing those here while the benchmark finishes.", model = "Opus", answers = "wake1" }
 		end,
 	}
 	local published = ui.shared("chat.subagents", {} :: { any })
