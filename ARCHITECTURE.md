@@ -347,14 +347,17 @@ that returns to the bot at work. Both read
 `ui/account/bot_threads.luau`, which reads `ListBotThreads` through the app's
 `sessions.bot_threads` action once per change of the conversation's row or its
 children (a stamp), never on a timer: the engine has no thread stream yet.
-The message whose turn spawned a thread keeps its chip in the transcript
-(`ui/ds/thread_chip.luau`, issue #234): the thread's title — its brief's first
-line where it has none — and its state in `ds/status`'s language, a click
-opening the child's chat as the tray's and the archive's rows do. Settled
-threads keep theirs: the transcript is the record of what was handed out,
-where the tray and the archive are the running lists. A chip stands where its
-turn has a message in the transcript — a prompt, a bot's mail, a wake — so a
-thread started where no message stands (an automation's) has none.
+The bot message whose turn spawned a thread keeps its chip in the transcript
+(`ui/ds/thread_chip.luau`, issue #234, #256): the thread's title — its brief's
+first line where it has none — and its state in `ds/status`'s language, a
+click opening the child's chat as the tray's and the archive's rows do.
+Settled threads keep theirs: the transcript is the record of what was handed
+out, where the tray and the archive are the running lists. The chip belongs
+to the bot, not to the person it answered: a turn's handing out is drawn on
+the reply's own foot (`answers` names the entry the reply answers), never on
+the prompt, the wake or the mail that opened the turn — and a bot that wrote
+twice in one turn keeps them under its first reply. A thread whose turn has
+no reply in the transcript has none.
 
 ### A bot's conversation owns the right sidebar (ADR 0016)
 In a bot's context — its own conversation, or a thread it started, both rows

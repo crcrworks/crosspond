@@ -1,19 +1,21 @@
 --!strict
--- The threads a prompt's turn started (issue #234): a chip each, at the foot
--- of the message that spawned it, that names the thread, says how it stands
--- in ds/status's language, and opens its child chat.
+-- The threads a bot's turn started (issue #234, #256): a chip each, at the
+-- foot of the bot's own message — the one whose turn handed the work out,
+-- never the prompt it answered — that names the thread, says how it stands in
+-- ds/status's language, and opens its child chat.
 --
 -- A chip stays once its thread settles (completed, failed, cancelled): it is
 -- the transcript's record of what was handed out, not a running indicator —
 -- the composer's tray and the sidebar's archive are the running views. A
--- thread whose spawning turn is no message in the transcript (an automation's)
--- has no chip; only the turns `threads_of` answers for are drawn.
+-- thread whose spawning turn has no reply in the transcript (a bot's message
+-- the page doesn't hold) has no chip; only the turns `threads_of` answers for
+-- are drawn.
 --
 -- `ThreadChips { threads = fn, open = fn(chat, title) }`: `threads` answers a
--- message's chips as the store (`account/bot_threads`) has them now, so a
--- thread starting, asking or settling moves its chip in place. Working is the
--- ring's own word (as the pane's rows and the task strip read it); every other
--- state says its word beside the name.
+-- turn's chips as the store (`account/bot_threads`) has them now, so a thread
+-- starting, asking or settling moves its chip in place. Working is the ring's
+-- own word (as the pane's rows and the task strip read it); every other state
+-- says its word beside the name.
 
 local control = require("@self/control")
 local locale = require("@self/locale")
@@ -137,7 +139,7 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 end
 
 export type Props = {
-	-- A message's chips, as the store has them now.
+	-- A turn's chips, as the store has them now.
 	threads: () -> { Chip },
 	-- What a chip's click does: opens the thread's child chat (a lane, as the
 	-- tray's and the archive's rows do).

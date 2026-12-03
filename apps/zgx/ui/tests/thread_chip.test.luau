@@ -1,28 +1,49 @@
--- The threads a prompt's turn started, on the message's own box (issue #234):
--- a chip each, at the foot of the bubble, that names the thread, says how it
--- stands in ds/status's language, and opens the thread's child chat as the
--- tray's rows and the sidebar's archive do. Settled threads keep their chips
--- — the transcript is the record of what was handed out — and a thread whose
--- spawning turn is no message in the transcript (an automation's) has none.
+-- The threads a bot's turn started, on the bot's own message (issue #234,
+-- #256): a chip each, at the foot of the reply that handed the work out,
+-- that names the thread, says how it stands in ds/status's language, and
+-- opens the thread's child chat as the tray's rows and the sidebar's archive
+-- do. The work is the bot's, so the chips never stand on the prompt it
+-- answered. Settled threads keep their chips — the transcript is the record
+-- of what was handed out — and a thread whose turn has no reply in the
+-- transcript has none.
 --
 -- The threads are the store's (`account/bot_threads`), seeded here as the
--- engine's `ListBotThreads` would list them (ui/chat_fixture.luau, whose s2
--- prompt "Hello there" is `x1`).
+-- engine's `ListBotThreads` would list them (ui/chat_fixture.luau): its s2
+-- prompt "Hello there" (`x1`) opened the turn and the bot's reply `x2`
+-- answers it, so the chips are on that reply.
 
-test("a prompt's turn shows a chip per thread it started, and none for a turn the transcript doesn't hold", function()
+test("the bot's message shows a chip per thread its turn started, and the prompt none", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(1200, 800)
 	app:command("go_s2")
 	app:frames(30)
 	app:command("thread_chips")
 	app:frames(30)
-	-- (One chip each, in the order they were spawned.)
-	expect(app:has('role:button "Open thread Audit the parser\'s fuzz targets"')).to_be(true)
-	expect(app:has('role:button "Open thread Measure the transcript\'s layout"')).to_be(true)
+	-- (One chip each, in the order they were spawned, on the bot's reply.)
+	expect(app:count(".message-assistant >> .message-thread-chip")).to_be(3)
+	expect(app:has('.message-assistant >> role:button "Open thread Audit the parser\'s fuzz targets"')).to_be(true)
+	expect(app:has('.message-assistant >> role:button "Open thread Measure the transcript\'s layout"')).to_be(true)
 	-- (A thread with no title of its own: its brief's first line stands in.)
-	expect(app:has('role:button "Open thread Check the release notes"')).to_be(true)
-	-- (Its turn (`t9`) is no message here, as an automation's isn't.)
+	expect(app:has('.message-assistant >> role:button "Open thread Check the release notes"')).to_be(true)
+	-- (Not on the person's prompt: it asked, the bot handed the work out.)
+	expect(app:count(".message-user >> .message-thread-chip")).to_be(0)
+	-- (Its turn (`t9`) is no message here: no chip for it either.)
 	expect(app:has('~"Sweep the night\'s automations"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a turn the bot wrote twice keeps the chips under its first reply", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("thread_chips")
+	app:command("thread_chips_continued")
+	app:frames(30)
+	-- (The same turn's second reply doesn't repeat them: one handing out.)
+	expect(app:count(".message-assistant >> .message-thread-chip")).to_be(3)
+	-- (And it is still there to open, wherever the reader looks.)
+	expect(app:has('role:button "Open thread Audit the parser\'s fuzz targets"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -54,7 +75,7 @@ test("a chip opens its thread's child chat", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("a thread a wake started is the wake's chip", function()
+test("a thread a wake started is the answering reply's chip", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(1200, 800)
 	app:command("go_s2")
@@ -63,8 +84,9 @@ test("a thread a wake started is the wake's chip", function()
 	app:frames(30)
 	app:command("thread_chips_wake")
 	app:frames(30)
-	-- (The wake is a message the transcript holds, and it opened the turn.)
-	expect(app:has('role:button "Open thread Time the benchmark"')).to_be(true)
+	-- (The wake opened the turn and the bot's reply answered it: the chip is
+	-- on the reply, not on the wake's backstage row.)
+	expect(app:has('.message-assistant >> role:button "Open thread Time the benchmark"')).to_be(true)
 	app:click('role:button "Open thread Time the benchmark"')
 	app:frames(30)
 	expect(app:state("calls")).to_contain("open_lane:s2:subagent:k12")
