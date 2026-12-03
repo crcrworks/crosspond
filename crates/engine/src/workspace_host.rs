@@ -1758,6 +1758,13 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))?)
     }
 
+    /// Put a chat back to having no name at all (issue #267): a rename to empty
+    /// leaves no title and no engine mark, so the row reads as untitled and the
+    /// auto-titler may name it from its content again. `false` when no such row.
+    pub fn clear_chat_title(&self, chat_id: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.clear_chat_title(chat_id))?)
+    }
+
     /// Backdate a chat's activity timestamps (epoch ms). Returns false when
     /// the chat doesn't exist.
     pub fn set_chat_activity(

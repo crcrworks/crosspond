@@ -2456,11 +2456,18 @@ impl EngineRpc {
                 });
                 Ok(())
             }
-            MutateParams::RenameChat { chat_id, title } => self
-                .workspace
-                .rename_chat(&chat_id, &title)
-                .map_err(failed)
-                .map(drop),
+            MutateParams::RenameChat { chat_id, title } => {
+                // (A blank title is no name: the chat falls back to the name the
+                // engine generates for it — issue #267.)
+                if title.trim().is_empty() {
+                    self.clear_chat_title(&chat_id).map(drop)
+                } else {
+                    self.workspace
+                        .rename_chat(&chat_id, &title)
+                        .map_err(failed)
+                        .map(drop)
+                }
+            }
             MutateParams::SetChatBranch { chat_id, branch } => self
                 .workspace
                 .set_chat_branch(&chat_id, &branch)

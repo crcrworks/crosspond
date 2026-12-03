@@ -1639,6 +1639,96 @@ async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
     rig.core.shutdown().await;
 }
 
+/// Issue #267: a chat renamed to empty takes back the name the engine
+/// generates for it — a bot's additional chat its placeholder ("Ada 2"), and
+/// any other chat no name at all, which the app reads as an untitled chat and
+/// the auto-titler may name from the chat's content again (issue #225). The
+/// chat's id, its bot and everything that refers to it stay put: a title is
+/// what the row says, never what it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_renamed_to_empty_takes_its_generated_name_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("ada", "Be terse.").await;
+    let second = rig.new_chat("ada").await;
+
+    // Named by a person: their name, settled.
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "renameChat", "chatId": second, "title": "Invoice triage" }),
+    )
+    .await
+    .expect("renameChat");
+    let row = rig.core.workspace.chat(&second).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some("Invoice triage"));
+    assert_eq!(row.title_auto, Some(false));
+
+    // Empty (or blanks) is no name: the engine's placeholder again, marked as
+    // one the auto-titler may replace once the chat has content.
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "renameChat", "chatId": second, "title": "   " }),
+    )
+    .await
+    .expect("renameChat");
+    let row = rig.core.workspace.chat(&second).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some("Ada 2"), "blank is no name");
+    assert_eq!(row.title_auto, Some(true));
+    assert_eq!(row.id, second, "a title is not the chat's identity");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        rig.core
+            .workspace
+            .bot("ada")
+            .unwrap()
+            .unwrap()
+            .conversation_chat_id
+            .as_deref(),
+        Some("ada-chat"),
+        "the bot keeps its own conversation"
+    );
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert!(
+        rig.core
+            .workspace
+            .read_chats()
+            .unwrap()
+            .iter()
+            .any(|chat| chat.id == second && chat.is_bot_user_chat_of(&bot)),
+        "the chat is still one of the bot's chats"
+    );
+
+    // A person's own chat has no number to fall back to: it is untitled
+    // again, as a chat made a moment ago is, and the next turn names it.
+    let own = "own-chat";
+    let here = rig.core.workspace.device_id().to_string();
+    rig.core
+        .workspace
+        .create_chat_hosted(own, None, Some(&here), Some(&here), None, None, None, None)
+        .unwrap();
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "renameChat", "chatId": own, "title": "Pond notes" }),
+    )
+    .await
+    .expect("renameChat");
+    assert_eq!(
+        rig.core.workspace.chat(own).unwrap().unwrap().title.as_deref(),
+        Some("Pond notes")
+    );
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "renameChat", "chatId": own, "title": "" }),
+    )
+    .await
+    .expect("renameChat");
+    let row = rig.core.workspace.chat(own).unwrap().unwrap();
+    assert_eq!(row.title, None, "no name at all, not a name of nothing");
+    assert_eq!(row.title_auto, None, "no engine mark left either");
+
+    rig.core.shutdown().await;
+}
+
 /// Issue #180: a thread the bot starts from a second chat nests under that
 /// chat, not under its main conversation — and is a thread, not a chat listed
 /// beside the person's.

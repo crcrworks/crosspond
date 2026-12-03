@@ -633,6 +633,14 @@ fn field_mutators_round_trip() {
     assert!(chat.archived);
     assert_eq!(chat.last_message_preview.as_deref(), Some("preview text"));
     assert_eq!(chat.last_message_at, Some(ts(5_000)));
+    // Cleared back to no name at all: no title and no engine mark, so the row
+    // reads as an untitled chat and the auto-titler may name it again (issue
+    // #267).
+    assert!(ws.clear_chat_title("chat-1").unwrap());
+    let chat = ws.chat("chat-1").unwrap().unwrap();
+    assert_eq!(chat.title, None, "no name, not a name of nothing");
+    assert_eq!(chat.title_auto, None);
+    assert!(!ws.clear_chat_title("nope").unwrap());
     let dev = &ws.read_devices().unwrap()[0];
     assert_eq!(dev.cursor_sdk_version.as_deref(), Some("1.0.31"));
     assert_eq!(dev.name, "workstation");

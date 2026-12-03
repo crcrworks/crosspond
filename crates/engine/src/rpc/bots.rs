@@ -826,9 +826,9 @@ impl EngineRpc {
                 // engine's placeholder, not a name: the first turn's prompt
                 // names the chat like any other, and a person's rename still
                 // wins (issue #225).
-                let nth = self.bot_user_chat_ids(&bot)?.len();
+                let title = self.bot_chat_placeholder(&bot)?;
                 self.workspace
-                    .rename_chat_auto(&chat_id, &format!("{} {}", bot.name, nth))
+                    .rename_chat_auto(&chat_id, &title)
                     .map_err(failed)?;
             }
         }
@@ -1044,6 +1044,45 @@ impl EngineRpc {
             .filter(|chat| chat.is_bot_user_chat_of(bot))
             .map(|chat| chat.id)
             .collect())
+    }
+
+    /// The name a bot's additional chat is made with until its content names it:
+    /// the bot's name and the chat's number ("Ada 2", issue #225).
+    fn bot_chat_placeholder(&self, bot: &Bot) -> Result<String, RpcError> {
+        let nth = self.bot_user_chat_ids(bot)?.len();
+        Ok(format!("{} {}", bot.name, nth))
+    }
+
+    /// `RenameChat {chatId, title}` with a blank title: a person renamed the
+    /// chat to empty, which is no name rather than a name of nothing (issue
+    /// #267). The chat falls back to the name the engine generates for it. A
+    /// bot's additional chat takes its placeholder back ("Ada 2"), just as the
+    /// `+` names it (issue #225) and the auto-titler may name it again once the
+    /// chat has content; every other chat is left with no title at all, which
+    /// the app reads as its own word for an untitled chat and the auto-titler
+    /// replaces from the chat's content on its next turn.
+    ///
+    /// A bot's main conversation is the bot's row, never a row under it, so it
+    /// is left untitled like any other chat rather than named after the bot.
+    pub(super) fn clear_chat_title(&self, chat_id: &str) -> Result<bool, RpcError> {
+        let Some(chat) = self.workspace.chat(chat_id).map_err(failed)? else {
+            return Ok(false);
+        };
+        let placeholder_of = chat
+            .bot_id
+            .as_deref()
+            .and_then(|id| self.workspace.bot(id).ok().flatten())
+            .filter(|bot| {
+                chat.is_bot_user_chat_of(bot)
+                    && bot.conversation_chat_id.as_deref() != Some(chat.id.as_str())
+            });
+        let Some(bot) = placeholder_of else {
+            return self.workspace.clear_chat_title(chat_id).map_err(failed);
+        };
+        let title = self.bot_chat_placeholder(&bot)?;
+        self.workspace
+            .rename_chat_auto(chat_id, &title)
+            .map_err(failed)
     }
 
     /// `RenameBot {botId, name}` → the row as it now reads.

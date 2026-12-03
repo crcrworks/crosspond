@@ -1638,7 +1638,9 @@ local function bot_menu(b: any): { any }?
 	return entries
 end
 
--- The rename dialog, one for the window.
+-- The rename dialog, one for the window. An emptied name is no name, not a
+-- name of nothing: the chat takes back the name the engine generates for it
+-- (issue #267).
 -- A project edited (its name and its icon: screens/shell/project_editor),
 -- or removed with its sessions ("Remove project?"), from its header's
 -- right click.
@@ -1924,7 +1926,10 @@ local function rename_dialog(): Node
 		local title = string.match(new_title:peek(), "^%s*(.-)%s*$") or ""
 		renaming:set(nil)
 		rename_open:set(false)
-		if id and title ~= "" then
+		-- (Empty is no name: the chat takes back the name the engine
+		-- generates for it — a bot's chat its number, any other the app's own
+		-- word for an untitled chat — issue #267.)
+		if id then
 			sessions.rename(id, string.sub(title, 1, 200))
 		end
 	end

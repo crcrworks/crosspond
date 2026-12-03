@@ -361,7 +361,8 @@ fn a_rested_on_session_shows_its_card() {
 /// A session renamed in its row (Crosspond's inline rename): a double click on
 /// it puts a field over its title, the title selected; ↩ keeps the name
 /// typed, Esc the old one; its menu's Rename does the same, in the row, not
-/// a dialog.
+/// a dialog. An emptied field is no name: it puts the chat back to the name
+/// the engine generates for it (issue #267).
 #[test]
 fn a_session_is_renamed_in_its_row() {
     let mut app = mount();
@@ -405,6 +406,18 @@ fn a_session_is_renamed_in_its_row() {
     app.wait_until(|app| app.find(field).is_some());
     assert!(app.find(field).is_some(), "the menu's Rename opens the field in the row");
     assert!(app.find("role:dialog \"Rename session\"").is_none(), "not the dialog");
+    // Cleared: no name at all, not a name of nothing, so the chat takes back
+    // the name the engine generates for it (issue #267) — for a person's own
+    // chat, the host's word for an untitled one. Its row stays the same chat.
+    app.key(zgx::input::Key::Backspace);
+    app.key(zgx::input::Key::Enter);
+    app.frames(10);
+    assert!(app.find(field).is_none(), "↩ closes it");
+    assert!(calls(&app).contains("rename:a3:"), "cleared: {}", calls(&app));
+    assert!(
+        app.find("#sidebar >> role:button \"New chat\"").is_some(),
+        "the row reads as an untitled chat"
+    );
 }
 
 /// A click on `target` with ⇧ held.

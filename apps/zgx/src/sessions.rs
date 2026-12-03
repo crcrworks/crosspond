@@ -51,7 +51,10 @@
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
 //!   sessions.archive(id), sessions.unarchive(id)
-//!   sessions.rename({ id, title })
+//!   sessions.rename({ id, title })  what the chat is called, on every device;
+//!                                  an emptied title is no name, so the chat
+//!                                  takes back the name the engine generates
+//!                                  for it (issue #267)
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
 //!   sessions.places({ pinned, sections }) (an action)
 //!                                  where sessions should be put by hand, as
