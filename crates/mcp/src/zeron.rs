@@ -1189,6 +1189,7 @@ mod tests {
             unread_count: 0,
             sleep: None,
             bot_id: None,
+            title_auto: None,
         }
     }
 

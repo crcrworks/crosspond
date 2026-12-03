@@ -963,6 +963,7 @@ return {
 	["ds.bot_row.a_bot"] = "A bot",
 	["ds.bot_row.context"] = "Context used",
 	["ds.bot_row.new_chat"] = "New chat with this bot",
+	["ds.bot_row.actions"] = "Bot actions",
 	["ds.speaker_card.label"] = "{name}'s message",
 	["ds.speaker_card.a_bot"] = "A bot",
 	["ds.backstage.waiting"] = "Waiting for {to}'s reply",

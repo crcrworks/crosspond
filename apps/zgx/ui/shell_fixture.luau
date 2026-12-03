@@ -444,6 +444,18 @@ stub.rename = function(id: string, title: string)
 	find(id).title = title
 	publish()
 end
+-- A bot renamed from its row's menu (issue #224), as the engine's `RenameBot`
+-- answers: the bot's row reads the new name.
+stub.rename_bot = function(bot: string, name: string): any
+	note(`rename_bot:{bot}:{name}`)
+	for _, b in model.bots do
+		if b.id == bot then
+			b.name = name
+		end
+	end
+	publish()
+	return settle(nil)
+end
 -- Sleep, as the engine keeps it: until a time (none, awake).
 stub.sleep = function(id: string, until_at: number?): any
 	note(`sleep:{id}:{tostring(until_at)}`)
@@ -678,6 +690,20 @@ ui.command {
 			["bot-sora"] = { threads[1] },
 			["bot-umi-2"] = { threads[2] },
 		}
+		publish()
+	end,
+}
+-- The engine's title for a bot's additional chat lands on its row (issue
+-- #225): a chat's row reads the title the engine gave it, whenever it got it,
+-- and the UI makes up no "bot name N" of its own.
+ui.command {
+	id = "fixture.bot_chat_titled",
+	title = "Fixture: a bot's chat named by its first turn",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.title = "Sort the invoices by client"
+		end
 		publish()
 	end,
 }

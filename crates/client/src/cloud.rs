@@ -702,6 +702,7 @@ impl Client {
             child_kind: None,
             sleep: None,
             bot_id: None,
+            title_auto: None,
         };
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
         Ok(chat_id)

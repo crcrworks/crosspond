@@ -285,6 +285,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         unread_count: 0,
         sleep: None,
             bot_id: None,
+        title_auto: None,
     }
 }
 
@@ -615,6 +616,20 @@ fn field_mutators_round_trip() {
 
     let chat = ws.chat("chat-1").unwrap().unwrap();
     assert_eq!(chat.title.as_deref(), Some("Renamed"));
+    assert_eq!(
+        chat.title_auto,
+        Some(false),
+        "a person's name is settled (issue #225)"
+    );
+    assert!(ws.rename_chat_auto("chat-1", "Ada 2").unwrap());
+    let chat = ws.chat("chat-1").unwrap().unwrap();
+    assert_eq!(chat.title.as_deref(), Some("Ada 2"));
+    assert_eq!(
+        chat.title_auto,
+        Some(true),
+        "the engine's placeholder may be replaced (issue #225)"
+    );
+    assert!(!ws.rename_chat_auto("nope", "Ada 2").unwrap());
     assert!(chat.archived);
     assert_eq!(chat.last_message_preview.as_deref(), Some("preview text"));
     assert_eq!(chat.last_message_at, Some(ts(5_000)));

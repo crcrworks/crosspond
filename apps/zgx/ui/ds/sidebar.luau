@@ -309,6 +309,10 @@ export type Props = {
 	-- nothing hangs under it. (Threads are never rows here: issue #211.)
 	on_new_bot_chat: ((bot: any) -> ())?,
 	on_bot_chat: ((chat: any) -> ())?,
+	-- A bot's own row's menu, on a secondary click (issue #224): its entries
+	-- (ds/context_menu's), nil for none. Its chats under it take `menu`, the
+	-- same session menu the Chat section's rows do.
+	bot_menu: ((bot: any) -> { ContextMenu.Entry }?)?,
 }
 
 -- Widths: Crosspond's default, the inset either side, and the leading slot (a
@@ -5310,6 +5314,16 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 					else nil,
 				on_chat = props.on_bot_chat,
+				-- (A chat of it takes the Chat section's own menu, by id: one
+				-- menu for every chat, wherever its row stands, issue #224.)
+				menu = props.menu,
+				-- (The bot's own row: what of that menu means something for a
+				-- bot, issue #224.)
+				menu_bot = props.bot_menu,
+				-- (A chat under the bot archives from its corner, as one of the
+				-- person's own rows does: the shell's archive, the same as the
+				-- Chat section's (issue #223).)
+				on_archive = props.on_archive,
 			}
 		end
 		table.insert(body, ui.column {

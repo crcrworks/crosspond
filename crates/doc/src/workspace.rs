@@ -839,6 +839,11 @@ pub(crate) struct RawChat {
     /// bot's `worker`.
     #[serde(default)]
     subbot_id: Option<String>,
+    /// The engine's own placeholder title, replaceable by the auto-titler
+    /// (issue #225). Absent on legacy rows, where `None` keeps the placeholder
+    /// shape test; `Some(false)` means a real name landed.
+    #[serde(default)]
+    title_auto: Option<bool>,
 }
 
 /// A bot row as the registry stores it: the home directory is a path (the
@@ -1029,6 +1034,7 @@ impl From<RawChat> for Chat {
                 woke_at: raw.sleep_woke_at.map(dt),
             }),
             bot_id: raw.bot_id,
+            title_auto: raw.title_auto,
         }
     }
 }
@@ -1175,6 +1181,7 @@ mod tests {
             unread_count: 0,
             sleep: None,
             bot_id: None,
+            title_auto: None,
         }
     }
 

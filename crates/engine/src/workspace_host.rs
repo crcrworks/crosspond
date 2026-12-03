@@ -1467,6 +1467,7 @@ impl WorkspaceHost {
                     .as_ref()
                     .map(|_| zeron_proto::BotChatKind::Chat),
                 subbot_id: None,
+                title_auto: None,
             })
         })?;
         Ok(())
@@ -1749,6 +1750,12 @@ impl WorkspaceHost {
 
     pub fn rename_chat(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat(chat_id, title))?)
+    }
+
+    /// Name a chat with the engine's own placeholder, which the auto-titler may
+    /// replace once the chat has content (issue #225). `false` when no such row.
+    pub fn rename_chat_auto(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))?)
     }
 
     /// Backdate a chat's activity timestamps (epoch ms). Returns false when

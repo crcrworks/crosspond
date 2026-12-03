@@ -377,6 +377,16 @@ pub struct Chat {
     /// the same actor there; the identity itself lives on the subbot's row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subbot_id: Option<String>,
+    /// Whether the engine made this chat's title itself rather than a person
+    /// (the placeholder a bot's additional chat is made with, "Ada 2").
+    /// `Some(true)`: the auto-titler may replace it once the chat has content,
+    /// exactly as it names a chat with no title at all (issue #225).
+    /// `Some(false)`: a name landed — a content title or a person's rename — so
+    /// the first real name sticks. `None`: the row was written before the flag
+    /// existed, where a bot's additional chat is recognised by its
+    /// placeholder's shape instead (see `crates/engine/src/titles.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_auto: Option<bool>,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).

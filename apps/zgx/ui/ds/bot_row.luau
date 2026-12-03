@@ -21,7 +21,14 @@
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool?,
 --            on_new_chat = fn? }
 --   BotBranch { bot = fn, chats = fn?, selected = fn?, on_click = fn?,
---               compact = bool?, on_new_chat = fn?, on_chat = fn? }
+--               compact = bool?, on_new_chat = fn?, on_chat = fn?,
+--               on_archive = fn?, menu = fn?, menu_bot = fn? }
+--
+-- Every row here has its menu on a secondary click (issue #224): a chat's is
+-- the same the person's own rows take (the shell's session menu, by id, so a
+-- chat in a bot's tree and one in the Chat section are one menu, never a
+-- copy), and the bot's own row's is the subset that means something for a
+-- bot (`menu_bot`, given the bot).
 --
 -- `BotBranch` is the row and what hangs under it: the additional chats the
 -- person talks to the bot in (issue #180: a bot is an identity, a chat is a
@@ -31,7 +38,9 @@
 -- chats its `+` makes hang under it. Its `+` makes one more chat
 -- (`on_new_chat`); a chat row opens that chat. Threads are execution internals
 -- and hang under no row of the sidebar (issue #211): their work is read where
--- it was asked for, in the chat that started them.
+-- it was asked for, in the chat that started them. A chat row's corner is its
+-- state at rest and, under the pointer, its archive (`on_archive`), as a
+-- session row's corner is (issue #223).
 --
 -- A bot with no additional chat draws its row alone (issue #212): no empty
 -- branch, no line under it — also when its main conversation is here, since
@@ -58,6 +67,7 @@
 
 local Avatar = require("@self/avatar")
 local badge = require("@self/badge")
+local ContextMenu = require("@self/context_menu")
 local FadeText = require("@self/fade_text")
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button")
@@ -116,6 +126,15 @@ export type BranchProps = {
 	on_new_chat: (() -> ())?,
 	-- (A chat of it opened: the chat's own conversation.)
 	on_chat: ((chat: Chat) -> ())?,
+	-- (A chat of it archived from its corner, as a session row's archive is:
+	-- the chat's own id.)
+	on_archive: ((id: string) -> ())?,
+	-- (A chat's menu on a secondary click, by its id: the Chat section's
+	-- own session menu, entries and all (issue #224).)
+	menu: ((id: string) -> { ContextMenu.Entry }?)?,
+	-- (The bot's own row's menu on a secondary click, given the bot: the
+	-- items of a session's menu that mean something for a bot (issue #224).)
+	menu_bot: ((bot: Bot) -> { ContextMenu.Entry }?)?,
 }
 
 -- A state's tone: what needs the person first, an agent at work after it.
@@ -378,6 +397,9 @@ function M.BotBranch(props: BranchProps): Node
 	end
 	local function chat_row(c: Chat, last: () -> boolean): Node
 		local tree = chat_tree(last)
+		-- (Its own pointer, as a session row's: what trails its words turns
+		-- to its archive while it is rested on.)
+		local hovered = ui.use_state(false)
 		local body = SessionRow.Frame {
 			name = function(): string
 				return current(c).title or ""
@@ -413,18 +435,24 @@ function M.BotBranch(props: BranchProps): Node
 					-- (Its state in the row's corner slot, the box held when it has
 					-- none: the spinner is centred on the row's middle and the
 					-- unread count beside it does not move as it comes and goes
-					-- (issue #222).)
-					ui.presence(function(): string
-						return current(c).status or "none"
-					end, function(kind: string): Node
-						if kind == "none" then
-							return ui.div { w = 16, h = 16 }
-						end
-						return SessionRow.state(kind :: status.Kind)
-					end),
+					-- (issue #222). Under the pointer the corner is the chat's
+					-- archive, as a session row's is (issue #223).)
+					SessionRow.Corner {
+						cur = function(): SessionRow.Session
+							local now = current(c)
+							return { id = now.id, title = now.title or "", status = now.status }
+						end,
+						hovered = hovered,
+						action = if props.on_archive
+							then SessionRow.corner_button("ds.sidebar.archive", "archive-minimalistic", function()
+								(props.on_archive :: any)(c.id)
+							end)
+							else nil,
+					},
 				},
 			},
 			h = SessionRow.SLOT,
+			hovered = hovered,
 			center = true,
 			indent = function(): number
 				return SessionRow.gutter(tree)
@@ -445,6 +473,22 @@ function M.BotBranch(props: BranchProps): Node
 			class = "bot-chat-row",
 			id = `bot-chat-{c.id}`,
 		}
+		-- (Its menu on a secondary click: the shell's session menu, by id, as a
+		-- person's own row takes it — the Chat section's own entries, issue
+		-- #224.)
+		local menu = props.menu
+		if menu then
+			body = ContextMenu {
+				label = locale.t("ds.sidebar.session_actions"),
+				ring = "$radius.md",
+				w_full = true,
+				shrink = 0,
+				items = function(): any
+					return (menu :: any)(c.id)
+				end,
+				body,
+			}
+		end
 		return SessionRow.on_tree(body, function(): SessionRow.Tree
 			return tree
 		end, function(): number
@@ -464,18 +508,34 @@ function M.BotBranch(props: BranchProps): Node
 			chat_row(c, is_last),
 		}
 	end
+	local row: Node = M.BotRow {
+		bot = bot,
+		selected = props.selected,
+		on_click = props.on_click,
+		compact = compact,
+		on_new_chat = props.on_new_chat,
+	}
+	-- (The bot's own menu on a secondary click, as a session row's: opened on
+	-- the row it is about, at the pointer, issue #224.)
+	local menu_bot = props.menu_bot
+	if menu_bot then
+		row = ContextMenu {
+			label = locale.t("ds.bot_row.actions"),
+			ring = "$radius.md",
+			w_full = true,
+			shrink = 0,
+			items = function(): any
+				return (menu_bot :: any)(bot())
+			end,
+			row,
+		}
+	end
 	return ui.column {
 		id = `bot-branch-{bot().id}`,
 		w_full = true,
 		shrink = 0,
 		gap = 0,
-		M.BotRow {
-			bot = bot,
-			selected = props.selected,
-			on_click = props.on_click,
-			compact = compact,
-			on_new_chat = props.on_new_chat,
-		},
+		row,
 		ui.each(chat_list, chat_branch, { key = function(c: Chat): string
 			return c.id
 		end, w_full = true, gap = 0 }),

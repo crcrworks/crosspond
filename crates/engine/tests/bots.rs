@@ -1511,6 +1511,134 @@ async fn a_second_chat_of_a_bot_runs_as_the_bot_with_its_own_transcript() {
     rig.core.shutdown().await;
 }
 
+/// Poll a chat's title until it reads `want` (the title model is asynchronous,
+/// and the rig's recorder cannot title, so the fallback runs its retries).
+async fn title_becomes(rig: &Rig, chat_id: &str, want: &str) -> bool {
+    for _ in 0..120 {
+        let title = rig
+            .core
+            .workspace
+            .chat(chat_id)
+            .unwrap()
+            .and_then(|row| row.title);
+        if title.as_deref() == Some(want) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// Issue #225: a bot's additional chat gets its name from its own content on
+/// the first turn, by the rule every other chat is named by — the `+`
+/// placeholder ("Ada 2") is a name waiting, not one settled. An empty chat
+/// keeps it; a person's rename always wins; and a chat made before the mark
+/// existed is still recognised by the placeholder's shape.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("ada", "Always name the pond.")
+        .await;
+    let second = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat id")
+        .to_string();
+    let row = rig.core.workspace.chat(&second).unwrap().unwrap();
+    assert_eq!(row.title.as_deref(), Some("Ada 2"));
+    assert_eq!(
+        row.title_auto,
+        Some(true),
+        "the engine made that name: {:?}",
+        row.title
+    );
+
+    // Nothing said: nothing to name it from, so the placeholder stays.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&second)
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Ada 2")
+    );
+
+    // A first turn names it from the person's words — not the bot-identity
+    // preamble the turn itself runs with.
+    rig.send(&second, "sort the invoices by client").await;
+    assert!(
+        title_becomes(&rig, &second, "sort the invoices by client").await,
+        "first turn did not name the chat: {:?}",
+        rig.core.workspace.chat(&second).unwrap().unwrap().title
+    );
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&second)
+            .unwrap()
+            .unwrap()
+            .title_auto,
+        Some(false),
+        "a landed title is a name, not the engine's placeholder"
+    );
+
+    // A person's rename outranks any later turn.
+    let third = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat id")
+        .to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "renameChat", "chatId": third, "title": "Invoice triage" }),
+    )
+    .await
+    .expect("renameChat");
+    rig.send(&third, "summarize last quarter").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&third)
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Invoice triage"),
+        "a turn renamed a chat a person had named"
+    );
+
+    // Made before the mark: the placeholder's own shape says the engine named
+    // it, so its first turn still names it.
+    let legacy = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat id")
+        .to_string();
+    let mut row = rig.core.workspace.chat(&legacy).unwrap().unwrap();
+    row.title = Some("Ada 7".into());
+    row.title_auto = None; // what a row written before the flag looks like
+    rig.core.workspace.import_chat_row(&row).unwrap();
+    rig.send(&legacy, "draft the changelog").await;
+    assert!(
+        title_becomes(&rig, &legacy, "draft the changelog").await,
+        "a legacy placeholder was left forever: {:?}",
+        rig.core.workspace.chat(&legacy).unwrap().unwrap().title
+    );
+
+    rig.core.shutdown().await;
+}
+
 /// Issue #180: a thread the bot starts from a second chat nests under that
 /// chat, not under its main conversation — and is a thread, not a chat listed
 /// beside the person's.
