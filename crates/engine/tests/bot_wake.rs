@@ -712,6 +712,16 @@ async fn the_prompt_teaches_mail_only_where_it_can_be_sent() {
     let prompt = rig.ran().last().cloned().unwrap();
     assert!(prompt.contains("## Other bots"), "{prompt}");
     assert!(prompt.contains("message_bot"), "{prompt}");
+    // Issue #273: a question the person is involved in is a collaboration
+    // thread even when it closes in its answer; mail is the loose note.
+    assert!(
+        prompt.contains("A collaboration thread is the default"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("`message_bot` is left for a loose note"),
+        "{prompt}"
+    );
     assert!(prompt.contains("Do not wait for an answer") || prompt.contains("Do not wait"), "{prompt}");
     // What it names, a bot can reach: `reply: true` on `message_bot`, which is
     // the whole of answering. A tool or parameter a bot cannot call — a turn
