@@ -236,8 +236,10 @@ one baseline (ADR 0044): a chat hangs a step in from its bot, its glyph and
 words where a session row's under a project stand, and every row's words, its
 unread count and its state icon cross the row's own middle. What a row has to
 say at its end ends at one inset too: the words carry the line's trailing pad
-and a row's state stands in the row's 16-point corner slot, held empty when the
-row has none, so a spinner coming and going moves nothing beside it (ADR 0046).
+and a row's state stands in the corner slot the row keeps for it, held empty
+when the row has none — a chat's the 16 points a session row's corner is, the
+bot's own the ring's 14 — so a spinner coming and going moves nothing beside it
+(ADR 0046).
 The bot's main
 conversation is the row itself — a click opens it — so only the additional
 chats made with `+` hang under it (ADR 0045). A bot with no additional chat is
