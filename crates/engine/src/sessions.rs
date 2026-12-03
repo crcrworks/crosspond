@@ -5711,6 +5711,20 @@ async fn drive_run(
             Some("code mode switched")
         } else if taken.parked.zeron_mcp_only != zeron_mcp_only {
             Some("MCP servers switched")
+        } else if taken.parked.origin
+            != inner.mcp_origin(
+                &chat_id,
+                side_chats_only,
+                harness.wakes_on_background(),
+                harness_id,
+            )
+        {
+            // Launched before its chat row gave it an identity — a bot's
+            // conversation a client names before it makes the chat
+            // (`CreateBot`), a collaboration, a review thread. Its MCP token
+            // speaks for whoever it was launched as, and the run keeps that
+            // token: it is another chat's runtime.
+            Some("the chat's identity changed")
         } else {
             None
         }

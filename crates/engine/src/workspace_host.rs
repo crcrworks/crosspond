@@ -821,6 +821,15 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.chat(chat_id))?)
     }
 
+    /// The bot whose row names `chat_id` as its main conversation, when one
+    /// does: `CreateBot` may name a chat a client makes afterwards, so the bot
+    /// row can stand before the chat's. `None` once that bot row is gone.
+    pub fn bot_naming_conversation(&self, chat_id: &str) -> Option<Bot> {
+        self.read(|doc| doc.bot_for_conversation(chat_id))
+            .ok()
+            .flatten()
+    }
+
     /// Whether `chat_id`'s parent is unknown here yet: this host claimed its
     /// row for a command that arrived first ([`Self::claim_chat`]), and its
     /// `createChat` hasn't landed ([`RegistryDoc::chat_parent_recorded`]).

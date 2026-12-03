@@ -5,14 +5,20 @@
 //! The app asks for it when the person opens a new chat (⌘N, New chat) or
 //! types into one, naming the id the chat will be created with. Nothing of
 //! the chat exists yet: no row, no doc, no title, no transcript. Only a new
-//! chat gets one: an id the workspace knows already, or one with a run, is
-//! refused. The harness launches the runtime the chat's first run would
-//! launch — its model, effort, folder, access and MCP servers, the Crosspond
-//! server with a token for this chat id alone — and parks it before any
-//! prompt, so it asks no model anything ([`Harness::prewarm`]). The first run
-//! of that chat id takes it ([`Harness::run_warm`]) when it launches
-//! identically, else it is ended and the run starts as it always did. A run
-//! that comes while the warm start is still launching waits for it.
+//! chat gets one: an id the workspace knows already, one with a run, or one a
+//! bot's row already names as its conversation (`CreateBot` may name a chat a
+//! client makes afterwards — the row is where that chat's identity lives, so
+//! nothing can be launched for it yet) is refused. The harness launches the
+//! runtime the chat's first run would launch — its model, effort, folder,
+//! access and MCP servers, the Crosspond server with a token for this chat id
+//! alone — and parks it before any prompt, so it asks no model anything
+//! ([`Harness::prewarm`]). The first run of that chat id takes it
+//! ([`Harness::run_warm`]) when it launches identically and the chat is still
+//! whose runtime it was launched as (a bot's conversation a client named
+//! after the launch, a collaboration, a review thread: the token speaks for
+//! another chat, so it is ended), else it is ended and the run starts as it
+//! always did. A run that comes while the warm start is still launching waits
+//! for it.
 //!
 //! It lives only as long as the app keeps renewing it: [`OPEN_LEASE`] after
 //! the open with nothing typed, then the engine's idle stop
@@ -119,6 +125,11 @@ pub(super) struct Parked {
     pub(super) zeron_mcp_only: bool,
     /// How it was told to delegate (a chat not made yet has no parent).
     pub(super) delegation: zeron_mcp::Delegation,
+    /// Whose runtime this is: the identity ([`super::Inner::mcp_origin`]) its
+    /// MCP token speaks for, read before its chat row existed. A run whose
+    /// chat would mint another (a bot's conversation a client named before it
+    /// made the chat, a collaboration, a review thread) must not take it.
+    pub(super) origin: zeron_mcp::Origin,
     /// The projectless folder its launch made, removed if it ends unused
     /// and still empty.
     made_folder: Option<std::path::PathBuf>,
@@ -193,6 +204,16 @@ impl SessionsEngine {
         // Only a new chat: none the workspace knows, none with a run (its
         // send came first), none whose run is made as it's sent (a worktree).
         if self.inner.chat_known(chat_id) || request.worktree.is_some() {
+            self.warm_stop(chat_id).await;
+            return Ok(WarmOutcome::Unsupported);
+        }
+        // A bot's conversation, named by its row before the client makes the
+        // chat (`CreateBot`): everything that makes its runtime the bot's —
+        // the id its token speaks for, its home, its instructions and MCP
+        // servers — is read off that row. Nothing can be launched for the bot
+        // before it exists, and a runtime launched as an ordinary chat must
+        // never become the bot's.
+        if self.inner.bot_named_conversation(chat_id).is_some() {
             self.warm_stop(chat_id).await;
             return Ok(WarmOutcome::Unsupported);
         }
@@ -341,6 +362,14 @@ impl SessionsEngine {
             // servers, the chat's origin and the host's credentials.
             let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
             let delegation = self.inner.delegation(chat_id);
+            // Whose runtime this will be, kept: a run whose chat says
+            // otherwise by the time it comes must not take it.
+            let origin = self.inner.mcp_origin(
+                chat_id,
+                side_chats_only,
+                harness.wakes_on_background(),
+                harness_id,
+            );
             let (mcp, grant) = match self.inner.zeron_mcp(
                 chat_id,
                 side_chats_only,
@@ -397,6 +426,7 @@ impl SessionsEngine {
                 code_mode,
                 zeron_mcp_only,
                 delegation,
+                origin,
                 made_folder: made_folder.clone(),
             }))
         };
@@ -520,6 +550,12 @@ impl Inner {
         let ws = self.workspace()?;
         let bot = crate::bots::user_chat_bot(&ws, chat_id)?;
         Some(crate::bots::BotStore::home_cwd(&bot.id))
+    }
+
+    /// The bot whose row names `chat_id` as its main conversation, when one
+    /// does — its row may be here before the chat's (`CreateBot`).
+    pub(super) fn bot_named_conversation(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        self.workspace()?.bot_naming_conversation(chat_id)
     }
 
     /// The warm start for `chat_id`, taken by its first run once parked (a
