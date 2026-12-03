@@ -522,6 +522,8 @@ impl EngineCore {
         );
         let terminals = Terminals::new();
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
+        // Turns nothing is driving are settled, not left loading (issue #269).
+        sessions.track_turn_reconcile();
         delegation::Supervisor {
             tasks: sessions.delegations(),
             sessions: sessions.clone(),

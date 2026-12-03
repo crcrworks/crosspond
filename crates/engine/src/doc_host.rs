@@ -2223,6 +2223,20 @@ impl DocHost {
         true
     }
 
+    /// Every closed thread this conversation hosts still owing it a report is
+    /// told now, in one pass: the turn it was waiting for is over (finished,
+    /// or stopped by the person).
+    fn tell_hosts_of_this_chats_threads(&self, chat_id: &str) {
+        let Some(store) = self.collaborations() else {
+            return;
+        };
+        for row in store.closed_untold() {
+            if row.host_chat_id == chat_id {
+                self.tell_host_of_closed_collaboration(&row.id);
+            }
+        }
+    }
+
     /// The thread's last words, speaker-named, oldest first: the host's own
     /// closing speech — its synthesis — with at most one turn of context
     /// before it (issue #185). Empty when the transcript cannot be read.
@@ -6109,12 +6123,15 @@ impl DocHost {
         if !sessions.turn_in_flight(&handle.chat_id)
             && !sessions.holds_background_work(&handle.chat_id)
         {
+            // A thread of this conversation waiting to be told how it ended is
+            // owed the report the stopped turn would have carried.
+            self.tell_hosts_of_this_chats_threads(&handle.chat_id);
             return Ok(!delegated.is_empty());
         }
         handle.queue_frozen_by_recovery.store(false, Ordering::Release);
         handle.queue_paused.store(true, Ordering::Release);
         self.cancel_held_sends(handle);
-        match sessions.interrupt(&handle.chat_id).await {
+        let interrupted = match sessions.interrupt(&handle.chat_id).await {
             Ok(true) => Ok(true),
             Ok(false) => {
                 handle.queue_paused.store(false, Ordering::Release);
@@ -6124,7 +6141,12 @@ impl DocHost {
                 handle.queue_paused.store(false, Ordering::Release);
                 Err(err)
             }
-        }
+        };
+        // The host's turn was stopped, not finished: what its own threads
+        // were waiting to report still reaches the conversation, queued for
+        // its next turn instead of never (issue #269).
+        self.tell_hosts_of_this_chats_threads(&handle.chat_id);
+        interrupted
     }
 
     /// A Stop holds back the messages sent during the turn it stops: the

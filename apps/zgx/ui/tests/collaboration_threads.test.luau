@@ -56,3 +56,18 @@ test("the archive keeps a closed collaboration beside the threads", function()
 	expect(app:state("test_bot_pane_calls")).to_contain("open_lane:k13")
 	expect(app:error()).to_be(nil)
 end)
+
+test("a collaboration whose turn was stopped settles its row", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:command("test.bot_pane_collaboration_stopped")
+	app:frames(30)
+	-- The person's Stop is the turn's end (issue #269): the row is not running.
+	expect(app:has("#bot-info-thread-collaboration-3")).to_be(false)
+	-- It is still a thread of the archive, and it says so in the person's words.
+	app:click("#panel-bot-info-archive")
+	app:frames(30)
+	expect(app:has("#bot-thread-collaboration-3")).to_be(true)
+	expect(app:tree()).to_contain("Stopped")
+	expect(app:error()).to_be(nil)
+end)
