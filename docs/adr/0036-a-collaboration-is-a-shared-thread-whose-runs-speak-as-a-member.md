@@ -312,3 +312,21 @@ backstage notice row, not speech (ADR 0032).
   utterance itself is written by the run, not by a tool call, so a guest that
   only writes and hands over is no less a member. Nothing about `bot_turns`,
   the budget, or the identity stamp moves.
+
+## Errata (issue #273)
+
+- **Decision 8's threshold moves: a single question the person is involved in
+  is enough.** Decision 8 defaulted work to a collaboration thread at "more
+  than one exchange" and left "one question that closes in its answer" to
+  mail. The person directed (2026-12-03) that questions to another bot
+  basically prefer a collaboration thread, because they read the question and
+  the answer in one thread instead of a DM relay split across two
+  conversations. The default is therefore a collaboration thread for anything
+  with another bot the person is involved in, including one question with one
+  answer — the worked case: the person tells a bot "ask @q-a what model Gemini
+  4 Neon is", and the bot opens a thread with Q&A rather than sending
+  `message_bot`. `message_bot` is now only the loose note the person does not
+  need to follow — a heads-up, a pointer, a fact the other bot picks up on its
+  own. The bot's identity prompt (`## Other bots`), the collaboration section
+  every collaboration run gets, and both tools' descriptions say it in those
+  words; the answering path (`reply: true`, ADR 0027's waits) is unchanged.

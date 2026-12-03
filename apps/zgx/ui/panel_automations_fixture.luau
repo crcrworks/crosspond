@@ -34,7 +34,7 @@ sessions.now:set(({
 }) :: any)
 
 local now = os.time()
-Automations.seed("ada", {
+local seeded = {
 	{
 		id = "au1",
 		bot = "ada",
@@ -85,7 +85,31 @@ Automations.seed("ada", {
 		lastAt = now - 600,
 		lastResult = "failed",
 	},
-})
+	{
+		-- An active automation whose last run failed: the row says so, rather
+		-- than a triangle and no words (issue #268).
+		id = "au4",
+		bot = "ada",
+		name = "Nightly digest",
+		prompt = "Collect the day's decisions.",
+		kind = "recurring",
+		trigger = "every day at 22:00 (Asia/Tokyo)",
+		status = "active",
+		paused = false,
+		thread = "child",
+		whenMissed = "skip",
+		keepRunning = false,
+		next = now + 18000,
+		lastStatus = "failed",
+		lastAt = now - 1800,
+		lastResult = "failed",
+	},
+}
+-- One automation is one row (issue #268): a list that repeats one is kept once.
+table.insert(seeded, seeded[1])
+Automations.seed("ada", seeded)
+-- A refused action says why, under the row it was pressed on.
+Automations.note_problem("au4", "the automation ledger is not wired here")
 
 -- The store the panel reads: a click asks the engine, which the fixture
 -- records (no engine behind this page).

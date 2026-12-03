@@ -3260,6 +3260,11 @@
     "deleted": "Deleted",
     "waiting": "Waiting",
     "in": "in {age}",
+    "blocked_why": "Blocked: the engine is still settling after a restart, so nothing fires until it is ready.",
+    "held_why": "Held while you are away. It fires again the next time you write.",
+    "ago": "{age} ago",
+    "last_failed": "Last run failed {when}",
+    "action_failed": "That didn't go through: {reason}",
     "detail": {
       "expand": "What {name} does",
       "collapse": "Hide what {name} does",
@@ -3274,7 +3279,11 @@
       "thread_main": "The bot's conversation",
       "missed": "If missed",
       "missed_skip": "Skip the slot",
-      "missed_catch_up": "Catch up when it can"
+      "missed_catch_up": "Catch up when it can",
+      "last_run": "Last run",
+      "run_ran": "Ran",
+      "run_failed": "Failed",
+      "no_runs": "Hasn't run yet"
     },
     "card": {
       "made": "{name} will wake {bot}",

@@ -3,6 +3,8 @@
 - Status: accepted
 - Date: 2026-12-03
 - Issue: #249
+- Amended by: [0053](0053-background-work-wears-its-own-mark.md) — the
+  waiting ring it lists is now the background's layered mark
 - Builds on: [ADR 0046](0046-a-rows-marks-end-at-its-trailing-inset-and-the-corner-is-held.md)
   (the held corner and the one trailing inset), [ADR 0050](0050-a-done-check-steps-aside-while-the-unread-count-shows.md)
   (the corner's state, and the count that steps it aside)

@@ -231,6 +231,12 @@ pub struct Automation {
     pub bot_id: String,
     /// What the person calls it ("morning report"). Bot-facing only.
     pub name: String,
+    /// The conversation it was made in — one of the bot's chats (issue #268).
+    /// Its card lives there and its runs work there; `None` is a row made
+    /// before that anchor existed, which works in the bot's main conversation,
+    /// and the fallback for a chat that is gone, archived or on another device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
     /// The goal, written for the bot's future self.
     pub prompt: String,
     pub trigger: Trigger,

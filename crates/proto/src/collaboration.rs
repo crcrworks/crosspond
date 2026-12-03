@@ -255,12 +255,13 @@ pub fn prompt(collaboration: &Collaboration, bot_id: &str) -> String {
          - After {budget} bot turns in a row without the person, the thread pauses and \
          the host is told: do not try to keep it going.\n\n\
          Work with another bot starts here, not in its own conversation: a \
-         collaboration thread is the default for anything that takes more than \
-         one exchange — handing work over, being handed it, or answering about \
-         it. `message_bot` mail is only a loose, one-shot note (a heads-up, a \
-         pointer, a question that closes in its answer), never a place for work \
-         that spans turns. A person naming a bot in a chat is not this: that is \
-         a mention, and the bot answers it in that chat.\n",
+         collaboration thread is the default for what the person is involved \
+         in — a question they asked you to put to a bot, even one that closes \
+         in its answer, and work handed over or handed to you. `message_bot` \
+         mail is only a loose, one-shot note the person does not need to \
+         follow (a heads-up, a pointer), never the place a question for them \
+         travels. A person naming a bot in a chat is not this: that is a \
+         mention, and the bot answers it in that chat.\n",
         title = collaboration.title,
         host = host,
         yours = if is_host { " (you)" } else { "" },
@@ -363,6 +364,30 @@ mod tests {
             "the prompt explains an empty addressed turn: {text}"
         );
         assert!(!text.contains("Write your words with the tool"), "{text}");
+    }
+
+    /// Issue #273: a question the person is involved in is not mail, so the
+    /// thread prompt makes a collaboration thread the default even for one
+    /// question with one answer, and leaves `message_bot` the loose note only.
+    #[test]
+    fn a_prompt_defaults_a_question_to_a_collaboration_thread() {
+        let text = prompt(&thread(), "bo");
+        assert!(
+            text.contains("collaboration thread is the default"),
+            "the prompt makes the thread the default: {text}"
+        );
+        assert!(
+            text.contains("even one that closes in its answer"),
+            "a single question is covered by the default: {text}"
+        );
+        assert!(
+            text.contains("loose, one-shot note") && text.contains("does not need to"),
+            "mail is named as the loose channel only: {text}"
+        );
+        assert!(
+            !text.contains("more than one exchange"),
+            "the old one-exchange threshold is gone: {text}"
+        );
     }
 
     #[test]

@@ -91,11 +91,47 @@ impl EngineRpc {
             ));
         };
         let now = Utc::now();
+        // The conversation it is made in, resolved first: it is where the card
+        // lives and where its runs work (issue #268), so the row carries it
+        // rather than leaving the anchor to whichever call happens next.
+        let anchor = match p.chat_id.or_else(|| bot.conversation_chat_id.clone()) {
+            Some(chat_id) => Some(chat_id),
+            None => match self.open_bot_conversation(serde_json::json!({ "botId": bot.id }))? {
+                RpcReply::Value(value) => value
+                    .get("chatId")
+                    .and_then(|id| id.as_str())
+                    .map(str::to_string),
+                _ => None,
+            },
+        };
+        // A row's anchor is a conversation this bot can be woken in, on this
+        // device: a card in a chat that is not the bot's would say a run happened
+        // somewhere it never will.
+        if let Some(chat_id) = anchor.clone() {
+            let chat = self
+                .workspace
+                .chat(&chat_id)
+                .map_err(failed)?
+                .ok_or_else(|| RpcError::Failed(format!("no such chat: {chat_id}")))?;
+            if !chat.is_bot_user_chat_of(&bot) {
+                return Err(RpcError::Failed(format!(
+                    "chat {chat_id} is not a conversation of bot {}",
+                    bot.id
+                )));
+            }
+            if chat.device_id != self.doc_host.device_id() {
+                return Err(RpcError::Failed(format!(
+                    "chat {chat_id} is on {} — its automations are made there",
+                    chat.device_id
+                )));
+            }
+        }
         let row = Automation {
             id: format!("automation-{}", crate::new_id()),
             bot_id: bot.id.clone(),
             name: p.name.trim().chars().take(120).collect(),
             prompt: p.prompt.trim().to_string(),
+            chat_id: anchor,
             trigger: p.trigger,
             when_missed: p.when_missed,
             thread: p.thread.unwrap_or_default(),
@@ -113,24 +149,15 @@ impl EngineRpc {
         let stored = store.insert(row, now).map_err(RpcError::Failed)?;
         // The card, in the conversation that made it: the same row a pause or a
         // delete acts on, so the card needs no second source of truth.
-        let card_chat = match p.chat_id.or_else(|| bot.conversation_chat_id.clone()) {
-            Some(chat_id) => chat_id,
-            None => match self.open_bot_conversation(serde_json::json!({ "botId": bot.id }))? {
-                RpcReply::Value(value) => value
-                    .get("chatId")
-                    .and_then(|id| id.as_str())
-                    .map(str::to_string)
-                    .ok_or_else(|| RpcError::Failed("the bot's conversation has no id".into()))?,
-                _ => return Err(RpcError::Failed("opening the bot's conversation failed".into())),
-            },
-        };
-        crate::automations::post_card(
-            &self.doc_host,
-            &self.workspace,
-            &card_chat,
-            &stored,
-            "automation",
-        );
+        if let Some(card_chat) = stored.chat_id.clone() {
+            crate::automations::post_card(
+                &self.doc_host,
+                &self.workspace,
+                &card_chat,
+                &stored,
+                "automation",
+            );
+        }
         RpcReply::value(&self.automation_view(&stored))
     }
 
@@ -173,6 +200,13 @@ impl EngineRpc {
             // person's own list, which is per bot in the sidebar).
             None => store.all(),
         };
+        // One automation, one row, everywhere it is listed (issue #268): an id
+        // that somehow appears twice is listed once, at its newest reading.
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let rows: Vec<Automation> = rows
+            .into_iter()
+            .filter(|row| seen.insert(row.id.clone()))
+            .collect();
         let rows: Vec<serde_json::Value> = rows
             .iter()
             .map(|row| self.automation_view(row))
@@ -422,6 +456,12 @@ impl EngineRpc {
         object.insert(
             "status".into(),
             serde_json::to_value(status).unwrap_or_default(),
+        );
+        // The conversation the row works in: its card, its runs and what a run
+        // reports back (issue #268). `None` is the bot's own conversation.
+        object.insert(
+            "chatId".into(),
+            row.chat_id.clone().map_or(serde_json::Value::Null, serde_json::Value::from),
         );
         object.insert("lastRun".into(), last.map_or(serde_json::Value::Null, |run| {
             serde_json::json!({

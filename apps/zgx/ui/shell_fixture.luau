@@ -834,6 +834,21 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot's additional chat runs a thread (issue #233): its own row carries the
+-- background mark and the count, as the bot's row does, between its unread
+-- count and its corner.
+ui.command {
+	id = "fixture.umi_chat_threads",
+	title = "Fixture: Umi's wiki chat runs a thread",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.status = "working"
+			c.running_subagents = 1
+		end
+		publish()
+	end,
+}
 -- A bot's additional chat starts working (issue #222): its row's spinner
 -- comes and goes beside the unread count, and the count must not move.
 ui.command {

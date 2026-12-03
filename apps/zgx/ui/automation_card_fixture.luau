@@ -27,6 +27,9 @@ end
 Automations.delete = function(row: any)
 	call(`delete:{row.id}`)
 end
+-- A pause the engine refused, on the card that asked: the card says why
+-- instead of answering with nothing (issue #268).
+Automations.note_problem("au2", "the automation's bot is archived")
 
 local function card(id: string, name: string, trigger: string, state: string): Node
 	return AutomationCard {

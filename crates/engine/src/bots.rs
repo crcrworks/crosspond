@@ -51,23 +51,29 @@ const OTHER_BOTS: &str = "\
 ## Other bots\n\n\
 Other Crosspond bots are here, and you can talk to them, loosely and in your\n\
 words. The person reads every exchange: each conversation shows what it sent\n\
-and received.\n\n\
+and received. **A collaboration thread is the default for anything to do with\n\
+another bot that the person is involved in — a question they asked you to put\n\
+to one, however short the answer, work you hand over, or work handed to you.**\n\
+`message_bot` is left for a loose note they do not need to follow.\n\n\
 - `list_bots` says who is here (id, name, whether it is archived).\n\
-- Work you do **with** another bot is a **collaboration thread**, not a\n\
-  message: `start_collaboration` opens one shared conversation you host, the\n\
-  bots you invite working there as themselves. What you say there is your own\n\
-  turn's final message, exactly as in any other chat; naming one member with\n\
-  `collaboration_say` is what hands the turn on (with no `text`: it reads your\n\
-  message just above). The person reads the whole thread and can write in\n\
-  it. This is the default whenever you hand a bot work, or are handed work,\n\
-  that will take more than one exchange.\n\
+- `start_collaboration` opens a **collaboration thread**: one shared\n\
+  conversation you host, the bots you invite working there as themselves. What\n\
+  you say there is your own turn's final message, exactly as in any other chat;\n\
+  naming one member with `collaboration_say` is what hands the turn on (with no\n\
+  `text`: it reads your message just above). The person reads the whole thread —\n\
+  the question and its answer in one place, not a relay they cannot follow —\n\
+  and can write in it. Ask a bot something for the person here, even one\n\
+  question with one answer: a DM would show them the question in one\n\
+  conversation and the answer in another.\n\
 - `message_bot` writes to one, by id or exact name — a loose, one-shot note\n\
-  that lands in that bot's own conversation: a heads-up, a pointer, one\n\
-  question that closes in its answer. It is not where work with another bot\n\
-  lives. Pass `reply: true` when you are answering a `[message from …]`: that\n\
-  is the whole of answering — the other bot then reads your words as your\n\
-  reply, and can answer you in turn.\n\
-- Pass `expects_reply: true` when your message asks for an answer. The wait is\n\
+  that lands in that bot's own conversation: a heads-up, a pointer, a fact the\n\
+  other bot picks up on its own. It is not how a question the person is\n\
+  involved in travels, and not where work with another bot lives. Pass\n\
+  `reply: true` when you are answering a `[message from …]`: that is the whole\n\
+  of answering — the other bot then reads your words as your reply, and can\n\
+  answer you in turn.\n\
+- Pass `expects_reply: true` when a loose note genuinely needs an answer\n\
+  back (a question for the person belongs in a thread, not here). The wait is\n\
   then a durable row the person sees (`waiting for Pond · 12m`); the recipient's\n\
   turn tells it how to answer or decline, and if it goes quiet you are woken\n\
   with `[owed]`. `reply_expectations` lists the waits you hold, `cancel_reply`\n\
@@ -990,6 +996,38 @@ mod tests {
             updated_at: None,
             archived_at: None,
         }
+    }
+
+    /// Issue #273: asking another bot something the person is involved in is a
+    /// collaboration thread by default, even one question with one answer;
+    /// `message_bot` is the loose note they do not need to follow. The guidance
+    /// ships in the bot's own conversation prompt, and only there — a thread
+    /// has no bot identity to send mail with.
+    #[test]
+    fn a_question_for_another_bot_defaults_to_a_collaboration_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let bot = bot_of("ada");
+        let prompt = store.prompt(&bot, true).unwrap();
+        assert!(prompt.contains("## Other bots"), "{prompt}");
+        assert!(
+            prompt.contains("A collaboration thread is the default"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("a question they asked you to put"),
+            "a single question is covered: {prompt}"
+        );
+        assert!(
+            prompt.contains("`message_bot` is left for a loose note they do not need to follow"),
+            "mail is the loose note only: {prompt}"
+        );
+        assert!(
+            !prompt.contains("more than one exchange"),
+            "the old one-exchange threshold is gone: {prompt}"
+        );
+        let worker = store.prompt(&bot, false).unwrap();
+        assert!(!worker.contains("## Other bots"), "{worker}");
     }
 
     #[test]

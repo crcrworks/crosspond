@@ -511,6 +511,21 @@ fn a_bot_conversation_is_not_a_chat_of_the_activity_list() {
     );
 }
 
+/// Whether the node paints its box with a fragment shader (the working
+/// ring's dashed fill).
+fn draws_shader(kind: &zgx::scene::NodeKind) -> bool {
+    use zgx::scene::NodeKind;
+    let quad = match kind {
+        NodeKind::Quad(quad) => quad,
+        NodeKind::Panel { quad, .. } => quad,
+        _ => return false,
+    };
+    matches!(
+        quad.decoration.as_ref().and_then(|decoration| decoration.background.as_ref()),
+        Some(zgx::decoration::Background::Shader(_))
+    )
+}
+
 /// How many nodes of `kind` stand under `root` (a row's corner draws its
 /// state's glyph: a shader while working, an SVG when settled).
 fn count_kind(app: &TestApp, root: zgx::scene::NodeId, kind: fn(&zgx::scene::NodeKind) -> bool) -> usize {
@@ -587,27 +602,50 @@ fn a_bot_row_says_how_many_messages_wait_unread() {
 }
 
 #[test]
-fn a_rows_thread_count_sits_inside_its_ring() {
-    // (Issue #161: the count of running threads is the numeral in the working
-    // ring, not a pill beside a dot — one mark, in the corner's room.)
+fn a_rows_thread_count_stands_beside_its_background_mark() {
+    // (Issues #161, #233: the count of running threads is the numeral beside
+    // the background's layered mark — one mark, waiting's own, never a second
+    // working ring.)
     let mut app = shell_with_bot_rows();
     let row = row_of("Sora");
-    let ring = app.bounds(&format!("{row} >> \"3 subagents running\""));
-    let digit = app.bounds(&format!("{row} >> \"3\""));
-    let ring_mid = ring.x + ring.width / 2.;
-    let digit_mid = digit.x + digit.width / 2.;
+    let mark = format!("{row} >> \"3 subagents running\"");
+    let id = app.find(&mark).unwrap_or_else(|| panic!("no thread count:\n{}", app.tree()));
+    let svg = count_kind(&app, id, |kind| matches!(kind, zgx::scene::NodeKind::Svg(_)));
+    let shader = count_kind(&app, id, draws_shader);
+    assert_eq!(svg, 1, "the background mark is a glyph, not a ring:\n{}", app.tree());
+    assert_eq!(shader, 0, "no working ring carries the count:\n{}", app.tree());
+    let glyph = app.bounds(&format!("{mark} >> role:img"));
+    let digit = app.bounds(&format!("{mark} >> \"3\""));
     assert!(
-        (ring_mid - digit_mid).abs() < 1.5,
-        "the numeral is centred in its ring: {digit:?} in {ring:?}\n{}",
+        glyph.x + glyph.width <= digit.x,
+        "the numeral follows the mark, in one indicator: {digit:?} after {glyph:?}\n{}",
         app.tree()
     );
     assert!(
-        digit.x > ring.x && digit.x + digit.width < ring.x + ring.width,
-        "the numeral fits inside the ring: {digit:?} in {ring:?}\n{}",
-        app.tree()
+        digit.x > glyph.x && digit.x + digit.width <= glyph.x + glyph.width + 24.,
+        "the numeral stays in the mark's room: {digit:?} in {glyph:?}"
     );
+}
+
+#[test]
+fn a_waiting_bot_wears_the_backgrounds_mark_not_the_working_ring() {
+    // (Issue #233: a chat waiting on its background threads wears the
+    // background treatment — a layered glyph in its own hue — where working
+    // keeps its ring.)
+    let mut app = shell_with_bots();
+    let sora = row_of("Sora");
+    assert!(app.host.run_command("fixture.sora_waiting"), "no command fixture.sora_waiting");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let corner = format!("{sora} >> #bot-corner-sora");
+    let id = app.find(&corner).unwrap_or_else(|| panic!("no corner on Sora's row:\n{}", app.tree()));
+    let svg = count_kind(&app, id, |kind| matches!(kind, zgx::scene::NodeKind::Svg(_)));
+    let shader = count_kind(&app, id, draws_shader);
+    assert_eq!(shader, 0, "waiting draws no working ring:\n{}", app.tree());
+    assert_eq!(svg, 1, "waiting draws the background's glyph:\n{}", app.tree());
     assert!(
-        (ring.width - ring.height).abs() < 0.5,
-        "the ring is a circle: {ring:?}"
+        app.find(&format!("{sora} >> role:group \"Waiting\"")).is_some(),
+        "the corner still names the state:\n{}",
+        app.tree()
     );
 }

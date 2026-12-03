@@ -3290,6 +3290,11 @@
     "deleted": "已删除",
     "waiting": "等待中",
     "in": "{age}后",
+    "blocked_why": "受阻：引擎重启后仍在准备，准备好之前不会触发。",
+    "held_why": "你不在时暂挂。你下次说话后它会继续。",
+    "ago": "{age}前",
+    "last_failed": "上次运行失败（{when}）",
+    "action_failed": "没有成功：{reason}",
     "detail": {
       "expand": "{name} 做什么",
       "collapse": "收起 {name}",
@@ -3304,7 +3309,11 @@
       "thread_main": "机器人的对话",
       "missed": "错过时",
       "missed_skip": "跳过这一格",
-      "missed_catch_up": "能补时补上"
+      "missed_catch_up": "能补时补上",
+      "last_run": "上次运行",
+      "run_ran": "已运行",
+      "run_failed": "失败",
+      "no_runs": "还没运行过"
     },
     "card": {
       "made": "{name} 会唤醒 {bot}",
