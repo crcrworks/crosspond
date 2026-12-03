@@ -158,6 +158,58 @@ shorter prose, the property descriptions of a delegating parent's `mode` /
 full text. See
 [ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md).
 
+#### Seeing the surface a harness receives
+
+Every path above ends at the same two calls this server answers, so the surface
+is inspectable without a provider. Stamp the context and the harness on a
+hand-started server and list its tools:
+
+```sh
+BIN=target/debug/zeron
+{ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"probe","version":"1"}}}'
+  echo '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+  sleep 3; } | ZERON_IPC_PORT=1 ZERON_HARNESS=devin ZERON_CHAT_ID=probe \
+    ZERON_BOT_ID=tester ZERON_BOT_WORKSPACE=1 $BIN mcp
+```
+
+`ZERON_HARNESS` picks the declaration form (devin keeps the full text; a
+harness known to drop oversized declarations gets the compact one), and the
+rest put the server in a context — drop them for a plain chat's surface.
+`ZERON_IPC_PORT=1` is a port nothing serves, so the answer is the static tool
+set rather than whatever the engine's plugins add, and it needs no daemon.
+Inside a run, `describe_tool` answers the same question, one tool at a time.
+
+Devin shows what it actually received: an oversized `mcp_list_tools` result is
+written to `$TMPDIR/devin-overflows-<pid>/<hash>/content.txt`, and
+`~/.local/share/devin/cli/logs/devin_*.log` records "Successfully wrote overflow
+content to disk" together with every tool call in order. That pair is how
+issue #271 was measured.
+
+#### A tool of another context says where it appears
+
+A tool that cannot succeed in a context is not offered there, but silence about
+it reads as a missing feature: a bot whose prompt named `collaboration_say`
+spent eight calls grepping a truncated listing for a tool its own conversation
+correctly does not offer, then reported it missing (issue #271). So the surface
+is askable, and a filtered name is named:
+
+- `describe_tool` is offered everywhere. With no `name`, `tools` is every tool
+  this chat is offered and `elsewhere` is every built-in tool it is not, each
+  with where it appears; with a `name`, that tool's full declaration, `offered`,
+  and `appears` where it is offered elsewhere. It is the listing without the
+  listing's size — one small reply, never the tool table.
+- `tools/call` for a built-in this context is not offered answers where it
+  appears, as an `isError` result, instead of `unknown tool`. A name that is no
+  tool at all is still `unknown tool`.
+- `initialize`'s instructions and the bot prompts say the same: the tools
+  listed here are the whole surface for this context, and a tool their text
+  names but the list lacks appears in another one.
+
+The rules live in `tools::appears_rule`, beside the filter in `tools::offered`,
+and `every_filtered_tool_says_where_it_appears` fails when one is filtered
+without a sentence or a sentence names nothing filtered. See
+[ADR 0053](adr/0053-a-tool-of-another-context-says-where-it-appears.md).
+
 ### Forks and the session card
 
 `ForkSideChat { chatId, sourceChatId, parentChatId? }` copies a chat's

@@ -310,8 +310,9 @@ const DESCRIBE_TOOL_DESCRIPTION: &str = "Your tool surface, on demand and small,
 /// (issue #271). `None` when the name is offered here, or is no tool this
 /// server knows (a caller then answers `unknown tool` as before).
 ///
-/// The rules mirror the arms of [`offered`]'s filter; `every_context_bound_tool
-/// says where it appears` fails when an arm is filtered without one.
+/// The rules mirror the arms of [`offered`]'s filter;
+/// `every_filtered_tool_says_where_it_appears` fails when an arm is filtered
+/// without one.
 pub(crate) fn appears_elsewhere(name: &str, origin: &Origin) -> Option<&'static str> {
     if offered(origin).iter().any(|tool| tool.name == name) {
         return None;
