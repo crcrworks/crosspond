@@ -1934,7 +1934,8 @@ impl DocHost {
     }
 
     /// Wire the model registry (engine assembly): the calls that register a
-    /// purpose label write it, and a spawn that names one reads it.
+    /// catalog entry write it, and a subbot's model configuration picks from
+    /// it (issue #243: no thread resolves through one).
     pub fn set_model_registry(&self, registry: crate::model_registry::ModelRegistry) {
         let _ = self.inner.model_registry.set(registry);
     }

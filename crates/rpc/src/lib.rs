@@ -403,16 +403,18 @@ pub mod methods {
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
-    /// `ListModelRegistry {}` → `{entries}`: the purpose-labelled models a
-    /// thread may be started on (design 3.7.5, issue #33), shared and per-bot.
-    /// The harness catalog is the universe; an entry is one selection from it.
+    /// `ListModelRegistry {}` → `{entries}`: the device's model catalog
+    /// (design 3.7.5, issue #33; a catalog rather than a router since issue
+    /// #243), shared and per-bot. The harness catalog is the universe; an entry
+    /// is one selection from it, and what a subbot's model configuration picks.
     pub const LIST_MODEL_REGISTRY: &str = "ListModelRegistry";
     /// `SetModelRegistryEntry {entry}` → the stored entry: register (or retune)
-    /// a purpose label — `{id?, label, botId?, harness, model?, reasoning?}` —
+    /// a catalog entry — `{id?, label, botId?, harness, model?, reasoning?}` —
     /// naming a harness, model and effort this device actually offers. Open to
     /// the person's app and to bots (a bot's own conversation arranges shared
     /// entries or its own; never another bot's). Refused by name, never
-    /// guessed: a model the harness does not declare is not registered.
+    /// guessed: a model the harness does not declare is not registered, and an
+    /// entry decides no thread's model (issue #243).
     pub const SET_MODEL_REGISTRY_ENTRY: &str = "SetModelRegistryEntry";
     /// `DeleteModelRegistryEntry {entry, botId?}` → the entry that went.
     /// `entry` names one by id, a unique id prefix, or its label; threads

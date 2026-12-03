@@ -164,10 +164,6 @@ pub(super) struct FanoutChildArgs {
     /// for it (`git worktree add`), so parallel children that write cannot tread
     /// on each other. Omitted, it runs in this chat's cwd, as before.
     cwd: Option<String>,
-    /// The model this child runs on: a registered purpose label or id, so one
-    /// fan-out can be several models (and say so in the ledger). Omitted, it
-    /// inherits this chat's configuration.
-    model: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -566,7 +562,6 @@ impl Tools {
                             .as_deref()
                             .map(str::trim)
                             .filter(|cwd| !cwd.is_empty()),
-                        "model": child.model,
                     }));
                 }
                 let reply = self

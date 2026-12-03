@@ -1,9 +1,11 @@
-//! Settings → Bots (issue #37, ADR 0022): every bot on one page — the model
-//! its own turns run — and the model registry's purpose labels, which its
-//! threads may be started on — with a selection that retunes several bots at
-//! once. The page writes through the same calls the composer's picker and the
-//! settings bot make (`SetBotBinding`, `SetModelRegistryEntry`,
-//! `DeleteModelRegistryEntry`); the host here notes each one.
+//! Settings → Bots (issue #37, ADR 0022, issue #243): every bot on one page —
+//! the model its own turns run — and this device's model catalog (the model
+//! registry), with a selection that retunes several bots at once. The page
+//! writes through the same calls the composer's picker and the settings bot
+//! make (`SetBotBinding`, `SetModelRegistryEntry`, `DeleteModelRegistryEntry`);
+//! the host here notes each one. The catalog is a catalog: a subbot's model
+//! configuration picks from it, and no entry of it decides what a thread runs
+//! (ADR 0046, issue #243).
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
@@ -147,20 +149,20 @@ fn settings_lists_the_bots_page_and_it_opens_over_every_bot() {
     // The page, beside the other settings pages, over every bot at once.
     assert!(tree.contains("Every bot this profile knows"), "{tree}");
     assert!(tree.contains("Sora") && tree.contains("Umi"), "{tree}");
-    // The registry's labels, and whose each is (the tree is cut short before
+    // The catalog's entries, and whose each is (the tree is cut short before
     // the page's second section, so the rows are found, not read).
     assert!(
         app.find("role:button \"Delete implementation\"").is_some(),
-        "the shared purpose is not listed: {}",
+        "the shared entry is not listed: {}",
         app.tree()
     );
     assert!(
         app.find("role:button \"Delete review\"").is_some(),
-        "Umi's own purpose is not listed: {}",
+        "Umi's own entry is not listed: {}",
         app.tree()
     );
     assert!(
-        app.find("#setting-thread_models >> \"Every bot\"").is_some(),
+        app.find("#setting-catalog >> \"Every bot\"").is_some(),
         "the shared entry's scope: {}",
         app.tree()
     );
@@ -178,18 +180,6 @@ fn every_bot_stands_with_the_model_it_runs() {
     // Its own model, in its row's picker: Ada's pinned, Umi's and Kite's not.
     assert!(tree.contains("Opus 4.5"), "{tree}");
     assert!(tree.contains("Agent default"), "{tree}");
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-#[test]
-fn a_bot_s_row_names_the_thread_models_it_may_be_started_on() {
-    let (mut app, _calls) = page();
-    let tree = app.tree();
-    let row = |handle: &str| -> String { tree.lines().find(|l| l.contains(handle)).unwrap_or_default().to_owned() };
-    // The shared purpose is every bot's; Umi's own is Umi's alone.
-    assert!(row("@ada").contains("implementation"), "Ada's row: {:?}", row("@ada"));
-    assert!(!row("@ada").contains("review"), "another bot's own purpose is not Ada's: {:?}", row("@ada"));
-    assert!(row("@umi").contains("review"), "Umi's row: {:?}", row("@umi"));
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -244,7 +234,7 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
 }
 
 #[test]
-fn a_purpose_label_is_deleted_from_where_it_is_listed() {
+fn a_catalog_entry_is_deleted_from_where_it_is_listed() {
     let (mut app, calls) = page();
     app.click("#settings-bots-remove-m2");
     app.frames(20);
@@ -257,9 +247,9 @@ fn a_purpose_label_is_deleted_from_where_it_is_listed() {
 }
 
 #[test]
-fn a_purpose_label_is_added_from_the_page() {
+fn a_catalog_entry_is_added_from_the_page() {
     let (mut app, calls) = page();
-    app.fill("role:textbox \"Purpose\"", "review");
+    app.fill("role:textbox \"Name\"", "review");
     app.frames(10);
     assert!(app.tree().contains("review"), "the field holds what was typed: {}", app.tree());
     app.click("#settings-bots-add-model");
@@ -283,11 +273,11 @@ fn a_purpose_label_is_added_from_the_page() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issue #78: the **Default** thread model stands on the page before any
-/// purpose label exists — it is the fallback a person sets first — with a row
-/// for the shared default and one per bot, so both scopes are reachable.
+/// Issue #243: the catalog is a catalog — an emptied one says so, and the page
+/// has no thread half to fall back to (a thread runs the subbot it was started
+/// as, so nothing here names what a spawn runs).
 #[test]
-fn the_default_thread_model_stands_before_any_purpose_label() {
+fn an_empty_catalog_says_so_and_the_page_has_no_thread_models() {
     let (mut app, _calls) = page();
     assert!(
         app.host.run_command("test.bots_settings_no_entries"),
@@ -295,81 +285,31 @@ fn the_default_thread_model_stands_before_any_purpose_label() {
     );
     app.frames(20);
     let tree = app.tree();
-    assert!(tree.contains("Default thread model"), "{tree}");
-    // The purposes are gone (the placeholder of the add form's label field is
-    // not one); the default's rows are not.
     assert!(
-        app.find("#setting-thread_models >> \"Nothing here yet.\"").is_some(),
-        "an emptied registry still lists a purpose: {tree}"
+        app.find("#setting-catalog >> \"Nothing here yet.\"").is_some(),
+        "an emptied catalog does not say so: {tree}"
     );
+    // Nothing is listed as an entry; the add form's field is the only thing
+    // there.
     assert!(
-        app.find("#setting-defaults >> \"Thread default model\"").is_some(),
-        "the shared default's row is not here: {tree}"
+        app.find("role:button \"Delete implementation\"").is_none(),
+        "{tree}"
     );
-    assert!(
-        app.find("#setting-default >> \"Every bot\"").is_some(),
-        "the every-bot row is not in the section: {tree}"
-    );
-    for id in [
-        "#settings-bots-default-shared",
-        "#settings-bots-default-thread",
-        "#settings-bots-default-Ada",
-        "#settings-bots-default-Umi",
-        "#settings-bots-default-Kite",
-    ] {
-        assert!(app.find(id).is_some(), "{id} is missing: {tree}");
-    }
-    // Each row says what answers when nothing is set: the bot's own model.
-    assert!(tree.contains("No default anywhere"), "{tree}");
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #78: the default is configured for every bot at once and for one
-/// bot's own scope — the shared entry has no `botId`, the bot's own does, and
-/// the bot's own wins over the shared one when a spawn resolves.
-#[test]
-fn the_default_is_set_for_every_bot_and_for_one_bot() {
-    let (mut app, calls) = page();
-    open(&mut app, "#settings-bots-default-shared");
-    pick(&mut app, "#settings-bots-default-shared", "Claude Code", "Sonnet 5");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set", 1),
-        "nothing was written: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[0]["label"], "default");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(
-        wrote[0].get("botId").is_none(),
-        "the shared default has no bot: {:?}",
-        wrote[0]
-    );
-
-    open(&mut app, "#settings-bots-default-Umi");
-    pick(&mut app, "#settings-bots-default-Umi", "Pi", "Plan");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.set", 2),
-        "Umi's own default was not written: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[1]["label"], "default");
-    assert_eq!(wrote[1]["botId"], "Umi");
-    assert_eq!(wrote[1]["harness"], "pi");
-    assert_eq!(wrote[1]["model"], "plan");
+    // No thread-default rows, no purpose labels: those were the routing this
+    // issue removed.
+    assert!(app.find("#settings-bots-default-thread").is_none(), "{tree}");
+    assert!(app.find("#settings-bots-default-shared").is_none(), "{tree}");
+    assert!(!tree.contains("Thread default model"), "{tree}");
+    assert!(!tree.contains("Purpose labels"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
 /// Issue #85: the **Defaults** card stands at the top of the page, above every
-/// bot, holding both device-wide defaults — the shared bot default an unpinned
-/// bot runs, and the thread default an unnamed spawn falls back to — each with
-/// its own call, and each showing "nothing set" as the state it is.
+/// bot, holding the device-wide bot default an unpinned bot runs, showing
+/// "nothing set" as the state it is. (The thread default that stood beside it
+/// is gone with the purpose labels — issue #243.)
 #[test]
-fn the_defaults_card_holds_the_bot_and_the_thread_defaults() {
+fn the_defaults_card_holds_the_bot_default() {
     let (mut app, calls) = page();
     let tree = app.tree();
     assert!(tree.contains("Defaults"), "{tree}");
@@ -379,14 +319,14 @@ fn the_defaults_card_holds_the_bot_and_the_thread_defaults() {
     let table = tree.find("All bots").expect("the bots table");
     assert!(card < table, "the defaults card is not above the bots: {tree}");
 
-    // Both pickers, in the device's empty state.
+    // The picker, in the device's empty state.
     assert!(
         app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
         "the bot default's empty state is not what the agent decides: {tree}"
     );
     assert!(
-        app.find("#settings-bots-default-thread >> \"Not set\"").is_some(),
-        "the thread default's empty state is not 'not set': {tree}"
+        app.find("#settings-bots-default-thread").is_none(),
+        "the removed thread default's row is still here: {tree}"
     );
 
     // The bot picker writes the shared bot default — its model and agent, and
@@ -461,145 +401,6 @@ fn a_refused_bot_default_is_said_and_the_picker_reverts() {
         app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
         "the picker kept a default nothing stored: {tree}"
     );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #78: each default row says which entry answers its bot — Umi's own
-/// wins, the others inherit the shared one — and a bot that only inherits does
-/// not pretend the shared entry is its own to clear.
-#[test]
-fn a_default_row_says_whether_it_is_the_bot_s_own_or_the_shared_one() {
-    let (mut app, _calls) = page();
-    assert!(
-        app.host.run_command("test.bots_settings_defaults"),
-        "no command test.bots_settings_defaults"
-    );
-    app.frames(20);
-    let tree = app.tree();
-    assert!(
-        tree.contains("This bot's own default"),
-        "Umi's own default is not described: {tree}"
-    );
-    assert!(
-        tree.contains("Inherits the shared default (sonnet-5)"),
-        "the shared default is not inherited in words: {tree}"
-    );
-    assert_eq!(
-        app.find("#settings-bots-default-Umi >> \"Plan\"").is_some(),
-        true,
-        "Umi's own default is not in its picker: {tree}"
-    );
-    assert_eq!(
-        app.find("#settings-bots-default-Ada >> \"Not set\"").is_some(),
-        true,
-        "Ada's picker shows the shared entry as its own: {tree}"
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #78: "Not set" removes the entry that row owns — the bot's own, with
-/// its scope, and the shared one on the every-bot row with no bot at all. A row
-/// that only inherits has nothing of its own to clear.
-#[test]
-fn a_bot_s_own_default_is_cleared_from_its_row() {
-    let (mut app, calls) = page();
-    assert!(
-        app.host.run_command("test.bots_settings_defaults"),
-        "no command test.bots_settings_defaults"
-    );
-    app.frames(20);
-    // Ada inherits the shared default; clearing her row is not clearing it.
-    open(&mut app, "#settings-bots-default-Ada");
-    app.click("#settings-bots-default-Ada-clear");
-    app.frames(20);
-    assert!(
-        called(&calls, "models.remove").is_empty(),
-        "an inherited default was removed from a bot that has none: {:?}",
-        calls.borrow()
-    );
-
-    open(&mut app, "#settings-bots-default-Umi");
-    app.click("#settings-bots-default-Umi-clear");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.remove", 1),
-        "Umi's own default was not cleared: {:?}",
-        calls.borrow()
-    );
-    let removed = called(&calls, "models.remove");
-    assert_eq!(removed[0]["entry"], "m4");
-    assert_eq!(removed[0]["bot"], "Umi");
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #78: the every-bot row clears the shared default, and names no bot
-/// doing it (every bot inherits it; none owns it).
-#[test]
-fn the_shared_default_is_cleared_from_the_every_bot_row() {
-    let (mut app, calls) = page();
-    assert!(
-        app.host.run_command("test.bots_settings_defaults"),
-        "no command test.bots_settings_defaults"
-    );
-    app.frames(20);
-    open(&mut app, "#settings-bots-default-shared");
-    app.click("#settings-bots-default-shared-clear");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.remove", 1),
-        "the shared default was not cleared: {:?}",
-        calls.borrow()
-    );
-    let removed = called(&calls, "models.remove");
-    assert_eq!(removed[0]["entry"], "m3");
-    assert!(
-        removed[0].get("bot").is_none(),
-        "the shared entry must be removed without a bot: {:?}",
-        removed[0]
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #85 AC 3 / AC 6: the card's thread picker and the **Thread models**
-/// section's every-bot row are two doors onto one entry — the registry's shared
-/// `default` — so what one shows the other shows, and clearing it through the
-/// table's row leaves the card saying there is none. One storage, two doors.
-#[test]
-fn the_card_and_the_every_bot_row_show_the_one_shared_default() {
-    let (mut app, calls) = page();
-    assert!(
-        app.host.run_command("test.bots_settings_defaults"),
-        "no command test.bots_settings_defaults"
-    );
-    app.frames(20);
-
-    // The seeded shared default answers both doors, not a copy of it.
-    for id in ["#settings-bots-default-thread", "#settings-bots-default-shared"] {
-        assert!(
-            app.find(&format!("{id} >> \"Sonnet 5\"")).is_some(),
-            "{id} does not show the shared default: {}",
-            app.tree()
-        );
-    }
-
-    // Clearing it from the table's row clears the entry the card reads: after
-    // the remove, both doors say there is none.
-    open(&mut app, "#settings-bots-default-shared");
-    app.click("#settings-bots-default-shared-clear");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.remove", 1),
-        "the shared default was not cleared: {:?}",
-        calls.borrow()
-    );
-    app.frames(20);
-    for id in ["#settings-bots-default-thread", "#settings-bots-default-shared"] {
-        assert!(
-            app.find(&format!("{id} >> \"Not set\"")).is_some(),
-            "{id} still shows a default nothing stored: {}",
-            app.tree()
-        );
-    }
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

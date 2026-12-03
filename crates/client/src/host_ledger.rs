@@ -71,9 +71,6 @@ pub struct BotThreadSummary {
     pub harness: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// The purpose label it was started as, when a registry entry named one.
-    #[serde(default)]
-    pub label: Option<String>,
     /// The linked project it worked in; `None` = the bot's home.
     #[serde(default)]
     pub workspace: Option<BotThreadWorkspaceRow>,
@@ -638,7 +635,7 @@ mod tests {
                 "parentChatId": "chat-ada", "parentTurnId": "turn-7",
                 "childChatId": "chat-work", "deviceId": "mac",
                 "title": "Fix the parser", "brief": "Fix the failing parser test.",
-                "harness": "claude-code", "model": "opus-4", "label": "implementation",
+                "harness": "claude-code", "model": "opus-4",
                 "workspace": { "spaceId": "pond", "name": "pond", "path": "/tmp/pond" },
                 "status": "running", "messageId": "m-1",
                 "createdAt": "2026-11-30T00:00:00Z",

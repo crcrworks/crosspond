@@ -8,6 +8,12 @@ Amended by: [0026](0026-a-shared-bot-default-above-the-harnesss-own.md) — the
   page (issue #85); the section below keeps the every-bot row and the per-bot
   rows, unchanged.
 
+Superseded by: [0054](0054-the-registry-is-a-catalog-not-a-router.md) — a thread
+  runs the subbot it was started as, whose model configuration decides what it
+  runs, so nothing resolves a spawn through a `default` entry; the reserved
+  label and its rows are removed, and a `default` entry already on disk is
+  dropped when the store opens (issue #243).
+
 ## Context
 
 ADR 0021 made a thread run a **registered model entry**, named by its free-form

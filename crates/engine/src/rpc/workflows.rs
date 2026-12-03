@@ -734,8 +734,9 @@ impl EngineRpc {
             /// own cwd, which is what every child got before.
             #[serde(default)]
             cwd: Option<String>,
-            /// The model this child runs on (issue #142): a registry entry's
-            /// label or id. Omitted inherits the parent's configuration.
+            // A child no longer names a model (issue #243): it runs the work
+            // chat's configuration. Refused rather than ignored, so a caller
+            // that still asks for one hears it cannot have it.
             #[serde(default)]
             model: Option<String>,
         }
@@ -754,6 +755,17 @@ impl EngineRpc {
             quorum: Option<u32>,
         }
         let p: Params = super::parse_params(params)?;
+        if let Some(child) = p
+            .children
+            .iter()
+            .find(|child| child.model.as_deref().is_some_and(|model| !model.trim().is_empty()))
+        {
+            return Err(RpcError::BadParams(format!(
+                "fan-out child {} no longer names a model: it runs this chat's model, and a \
+                 subbot that decides its own is named when the stage's thread is started",
+                child.label.trim()
+            )));
+        }
         let store = self.workflow_store()?;
         if let Some(calling) = super::bot_threads::calling_chat()
             && let Some(reviewed) = store.of_review(&calling)
@@ -870,26 +882,13 @@ impl EngineRpc {
             access: zeron_proto::AccessMode::Supervised,
             plan: false,
         });
-        // What each child runs (issue #142): its own registry entry when it
-        // named one, resolved and catalog-checked before any chat is made — a
-        // refused name must leave no context behind.
-        let mut models: Vec<Option<NamedModel>> = Vec::new();
-        for child in &p.children {
-            models.push(
-                self.workflow_model(parent.bot_id.as_deref(), child.model.as_deref())
-                    .await?,
-            );
-        }
         let mut slots: Vec<NewChildSlot> = Vec::new();
         let mut made: Vec<String> = Vec::new();
-        for (index, child) in p.children.iter().enumerate() {
+        for child in &p.children {
             // Read-only by default: a child that may edit says so, and even then
             // it inherits the parent's sandbox rather than a wider one.
             let read_only = child.read_only.unwrap_or(true);
             let mut config = inherited.clone();
-            if let Some(model) = &models[index] {
-                apply_model(&mut config, model);
-            }
             config.sandbox = if read_only {
                 zeron_proto::SandboxLevel::ReadOnly
             } else {
@@ -942,13 +941,6 @@ impl EngineRpc {
                 read_only,
                 cwd,
                 brief: child.brief.trim().to_string(),
-                model: models[index]
-                    .as_ref()
-                    .and_then(|model| model.binding.model.clone()),
-                model_label: models[index].as_ref().map(|model| model.label.clone()),
-                model_requested: models[index]
-                    .as_ref()
-                    .and_then(|model| model.requested.clone()),
             });
         }
         let now = Utc::now();
@@ -982,51 +974,6 @@ impl EngineRpc {
             "fanout": fanout_view(&fanout),
             "run": self.workflow_view(&sent),
             "note": "The children run in chats of their own, built for this stage: each is read-only unless you asked otherwise, and each reports with `workflow_child_report`. The stage does not move until they are joined with `workflow_fanout` action `join`.",
-        }))
-    }
-
-    /// What a fan-out child or a judging context runs (issue #142): the
-    /// registry entry the caller named, resolved through the same
-    /// [`ModelRegistry::resolve_spawn`] a spawn uses and checked against this
-    /// device's catalog, so a purpose label and an explicit entry resolve the
-    /// same way a bot's thread does.
-    ///
-    /// Naming nothing is not a default: it is *inheritance*, exactly as before
-    /// the field existed — the child or judge keeps the parent's configuration.
-    /// The registry's default entry is what an unnamed *spawn* falls back to,
-    /// and a stage's children are not spawns of the bot.
-    /// The registry's `default` answers a name nothing else does — the same
-    /// precedence a spawn follows — and the row keeps the name that did not
-    /// resolve (`model_requested`), so a label that was a typo is visible
-    /// afterwards rather than silently the default.
-    async fn workflow_model(
-        &self,
-        bot_id: Option<&str>,
-        named: Option<&str>,
-    ) -> Result<Option<NamedModel>, RpcError> {
-        let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
-            return Ok(None);
-        };
-        let registry = self.doc_host.model_registry().ok_or_else(|| {
-            RpcError::Failed(
-                "this engine has no model registry wired: omit `model` to run the context on the \
-                 parent's configuration"
-                    .into(),
-            )
-        })?;
-        // A chat with no bot names only the shared entries: the scope of a name
-        // is the bot that may use it, and this context is no bot's.
-        let resolved = registry
-            .resolve_spawn(bot_id.unwrap_or_default(), Some(named))
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
-        let Some(entry) = resolved.entry else {
-            return Ok(None);
-        };
-        self.check_binding(&entry.binding()).await?;
-        Ok(Some(NamedModel {
-            binding: entry.binding(),
-            label: entry.label.clone(),
-            requested: resolved.requested,
         }))
     }
 
@@ -1619,27 +1566,6 @@ impl EngineRpc {
     }
 }
 
-/// What a caller named for a child or a judge to run (issue #142): the
-/// registry entry's binding, the label it was registered under, and — when the
-/// registry's default answered a name nothing resolved — the name that was
-/// asked for.
-struct NamedModel {
-    binding: zeron_proto::BotBinding,
-    label: String,
-    requested: Option<String>,
-}
-
-/// Give a context the binding the caller named, keeping everything else the
-/// construction decided (sandbox, access, plan). Model options are harness- and
-/// model-scoped, so the parent's do not describe this model: they are cleared,
-/// exactly as a spawn starts from none rather than carrying another's.
-fn apply_model(config: &mut zeron_proto::ChatConfig, model: &NamedModel) {
-    config.harness = model.binding.harness;
-    config.model = model.binding.model.clone();
-    config.reasoning = model.binding.reasoning;
-    config.model_options = Default::default();
-}
-
 /// A caller-supplied name, trimmed; `None` for an empty one.
 fn named(named: Option<&str>) -> Option<&str> {
     named.map(str::trim).filter(|named| !named.is_empty())
@@ -1673,9 +1599,6 @@ fn fanout_view(fanout: &WorkflowFanOut) -> serde_json::Value {
             "slot": child.slot,
             "label": child.label,
             "chatId": child.chat_id,
-            "model": child.model,
-            "modelLabel": child.model_label,
-            "modelRequested": child.model_requested,
             "readOnly": child.read_only,
             "cwd": child.cwd,
             "brief": child.brief,

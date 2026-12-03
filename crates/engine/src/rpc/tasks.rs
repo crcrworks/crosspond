@@ -31,7 +31,7 @@ use super::EngineRpc;
 
 impl EngineRpc {
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
-    /// project?, model?}` → `{task, thread, run}`.
+    /// project?, subbot?}` → `{task, thread, run}`.
     ///
     /// Starts one thread with the brief and writes the task that holds it, in
     /// one call: a task without its thread is a note, and a thread without its
@@ -41,11 +41,6 @@ impl EngineRpc {
     /// its first moment. A workflow this bot does not offer — its own
     /// `workflows/*.yaml` or the bundled one (ADR 0030) — and a workflow task
     /// with no criteria, are refused before any work exists.
-    ///
-    /// `model` is the same per-thread override `SpawnBotThread` takes (issue
-    /// #33): a task's thread is an ordinary thread, so it may run a registry
-    /// entry instead of the bot's binding. Leaving it out would make the two
-    /// doors into a thread differ in what they can choose.
     pub(super) async fn start_task(
         &self,
         params: serde_json::Value,
@@ -63,12 +58,21 @@ impl EngineRpc {
             criteria: Option<Vec<String>>,
             #[serde(default)]
             project: Option<String>,
+            // Gone with issue #243 (`SpawnBotThread` takes no model either): a
+            // caller that still names one is refused, not quietly overridden.
             #[serde(default)]
             model: Option<String>,
             #[serde(default, alias = "chatId")]
             parent_chat_id: Option<String>,
         }
         let mut p: Params = super::parse_params(params)?;
+        if p.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+            return Err(RpcError::BadParams(
+                "a task's thread no longer names a model: it runs the subbot it is started as, \
+                 so set that subbot's model (ConfigureSubbot) and name the subbot"
+                    .into(),
+            ));
+        }
         if p.title.trim().is_empty() {
             return Err(RpcError::BadParams(
                 "a task needs a title: one line saying what the work is".into(),
@@ -134,7 +138,6 @@ impl EngineRpc {
                 p.brief,
                 Some(prepared.title.clone()),
                 p.project,
-                p.model,
                 // A task's thread is placed where its spawn says (issue #90);
                 // a task names no device, so it is the parent's, as before.
                 None,

@@ -73,16 +73,16 @@ chat_store.catalog:set(({
 	},
 }) :: any)
 
--- The registry: one purpose every bot may name and one of Umi's own. No
--- default here: a person sets one through the page's own rows, so the seed for
--- a page with defaults is a command below (issue #78).
+-- The catalog (issue #243: entries no longer route a thread — a subbot's model
+-- configuration picks from them): one entry every bot may pick and one of
+-- Umi's own.
 models.seed({
 	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
 	{ id = "m2", label = "review", bot = "Umi", harness = "pi" },
 })
 
 -- The device's shared bot default (issue #85): nothing set, so the card's bot
--- picker says Agent default and its thread picker Not set — the empty states.
+-- picker says Agent default — the empty state.
 models.bot_default:set(nil)
 
 -- The same card with a bot default set: a pick shows what unpinned bots run.
@@ -131,23 +131,8 @@ ui.command {
 	end,
 }
 
--- The registry with a shared default and one of Umi's own: each row says
--- which entry answers its bot, and the bot that only inherits does not show the
--- shared one as its own.
-ui.command {
-	id = "test.bots_settings_defaults",
-	title = "A registry with defaults",
-	run = function()
-		models.seed({
-			{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
-			{ id = "m3", label = "default", harness = "claude-code", model = "sonnet-5" },
-			{ id = "m4", label = "default", bot = "Umi", harness = "pi", model = "plan" },
-		})
-	end,
-}
-
--- The registry with nothing in it: the page still stands the default's section
--- (a person sets the fallback before they ever name a purpose).
+-- The catalog with nothing in it: the page still stands the section (a person
+-- adds the first entry).
 ui.command {
 	id = "test.bots_settings_no_entries",
 	title = "An empty registry",

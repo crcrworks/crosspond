@@ -209,7 +209,9 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              to achieve and how you will know it is done; link state instead of copying it). \
              Acknowledge it in one line, start it, then end your turn: it runs in the background \
              and its result comes back as a `[result for …]` turn. Name a `project` when the work \
-             belongs to a repository, and a `model` purpose label to run it on a different model."
+             belongs to a repository. What it runs is the `subbot` it runs as (leave it out for \
+             your `worker`, which is you): a subbot's model configuration picks from the device's \
+             model catalog, so name the subbot rather than a model."
         }
         super::START_TASK => {
             "Start one unit of work: a task — the container the person sees, which holds the thread \
@@ -387,7 +389,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "workflow" => Some("`development`, or omit for a plain task."),
             "project" => Some("A linked project."),
             "device" => Some("Run it on that device."),
-            "model" => Some("A purpose label or id."),
+            "model" => Some("A model id this device's harness declares."),
             "subbot" => Some("A subbot of yours (`worker` is the default)."),
             "harness" => Some("A harness id."),
             "parent" => Some("Parent chat."),

@@ -1772,22 +1772,20 @@
     },
     "bots": {
       "title": "Bots",
-      "description": "Every bot this profile knows: the model its own turns run, and the models its threads may be started on.",
+      "description": "Every bot this profile knows: the model its own turns run.",
       "terms": "bots agents models threads settings",
       "defaults": {
         "title": "Defaults",
-        "terms": "default fallback bot thread model when nothing is pinned",
-        "description": "Two settings for the whole device, above every bot: what a bot runs when its own model is Agent default, and what a thread runs when no purpose label applies.",
+        "terms": "default fallback bot model when nothing is pinned",
+        "description": "One setting for the whole device, above every bot: what a bot runs when its own model is Agent default.",
         "bot": "Bot default model",
         "bot_description": "Every bot whose own model is Agent default runs this — from its next turn, with no restart. A bot's pinned model wins over it; with nothing set here, the agent's own default decides.",
         "bot_none": "Agent default",
-        "bot_failed": "The bot default wasn't changed",
-        "thread": "Thread default model",
-        "thread_description": "What a thread runs when its spawn names no purpose, or one nothing answers — the shared `default` entry of the thread-model registry. A purpose label wins, then a bot's own default, then this, then the bot's own model; with nothing set here, an unknown purpose is refused with what is registered."
+        "bot_failed": "The bot default wasn't changed"
       },
       "table": {
         "title": "All bots",
-        "description": "One bot's own turns run its model; its threads run the model their spawn names, and the bot's model otherwise.",
+        "description": "One bot's own turns run its model; its threads run the model of the subbot they were started as.",
         "terms": "model agent bot picker bulk",
         "hint": "Pick a bot to change its model; pick several to set one model on all of them."
       },
@@ -1800,42 +1798,25 @@
         "for_selected": "Model for the selected",
         "failed": "The model wasn't changed"
       },
-      "threads": {
-        "none": "No thread models",
-        "by_default": "No purpose labels: its threads start on the default ({model})"
-      },
-      "default": {
-        "title": "Default thread model",
-        "terms": "default fallback thread model when no purpose applies",
-        "description": "What a thread runs when it is started without a purpose, or with one nothing answers. A purpose label wins, then this bot's own default, then the shared default, and the bot's own model when neither is set — an unknown purpose is refused with what is registered when there is no default.",
-        "model": "Default model",
-        "none": "Not set",
-        "everyone": "Every bot",
-        "everyone_description": "The shared default: every bot without a default of its own falls back to it.",
-        "own": "This bot's own default — it wins over the shared one.",
-        "shared": "Inherits the shared default ({model}).",
-        "inherits_binding": "No default anywhere: its threads run its own model.",
-        "failed": "The default wasn't changed"
-      },
       "everyone": "Every bot",
       "none": "Nothing here yet.",
-      "thread_models": {
-        "title": "Thread models",
-        "description": "The purpose labels a bot's threads may be named by: a shared one is every bot's, a bot's own wins over a shared one of the same label.",
-        "terms": "registry purpose labels implementation review japanese spawn",
-        "failed": "The thread model wasn't changed",
-        "remove": "Delete {label}"
-      },
       "add": {
-        "title": "Add a thread model",
-        "description": "A label in your words, and the model its threads run.",
-        "label": "Purpose",
+        "title": "Add a model to the catalog",
+        "description": "A name in your words, and the model it means — what a subbot's model configuration picks from.",
+        "name": "Name",
         "placeholder": "implementation",
         "model": "Model",
         "choose": "Pick a model",
         "scope": "For",
         "action": "Add",
-        "failed": "The thread model wasn't added"
+        "failed": "The entry wasn't added"
+      },
+      "catalog": {
+        "title": "Model catalog",
+        "description": "This device's models, named for what they are for. A subbot's model configuration picks from here; an entry does not decide what a thread runs.",
+        "terms": "registry catalog models entries implementation review japanese",
+        "failed": "The entry wasn't changed",
+        "remove": "Delete {label}"
       }
     },
     "devices": {
@@ -3867,8 +3848,7 @@
         "bot_row": "Model"
       },
       "model_part": {
-        "bot": "Bot",
-        "thread": "Thread"
+        "bot": "Bot"
       },
       "mcp": {
         "summary": "{connected} of {total} connected",
@@ -3887,33 +3867,6 @@
         "placeholder": "The bot's name",
         "save": "Save",
         "failed": "The name wasn't changed"
-      },
-      "threads": {
-        "default": "Default",
-        "default_unset": "Not set",
-        "default_failed": "The default wasn't changed",
-        "presets": "Purpose labels",
-        "empty": "None",
-        "scope_bot": "This bot",
-        "scope_shared": "Every bot",
-        "scope_this_bot": "Just {name}",
-        "scope": "Who it's for",
-        "overridden": "Overridden",
-        "preset_none": "Agent default",
-        "preset_model": "Preset model",
-        "preset_choose": "Choose a model",
-        "preset_failed": "“{label}” wasn't changed",
-        "rename": "Rename {label}",
-        "rename_failed": "“{label}” wasn't renamed",
-        "remove": "Delete {label}",
-        "remove_failed": "“{label}” wasn't deleted",
-        "add": "Add a purpose label",
-        "add_action": "Add",
-        "add_failed": "The purpose label wasn't added",
-        "label": "Purpose",
-        "label_placeholder": "review",
-        "save": "Save",
-        "cancel": "Cancel"
       },
       "tasks": "Tasks",
       "tasks_empty": "No task yet.",
@@ -3934,8 +3887,7 @@
         "title": "Roles",
         "note": "Each role's work runs in that subbot's own thread. A role with nothing assigned runs this bot's worker.",
         "worker": "Worker — the bot itself",
-        "failed": "That role wasn't set",
-        "legacy_note": "Purpose labels name a model for a thread you name; a role decides who acts, so the two are read apart."
+        "failed": "That role wasn't set"
       }
     }
   },

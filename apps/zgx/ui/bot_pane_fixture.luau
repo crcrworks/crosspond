@@ -14,7 +14,6 @@ local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
 local tasks = require("@account/tasks")
 local automations = require("@account/automations")
-local models = require("@account/models")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
@@ -80,8 +79,9 @@ sessions.now:set(({
 	places_ready = true,
 }) :: any)
 
--- This device's models, as the pane's own picker reads them (`chat.catalog`),
--- and the purpose labels Ada's threads may be started on (the registry).
+-- This device's models, as the pane's own picker reads them (`chat.catalog`).
+-- (The registry is no longer the pane's: a thread runs its subbot's model
+-- configuration, issue #243.)
 chat_store.catalog:set(({
 	state = "ready",
 	harnesses = { { id = "claude-code", label = "Claude Code" } },
@@ -103,11 +103,6 @@ chat_store.catalog:set(({
 		},
 	},
 }) :: any)
-models.seed({
-	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
-	{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
-})
-
 -- The account's subbots (issue #241): a shared `implementer` Ada's row binds,
 -- one of Ada's own it may bind instead, and Ada's `worker` — the fallback
 -- every role runs while nothing is bound, never a choice beside itself.
@@ -165,36 +160,6 @@ ui.command {
 	end,
 }
 
--- The default its threads fall back to (issue #78), first the shared one the
--- bot inherits, then — after this command — Ada's own, which wins over it. The
--- pane has to say which scope answered.
-ui.command {
-	id = "test.bot_pane_default_own",
-	title = "Ada's own default",
-	run = function()
-		models.seed({
-			{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
-			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
-			{ id = "ma", label = "default", bot = "Ada", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
-		})
-	end,
-}
-
--- A shared `review` and Ada's own of the same label (issue #106): the pane
--- has to say whose each is, and that the bot's own is what its threads run.
-ui.command {
-	id = "test.bot_pane_preset_clash",
-	title = "A shared preset Ada overrides",
-	run = function()
-		models.seed({
-			{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
-			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
-			{ id = "mr", label = "review", harness = "claude-code", model = "sonnet-5" },
-			{ id = "ma", label = "review", bot = "Ada", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
-		})
-	end,
-}
-
 -- Ada bound to a model that declares options of its own (issue #97): the
 -- pane's Model section holds a model and its reasoning, so the model's own
 -- options are not offered there.
@@ -204,68 +169,6 @@ ui.command {
 	run = function()
 		sessions.now:set_key({ "bots" }, {
 			{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "fusion", reasoning = "high" } },
-		})
-	end,
-}
-
--- No default anywhere (issue #158): the pane's Default row says the bot's own
--- model answers, as the value it is.
-ui.command {
-	id = "test.bot_pane_no_default",
-	title = "No default anywhere",
-	run = function()
-		models.seed({})
-	end,
-}
-
--- The shared default and no purpose labels (issue #158): the empty row stays a
--- value, not a sentence about what a thread without a purpose runs.
-ui.command {
-	id = "test.bot_pane_no_presets",
-	title = "No purpose labels",
-	run = function()
-		models.seed({
-			{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
-		})
-	end,
-}
-
--- The issue's own long example as the shared default (issue #158): the Default
--- row has to read `opencode-go/deepseek-v4.1-flash · high` whole, not the chip's
--- cut-off head.
-ui.command {
-	id = "test.bot_pane_long_default",
-	title = "A long shared default",
-	run = function()
-		models.seed({
-			{ id = "md", label = "default", harness = "opencode-go", model = "deepseek-v4.1-flash", reasoning = "high" },
-		})
-	end,
-}
-
--- A shared default that pins an agent and no model (issue #158): a real
--- choice — that agent's own default — and the Default row has to say it as a
--- value, not render nothing and look like "nothing to answer".
-ui.command {
-	id = "test.bot_pane_harness_default",
-	title = "A shared default with no model",
-	run = function()
-		models.seed({
-			{ id = "md", label = "default", harness = "claude-code" },
-		})
-	end,
-}
-
--- No default anywhere and no model on the bot either (issue #158): the Default
--- row's control still says a word of its own (`Not set`) instead of an empty
--- chip, and no value line claims something answers.
-ui.command {
-	id = "test.bot_pane_no_model",
-	title = "Nothing to answer",
-	run = function()
-		models.seed({})
-		sessions.now:set_key({ "bots" }, {
-			{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1" },
 		})
 	end,
 }
@@ -531,4 +434,7 @@ return ui.column {
 			h_full = true,
 		}
 	end, { w_full = true, grow = 1, min_h = 0 }),
+	-- (The toasts a refused write says its reason in: the window's root holds
+	-- one; the pane alone does not.)
+	ds.toast.Host {},
 }

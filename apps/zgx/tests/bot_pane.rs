@@ -30,9 +30,9 @@ fn pane_with_calls() -> (TestApp, Calls) {
     pane_with(false)
 }
 
-/// The pane's fixture, with the engine refusing a registry write when `refuse`
-/// says so (a model this device does not offer, refused from the engine's
-/// side rather than by the catalog the picker offers).
+/// The pane's fixture, with the engine refusing the bot binding's write when
+/// `refuse` says so (a model this device does not offer, refused from the
+/// engine's side rather than by the catalog the picker offers).
 fn pane_with(refuse: bool) -> (TestApp, Calls) {
     let path = ui_dir().join("bot_pane_fixture.luau");
     let calls: Calls = Rc::default();
@@ -42,16 +42,11 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
         // (A thread's row opens a lane tab, whose own chat the host would
         // watch: here nothing is watched, the pane being what this looks at.)
         host.action("chat.open_lane", |_| {});
-        // (The pane's thread-model rows write the registry's own calls, as
-        // Settings → Bots does: issue #106.)
-        for name in [
-            "sessions.set_bot_binding",
-            "sessions.rename_bot",
-            "models.set",
-            "models.remove",
-        ] {
+        // (The pane's own writes: its model picker's binding and its name
+        // field. The model registry is no longer the pane's — issue #243.)
+        for name in ["sessions.set_bot_binding", "sessions.rename_bot"] {
             let seen = seen.clone();
-            let refuses = refuse && name == "models.set";
+            let refuses = refuse && name == "sessions.set_bot_binding";
             host.async_action(name, move |arg: Value| {
                 seen.borrow_mut().push((name.to_owned(), arg.to_json()));
                 async move {
@@ -235,13 +230,15 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     // and the effort that model declares.
     assert!(tree.contains("Opus 4.5"), "{tree}");
     assert!(tree.contains("High"), "{tree}");
-    // One Model section (issue #106): the bot's own model and, under it, the
-    // thread models — the default and the purpose labels it may be started on —
-    // each row a picker with what it configures said over it.
-    assert!(app.find("#panel-bot-info-model-part-thread").is_some(), "{}", app.tree());
-    assert!(app.find("#panel-bot-info-thread-default").is_some(), "{}", app.tree());
-    assert!(app.find("#panel-bot-info-preset-m1").is_some(), "{}", app.tree());
-    assert!(tree.contains("implementation"), "{}", app.tree());
+    // One Model section (issue #106, issue #243): the bot's own model and,
+    // under it, the subbot each of its roles runs. A thread runs the subbot it
+    // was started as (ADR 0046), so there is no thread-default row here and no
+    // purpose label to read beside it.
+    assert!(app.find("#panel-bot-info-model-part-bot").is_some(), "{}", app.tree());
+    assert!(app.find("#panel-bot-info-model-part-thread").is_none(), "{}", app.tree());
+    assert!(app.find("#panel-bot-info-thread-default").is_none(), "{}", app.tree());
+    assert!(app.find("#panel-bot-info-preset-m1").is_none(), "{}", app.tree());
+    assert!(app.find("#panel-bot-info-role-implementer").is_some(), "{}", app.tree());
 
     // A pick writes the binding (the one write the composer's picker makes).
     // (The picker shows Ada's model folded — the chip is the control, the
@@ -535,17 +532,12 @@ fn the_pane_fits_its_least_width() {
     app.click("#panel-bot-info-model >> role:button \"Model\"");
     app.frames(20);
 
-    // Issue #106: the Model section's thread rows — the default, a preset and
-    // its picker — and the form a new purpose label is added in, stay in the
-    // pane's least width too.
+    // Issue #243: the Model section's role rows — one per role the bot's
+    // templates name — stay in the pane's least width too (the thread models
+    // they stood beside are gone with the purpose labels).
     app.scroll("#panel-bot-info-body", 420.);
     app.frames(20);
-    for part in [
-        "#panel-bot-info-thread-default",
-        "#panel-bot-info-preset-m1",
-        "#panel-bot-info-preset-model-m1",
-        "#panel-bot-info-preset-add",
-    ] {
+    for part in ["#panel-bot-info-role-implementer"] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
         assert!(at.height > 0., "{part} has no height: {at:?}");
@@ -554,62 +546,6 @@ fn the_pane_fits_its_least_width() {
             "{part} runs past the pane: {at:?} in {pane:?}"
         );
     }
-    app.click("#panel-bot-info-preset-add");
-    app.frames(30);
-    app.scroll("#panel-bot-info-body", 160.);
-    app.frames(20);
-    for part in [
-        "#panel-bot-info-preset-add-model",
-        "#panel-bot-info-preset-add-scope",
-        "#panel-bot-info-preset-add-save",
-    ] {
-        let at = app.bounds(part);
-        eprintln!("{part} {at:?}");
-        assert!(at.height > 0., "{part} has no height: {at:?}");
-        assert!(
-            at.x + at.width <= pane.x + pane.width + 1.,
-            "{part} runs past the pane: {at:?} in {pane:?}"
-        );
-    }
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #78: the pane shows the **Default** thread model and says whose it
-/// is — the shared one this bot inherits, or its own, which wins over the
-/// shared one. The purpose labels stay beside it, and the default is not one
-/// of them.
-#[test]
-fn the_pane_s_default_says_whether_it_is_inherited_or_the_bot_s_own() {
-    let mut app = pane();
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
-    let tree = app.tree();
-    assert!(
-        app.find("#panel-bot-info-thread-default").is_some(),
-        "no Default row: {tree}"
-    );
-    assert!(tree.contains("Default"), "no Default row: {tree}");
-    // The shared default's model, and the word that it is inherited.
-    assert!(tree.contains("sonnet-5"), "{tree}");
-    assert!(
-        tree.contains("The shared default, inherited"),
-        "the pane does not say the default is inherited: {tree}"
-    );
-    assert!(!tree.contains("implementation · implementation"), "{tree}");
-    assert!(tree.contains("implementation"), "the purposes are still listed: {tree}");
-
-    // The bot's own default, which wins over the shared one.
-    assert!(
-        app.host.run_command("test.bot_pane_default_own"),
-        "no command test.bot_pane_default_own"
-    );
-    app.frames(30);
-    let tree = app.tree();
-    assert!(tree.contains("Opus 4.5"), "its own default is not shown: {tree}");
-    assert!(
-        tree.contains("This bot's own default"),
-        "the pane does not say the default is the bot's own: {tree}"
-    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -650,13 +586,13 @@ fn the_pane_does_not_offer_a_model_s_own_options() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issue #106: the Model section is one surface — the model the bot's own
-/// conversation runs, then the thread models (the default and the purpose
-/// labels) — each row a picker with what it configures said over it. The
+/// Issue #106, issue #243: the Model section is one surface — the model the
+/// bot's own conversation runs, then the subbot each of its roles runs. The
 /// standalone Agent line and the harness name as a row of its own are gone:
-/// the picker already names the agent.
+/// the picker already names the agent; the thread models are gone with the
+/// purpose labels (a thread runs the subbot it was started as, ADR 0046).
 #[test]
-fn the_model_section_holds_the_bot_and_its_threads_models_together() {
+fn the_model_section_holds_the_bot_s_model_and_its_roles_together() {
     let mut app = pane();
     app.click("#panel-bot-info-gear");
     app.frames(30);
@@ -666,25 +602,19 @@ fn the_model_section_holds_the_bot_and_its_threads_models_together() {
         "no Bot part: {tree}"
     );
     assert!(
-        app.find("#panel-bot-info-model-part-thread").is_some(),
-        "no Thread part: {tree}"
+        app.find("#panel-bot-info-model-part-thread").is_none(),
+        "the removed Thread part is still here: {tree}"
     );
     assert!(
         app.find("#panel-bot-info-group-threads").is_none(),
         "a Thread models section is left beside Model: {tree}"
     );
-    // In order, in the one section: the bot's own model, the thread default,
-    // then the purpose labels.
+    // In order, in the one section: the bot's own model, then the roles.
     let bot = app.bounds("#panel-bot-info-model");
-    let default = app.bounds("#panel-bot-info-thread-default");
-    let preset = app.bounds("#panel-bot-info-preset-m1");
+    let role = app.bounds("#panel-bot-info-role-implementer");
     assert!(
-        bot.y < default.y,
-        "the thread default is not under the bot's model: {tree}"
-    );
-    assert!(
-        default.y < preset.y,
-        "the purpose labels are not under the default: {tree}"
+        bot.y < role.y,
+        "the roles are not under the bot's model: {tree}"
     );
     // No standalone Agent label, and the harness name is not a row of its own.
     for words in ["Agent", "claude-code"] {
@@ -696,301 +626,29 @@ fn the_model_section_holds_the_bot_and_its_threads_models_together() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issue #106 / ADR 0028: the pane writes this bot's own `default` entry — the
-/// registry's own call, which Settings → Bots makes too — and a pick goes to
-/// the row it configures, never the shared default.
+/// Issue #97 (review): the pane's own model picker writes a bot binding; a
+/// refusal from the engine (a model this device does not run) is said where
+/// the write was made, and the picker goes back to what is stored.
 #[test]
-fn the_pane_sets_the_bot_s_own_thread_default() {
-    let (mut app, calls) = pane_with_calls();
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
-    open_picker(&mut app, "#panel-bot-info-thread-default");
-    pick(
-        &mut app,
-        "#panel-bot-info-thread-default",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    assert!(
-        waited(&mut app, &calls, "models.set", 1),
-        "no models.set: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[0]["label"], "default");
-    assert_eq!(wrote[0]["botId"], "Ada");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    // (The bot's own conversation keeps its binding: a thread default is the
-    // registry's, not the bot's.)
-    assert!(
-        called(&calls, "sessions.set_bot_binding").is_empty(),
-        "a thread default changed the bot's binding: {:?}",
-        calls.borrow()
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #106 / ADR 0028: "Not set" on the bot's own default removes only that
-/// entry, with its scope — the shared default this bot inherits stays, and
-/// answers its threads again.
-#[test]
-fn clearing_the_pane_s_own_default_removes_only_that_entry() {
-    let (mut app, calls) = pane_with_calls();
-    assert!(
-        app.host.run_command("test.bot_pane_default_own"),
-        "no command test.bot_pane_default_own"
-    );
-    app.frames(20);
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
-    // (The clear action stands in the picker's panel, as it does on Settings →
-    // Bots: the row's chip says what is stored, the panel what can replace it.)
-    open_picker(&mut app, "#panel-bot-info-thread-default");
-    assert!(
-        app.find("#panel-bot-info-thread-default-clear").is_some(),
-        "the own default has nothing to clear: {}",
-        app.tree()
-    );
-    app.click("#panel-bot-info-thread-default-clear");
-    assert!(
-        waited(&mut app, &calls, "models.remove", 1),
-        "the own default was not cleared: {:?}",
-        calls.borrow()
-    );
-    let removed = called(&calls, "models.remove");
-    assert_eq!(removed[0]["entry"], "ma");
-    assert_eq!(removed[0]["bot"], "Ada");
-    assert!(
-        called(&calls, "models.set").is_empty(),
-        "clearing wrote an entry: {:?}",
-        calls.borrow()
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #106: a purpose label is added from the pane — the model through the
-/// shared picker, and whose arrangement it is: every bot's, or this bot's own
-/// (which wins over a shared label of the same name).
-#[test]
-fn the_pane_adds_purpose_labels_every_bot_s_and_its_own() {
-    let (mut app, calls) = pane_with_calls();
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
-    app.scroll("#panel-bot-info-body", 200.);
-    app.frames(20);
-
-    // A shared label: the form's scope stands on "Every bot".
-    app.click("#panel-bot-info-preset-add");
-    app.frames(20);
-    app.fill("role:textbox \"Purpose\"", "delivery");
-    open_picker(&mut app, "#panel-bot-info-preset-add-model");
-    pick(
-        &mut app,
-        "#panel-bot-info-preset-add-model",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    app.click("#panel-bot-info-preset-add-save");
-    assert!(
-        waited(&mut app, &calls, "models.set", 1),
-        "no models.set: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[0]["label"], "delivery");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(
-        wrote[0].get("botId").is_none(),
-        "a shared label named a bot: {:?}",
-        wrote[0]
-    );
-
-    // This bot's own, which the engine resolves over a shared label of the
-    // same name.
-    app.click("#panel-bot-info-preset-add");
-    app.frames(20);
-    app.fill("role:textbox \"Purpose\"", "review");
-    open_picker(&mut app, "#panel-bot-info-preset-add-model");
-    pick(
-        &mut app,
-        "#panel-bot-info-preset-add-model",
-        "Claude Code",
-        "Opus 4.5",
-    );
-    app.click("#panel-bot-info-preset-add-scope");
-    app.frames(20);
-    app.click("role:menuitem \"Just Ada\"");
-    app.frames(20);
-    app.click("#panel-bot-info-preset-add-save");
-    assert!(
-        waited(&mut app, &calls, "models.set", 2),
-        "the bot's own label was not added: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[1]["label"], "review");
-    assert_eq!(wrote[1]["botId"], "Ada");
-    assert_eq!(wrote[1]["model"], "opus-4.5");
-    // (A purpose label is the registry's: the bot's own conversation keeps the
-    // model its binding pins.)
-    assert!(
-        called(&calls, "sessions.set_bot_binding").is_empty(),
-        "a purpose label changed the bot's binding: {:?}",
-        calls.borrow()
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #106: a rename rewrites the entry it was opened on — its id, model,
-/// effort and scope — and only its label changes.
-#[test]
-fn the_pane_renames_a_purpose_label() {
-    let (mut app, calls) = pane_with_calls();
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
-    app.scroll("#panel-bot-info-body", 200.);
-    app.frames(20);
-    app.click("#panel-bot-info-preset-rename-m1");
-    app.frames(20);
-    app.fill("role:textbox \"Purpose\"", "design");
-    app.click("#panel-bot-info-preset-rename-m1-save");
-    assert!(
-        waited(&mut app, &calls, "models.set", 1),
-        "the label was not renamed: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[0]["id"], "m1");
-    assert_eq!(wrote[0]["label"], "design");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "opus-4.5");
-    assert_eq!(wrote[0]["reasoning"], "high");
-    assert!(
-        wrote[0].get("botId").is_none(),
-        "a rename moved a shared label into a bot: {:?}",
-        wrote[0]
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #106: a preset's model and effort are the row's own picker, so a
-/// retune rewrites that entry in place — its label and its scope untouched.
-#[test]
-fn the_pane_retunes_a_purpose_label_through_its_picker() {
-    let (mut app, calls) = pane_with_calls();
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
-    app.scroll("#panel-bot-info-body", 200.);
-    app.frames(20);
-    open_picker(&mut app, "#panel-bot-info-preset-model-m1");
-    pick(
-        &mut app,
-        "#panel-bot-info-preset-model-m1",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    assert!(
-        waited(&mut app, &calls, "models.set", 1),
-        "the label was not retuned: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[0]["id"], "m1");
-    assert_eq!(wrote[0]["label"], "implementation");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(
-        wrote[0].get("botId").is_none(),
-        "a retune moved a shared label into a bot: {:?}",
-        wrote[0]
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #106: a refusal from the engine (the model this device does not run)
-/// says why where the write was made, and leaves the form standing to fix.
-#[test]
-fn a_refused_write_says_why_and_leaves_the_form_open() {
+fn a_refused_bot_binding_is_said_and_the_picker_reverts() {
     let (mut app, calls) = pane_with(true);
     app.click("#panel-bot-info-gear");
     app.frames(30);
-    app.scroll("#panel-bot-info-body", 200.);
-    app.frames(20);
-    app.click("#panel-bot-info-preset-add");
-    app.frames(20);
-    app.fill("role:textbox \"Purpose\"", "delivery");
-    open_picker(&mut app, "#panel-bot-info-preset-add-model");
-    pick(
-        &mut app,
-        "#panel-bot-info-preset-add-model",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    app.click("#panel-bot-info-preset-add-save");
+    open_picker(&mut app, "#panel-bot-info-model");
+    pick(&mut app, "#panel-bot-info-model", "Claude Code", "Sonnet 5");
     assert!(
-        waited(&mut app, &calls, "models.set", 1),
-        "no models.set: {:?}",
+        waited(&mut app, &calls, "sessions.set_bot_binding", 1),
+        "no binding written: {:?}",
         calls.borrow()
     );
-    assert!(
-        shows(&mut app, "the catalog offers no such model"),
-        "the refusal is not where the write was made: {}",
-        app.tree()
-    );
-    assert!(
-        app.find("#panel-bot-info-preset-add-save").is_some(),
-        "the form closed on a refusal: {}",
-        app.tree()
-    );
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #106: deleting names the entry and its scope, so the shared one a
-/// person saw is the one removed — not some bot's own of that label.
-#[test]
-fn the_pane_deletes_a_purpose_label() {
-    let (mut app, calls) = pane_with_calls();
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
-    app.scroll("#panel-bot-info-body", 200.);
-    app.frames(20);
-    app.click("#panel-bot-info-preset-delete-m1");
-    assert!(
-        waited(&mut app, &calls, "models.remove", 1),
-        "the label was not deleted: {:?}",
-        calls.borrow()
-    );
-    let removed = called(&calls, "models.remove");
-    assert_eq!(removed[0]["entry"], "m1");
-    assert!(removed[0].get("bot").is_none(), "{:?}", removed[0]);
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #106: each row says whose arrangement it is, and a shared label this
-/// bot's own entry answers is said to be overridden — the row does not pretend
-/// the shared one is what its threads run.
-#[test]
-fn the_pane_says_whose_a_preset_is_and_when_a_shared_one_is_overridden() {
-    let mut app = pane();
-    assert!(
-        app.host.run_command("test.bot_pane_preset_clash"),
-        "no command test.bot_pane_preset_clash"
-    );
-    app.frames(20);
-    app.click("#panel-bot-info-gear");
-    app.frames(30);
     let tree = app.tree();
-    assert!(tree.contains("Every bot"), "no shared scope: {tree}");
-    assert!(tree.contains("This bot"), "no bot scope: {tree}");
-    // The shared `review` and Ada's own: the shared row says it is overridden.
     assert!(
-        app.find("#panel-bot-info-preset-mr >> ~\"Overridden here\"").is_some(),
-        "the shared label the bot's own answers is not marked: {tree}"
+        tree.contains("The model wasn't changed"),
+        "the refusal is not said: {tree}"
     );
     assert!(
-        app.find("#panel-bot-info-preset-ma >> ~\"Overridden here\"").is_none(),
-        "the bot's own label is marked as overridden: {tree}"
+        app.find("#panel-bot-info-model >> \"Opus 4.5\"").is_some(),
+        "the picker kept a model nothing stored: {tree}"
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
