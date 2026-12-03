@@ -32,8 +32,9 @@ action a person has against a stuck turn made the surface agree with the lie.
 ## Decision
 
 **The engine reconciles turns against what is actually running them.** A slow
-backstop pass (`crates/engine/src/turn_reconcile.rs`, once a minute, and so
-once at boot) checks every chat the engine thinks has a turn in flight:
+backstop pass (`crates/engine/src/turn_reconcile.rs`, once as soon as the engine
+is up — boot recovery has run by then — and once a minute after that) checks
+every chat the engine thinks has a turn in flight:
 
 - The run's agent process is known (`TurnControl::agent_pid`, where the driver
   reports one) and the process table says it is gone: the turn can never finish.
@@ -57,15 +58,21 @@ hung it.
 **A Stop always lands.** A Stop that finds no live run but a row still reading
 as in flight settles that row there and then (`Interrupted`), rather than
 returning `Ok(false)` into a UI that keeps spinning. The ledger records a stop
-the moment it is issued — before a settle that can itself hang — so a stopped
-thread never reads as running even if the engine dies mid-stop.
+the moment it is issued, and only over a turn actually in flight — before a
+settle that can itself hang — so a stopped thread never reads as running even
+if the engine dies mid-stop, while a Stop pressed on an idle thread leaves it
+as it was. That row-settle is not only a person's Stop's: a config restart, a
+deleted space and a shutdown tear down too, so it settles the row and leaves
+the thread's word to the person's Stop, in one place.
 
 **The ledger carries the ending.** `Collaboration.lastTurnFailure` is
 `{ kind: stopped | failed, botId, reason, at }`, cleared when the thread moves
 again (a turn is addressed, a bot speaks, the person writes). The app draws
 that as `cancelled` / `failed` instead of an open, running row. Boot recovery
 writes it too (a journal cut off with no resume), so a thread the engine died
-under settles the same way.
+under settles the same way. A journal is not always proof of a cut-off turn: a
+parked session's background subagents can journal on after its `Done`. A turn
+that had already finished is left alone, in the ledger as in the transcript.
 
 **A stop of a host's turn does not strand its threads.** A closed thread's
 outcome is delivered as a turn in the host conversation. When the person stops

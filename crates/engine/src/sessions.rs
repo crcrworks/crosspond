@@ -2374,7 +2374,11 @@ impl SessionsEngine {
     /// models never come here: they keep the runtime and its work.)
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
         self.note_user_stop(chat_id);
-        self.note_collaboration_stop(chat_id);
+        // A turn to stop is what a Stop stops: pressed on an idle thread, it
+        // leaves the thread's row saying what it said before.
+        if self.turn_in_flight(chat_id) {
+            self.note_collaboration_stop(chat_id);
+        }
         self.terminate(chat_id).await
     }
 
@@ -2427,7 +2431,9 @@ impl SessionsEngine {
     pub async fn stop_turn(&self, chat_id: &str) -> Result<bool, EngineError> {
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         self.note_user_stop(chat_id);
-        self.note_collaboration_stop(chat_id);
+        if self.turn_in_flight(chat_id) {
+            self.note_collaboration_stop(chat_id);
+        }
         let target = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| {
@@ -2474,8 +2480,8 @@ impl SessionsEngine {
         });
         let Some((run_id, token, cancel, pending, ledger, retiring)) = target else {
             // Nothing to tear down — but the chat may still read as working,
-            // its run gone without settling. A Stop ends that too (issue
-            // #269): the person acted, and Loading must not outlive it.
+            // its run gone without settling, and Loading must not outlive a
+            // stop (issue #269).
             return Ok(self.settle_stopped_turn(chat_id));
         };
         // From here the runtime takes no prompt: a send now starts a fresh
@@ -2682,11 +2688,10 @@ impl SessionsEngine {
             // A crash's journal can stay open past a finished turn: a parked
             // session's background subagents journal on after its Done. A
             // shutdown only marks a turn it cut off.
+            let finished_turn = crashed && tail.finished;
             let pickup = match &request {
                 Some((_, harness_id))
-                    if fresh
-                        && !stopped
-                        && !(crashed && tail.finished)
+                    if fresh && !stopped && !finished_turn
                         && prompt
                             .as_ref()
                             .is_some_and(|(_, text, _)| !native_command(text, *harness_id)) =>
@@ -2715,8 +2720,11 @@ impl SessionsEngine {
             };
             // A thread whose turn was cut off here learns it, so its row says
             // what became of it instead of reading as running (issue #269).
-            // A turn being resumed is still running: it keeps its own row.
-            if pickup != Pickup::Resume {
+            // A turn being resumed is still running: it keeps its own row. A
+            // turn that had already finished keeps its own too: the journal
+            // outlived its Done, the turn did not fail (the entry note below
+            // reads the same signal).
+            if pickup != Pickup::Resume && !finished_turn {
                 let kind = if stopped {
                     TurnFailureKind::Stopped
                 } else {
@@ -2738,7 +2746,7 @@ impl SessionsEngine {
             let stamped = handle.mark_abandoned_streams(&note)?.len();
             // Nothing to stamp, not going to run, and not the user's doing or
             // a turn that had finished.
-            if stamped == 0 && pickup != Pickup::Resume && !stopped && !(crashed && tail.finished) {
+            if stamped == 0 && pickup != Pickup::Resume && !stopped && !finished_turn {
                 if let Some(last) = entries.last().filter(|e| e.role == MessageRole::User) {
                     // (Attributed to the collaboration member whose turn it
                     // was, when this chat is a thread: issue #159.)
@@ -9076,6 +9084,203 @@ mod tests {
             zeron_proto::collaboration::TurnFailureKind::Stopped
         );
         assert_eq!(failure.bot_id, "ada");
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #269 (acceptance 2): the process table alone settles a turn whose
+    /// agent is gone — the silence window never has to run out. The pid cannot
+    /// be live: nothing on this machine has it.
+    #[tokio::test]
+    async fn a_turn_whose_agent_process_is_gone_is_settled_at_once() {
+        use super::*;
+        let (_feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-dead-agent";
+        let handle = core.doc_host.open(chat).unwrap();
+        let store = core.doc_host.collaborations().unwrap();
+        let thread = store.open_thread(
+            &store.next_id(),
+            crate::collaborations::NewCollaboration {
+                chat_id: chat.into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Fix the pond".into(),
+                brief: String::new(),
+                invited: vec![],
+            },
+        );
+        store.set_speaker(&thread.id, "ada");
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        assert!(core.sessions.turn_in_flight(chat), "the turn is running");
+        // The driver named its agent process, and that process has gone. The
+        // shipped windows are used as they are: nothing here is silent yet.
+        lock(&core.sessions.inner.runs)
+            .get(chat)
+            .expect("the run")
+            .turn
+            .set_agent_pid(Some(4_000_000));
+        core.sessions
+            .reconcile_turns_with(45 * 60 * 1000, 3 * 60 * 60 * 1000);
+        // Settled by the process table, not by the clock: the reason names it.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while core.sessions.turn_in_flight(chat) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!core.sessions.turn_in_flight(chat), "the turn settled");
+        assert_eq!(
+            core.sessions.session_status(chat).map(|s| s.status),
+            Some(SessionStatus::Errored)
+        );
+        let failure = store
+            .by_chat(chat)
+            .unwrap()
+            .last_turn_failure
+            .expect("the thread records it");
+        assert!(
+            failure.reason.contains("is gone"),
+            "the process table settled it: {failure:?}"
+        );
+        let transcript = serde_json::to_string(&handle.doc().read_entries().unwrap()).unwrap();
+        assert!(transcript.contains("is gone"), "{transcript}");
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #269 (acceptance 2): a row left reading as in flight with no run
+    /// behind it is settled by the periodic pass, with a reason the person
+    /// reads — the other shape the production hang had.
+    #[tokio::test]
+    async fn a_row_in_flight_with_no_run_behind_it_is_settled() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "chat-orphan-row";
+        let handle = core.doc_host.open(chat).unwrap();
+        let store = core.doc_host.collaborations().unwrap();
+        let thread = store.open_thread(
+            &store.next_id(),
+            crate::collaborations::NewCollaboration {
+                chat_id: chat.into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Fix the pond".into(),
+                brief: String::new(),
+                invited: vec![],
+            },
+        );
+        store.set_speaker(&thread.id, "ada");
+        handle
+            .write_user_message("row-1", "Fix the pond", now_ms())
+            .unwrap();
+        // The row a run set on its way in, outliving that run.
+        core.sessions
+            .inner
+            .set_status(chat, SessionStatus::Working, true);
+        assert!(core.sessions.turn_in_flight(chat));
+        assert!(lock(&core.sessions.inner.runs).get(chat).is_none());
+        core.sessions.reconcile_turns_with(0, 0);
+        assert!(
+            !core.sessions.turn_in_flight(chat),
+            "the row settled instead of loading"
+        );
+        assert_eq!(
+            core.sessions.session_status(chat).map(|s| s.status),
+            Some(SessionStatus::Errored)
+        );
+        let failure = store
+            .by_chat(chat)
+            .unwrap()
+            .last_turn_failure
+            .expect("the thread records it");
+        assert_eq!(
+            failure.kind,
+            zeron_proto::collaboration::TurnFailureKind::Failed
+        );
+        assert!(
+            failure.reason.contains("nothing is running it"),
+            "{failure:?}"
+        );
+        let transcript = serde_json::to_string(&handle.doc().read_entries().unwrap()).unwrap();
+        assert!(transcript.contains("nothing is running it"), "{transcript}");
+        // Nothing left to settle.
+        assert!(core.sessions.reconcile_turns_with(0, 0).is_empty());
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #269 review (blocking): a crash's journal can stay open past a
+    /// finished turn — a parked session's background subagents journal on
+    /// after its Done. Boot recovery resumes nothing there, and must not call
+    /// the thread's turn failed either: it completed, and the app row has to
+    /// keep agreeing with the transcript.
+    #[tokio::test]
+    async fn boot_recovery_leaves_a_finished_turns_thread_alone() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "chat-finished-turn";
+        let handle = core.doc_host.open(chat).unwrap();
+        handle
+            .write_user_message("row-1", "Fix the pond", now_ms())
+            .unwrap();
+        let store = core.doc_host.collaborations().unwrap();
+        let thread = store.open_thread(
+            &store.next_id(),
+            crate::collaborations::NewCollaboration {
+                chat_id: chat.into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Fix the pond".into(),
+                brief: String::new(),
+                invited: vec![],
+            },
+        );
+        store.set_speaker(&thread.id, "ada");
+        for event in [
+            AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: Some("the pond is charted".into()),
+                error: None,
+                session_id: None,
+            },
+            // The parked subagent journaled on after the turn's Done.
+            AgentEvent::Subagent {
+                parent_tool_use_id: "tool-1".into(),
+                event: Box::new(AgentEvent::TextDelta {
+                    text: "still charting".into(),
+                }),
+            },
+        ] {
+            core.sessions.inner.journal.append(chat, &event).unwrap();
+        }
+        core.sessions.recover_stale().unwrap();
+        let row = store.by_chat(chat).unwrap();
+        assert!(
+            row.last_turn_failure.is_none(),
+            "a finished turn is not a failed one: {:?}",
+            row.last_turn_failure
+        );
+        assert!(row.is_open(), "the thread keeps its place: {row:?}");
         core.sessions.shutdown().await;
     }
 

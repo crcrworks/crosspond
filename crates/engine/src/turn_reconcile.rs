@@ -4,8 +4,9 @@
 //! Either way the chat sat in Loading with nothing coming, and the person's
 //! Stop went nowhere.
 //!
-//! This is the backstop: on a slow tick (and so once at boot), every turn the
-//! engine thinks is in flight is checked against what is actually running it.
+//! This is the backstop: once the engine is up (boot recovery has already run)
+//! and then on a slow tick, every turn the engine thinks is in flight is
+//! checked against what is actually running it.
 //! A turn whose agent process is gone, or that has shown no sign of life past
 //! the engine's patience, is settled as failed with a reason — the transcript,
 //! the session row and (for a thread) the collaboration ledger all say what
@@ -40,13 +41,14 @@ pub struct SettledTurn {
 }
 
 impl SessionsEngine {
-    /// Run the reconcile forever, on its slow tick, holding the engine
-    /// weakly: the task dies with it.
+    /// Run the reconcile forever: a pass as soon as the engine is up, then one
+    /// per tick, holding the engine weakly: the task dies with it.
     pub(crate) fn track_turn_reconcile(&self) {
         let inner = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
+            // The first pass comes before the first sleep: a chat left loading
+            // across a restart settles now, not a tick later.
             loop {
-                tokio::time::sleep(RECONCILE_TICK).await;
                 let Some(inner) = inner.upgrade() else { break };
                 let sessions = SessionsEngine { inner };
                 for settled in sessions.reconcile_turns() {
@@ -56,6 +58,7 @@ impl SessionsEngine {
                         "settled a turn nothing was running (issue #269)"
                     );
                 }
+                tokio::time::sleep(RECONCILE_TICK).await;
             }
         });
     }
@@ -152,7 +155,7 @@ impl SessionsEngine {
             if self.settle_abandoned_turn(
                 &chat_id,
                 DoneStatus::Errored,
-                TurnFailureKind::Failed,
+                Some(TurnFailureKind::Failed),
                 &reason,
             ) {
                 settled.push(SettledTurn { chat_id, reason });
@@ -162,8 +165,13 @@ impl SessionsEngine {
     }
 
     /// A Stop that found nothing to tear down still ends what the chat shows:
-    /// a row left reading as working with no run behind it settles as
-    /// stopped, now (issue #269). True for the call that settled it.
+    /// a row left reading as working with no run behind it settles now (issue
+    /// #269). True for the call that settled it.
+    ///
+    /// Not every caller of this is a person's Stop — a config restart, a
+    /// deleted space and a shutdown tear down too — so this settles the row
+    /// and leaves the thread's word to the person's Stop, written where it is
+    /// issued ([`Self::note_collaboration_stop`]).
     pub fn settle_stopped_turn(&self, chat_id: &str) -> bool {
         if lock(&self.inner.runs).contains_key(chat_id) || !self.turn_in_flight(chat_id) {
             return false;
@@ -171,19 +179,21 @@ impl SessionsEngine {
         self.settle_abandoned_turn(
             chat_id,
             DoneStatus::Interrupted,
-            TurnFailureKind::Stopped,
-            "the person stopped a turn nothing was running",
+            None,
+            "the turn was stopped, and nothing was left running it",
         )
     }
 
     /// Settle a turn with no run left to settle it: publish its end, stamp
     /// whatever stream was left open, leave the reason in the transcript, and
-    /// put the session row to Idle.
+    /// put the session row to Idle. `kind` writes the turn's end on the
+    /// collaboration thread it speaks in, when the caller knows it ended
+    /// without a hand-off.
     fn settle_abandoned_turn(
         &self,
         chat_id: &str,
         status: DoneStatus,
-        kind: TurnFailureKind,
+        kind: Option<TurnFailureKind>,
         note: &str,
     ) -> bool {
         if !self.turn_in_flight(chat_id) {
@@ -224,7 +234,9 @@ impl SessionsEngine {
         };
         self.inner
             .set_status_with_completion(chat_id, settled, false, None, Some(status));
-        self.note_collaboration_turn_failure(chat_id, kind, note);
+        if let Some(kind) = kind {
+            self.note_collaboration_turn_failure(chat_id, kind, note);
+        }
         true
     }
 

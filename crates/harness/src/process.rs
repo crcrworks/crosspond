@@ -554,8 +554,9 @@ pub fn live(pid: u32) -> Option<bool> {
         if proc_table::start_time(pid).is_none() {
             return Some(false);
         }
-        // One waiting to be reaped has already exited.
-        #[cfg(target_os = "linux")]
+        // One waiting to be reaped has already exited. Both tables say so:
+        // `/proc/<pid>/stat`'s state and macOS's `pbi_status`.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if proc_table::zombie(pid) {
             return Some(false);
         }
