@@ -813,6 +813,34 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot's additional chat finished with messages nobody has read (issue #226):
+-- its unread count already says the chat went unread, so its corner's done
+-- check must not say it again.
+ui.command {
+	id = "fixture.umi_chat_done",
+	title = "Fixture: Umi's wiki chat is done, with unread messages",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.status = "done"
+		end
+		publish()
+	end,
+}
+-- The same chat with nothing unread (issue #226): the done check is the only
+-- mark that says it, so it keeps the corner.
+ui.command {
+	id = "fixture.umi_chat_all_read",
+	title = "Fixture: Umi's wiki chat is done, all read",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.status = "done"
+			c.unread = nil
+		end
+		publish()
+	end,
+}
 -- A bot's row at rest and at work (issue #222): its main conversation is the
 -- bot's row, so its state is the row's own corner — which comes and goes
 -- beside the `+`, and must not move the `+`.
@@ -834,6 +862,35 @@ ui.command {
 		local c = find("bot-umi")
 		if c then
 			c.status = nil
+		end
+		publish()
+	end,
+}
+-- A bot's own row with its conversation done and unread (issue #226): the
+-- unread count already says the chat went unread, so its corner's check steps
+-- aside and the `+` beside it stays put.
+ui.command {
+	id = "fixture.umi_main_done_unread",
+	title = "Fixture: Umi is done, with unread messages",
+	run = function()
+		local c = find("bot-umi")
+		if c then
+			c.status = "done"
+			c.unread = 2
+		end
+		publish()
+	end,
+}
+-- The same, all read (issue #226): the check is the only mark that says the
+-- turn ended unseen, so it keeps the bot's corner.
+ui.command {
+	id = "fixture.umi_main_done_read",
+	title = "Fixture: Umi is done, all read",
+	run = function()
+		local c = find("bot-umi")
+		if c then
+			c.status = "done"
+			c.unread = nil
 		end
 		publish()
 	end,

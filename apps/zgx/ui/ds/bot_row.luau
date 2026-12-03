@@ -199,7 +199,11 @@ local function corner(bot: () -> Bot): Node
 		return ui.div { w = 14, h = SessionRow.SLOT, id = `bot-corner-{bot().id}` }
 	end
 	return ui.presence(function(): string
-		if bot().status == nil then
+		local b = bot()
+		-- (Its done check steps aside where its unread count already says the
+		-- chat went unread — the same news twice — and the slot is held
+		-- empty, as it is with no state at all (issue #226).)
+		if b.status == nil or (b.status == "done" and (b.unread or 0) > 0) then
 			return "none"
 		end
 		return "state"
@@ -440,7 +444,7 @@ function M.BotBranch(props: BranchProps): Node
 					SessionRow.Corner {
 						cur = function(): SessionRow.Session
 							local now = current(c)
-							return { id = now.id, title = now.title or "", status = now.status }
+							return { id = now.id, title = now.title or "", status = now.status, unread = now.unread }
 						end,
 						hovered = hovered,
 						action = if props.on_archive
