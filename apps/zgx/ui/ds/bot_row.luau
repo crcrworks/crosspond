@@ -3,9 +3,9 @@
 -- its threads run. The bots sit at the top of the sidebar, above the
 -- person's sessions (ADR 0009): one row each, drawn as a session's row
 -- is — its avatar placeholder in the leading slot, its name, its corner —
--- with how many of its messages wait unread and the ring of its running
--- threads. What state it is in is its corner's glyph alone (issue #249): the
--- word beside it said what the glyph already showed, twice over, and took the
+-- with how many of its messages wait unread and the background mark that
+-- counts its running threads. What state it is in is its corner's glyph
+-- alone (issue #249): the word beside it said what the glyph already showed, twice over, and took the
 -- width the name and the handle need.
 --
 -- One line tall, as an activity row is (issue #22): its `@handle` rides
@@ -63,9 +63,9 @@
 -- "failed", "done": the engine's own reading, never a clock of this row's),
 -- `unread` is how many of its conversation's messages the person has not
 -- read, and `subagents` is how many threads of its conversation run now (its
--- subagents and its working side chats, the count an activity row's ring
--- carries: issue #24). A bot with no conversation, or one on a device that
--- is not here, shows what it knows and nothing more.
+-- subagents and its working side chats, the count beside an activity row's
+-- background mark: issue #24). A bot with no conversation, or one on a
+-- device that is not here, shows what it knows and nothing more.
 
 local Avatar = require("@self/avatar")
 local ContextMenu = require("@self/context_menu")
@@ -90,7 +90,7 @@ export type Bot = {
 	-- numeral its row says beside its state.)
 	unread: number?,
 	-- (Its conversation's threads running now: its subagents and its working
-	-- side chats. Its row's ring says so, as an activity row's does.)
+	-- side chats. Its row's background mark says so, with the count beside it.)
 	subagents: number?,
 }
 
@@ -104,8 +104,8 @@ export type Props = {
 }
 
 -- One chat the person talks to a bot in (issue #180): its own title, state and
--- unread count, and how many of its threads run now (its ring's count, not a
--- row of its own: issue #211).
+-- unread count, and how many of its threads run now (its background mark's
+-- count, not a row of its own: issue #211).
 export type Chat = {
 	id: string,
 	title: string?,
@@ -442,6 +442,12 @@ function M.BotBranch(props: BranchProps): Node
 					ui.div { grow = 1, min_w = 0 },
 					SessionRow.unread(function(): number
 						return current(c).unread or 0
+					end),
+					-- (How many of its threads run now, as the bot's own row says it:
+					-- the background mark and its count, between the unread count
+					-- and the corner (issue #233).)
+					SessionRow.subagents(function(): number
+						return current(c).subagents or 0
 					end),
 					-- (Its state in the row's corner slot, the box held when it has
 					-- none: the spinner is centred on the row's middle and the

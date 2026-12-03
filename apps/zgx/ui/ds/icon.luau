@@ -41,6 +41,7 @@ export type Name =
 	| "star"
 	| "star-bold"
 	| "status-working"
+	| "status-underway"
 	| "status-input"
 	| "status-approval"
 	| "status-failed"

@@ -312,7 +312,8 @@ session row's frame with the bot's avatar placeholder, its `@handle`, its
 **conversation's** state at its corner (the chat row's own `status`, so nothing
 is polled; the corner's glyph alone says it, its name and tooltip for a reader
 that cannot see the glyph, issue #249,
-ADR 0051) and the pill of its running threads; a click opens
+ADR 0051) and the mark of its running threads (the background's layered glyph
+and count, ADR 0053); a click opens
 that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
 and the rail shows none. The rows sit on the sidebar tree's one indent step and
 one baseline (ADR 0044): a chat hangs a step in from its bot, its glyph and
@@ -327,7 +328,9 @@ and a chat's slot is held too, so a spinner coming and going moves nothing
 beside it (ADR 0046). A row whose unread count is showing draws no done check
 in that corner — the count already says the chat went unread — and the slot is
 held empty, so the count, the words and the archive under the pointer stay put
-(ADR 0050).
+(ADR 0050). A chat waiting on the threads under it wears the background's
+mark — the layered glyph in the background's hue, its running threads counted
+beside it — where its own turn keeps the working ring (ADR 0053).
 The bot's main
 conversation is the row itself — a click opens it — so only the additional
 chats made with `+` hang under it (ADR 0045). A bot with no additional chat is
