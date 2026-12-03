@@ -61,7 +61,10 @@ const VERDICT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 const JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 const JOIN_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
-const STILL_JUDGING_NOTE: &str = "The reviewer's thread is still working — it was not abandoned,      and its verdict lands in the run. Read `workflow_state` again before you move: its      `unspentVerdict` is the answer, and `reviewRunning` says whether the thread is open.";
+const STILL_REVIEWING_NOTE: &str = "The reviewer's thread is still working — it was not abandoned, \
+     and its verdict lands in the run. Read `workflow_state` again before you move: its \
+     `unspentVerdict` is the answer, and `reviewRunning` says whether a review of this stage is \
+     still out.";
 
 const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
      (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \
@@ -464,8 +467,12 @@ impl Tools {
             )
             .await?;
         let thread = reply.get("thread").cloned().unwrap_or(Value::Null);
-        let stage = thread
-            .get("stage")
+        // The stage the review was asked for is the run's stage, not the
+        // thread row's: the row describes who reviews, the run describes what
+        // is under review (issue #240).
+        let stage = reply
+            .get("run")
+            .and_then(|run| run.get("stage"))
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
@@ -474,7 +481,7 @@ impl Tools {
             .and_then(Value::as_str)
             .filter(|note| !note.trim().is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| STILL_JUDGING_NOTE.to_string());
+            .unwrap_or_else(|| STILL_REVIEWING_NOTE.to_string());
         // The verdict lands in the run, not in this conversation: wait for it
         // rather than end the turn guessing. The wait is bounded — a review
         // that has not finished is read again with `workflow_state`, and its
@@ -500,11 +507,13 @@ impl Tools {
                 }));
             }
             // A stage that is no longer the one reviewed did not move on this
-            // call's account: say what the run says now.
-            if run
-                .get("stage")
-                .and_then(Value::as_str)
-                .is_some_and(|now| !now.eq_ignore_ascii_case(&stage))
+            // call's account: say what the run says now. Only a stage the
+            // reply actually named can be compared.
+            if !stage.is_empty()
+                && run
+                    .get("stage")
+                    .and_then(Value::as_str)
+                    .is_some_and(|now| !now.eq_ignore_ascii_case(&stage))
             {
                 return Ok(json!({
                     "thread": thread,

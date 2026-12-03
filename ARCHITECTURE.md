@@ -838,7 +838,10 @@ move.
   data on the template: `implement` produces `implementation-report`, `fix`
   produces `fix-report`, `merge-proposal` produces `merge-proposal`;
   `implement`/`fix` name the `implementer` role, `review`/`merge-proposal` the
-  `reviewer`, and the latter two are judged (ADR 0025, ADR 0052).
+  `reviewer`, and the latter two are judged (ADR 0025, ADR 0052). A judged
+  stage is reviewed by the `reviewer` role whatever its contract names: a
+  bot-written template that says `judged: true` with no role, or a role of its
+  own, stays reviewable without editing.
   `advance` refuses a move while a declared deliverable is missing — naming the
   one it is owed — and a judged stage refuses without an unconsumed verdict for
   that stage. The deliverable is a `WorkflowArtifact` row (`name, stage, visit,
@@ -867,13 +870,20 @@ move.
   that writes or moves — the bot's id on the chat does not make it a bot
   workspace. The work chat is offered no verdict and is refused one by the
   ledger. Separation is construction, not instruction text. `WorkflowRun.threads`
-  records the thread it is (`role, chatId, subbotId?, startedAt, sentAt?`): the
-  entry stage's chat as `implementer`, and the `reviewer` thread once a review
-  opens. A verdict counts only from that recorded thread with its recorded
-  subbot; the ledger refuses the work chat by name, a run with no reviewer
-  thread, another chat, and a subbot that does not match. One reviewer thread
-  per run, persistent across its rounds — a reviewer has to remember its own
-  findings to verify a fix — and fresh across tasks (ADR 0046 §7, ADR 0052).
+  records the thread it is (`role, chatId, subbotId?, startedAt, sentAt?,
+  briefedStage?, briefedVisit?`): the entry stage's chat as `implementer`, and
+  the `reviewer` thread once a review opens. A verdict counts only from that
+  recorded thread with its recorded subbot; the ledger refuses the work chat by
+  name, a run with no reviewer thread, another chat, and a subbot that does not
+  match. One reviewer thread per run, persistent across its rounds — a reviewer
+  has to remember its own findings to verify a fix — and fresh across tasks
+  (ADR 0046 §7, ADR 0052). A spent verdict does not retire it: the next round
+  (`fix → review`) or the next judged stage (`merge-proposal`) is a new brief in
+  the same thread, sent when the thread has not been briefed for the current
+  stage *visit* — the loop revisits `review`, so the stage name alone cannot
+  tell a new round from a repeat request. `reviewRunning` is true only while a
+  review of the current visit is still out: the thread was briefed for it and no
+  verdict has been recorded.
   The role resolves to a subbot the caller may name (id, prefix or name); omitted,
   it is a subbot named `reviewer` this bot may run, else its `worker`, until the
   per-bot role map (ADR 0046 §5) lands. A review runs on that subbot's own model

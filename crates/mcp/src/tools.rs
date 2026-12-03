@@ -3642,6 +3642,9 @@ mod tests {
         stats: Option<Value>,
         /// `GetBotModelDefault` reply's `backend`; absent = no default set.
         bot_default: Option<Value>,
+        /// The engine is reviewing a judged stage: a review thread exists and
+        /// has already recorded a verdict for `review` (issue #240).
+        reviewing: bool,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -4090,6 +4093,16 @@ mod tests {
                             }],
                             "rejected": [],
                         }))
+                    } else if self.reviewing {
+                        RpcReply::Value(json!({ "run": {
+                            "stage": "review",
+                            "unspentVerdict": {
+                                "id": "verdict-1",
+                                "stage": "review",
+                                "verdict": "advance",
+                                "reason": "read the report and checked every criterion",
+                            },
+                        }}))
                     } else {
                         RpcReply::Value(json!({ "run": serde_json::Value::Null }))
                     }
@@ -4108,6 +4121,21 @@ mod tests {
                         .lock()
                         .unwrap()
                         .push((method.into(), params.clone()));
+                    if method == methods::START_WORKFLOW_REVIEW && self.reviewing {
+                        return Ok(RpcReply::Value(json!({
+                            "thread": {
+                                "role": "reviewer",
+                                "chatId": "chat-review",
+                                "subbotId": "reviewer",
+                                "startedAt": "2026-12-01T07:00:00Z",
+                                "sentAt": "2026-12-01T07:00:00Z",
+                                "briefedStage": "review",
+                                "briefedVisit": 1,
+                            },
+                            "run": { "stage": "review", "unspentVerdict": null },
+                            "note": "The review runs in the reviewer subbot's thread.",
+                        })));
+                    }
                     let artifact = json!({
                         "name": params["name"],
                         "stage": "implement",
@@ -5086,6 +5114,40 @@ mod tests {
         assert!(
             reads.iter().any(|(method, _)| method == methods::GET_WORKFLOW_SKILL),
             "it read the bundled skill: {reads:?}"
+        );
+    }
+
+    /// Issue #240: the review tool waits for the verdict of the stage the run
+    /// is in. The thread row says who reviews, not what is under review — read
+    /// from the wrong one, every verdict looked like a stage that had moved.
+    #[tokio::test]
+    async fn a_review_returns_the_verdict_of_the_stage_the_run_is_in() {
+        let world = Arc::new(World {
+            reviewing: true,
+            ..Default::default()
+        });
+        let tools = agent_tools(
+            world,
+            Origin {
+                chat_id: Some("chat-thread".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        let reply = tools
+            .call(WORKFLOW_REVIEW, json!({}))
+            .await
+            .expect("a review");
+        assert_eq!(reply["thread"]["chatId"], "chat-review");
+        assert_eq!(reply["verdict"]["stage"], "review");
+        assert_eq!(reply["verdictKind"], "advance");
+        assert!(
+            reply["note"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("advance"),
+            "{reply}"
         );
     }
 

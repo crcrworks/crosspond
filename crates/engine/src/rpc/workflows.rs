@@ -264,7 +264,9 @@ impl EngineRpc {
     /// and the ledger records it by role before its brief is sent, so a crash in
     /// the window is a brief to send once rather than a thread nothing speaks in.
     /// It persists across review rounds (a reviewer has to remember its own
-    /// findings to verify a fix) and is fresh for another task.
+    /// findings to verify a fix) and is fresh for another task: a later round or
+    /// the next judged stage is a new brief in the same thread, and only a
+    /// repeat request for a stage visit it was already sent is not sent again.
     ///
     /// The role's subbot is the caller's `subbot` when it names one; otherwise a
     /// subbot whose name is the role (`reviewer`), and the bot's `worker` when
@@ -301,40 +303,12 @@ impl EngineRpc {
             )));
         }
         let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
-        // Asking twice is not an error: the same thread is returned, and its
-        // brief is sent if a crash left the row without one.
-        if let Some(existing) = run.thread(REVIEWER_ROLE).cloned()
-            && run.unspent_verdict(&run.stage).is_none()
-        {
-            if existing.sent_at.is_none() {
-                self.send_review_brief(&run, &existing)?;
-                store
-                    .mark_thread_sent(&run.id, REVIEWER_ROLE, Utc::now())
-                    .map_err(RpcError::Failed)?;
-            }
-            let run = store.get(&run.id).unwrap_or(run);
-            return RpcReply::value(&json!({
-                "thread": existing,
-                "run": self.workflow_view(&run),
-                "note": "This review thread is already open: its verdict lands in this run and `workflow_state` reads it back.",
-            }));
-        }
         // Refused before a chat is made, so a refusal leaves no stray one.
         let template = workflows::template_of(&run);
         if !template.is_judged(&run.stage) {
             return Err(RpcError::Failed(format!(
                 "stage `{}` declares no judgment: it hands its deliverables over and moves on",
                 run.stage
-            )));
-        }
-        if template.role_of(&run.stage) != Some(REVIEWER_ROLE) {
-            return Err(RpcError::Failed(format!(
-                "stage `{}` is not reviewed by the `{REVIEWER_ROLE}` role: its contract names {}",
-                run.stage,
-                template
-                    .role_of(&run.stage)
-                    .map(|role| format!("`{role}`"))
-                    .unwrap_or_else(|| "no role at all".to_string())
             )));
         }
         let missing: Vec<&str> = template
@@ -360,6 +334,35 @@ impl EngineRpc {
                 verdict.verdict.as_str(),
                 verdict.id
             )));
+        }
+        // One review thread per run (issue #240): the same thread takes the
+        // next round and the next judged stage. A stage name is not enough —
+        // the loop revisits `review` — so the brief is sent when the thread has
+        // not been briefed for this stage's visit. A duplicate request for a
+        // visit it has is answered without sending it twice.
+        if let Some(existing) = run.thread(REVIEWER_ROLE).cloned() {
+            let stage = run.stage.as_str();
+            let briefed = existing.briefed_stage.as_deref() == Some(stage)
+                && existing.briefed_visit == Some(run.visit_of(stage));
+            if !briefed || existing.sent_at.is_none() {
+                self.send_review_brief(&run, &existing)?;
+                let run = store
+                    .mark_thread_sent(&run.id, REVIEWER_ROLE, Utc::now())
+                    .map_err(RpcError::Failed)?;
+                let thread = run.thread(REVIEWER_ROLE).cloned().unwrap_or(existing);
+                tracing::info!(run = %run.id, review = %thread.chat_id, stage = %run.stage,
+                    "the review thread was briefed for a new round");
+                return RpcReply::value(&json!({
+                    "thread": thread,
+                    "run": self.workflow_view(&run),
+                    "note": "This review thread was briefed for the run's current stage: its verdict lands in this run and `workflow_state` reads it back.",
+                }));
+            }
+            return RpcReply::value(&json!({
+                "thread": existing,
+                "run": self.workflow_view(&run),
+                "note": "This review thread is already open for the run's current stage: its verdict lands in this run and `workflow_state` reads it back.",
+            }));
         }
         let parent_chat_id = run.chat_id.clone().ok_or_else(|| {
             RpcError::Failed(format!(
@@ -477,8 +480,9 @@ impl EngineRpc {
         let run = store
             .mark_thread_sent(&assigned.id, REVIEWER_ROLE, Utc::now())
             .map_err(RpcError::Failed)?;
+        let thread = run.thread(REVIEWER_ROLE).cloned().unwrap_or(thread);
         tracing::info!(run = %run.id, review = %review_chat_id, subbot = %subbot.id,
-            stage = %thread.role, "a workflow review was opened in the reviewer subbot's thread");
+            stage = %run.stage, "a workflow review was opened in the reviewer subbot's thread");
         RpcReply::value(&json!({
             "thread": thread,
             "run": self.workflow_view(&run),
@@ -602,12 +606,18 @@ impl EngineRpc {
             .unwrap_or_default();
         let mut prompt = String::new();
         prompt.push_str(&format!(
-            "You are the reviewer thread for workflow run {} (`{}` workflow), stage `{}`.\n\n\
+            "You are the reviewer thread for workflow run {} (`{}` workflow), stage `{}` \
+             (visit {}).\n\n\
              This thread is yours and persists across this task's review rounds. You did not do \
              this work and you cannot change it: the sandbox is read-only and your only write is \
-             the verdict below. Read the deliverables in full — the whole file, not its summary — \
-             then judge whether the stage is complete against the frozen acceptance criteria.\n\n",
-            run.id, run.workflow, run.stage
+             the verdict below. Your memory does not carry between tasks — this thread is the \
+             continuity, and each brief restates the evidence for the stage under review. Read \
+             the deliverables in full — the whole file, not its summary — then judge whether the \
+             stage is complete against the frozen acceptance criteria.\n\n",
+            run.id,
+            run.workflow,
+            run.stage,
+            run.visit_of(&run.stage)
         ));
         prompt.push_str("Frozen acceptance criteria (agreed before the work started):\n");
         if run.criteria.is_empty() {
@@ -1573,12 +1583,17 @@ impl EngineRpc {
             serde_json::to_value(run.unspent_verdict(&run.stage)).unwrap_or_default(),
         );
         // Issue #240: the threads this task's run reviews in, by role, and
-        // whether the stage's reviewer thread is already open — the same state
-        // `advance` and `workflow_review` refuse on.
-        object.insert(
-            "reviewRunning".into(),
-            json!(run.thread(REVIEWER_ROLE).is_some()),
-        );
+        // whether a review of the current stage is still out. The thread
+        // outlives a verdict — it takes the next round — so its existence is
+        // not the answer: it is running when it was briefed for this stage's
+        // visit and no verdict for that visit has been recorded yet.
+        let review_running = run.thread(REVIEWER_ROLE).is_some_and(|thread| {
+            thread.sent_at.is_some()
+                && thread.briefed_stage.as_deref() == Some(run.stage.as_str())
+                && thread.briefed_visit == Some(run.visit_of(&run.stage))
+                && run.unspent_verdict(&run.stage).is_none()
+        });
+        object.insert("reviewRunning".into(), json!(review_running));
         // Issue #89: the children this stage fanned out, the rule the join
         // collects them on, and whether the stage may fan out at all — the same
         // data `advance` refuses on, so a reader sees the debt rather than

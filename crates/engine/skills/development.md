@@ -82,7 +82,10 @@ for the review and to act on it:
   reason the reviewer wrote. `subbot` names the reviewer (id, id prefix or
   name); omitted resolves the role: a subbot named `reviewer`, and this bot's
   `worker` when it has none. The thread persists across this task's review
-  rounds, so the review that checks your fix is the one that found the problem.
+  rounds, so the review that checks your fix is the one that found the problem:
+  the next round, and `merge-proposal`, are briefed into that same thread — ask
+  `workflow_review` again rather than starting another. Its memory is the
+  thread's context for this task, not a subbot memory carried between tasks.
 - You cannot give the verdict yourself: this thread is the implementer's, and
   the engine accepts a verdict only from the run's recorded review thread. That
   is identity, not etiquette — do not look for a way around it.

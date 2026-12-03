@@ -48,16 +48,22 @@ will and will not accept.
    on `done`. A template that names no role is walked by the run's own chat, as
    every stage was before subbots, so a bot-written YAML keeps working
    untouched. The role is resolution data, not a binding: the same template
-   runs under whatever subbots each bot has.
+   runs under whatever subbots each bot has. Judging is the reviewer role
+   whatever a judged stage's contract names — a bot-written stage with
+   `judged: true` and no role (or a role of its own) is reviewed the same way,
+   which is also the compatibility rule: such a stage was reviewable before
+   subbots and stays reviewable now.
 
 2. **The run records its threads, not a judgment.** `WorkflowRun.judgment` is
    replaced by `threads: [WorkflowThread {role, chatId, subbotId?, startedAt,
-   sentAt?}]`. Starting a run records the entry stage's thread (the run's chat,
-   role `implementer`); opening a review records the `reviewer` thread and the
-   subbot that runs it. The old `WorkflowJudgment` row and its `model` /
-   `modelLabel` / `modelRequested` fields are gone: a review no longer runs on a
-   registry purpose label, it runs on the subbot's own model configuration
-   (ADR 0046 §5).
+   sentAt?, briefedStage?, briefedVisit?}]`. Starting a run records the entry
+   stage's thread (the run's chat, role `implementer`); opening a review
+   records the `reviewer` thread and the subbot that runs it. `briefedStage`
+   and `briefedVisit` say which visit of which stage the thread's latest brief
+   was for, so a later round can tell a new request from a repeat. The old
+   `WorkflowJudgment` row and its `model` / `modelLabel` / `modelRequested`
+   fields are gone: a review no longer runs on a registry purpose label, it
+   runs on the subbot's own model configuration (ADR 0046 §5).
 
 3. **A review thread is a chat of the task, run as a subbot.** The tool is
    `workflow_review`; the call is `StartWorkflowReview {run?, subbot?}`. It
@@ -72,14 +78,20 @@ will and will not accept.
    review context, and the marker wins: a review thread is not a bot workspace
    even though it runs as one of the bot's subbots.
 
-4. **One reviewer thread per run, persistent across its rounds.** `begin_review`
-   is idempotent for the same stage's reviewer: asking again returns the open
-   thread rather than starting a second one, because a reviewer verifying a fix
-   must remember what it found. Within one task it lives as long as the task's
-   run; across tasks it is fresh. A run that already reviews in another chat
-   refuses by name (`already reviews in thread …`), and a verdict for a stage
-   that already has one is refused (`another review would judge the same work
-   twice`).
+4. **One reviewer thread per run, briefed again for each round.**
+   `begin_review` is idempotent for the same stage's reviewer, and
+   `workflow_review` returns the open thread rather than starting a second one,
+   because a reviewer verifying a fix must remember what it found. The thread
+   is not retired when its verdict is spent: the next round (`fix → review`) or
+   the next judged stage (`review → merge-proposal`) is a new brief in the same
+   thread — the frozen criteria, the stage's deliverables and the round it is
+   for — and the brief is sent whenever the thread has not been briefed for the
+   current stage *visit*, since the loop revisits `review`. A duplicate request
+   for a visit the thread already has is answered without a second brief. Within
+   one task it lives as long as the task's run; across tasks it is fresh. A run
+   that already reviews in another chat refuses by name (`already reviews in
+   thread …`), and a verdict for a stage that already has one is refused
+   (`another review would judge the same work twice`).
 
 5. **A verdict counts only from the run's recorded reviewer thread.** The
    ledger refuses, naming each: a verdict offered by the work chat ("the context
@@ -102,9 +114,10 @@ will and will not accept.
    subbot's memory (ADR 0046's amendment); a reviewer does not: it reads
    nothing, writes nothing and searches nothing, and its continuity is the
    review thread's own context for the life of the task. The engine does not
-   enforce that policy here — it is the subbot row's configuration — but the
-   bundled skill and the review brief say it, and the resolver does not paper
-   over a reviewer bound to a memory-keeping subbot.
+   enforce that policy here — it is the subbot row's configuration, which the
+   resolver neither checks nor overrides — but the bundled skill and the review
+   brief say it; a bot that binds `reviewer` to a memory-keeping subbot reviews
+   with memory, and this ADR says so.
 
 ## Consequences
 

@@ -941,6 +941,8 @@ impl WorkflowStore {
                     subbot_id: None,
                     started_at: now,
                     sent_at: Some(now),
+                    briefed_stage: Some(template.entry.clone()),
+                    briefed_visit: Some(1),
                 }],
                 _ => Vec::new(),
             };
@@ -1251,15 +1253,13 @@ impl WorkflowStore {
                         run.id
                     ));
                 }
-                let role = template.role_of(&run.stage).map(str::to_string);
-                let Some(role) = role else {
-                    return Err(format!(
-                        "stage `{}` names no role, so no agent thread reviews it: its verdict \
-                         comes from the person (record it through the app)",
-                        run.stage
-                    ));
-                };
-                let Some(reviewer) = run.thread(&role) else {
+                // A judged stage is judged by the reviewer role, whatever its
+                // contract names: a bot-written template that says `judged:
+                // true` and no role (or another one) was reviewable before
+                // subbots and stays reviewable now. The contract's `role` says
+                // who runs the stage; judging is the reviewer's job.
+                let role = REVIEWER_ROLE;
+                let Some(reviewer) = run.thread(role) else {
                     return Err(format!(
                         "run {} has no `{role}` thread recorded: start the reviewer thread with \
                          `workflow_review` — a verdict counts only from the thread the run says \
@@ -1347,11 +1347,12 @@ impl WorkflowStore {
     ///
     /// One reviewer thread per run, and it persists across rounds: a reviewer
     /// has to remember its own findings to verify a fix, so asking again for the
-    /// same run returns the same thread. Refused by name when the stage declares
-    /// no judgment, when the stage's role is not the reviewer's, when a
-    /// deliverable the stage must hand over is missing, when an unspent verdict
-    /// is already recorded, when the chat is the run's own work thread, and when
-    /// a different reviewer thread is already recorded.
+    /// same run returns the same thread. A later round or the next judged stage
+    /// is a new brief in that thread, recorded by `mark_thread_sent`. Refused by
+    /// name when the stage declares no judgment, when the chat is the run's own
+    /// work thread, and when a different reviewer thread is already recorded.
+    /// (A missing deliverable or an unspent verdict is refused before this is
+    /// called, by `workflow_review`.)
     pub fn begin_review(
         &self,
         id: &str,
@@ -1385,17 +1386,6 @@ impl WorkflowStore {
                     "stage `{}` declares no judgment: it hands its deliverables over and moves \
                      on",
                     run.stage
-                ));
-            }
-            if template.role_of(&run.stage) != Some(REVIEWER_ROLE) {
-                return Err(format!(
-                    "stage `{}` is not reviewed by the `{REVIEWER_ROLE}` role: its contract names \
-                     {}",
-                    run.stage,
-                    template
-                        .role_of(&run.stage)
-                        .map(|role| format!("`{role}`"))
-                        .unwrap_or_else(|| "no role at all".to_string())
                 ));
             }
             if run.chat_id.as_deref() == Some(chat_id.as_str()) {
@@ -1438,12 +1428,16 @@ impl WorkflowStore {
                     existing.chat_id
                 ));
             }
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
             run.threads.push(WorkflowThread {
                 role: REVIEWER_ROLE.to_string(),
                 chat_id,
                 subbot_id,
                 started_at: now,
                 sent_at: None,
+                briefed_stage: Some(stage),
+                briefed_visit: Some(visit),
             });
             run.updated_at = now;
             Ok(run.clone())
@@ -1467,12 +1461,16 @@ impl WorkflowStore {
                 .iter_mut()
                 .find(|run| run.id == id)
                 .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
             if let Some(thread) = run
                 .threads
                 .iter_mut()
                 .find(|thread| thread.role.eq_ignore_ascii_case(&role))
             {
                 thread.sent_at = Some(now);
+                thread.briefed_stage = Some(stage);
+                thread.briefed_visit = Some(visit);
             }
             run.updated_at = now;
             Ok(run.clone())

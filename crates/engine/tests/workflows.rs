@@ -1056,6 +1056,301 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
     assert!(moved["run"]["unspentVerdict"].is_null(), "{moved}");
 }
 
+/// The tools a review thread is offered: the run's read side and the verdict,
+/// addressed as the review chat. The engine gates on the marker, so this is
+/// what a real review session sends.
+fn review_tools(rig: &Rig, chat: &str, run_id: &str) -> Tools {
+    Tools::new(Arc::new(Crosspond::with_client(
+        zeron_rpc::memory_client(zeron_rpc::agent_service(rig.core.rpc_service(), chat.to_string())),
+        Origin {
+            chat_id: Some(chat.to_string()),
+            device_id: Some(rig.core.device_id.clone()),
+            workflow_review: Some(run_id.to_string()),
+            ..Default::default()
+        },
+    )))
+}
+
+/// The reviewer's thread outlives its verdict (issue #240's review): the
+/// reviewer that checks the fix is the one that found the problem, and the
+/// proposal is read by that same context. A spent verdict does not retire the
+/// thread — the next round or the next judged stage is a new brief in it — and
+/// a duplicate request for the visit it already has sends no second brief.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the finding is fixed", "the proposal is accurate"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+
+    let first = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowReview");
+    let review_chat = first["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    assert_eq!(first["run"]["reviewRunning"], true);
+    rig.wait_for("the first brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("stage `review` (visit 1)"))
+    })
+    .await;
+
+    // Asking again for the visit it already has is answered, not sent twice.
+    let duplicate = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("the open review");
+    assert_eq!(duplicate["thread"]["chatId"], review_chat.as_str());
+    assert!(
+        duplicate["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("already open"),
+        "{duplicate}"
+    );
+
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "the criteria table is missing" }),
+    )
+    .await;
+    let fixed = call(
+        &tools,
+        "advance",
+        json!({ "stage": "fix", "edge": "review-fix" }),
+    )
+    .await;
+    assert_eq!(fixed["run"]["stage"], "fix");
+    assert_eq!(
+        fixed["run"]["reviewRunning"], false,
+        "a spent review is not a review still out: {fixed}"
+    );
+
+    // The fix hands over and the run returns to `review`: the same thread is
+    // briefed for the new visit, with the fix's report.
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "the criteria table, added" }),
+    )
+    .await;
+    let second_round = call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "fix-review" }),
+    )
+    .await;
+    assert_eq!(second_round["run"]["stage"], "review");
+    assert_eq!(second_round["run"]["reviewRunning"], false);
+    let second = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("the second round's review");
+    assert_eq!(
+        second["thread"]["chatId"], review_chat.as_str(),
+        "one reviewer thread per run, briefed again: {second}"
+    );
+    assert_eq!(second["run"]["reviewRunning"], true);
+    rig.wait_for("the second brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("stage `review` (visit 2)"))
+    })
+    .await;
+
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the criteria table is in and scored" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
+    )
+    .await;
+
+    // `merge-proposal` is judged too: the same reviewer reads it, and its
+    // brief names the proposal rather than the review that passed.
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "merge-proposal",
+            "content": "merge the change; the criteria table and its scores are attached",
+        }),
+    )
+    .await;
+    let proposal = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("the proposal's review");
+    assert_eq!(proposal["thread"]["chatId"], review_chat.as_str());
+    rig.wait_for("the proposal's brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("stage `merge-proposal` (visit 1)"))
+    })
+    .await;
+    let (brief, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("stage `merge-proposal` (visit 1)"))
+        .expect("the proposal's brief");
+    assert!(brief.contains("merge-proposal"), "{brief}");
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    let done = call(&tools, "advance", json!({ "stage": "done", "edge": "merge-done" })).await;
+    assert_eq!(done["run"]["stage"], "done");
+    assert_eq!(done["run"]["finished"], true, "{done}");
+}
+
+/// A bot-written YAML that declares `judged: true` is reviewed by the reviewer
+/// role whatever its contract names (issue #240's review): a stage with no
+/// role, or with a role of its own, was reviewable before subbots and stays
+/// reviewable now. Only the bundled template names roles; a YAML the bot wrote
+/// must not need editing to get an agent review.
+const JURY_YAML: &str = "\
+title: Jury
+entry: draft
+terminal: done
+stages:
+  - draft
+  - jury
+  - bench
+  - done
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+  - stage: jury
+    judged: true
+  - stage: bench
+    judged: true
+    role: auditor
+  - stage: done
+";
+
+const JURY_SKILL: &str = "# Jury\n\nDraft (`draft`), have it judged (`jury`), audited (`bench`), \
+     and ship it (`done`).\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_written_judged_stage_is_reviewed_without_naming_the_reviewer_role() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "jury", JURY_YAML, JURY_SKILL);
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "jury", "criteria": ["the draft is complete"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "draft");
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "jury" }),
+    )
+    .await;
+
+    // `jury` is judged and names no role: the reviewer role still reviews it.
+    let judged = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("a review of a role-less judged stage");
+    let review_chat = judged["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    assert_eq!(judged["thread"]["role"], "reviewer");
+    assert_eq!(judged["run"]["contract"]["judged"], true);
+    assert!(
+        judged["run"]["contract"].get("role").is_none(),
+        "the YAML named no role, so the view adds none: {judged}"
+    );
+    rig.wait_for("the jury's brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("stage `jury` (visit 1)"))
+    })
+    .await;
+
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the draft is complete" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "bench" }),
+    )
+    .await;
+
+    // A judged stage with a role of its own: `auditor` is not a subbot this
+    // bot has, so the reviewer role reviews it, and the same thread is briefed.
+    let audited = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("a review of a judged stage with another role");
+    assert_eq!(audited["thread"]["chatId"], review_chat.as_str());
+    assert_eq!(audited["run"]["contract"]["role"], "auditor");
+    rig.wait_for("the bench's brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("stage `bench` (visit 1)"))
+    })
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the audit found nothing" }),
+    )
+    .await;
+    let done = call(&tools, "advance", json!({ "stage": "done" })).await;
+    assert_eq!(done["run"]["stage"], "done");
+    assert_eq!(done["run"]["finished"], true, "{done}");
+}
+
 /// A stage that needs several independent contexts (issue #89): the engine
 /// builds the children read-only, the stage refuses to move on an unjoined
 /// fan-out, and each child's own report is what the join collects.
