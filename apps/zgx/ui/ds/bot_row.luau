@@ -38,7 +38,13 @@
 -- that one is the row (issue #220). Its chats sit on the sidebar's one indent
 -- grid — a step in from the bot, their glyph where a session row's under a
 -- project stands — and every row's words cross the row's own middle, so no
--- row's text sits above another's (issue #212).
+-- row's text sits above another's (issue #212). What a row says at its end
+-- ends at the line's trailing pad: a chat's state (a 16-point slot, the box
+-- a session row's corner is), and the `+` that ends a bot's row. The bot's
+-- own corner is the ring's 14, held in a slot of its own just inside that
+-- `+`, and a chat's slot is held too: a spinner comes and goes without
+-- moving the unread count beside it, and the `+` without moving as the bot's
+-- own ring does (issue #222).
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
@@ -153,17 +159,25 @@ end
 -- noise in a row already dense with the bot's name, handle, state and
 -- running threads (issue #59), so the bot's context shows only where context
 -- has a surface of its own.
+--
+-- The corner is the slot a sidebar row keeps for its end, held whether or not
+-- there is a state: the ring's own 14 points, just inside the `+` that ends
+-- the row, so the `+` stays where it is as the state comes and goes and the
+-- ring never sits on the row's rounded edge (issue #222). A bot's row cannot
+-- wear `SessionRow.state`'s 16-point box: the row is already at the identity
+-- it can spare at the sidebar's narrowest (issue #104), and the extra points
+-- were the name's.
 local function corner(bot: () -> Bot): Node
 	local function corner_build(kind: string): Node
 		if kind == "state" then
-			return ui.row { h = SessionRow.SLOT, items = "center", status.StatusIcon {
+			return ui.row { w = 14, h = SessionRow.SLOT, items = "center", justify = "center", id = `bot-corner-{bot().id}`, status.StatusIcon {
 				kind = function(): status.Kind
 					return bot().status or "working"
 				end,
 				size = 14,
 			} }
 		end
-		return ui.div { w = 0, h = SessionRow.SLOT }
+		return ui.div { w = 14, h = SessionRow.SLOT, id = `bot-corner-{bot().id}` }
 	end
 	return ui.presence(function(): string
 		if bot().status == nil then
@@ -192,10 +206,15 @@ function M.BotRow(props: Props): Node
 	-- the row whatever the glyph beside it is tall. The leading slot is as
 	-- tall as the row, so a block that merely starts at its top would sit
 	-- above the text of every other row.)
+	-- (Its trailing inset, as every row's line has one (`SessionRow.line`'s
+	-- `pr`): what trails its words — its state, its unread count, its `+` —
+	-- ends at the same 8 points from the row's edge a session row's corner
+	-- does, so no mark of it stands on the row's rounded edge (issue #222).)
 	local words = ui.column {
 		w_full = true,
 		h_full = true,
 		justify = "center",
+		pr = "$space.2",
 		gap = "$zeron.space.hair",
 		ui.row {
 			w_full = true,
@@ -264,22 +283,29 @@ function M.BotRow(props: Props): Node
 					return bot().subagents or 0
 				end),
 				-- (One more chat with it: the control that makes one, issue
-				-- #180. Last before the corner, so the state, the unread
-				-- count and the ring stay where they were.)
-				if compact or props.on_new_chat == nil
-					then nil
-					else IconButton.IconButton {
-						icon = "plus",
-						label = locale.t("ds.bot_row.new_chat"),
-						tooltip = locale.s("ds.bot_row.new_chat"),
-						size = "sm",
-						tone = "quiet",
-						id = `bot-new-chat-{bot().id}`,
-						on_click = function()
-							(props.on_new_chat :: any)()
-						end,
-					},
-				corner(bot),
+				-- #180. Last in the row, so its box ends at the line's trailing
+				-- pad, where a chat's state ends too: the one inset every mark
+				-- of a row's end shares (issue #222). The bot's own corner
+				-- stands just inside it, in its own 14-point slot.)
+				ui.row {
+					shrink = 0,
+					items = "center",
+					gap = 0,
+					corner(bot),
+					if compact or props.on_new_chat == nil
+						then nil
+						else IconButton.IconButton {
+							icon = "plus",
+							label = locale.t("ds.bot_row.new_chat"),
+							tooltip = locale.s("ds.bot_row.new_chat"),
+							size = "sm",
+							tone = "quiet",
+							id = `bot-new-chat-{bot().id}`,
+							on_click = function()
+								(props.on_new_chat :: any)()
+							end,
+						},
+				},
 			},
 		},
 	}
@@ -366,6 +392,10 @@ function M.BotBranch(props: BranchProps): Node
 				w_full = true,
 				h_full = true,
 				justify = "center",
+				-- (The row's trailing inset, as the bot's row above: its state
+				-- and its unread count end 8 points in from its edge, where a
+				-- session row's corner does (issue #222).)
+				pr = "$space.2",
 				gap = 0,
 				ui.row {
 					w_full = true,
@@ -380,14 +410,18 @@ function M.BotBranch(props: BranchProps): Node
 					SessionRow.unread(function(): number
 						return current(c).unread or 0
 					end),
-					ui.show(function(): boolean
-						return current(c).status ~= nil
-					end, status.StatusIcon {
-						kind = function(): status.Kind
-							return current(c).status or "idle"
-						end,
-						size = 12,
-					}),
+					-- (Its state in the row's corner slot, the box held when it has
+					-- none: the spinner is centred on the row's middle and the
+					-- unread count beside it does not move as it comes and goes
+					-- (issue #222).)
+					ui.presence(function(): string
+						return current(c).status or "none"
+					end, function(kind: string): Node
+						if kind == "none" then
+							return ui.div { w = 16, h = 16 }
+						end
+						return SessionRow.state(kind :: status.Kind)
+					end),
 				},
 			},
 			h = SessionRow.SLOT,

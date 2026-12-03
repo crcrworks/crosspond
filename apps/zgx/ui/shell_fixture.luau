@@ -763,6 +763,55 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot's additional chat starts working (issue #222): its row's spinner
+-- comes and goes beside the unread count, and the count must not move.
+ui.command {
+	id = "fixture.umi_chat_working",
+	title = "Fixture: Umi's wiki chat is working",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.status = "working"
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.umi_chat_resting",
+	title = "Fixture: Umi's wiki chat is at rest",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.status = nil
+		end
+		publish()
+	end,
+}
+-- A bot's row at rest and at work (issue #222): its main conversation is the
+-- bot's row, so its state is the row's own corner — which comes and goes
+-- beside the `+`, and must not move the `+`.
+ui.command {
+	id = "fixture.umi_main_working",
+	title = "Fixture: Umi works",
+	run = function()
+		local c = find("bot-umi")
+		if c then
+			c.status = "working"
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.umi_main_resting",
+	title = "Fixture: Umi is at rest",
+	run = function()
+		local c = find("bot-umi")
+		if c then
+			c.status = nil
+		end
+		publish()
+	end,
+}
 ui.command {
 	id = "fixture.unread",
 	title = "Fixture: messages nobody has read",

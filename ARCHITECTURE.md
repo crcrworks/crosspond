@@ -234,7 +234,14 @@ that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`)
 and the rail shows none. The rows sit on the sidebar tree's one indent step and
 one baseline (ADR 0044): a chat hangs a step in from its bot, its glyph and
 words where a session row's under a project stand, and every row's words, its
-unread count and its state icon cross the row's own middle. The bot's main
+unread count and its state icon cross the row's own middle. What a row has to
+say at its end ends at one inset too: the words carry the line's trailing pad
+and the mark that closes a row finishes on it — a chat's state slot (the 16
+points a session row's corner is) and the `+` that ends a bot's row. The bot's
+own corner is the ring's 14, held in a slot of its own just inside that `+`,
+and a chat's slot is held too, so a spinner coming and going moves nothing
+beside it (ADR 0046).
+The bot's main
 conversation is the row itself — a click opens it — so only the additional
 chats made with `+` hang under it (ADR 0045). A bot with no additional chat is
 its row alone — no branch, no line and no empty state under it. A conversation's open child threads are **not** a
