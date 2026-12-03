@@ -1,4 +1,4 @@
-# 0051 — A collaboration thread stands in the bot pane's thread lists
+# 0052 — A collaboration thread stands in the bot pane's thread lists
 
 - Status: accepted
 - Date: 2026-12-03
