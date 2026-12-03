@@ -46,7 +46,13 @@ For parallel work, start every chat before waiting on any: `create_chats` or `se
 \n\
 Where `show_visual` is offered and a chart, table, diagram, dashboard, or 3D view would say \
 more than prose, show one with it before your final reply, and don't restate it there. Show \
-an image file with `show_image`.";
+an image file with `show_image`.\n\
+\n\
+Your tool list is this chat's complete surface for its context: a tool your instructions name \
+but your list lacks is one that appears in another context (a collaboration thread, a bot's \
+own conversation, a task's review thread), not a missing feature. `describe_tool` names every \
+tool, says where the ones not offered here appear, and gives one tool's full declaration — ask \
+it instead of re-listing tools or searching files for a schema.";
 
 /// Appended to [`INSTRUCTIONS`] where the agent is offered
 /// `wait_on_background` ([`zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV`]).
@@ -307,6 +313,23 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                 return error_response(id, INVALID_PARAMS, "tools/call needs a tool name");
             };
             if !tools.has(name) && !crate::tools::is_plugin_tool_name(name) {
+                // A built-in tool this chat is not offered, called anyway
+                // (issue #271): answer where it appears. `unknown tool` read as
+                // a missing feature, and a bot went looking through files.
+                if let Some(appears) = tools.appears_elsewhere(name) {
+                    return ok_response(
+                        id,
+                        json!({
+                            "content": [{
+                                "type": "text",
+                                "text": format!(
+                                    "`{name}` is a Crosspond tool, but not one this chat is offered: it appears {appears}. Nothing is missing from your tools — `describe_tool` with its name gives its full declaration and where it appears."
+                                ),
+                            }],
+                            "isError": true,
+                        }),
+                    );
+                }
                 return error_response(id, INVALID_PARAMS, &format!("unknown tool: {name}"));
             }
             let arguments = params

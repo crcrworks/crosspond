@@ -60,7 +60,12 @@ and received.\n\n\
   `collaboration_say` is what hands the turn on (with no `text`: it reads your\n\
   message just above). The person reads the whole thread and can write in\n\
   it. This is the default whenever you hand a bot work, or are handed work,\n\
-  that will take more than one exchange.\n\
+  that will take more than one exchange. `start_collaboration` and\n\
+  `collaborations` are in your own conversation's tool list here;\n\
+  `collaboration_say`, `collaboration_decline` and `collaboration_close` are\n\
+  offered inside the thread itself, to the member whose turn it is — their\n\
+  absence from the list here is the context, not a missing tool.\n\
+  `describe_tool` says where any tool your list lacks appears.\n\
 - `message_bot` writes to one, by id or exact name — a loose, one-shot note\n\
   that lands in that bot's own conversation: a heads-up, a pointer, one\n\
   question that closes in its answer. It is not where work with another bot\n\
@@ -1305,6 +1310,42 @@ mod tests {
         assert!(!worker.contains("## Where work happens"), "{worker}");
         assert!(!worker.contains("hand it to a thread"), "{worker}");
         assert!(worker.contains("the approach is yours"), "{worker}");
+    }
+
+    /// Issue #271: a bot's own conversation is not offered `collaboration_say`
+    /// (the run inside the thread is), and a bot that read its prompt as a tool
+    /// list spent calls grepping a truncated listing and then reported the tool
+    /// as missing. The prompt now says which context each one belongs to, and
+    /// that a tool it cannot see can be asked about.
+    #[test]
+    fn the_prompt_says_where_the_collaboration_tools_appear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        let main = store.prompt(&bot, true).unwrap();
+        assert!(main.contains("## Other bots"), "{main}");
+        assert!(main.contains("`start_collaboration` and"), "{main}");
+        assert!(
+            main.contains("`collaborations` are in your own conversation's tool list here"),
+            "{main}"
+        );
+        assert!(
+            main.contains(
+                "`collaboration_say`, `collaboration_decline` and `collaboration_close` are"
+            ) && main.contains("offered inside the thread itself"),
+            "{main}"
+        );
+        assert!(
+            main.contains("absence from the list here is the context, not a missing tool"),
+            "{main}"
+        );
+        assert!(main.contains("`describe_tool`"), "{main}");
+        // A thread a bot started is not taught the bot-mail etiquette at all:
+        // the section belongs to the conversation that talks to other bots.
+        let worker = store.prompt(&bot, false).unwrap();
+        assert!(!worker.contains("## Other bots"), "{worker}");
+        assert!(!worker.contains("`collaboration_say`"), "{worker}");
     }
 
     #[test]

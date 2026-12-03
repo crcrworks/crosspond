@@ -292,6 +292,71 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
         .collect()
 }
 
+/// The tool surface on demand (issue #271).
+///
+/// A bot used to burn tool calls discovering how to call the tools: devin's
+/// `mcp_list_tools` wrote this server's (complete) listing to an overflow file
+/// and showed the model a truncated view, so the bot read and grepped that
+/// file for declarations — and, because a context-dependent tool is filtered
+/// out of its own list by design, concluded the collaboration tools were
+/// missing. This answers the same question in one small reply: the names
+/// here, the names that belong to another context and where, or one tool's
+/// full declaration.
+const DESCRIBE_TOOL: &str = "describe_tool";
+
+const DESCRIBE_TOOL_DESCRIPTION: &str = "Your tool surface, on demand and small, so a truncated tool listing costs nothing: with no `name`, `tools` is every tool this chat is offered and `elsewhere` names the built-in tools that exist but belong to another context (a collaboration thread, a bot's own conversation, its task's review thread, the settings bot), each with where it appears; with a `name`, that tool's full description and input schema, and where it appears when this chat is not offered it. Reach for it when your instructions name a tool your tool list seems to lack, or when you need one schema — never re-list tools or search files for one.";
+
+/// Where a built-in tool appears, when this run's context is not offered it
+/// (issue #271). `None` when the name is offered here, or is no tool this
+/// server knows (a caller then answers `unknown tool` as before).
+///
+/// The rules mirror the arms of [`offered`]'s filter; `every_context_bound_tool
+/// says where it appears` fails when an arm is filtered without one.
+pub(crate) fn appears_elsewhere(name: &str, origin: &Origin) -> Option<&'static str> {
+    if offered(origin).iter().any(|tool| tool.name == name) {
+        return None;
+    }
+    appears_rule(name)
+}
+
+fn appears_rule(name: &str) -> Option<&'static str> {
+    if !catalog().iter().any(|tool| tool.name == name) {
+        return None;
+    }
+    Some(match name {
+        LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | BOT_THREAD_STATUS
+        | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES | REGISTER_MODEL
+        | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS | COMMITMENT | COMMITMENTS => {
+            IN_BOT_CONVERSATION
+        }
+        COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
+        COLLABORATIONS | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
+            IN_BOT_OR_COLLABORATION
+        }
+        SHOW_VISUAL | SHOW_IMAGE => IN_LAUNCHED_CHAT,
+        WAIT_ON_BACKGROUND => IN_WAITING_CHAT,
+        WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
+        | WORKFLOW_FANOUT => IN_BOT_WORKSPACE,
+        WORKFLOW_STATE | WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
+        WORKFLOW_VERDICT => IN_REVIEW_THREAD,
+        WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
+        CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
+        | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT => IN_SETTINGS_BOT,
+        _ => return None,
+    })
+}
+
+const IN_BOT_CONVERSATION: &str = "in a bot's own conversation with its person — not a thread it started, not a collaboration thread, and not a plain chat";
+const IN_COLLABORATION: &str = "inside a collaboration thread, for the member whose turn it is — it is not in your own conversation's list, and that is not a missing tool; `start_collaboration` opens one from your own conversation";
+const IN_BOT_OR_COLLABORATION: &str = "in a bot's own conversation, and in a collaboration thread when the question was put there";
+const IN_LAUNCHED_CHAT: &str = "in a chat Crosspond launched (this server speaks for no chat to show into)";
+const IN_WAITING_CHAT: &str = "in a chat whose runtime brings its agent back after background work ends";
+const IN_BOT_WORKSPACE: &str = "in a bot's own conversation or a thread of its task (a plain chat holds no task)";
+const IN_BOT_WORKSPACE_OR_REVIEW: &str = "where a task's run is read: a bot's own conversation, its task's thread, the task's review thread, or a fan-out child";
+const IN_REVIEW_THREAD: &str = "in the task's review thread, which `workflow_review` opens (the thread that did the work cannot record a verdict)";
+const IN_FANOUT_CHILD: &str = "in a fan-out child chat, which reports to the parent whose `workflow_fanout` started it";
+const IN_SETTINGS_BOT: &str = "in the settings bot's own conversation, which alone creates and configures bots";
+
 /// The bot a run speaks as: the engine stamps it only for a bot's own
 /// conversation, and an empty id is nobody.
 fn origin_bot_id(origin: &Origin) -> Option<&str> {
@@ -318,6 +383,16 @@ fn catalog() -> Vec<ToolDef> {
             name: "whoami",
             description: "Which chat and device this server speaks for, plus the engine's workspace mode. Call this first when you need to know your own chat id.",
             input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: DESCRIBE_TOOL,
+            description: DESCRIBE_TOOL_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The tool to describe, exactly as a listing or your instructions name it. Omit it for the names only." }
+                }
+            }),
         },
         ToolDef {
             name: "list_devices",
@@ -1264,6 +1339,13 @@ struct CollaborationMemberArg {
     name: Option<String>,
 }
 
+/// `describe_tool`: one tool by name, or the names alone (issue #271).
+#[derive(Default, Deserialize)]
+struct DescribeToolArgs {
+    #[serde(default)]
+    name: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct CollaborationSayArgs {
     to: String,
@@ -1889,6 +1971,13 @@ impl Tools {
         self.list().iter().any(|t| t.name == name)
     }
 
+    /// Where a built-in tool appears, when this server's context is not offered
+    /// it (issue #271): what a refused call answers with, so a filtered tool
+    /// never reads as a missing feature.
+    pub fn appears_elsewhere(&self, name: &str) -> Option<&'static str> {
+        appears_elsewhere(name, self.zeron.origin())
+    }
+
     /// `Ok` is the tool's structured result; `Err` is a message the model
     /// should read (surfaced as `isError`, never as a protocol error).
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -1896,6 +1985,7 @@ impl Tools {
         // set how deep a debug build's 2 MB test thread went.)
         let result = match name {
             "whoami" => self.whoami().await,
+            DESCRIBE_TOOL => self.describe_tool(parse(args)?).await,
             CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
             BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
             START_TASK => Box::pin(self.start_task(parse::<StartTaskArgs>(args)?)).await,
@@ -2066,6 +2156,55 @@ impl Tools {
                 "Not running inside a chat: messages are sent without attribution."
             },
         }))
+    }
+
+    /// The tool surface on demand: the names here, the built-in tools that
+    /// belong to another context and where, or one tool's full declaration
+    /// (issue #271: a harness truncates a long listing, and a bot must never
+    /// have to hunt files for a schema).
+    async fn describe_tool(&self, args: DescribeToolArgs) -> anyhow::Result<Value> {
+        let origin = self.zeron.origin().clone();
+        let here = self.list_all().await;
+        let name = args.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let Some(name) = name else {
+            let names: Vec<&str> = here.iter().map(|tool| tool.name.as_str()).collect();
+            let elsewhere: Vec<Value> = catalog()
+                .iter()
+                .filter_map(|tool| {
+                    let appears = appears_elsewhere(tool.name, &origin)?;
+                    Some(json!({ "name": tool.name, "appears": appears }))
+                })
+                .collect();
+            return Ok(json!({
+                "tools": names,
+                "count": names.len(),
+                "elsewhere": elsewhere,
+                "note": "`tools` is every tool this chat is offered, complete. `elsewhere` lists the built-in tools that exist but belong to another context, with where each appears: a tool your instructions name and `tools` lacks is one of those, never a missing feature. Pass a `name` for one tool's full description and input schema."
+            }));
+        };
+        if let Some(tool) = here.iter().find(|tool| tool.name == name) {
+            return Ok(json!({
+                "name": tool.name,
+                "offered": true,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+            }));
+        }
+        if let Some(tool) = catalog().into_iter().find(|tool| tool.name == name) {
+            let appears = appears_elsewhere(name, &origin)
+                .unwrap_or("in another context than this one");
+            return Ok(json!({
+                "name": tool.name,
+                "offered": false,
+                "appears": appears,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+                "note": "Not offered in this chat, so a call here is refused: it appears where `appears` says. Here is its whole declaration — nothing is missing, and there is nothing to look up anywhere else."
+            }));
+        }
+        Err(anyhow!(
+            "no tool named `{name}`: `describe_tool` with no name lists every tool this chat is offered, and where the others appear"
+        ))
     }
 
     async fn list_devices(&self) -> anyhow::Result<Value> {
@@ -6136,7 +6275,9 @@ mod tests {
         assert_eq!(offered(Some("chat-alpha-1"), false), (false, false));
         // No chat at all.
         assert_eq!(offered(None, true), (false, false));
-        // Not offered, not callable either.
+        // Not offered, not callable either: the call answers where the tool
+        // appears instead of `unknown tool` (issue #271), so a filtered tool
+        // never reads as a missing feature.
         let codex = tools(
             world.clone(),
             Origin {
@@ -6151,7 +6292,222 @@ mod tests {
             json!({ "name": "wait_on_background", "arguments": { "task_ids": ["b1"] } }),
         )
         .await;
-        assert!(call["error"]["message"].as_str().unwrap().contains("unknown tool"), "{call}");
+        assert_eq!(call["result"]["isError"], json!(true), "{call}");
+        let text = call["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("wait_on_background") && text.contains("brings its agent back"),
+            "{call}"
+        );
+        // A name that is no tool at all is still an unknown one.
+        let unknown = crate::jsonrpc::handle_request(
+            &codex,
+            json!(2),
+            "tools/call",
+            json!({ "name": "not_a_tool", "arguments": {} }),
+        )
+        .await;
+        assert!(
+            unknown["error"]["message"].as_str().unwrap().contains("unknown tool"),
+            "{unknown}"
+        );
+    }
+
+    /// Issue #271: a bot's prompt names `collaboration_say`, its own
+    /// conversation is not offered it, and the bot used to spend tool calls
+    /// grepping a truncated listing — then report the tool as missing. It is
+    /// now named as elsewhere, with where, in one small reply.
+    #[tokio::test]
+    async fn describe_tool_names_the_tools_of_this_context_and_where_the_others_are() {
+        let world = Arc::new(World::default());
+        let bot = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_id: Some("ada".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        let answer = bot.call(DESCRIBE_TOOL, json!({})).await.expect("the names");
+        let names: Vec<&str> = answer["tools"]
+            .as_array()
+            .expect("a name list")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        // Every tool this chat is offered is named, and nothing else: the
+        // answer is a listing that cannot be truncated.
+        let here: Vec<&str> = bot.list().iter().map(|tool| tool.name).collect();
+        for name in &here {
+            assert!(names.contains(name), "`{name}` is offered but not named: {names:?}");
+        }
+        assert_eq!(names.len(), here.len(), "{names:?}");
+        // The collaboration tools the prompt names are not offered here...
+        for name in [COLLABORATION_SAY, COLLABORATION_DECLINE, COLLABORATION_CLOSE] {
+            assert!(!names.contains(&name), "`{name}` is for the thread: {names:?}");
+            let row = answer["elsewhere"]
+                .as_array()
+                .expect("elsewhere")
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap_or_else(|| panic!("`{name}` is not named as elsewhere: {answer}"));
+            let appears = row["appears"].as_str().unwrap_or_default();
+            assert!(appears.contains("collaboration thread"), "{row}");
+            assert!(
+                appears.contains("not in your own conversation"),
+                "the host's own conversation is told exactly that: {row}"
+            );
+        }
+        // ...and one asked for by name answers with its whole declaration and
+        // where it appears, so nothing has to be looked up in a file.
+        let described = bot
+            .call(DESCRIBE_TOOL, json!({ "name": COLLABORATION_SAY }))
+            .await
+            .expect("the tool");
+        assert_eq!(described["offered"], json!(false), "{described}");
+        assert!(described["inputSchema"].is_object(), "{described}");
+        assert_eq!(
+            described["inputSchema"],
+            catalog()
+                .into_iter()
+                .find(|tool| tool.name == COLLABORATION_SAY)
+                .expect("in the catalog")
+                .input_schema,
+            "the declaration is the real one"
+        );
+        assert!(
+            described["description"].as_str().unwrap_or_default().len() > 100,
+            "{described}"
+        );
+        // A tool offered here is described with the schema the listing sends.
+        let start = bot
+            .call(DESCRIBE_TOOL, json!({ "name": START_COLLABORATION }))
+            .await
+            .expect("the tool");
+        assert_eq!(start["offered"], json!(true), "{start}");
+        let listed = bot
+            .list()
+            .into_iter()
+            .find(|tool| tool.name == START_COLLABORATION)
+            .expect("offered here");
+        assert_eq!(start["inputSchema"], listed.input_schema);
+        // Every tool this chat is offered round-trips: the on-demand answer
+        // carries the whole declaration the listing does, so a truncated
+        // listing loses nothing that cannot be asked for by name.
+        let defs = catalog();
+        for name in &here {
+            let described = bot
+                .call(DESCRIBE_TOOL, json!({ "name": name }))
+                .await
+                .unwrap_or_else(|error| panic!("`{name}`: {error}"));
+            assert_eq!(described["offered"], json!(true), "{name}: {described}");
+            let def = defs
+                .iter()
+                .find(|tool| tool.name == *name)
+                .unwrap_or_else(|| panic!("`{name}` is offered by name only"));
+            assert_eq!(described["inputSchema"], def.input_schema, "{name}");
+            assert_eq!(described["description"], json!(def.description), "{name}");
+        }
+        // A name that is no tool is refused, not guessed.
+        let unknown = bot
+            .call(DESCRIBE_TOOL, json!({ "name": "collaboration_hover" }))
+            .await
+            .expect_err("not a tool");
+        assert!(unknown.contains("no tool named"), "{unknown}");
+    }
+
+    /// The filter in [`offered`] and the words [`appears_elsewhere`] answers
+    /// with are one surface: every built-in tool a run is not offered says
+    /// where it does appear, and no rule is left describing a tool nobody
+    /// filters (issue #271).
+    #[test]
+    fn every_filtered_tool_says_where_it_appears() {
+        let bot = |bot_id: Option<&str>, chat: &str| Origin {
+            chat_id: Some(chat.into()),
+            device_id: Some("dev-local".into()),
+            bot_id: bot_id.map(str::to_owned),
+            ..Default::default()
+        };
+        let shapes = [
+            ("plain chat", bot(None, "chat-plain")),
+            (
+                "bot conversation",
+                Origin {
+                    bot_workspace: true,
+                    ..bot(Some("ada"), "chat-ada")
+                },
+            ),
+            (
+                "bot thread",
+                Origin {
+                    bot_workspace: true,
+                    ..bot(None, "chat-thread")
+                },
+            ),
+            (
+                "collaboration member",
+                Origin {
+                    bot_workspace: true,
+                    collaboration: Some("collaboration-1".into()),
+                    ..bot(Some("ada"), "collab-chat")
+                },
+            ),
+            (
+                "review thread",
+                Origin {
+                    bot_workspace: true,
+                    workflow_review: Some("run-1".into()),
+                    ..bot(None, "chat-review")
+                },
+            ),
+            (
+                "fan-out child",
+                Origin {
+                    bot_workspace: true,
+                    workflow_child: Some("child-1".into()),
+                    ..bot(None, "chat-child")
+                },
+            ),
+            ("settings bot", bot(Some(zeron_proto::SETTINGS_BOT_ID), "chat-settings")),
+            ("no chat at all", Origin::default()),
+        ];
+        let mut rules: std::collections::BTreeSet<&str> = Default::default();
+        for (shape, origin) in &shapes {
+            let here: Vec<&str> = offered(origin).iter().map(|tool| tool.name).collect();
+            for tool in catalog() {
+                if here.contains(&tool.name) {
+                    continue;
+                }
+                let rule = appears_elsewhere(tool.name, origin).unwrap_or_else(|| {
+                    panic!(
+                        "{shape}: `{}` is filtered out with no word on where it appears",
+                        tool.name
+                    )
+                });
+                assert!(!rule.is_empty(), "{shape}: `{}`", tool.name);
+                rules.insert(rule);
+            }
+            // A tool offered here is never answered as elsewhere.
+            for name in &here {
+                assert_eq!(appears_elsewhere(name, origin), None, "{shape}: `{name}`");
+            }
+        }
+        // Every rule describes a real context: none is left dead.
+        for rule in [
+            IN_BOT_CONVERSATION,
+            IN_COLLABORATION,
+            IN_BOT_OR_COLLABORATION,
+            IN_LAUNCHED_CHAT,
+            IN_WAITING_CHAT,
+            IN_BOT_WORKSPACE,
+            IN_BOT_WORKSPACE_OR_REVIEW,
+            IN_REVIEW_THREAD,
+            IN_FANOUT_CHILD,
+            IN_SETTINGS_BOT,
+        ] {
+            assert!(rules.contains(rule), "no tool answers `{rule}`");
+        }
     }
 
     fn origin(chat: &str) -> Origin {
