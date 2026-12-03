@@ -626,9 +626,11 @@ ui.command {
 	end,
 }
 -- A bot with two chats, each with a thread it started (issue #180): the
--- sidebar's tree — the bot's row, its main conversation, and the chat made
--- under it. The threads are seeded as the engine has them and appear under no
--- row at all (issue #211: chats only).
+-- sidebar's tree — the bot's row, and the chat made under it (the main
+-- conversation is the row itself: issue #220). The threads are seeded as the
+-- engine has them and appear under no row at all (issue #211: chats only).
+-- Umi's main conversation has nothing said in it yet, and `+` still makes an
+-- additional chat rather than opening it (issue #220).
 ui.command {
 	id = "fixture.bot_chats",
 	title = "Fixture: a bot with two chats, each with a thread",
@@ -639,7 +641,12 @@ ui.command {
 		}
 		local chats = {
 			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 1 },
-			{ id = "bot-umi", title = "Umi's conversation", status = "input" },
+			-- (Its main conversation: the bot's own row, never a row under it,
+			-- so its `empty` is not a chat `+` opens (issue #220). It carries
+			-- the engine's kind for a main conversation — `bot_kind = "chat"`
+			-- — so the tree's id guard is what keeps it out of the chats, not
+			-- the kind test.)
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input", empty = true },
 			-- (A second chat the person talks to Umi in: its own transcript,
 			-- its own unread count, without being Sora's or the list's.)
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
@@ -676,8 +683,9 @@ ui.command {
 }
 -- A bot with no chat this device knows (issue #212): its conversation lives
 -- elsewhere and has not arrived, so the sidebar has its row and nothing under
--- it — no branch, no line, no empty state. Beside it, a bot with one chat and
--- one with several, so the rows' grid can be read at every depth.
+-- it — no branch, no line, no empty state. Beside it, a bot whose only chat
+-- is its main conversation (the row itself, issue #220) and one with several
+-- additional chats, so the rows' grid can be read at every depth.
 ui.command {
 	id = "fixture.bot_tree_shapes",
 	title = "Fixture: bots with no chat, one chat and several",
@@ -688,10 +696,13 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-sora", title = "Sora's conversation", status = "working" },
-			{ id = "bot-umi", title = "Umi's conversation", status = "input" },
+			-- (A main conversation, as the engine writes it: a chat of its bot
+			-- by kind, so only the row's own id keeps it out of the chats
+			-- (issue #220).)
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working" },
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
-			{ id = "bot-umi-3", title = "Changelog draft", bot = "umi", bot_kind = "chat" },
+			{ id = "bot-umi-3", title = "Changelog draft", bot = "umi", bot_kind = "chat", status = "input" },
 		}
 		for _, c in chats do
 			if not find(c.id) then
