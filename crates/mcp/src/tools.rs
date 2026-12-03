@@ -1136,11 +1136,12 @@ archived bot takes no turns), and whether its turns run on this device (mail rea
 The person reads every bot-to-bot exchange.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
-Write to another bot, loosely and in your own words: a question, a finding, a heads-up — one note, \
-landing in that bot's own conversation. This is the loose channel, not the one work travels on: \
-anything that takes more than one exchange — handing a bot a piece of work, or being handed one — \
-belongs in a collaboration thread you host (`start_collaboration`), so the back-and-forth is not \
-split across two conversations. The person \
+Write one loose note to another bot, in your own words: a heads-up, a pointer, a finding it will pick \
+up on its own — it lands in that bot's own conversation. This is the loose channel, not where a \
+question for the person travels: a question they asked you to put to a bot belongs in a \
+collaboration thread you host (`start_collaboration`), even one that closes in its answer, so the \
+question and the answer live in one thread they can follow instead of a relay across two \
+conversations. The person \
 reads it (it shows in both conversations), and the bot is woken with it as a `[message from …]` \
 turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
 of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
@@ -1150,10 +1151,12 @@ belongs in your own answer to them.";
 
 const START_COLLABORATION_DESCRIPTION: &str = "\
 Open a collaboration thread: one shared conversation, with you as its host, that you invite other \
-bots into so you can work on a piece of work together — ask one, are asked back, hand over, answer, \
-put two heads on it. This is the default for work with another bot: anything that takes more than one \
-exchange belongs here, not in that bot's conversation; `message_bot` is only the loose one-shot \
-note. The thread is a chat of its \
+bots into so you can ask one, are asked back, hand over, answer, put two heads on it. This is the \
+default for anything with another bot that the person is involved in — a question they asked you to \
+put to a bot even when it closes in its answer, and work handed over or handed to you — because the \
+question and the answer then live in one thread they read instead of a relay across two \
+conversations; `message_bot` is only the loose one-shot note they do not need to follow. The thread \
+is a chat of its \
 own (the person sees it under your conversation, reads every word, and can write in it), each member \
 runs with its own identity and model there, and nothing is copied into anyone's conversation. Name \
 the `members` to invite (ids or exact names; `list_bots` shows them) and put the work in `brief`: the \
@@ -3631,6 +3634,29 @@ mod tests {
     use futures::StreamExt;
     use std::sync::Mutex;
     use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+
+    /// Issue #273: `message_bot` describes itself as the loose note, and sends a
+    /// question the person is involved in — even one with one answer — to a
+    /// collaboration thread instead.
+    #[test]
+    fn the_mail_description_leaves_questions_to_collaboration_threads() {
+        assert!(MESSAGE_BOT_DESCRIPTION.contains("loose note"), "{MESSAGE_BOT_DESCRIPTION}");
+        assert!(
+            MESSAGE_BOT_DESCRIPTION.contains("even one that closes in its answer"),
+            "{MESSAGE_BOT_DESCRIPTION}"
+        );
+        assert!(
+            START_COLLABORATION_DESCRIPTION.contains("even when it closes in its answer"),
+            "{START_COLLABORATION_DESCRIPTION}"
+        );
+        for old in ["a question, a finding", "more than one exchange"] {
+            assert!(!MESSAGE_BOT_DESCRIPTION.contains(old), "{MESSAGE_BOT_DESCRIPTION}");
+            assert!(
+                !START_COLLABORATION_DESCRIPTION.contains(old),
+                "{START_COLLABORATION_DESCRIPTION}"
+            );
+        }
+    }
 
     /// Two devices with distinct catalogs and repeated project paths, plus
     /// two chats with a two-message transcript. Writes are recorded for assertions.

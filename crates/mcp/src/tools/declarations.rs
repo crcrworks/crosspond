@@ -196,8 +196,9 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              in that bot's own conversation and returns at once: the answer comes later as a \
              `[reply from …]` turn. Pass `reply` when answering one, `expects_reply` to ask for \
              a durable answer, and `expectation_id` to close the exact wait named in a \
-             `[reply requested: …]` block. For work that takes more than one exchange, use \
-             `start_collaboration` instead."
+             `[reply requested: …]` block. A question the person is involved in — even one that \
+             closes in its answer — belongs in a collaboration thread, as does work that takes more \
+             than one exchange: use `start_collaboration` instead."
         }
         super::CREATE_THREAD => {
             "Start a thread of your own for work rather than conversation: the default place for \

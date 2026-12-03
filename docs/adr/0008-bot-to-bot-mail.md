@@ -111,3 +111,17 @@ The pieces it needs already exist, and the question was only how to attach:
 - Not in this change: mentions (`@bot`) that wake a bot from a person's chat
   (issue #7), bot-spawned child threads with result return (issue #6), and the
   commitment ledger. All three write turns into the same queue.
+
+## Errata (issue #273)
+
+- **Mail is narrower than "any one-off question".** The person's direction
+  (2026-12-03) is that a question they are involved in belongs in a
+  collaboration thread even when it closes in its answer: they follow the
+  question and the answer in one visible thread instead of a relay across two
+  conversations they cannot follow. `message_bot` remains for the loose,
+  machine-ish note — a heads-up, a pointer, a fact the other bot picks up on
+  its own — not for asking another bot something on the person's behalf.
+  ADR 0036 decision 8 drew the default at "more than one exchange"; this moves
+  that line. What does not change: `message_bot` still delivers one labelled
+  turn through the queue, still answers a `[message from …]` with `reply: true`,
+  and the prompt and tool descriptions say so.
