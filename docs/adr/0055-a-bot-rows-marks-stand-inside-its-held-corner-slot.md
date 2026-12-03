@@ -4,7 +4,9 @@
 - Date: 2026-12-04
 - Issue: #280
 - Revises: [ADR 0046](0046-a-rows-marks-end-at-its-trailing-inset-and-the-corner-is-held.md)
-  decision 2 (where a bot's corner slot stands in its row)
+  decision 2 (where a bot's corner slot stands in its row), and
+  [ADR 0051](0051-a-bot-rows-state-is-its-corner-glyph-alone.md) decision 2
+  (the corner standing just inside the `+`, after the counts)
 - Builds on: [ADR 0053](0053-background-work-wears-its-own-mark.md) (the mark
   of a bot's running threads)
 
@@ -38,9 +40,11 @@ state coming and going still moves neither the words, nor the counts, nor the
 `+` (ADR 0046 decision 2).
 
 The row's end spends the width it did: the line's trailing 8, the slot's 14,
-and the `+`'s 22, with the small gaps between the marks taken from the gap the
-corner and the `+` shared before. A row with no marks keeps the corner flush
-against the `+`, as it was.
+and the `+`'s 22, and the 6-point gaps are no more numerous than before — the
+corner stood one gap from the count beside it and stands one gap from the count
+beside it still, only from the other side of itself. The `+` stands flush
+against the mark that shows, as the corner stood flush against it before, so a
+row with no marks keeps the corner flush against the `+`, as it was.
 
 ## Consequences
 
@@ -49,11 +53,18 @@ against the `+`, as it was.
   of its own. The last mark that shows ends the marks' group at the `+`'s box,
   and the room left beside the `+`'s glyph is the button's own 4-point inset,
   as it was between the corner and the `+`.
-- A bot's state is no longer the mark nearest the `+`; its counts are. The
-  corner's glyph keeps its place as the counts come and go (the slot's 14
-  points are always there) and the counts keep theirs as the state comes and
-  goes. A row with a count and a state reads state, count, `+` where it read
-  count, state, `+`.
+- A bot's state is no longer the mark nearest the `+`; its counts are, and the
+  counts are what stays put. They keep their place — and so does the `+` — as
+  the state comes and goes, and the slot is the mark that moves: its right edge
+  stands at the count's left edge less the 6-point gap while a count shows, and
+  at the `+`'s box when none does. A bot that starts running something takes its
+  corner's glyph, and the state's name with it, inward by the count's width and
+  that gap. The trade is the one the held slot makes: what ADR 0046's corner
+  used to keep is now the counts'. A row with a count and a state reads state,
+  count, `+` where it read count, state, `+`.
+- A compact row (`compact = true`: no `+` and no where-it-runs mark) reads the
+  same way round — its corner first, then its counts, ending at the line's
+  trailing pad. Nothing there held a gap open, so only the order moved.
 - A chat row under a bot is unchanged: its corner is the row's last box at the
   trailing pad (ADR 0046 decision 1), and its unread count and running threads
   stand before it.

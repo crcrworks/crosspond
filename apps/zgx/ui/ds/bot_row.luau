@@ -52,10 +52,11 @@
 -- row's text sits above another's (issue #212). What a row says at its end
 -- ends at the line's trailing pad: a chat's state (a 16-point slot, the box
 -- a session row's corner is), and the `+` that ends a bot's row. The bot's
--- own corner is the ring's 14, held in a slot of its own just inside that
--- `+`, and a chat's slot is held too: a spinner comes and goes without
--- moving the unread count beside it, and the `+` without moving as the bot's
--- own ring does (issue #222).
+-- own corner is the ring's 14, held in a slot of its own that is the first of
+-- the marks there — the counts stand inside it and the last of them ends at
+-- the `+`'s box (issue #280) — and a chat's slot is held too: a spinner comes
+-- and goes without moving the unread count beside it, and neither a state
+-- nor a count moves the `+` (issue #222).
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
 -- unread?, subagents? }`. `status` is the conversation's own state as the
