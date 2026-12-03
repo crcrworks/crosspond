@@ -15,6 +15,7 @@ local threads = require("@account/bot_threads")
 local tasks = require("@account/tasks")
 local automations = require("@account/automations")
 local models = require("@account/models")
+local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
 
@@ -29,6 +30,33 @@ ui.actions {
 		local said = calls:peek()
 		calls:set(if said == "" then `open_lane:{id}` else `{said},open_lane:{id}`)
 	end,
+	-- A role's subbot (issue #241): noted (`role:<role>:<subbot id>`), then the
+	-- bot's row written as the engine would write it — `WatchBots`' part played
+	-- here, so a row shows the binding the call made.
+	["bots.set_role"] = function(arg: any)
+		local role = if type(arg) == "table" and type(arg.role) == "string" then arg.role else ""
+		local id = if type(arg) == "table" and type(arg.subbot) == "string" then arg.subbot else ""
+		local said = calls:peek()
+		calls:set(if said == "" then `role:{role}:{id}` else `{said},role:{role}:{id}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local bot = table.clone(b)
+			if b.id == "Ada" then
+				local kept = {}
+				for _, binding in b.roles or {} do
+					if string.lower(binding.role) ~= string.lower(role) then
+						table.insert(kept, binding)
+					end
+				end
+				if id ~= "" then
+					table.insert(kept, { role = role, subbotId = id })
+				end
+				bot.roles = kept
+			end
+			table.insert(rows, bot)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
 }
 
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`), so the
@@ -38,7 +66,7 @@ sessions.now:set(({
 	state = "ready",
 	here = "mac",
 	bots = {
-		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" } },
+		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" } } },
 	},
 	devices = { { id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true } },
 	projects = {},
@@ -79,6 +107,63 @@ models.seed({
 	{ id = "m1", label = "implementation", harness = "claude-code", model = "opus-4.5", reasoning = "high" },
 	{ id = "md", label = "default", harness = "claude-code", model = "sonnet-5" },
 })
+
+-- The account's subbots (issue #241): a shared `implementer` Ada's row binds,
+-- one of Ada's own it may bind instead, and Ada's `worker` — the fallback
+-- every role runs while nothing is bound, never a choice beside itself.
+subbots.seed(({
+	{
+		id = "s10",
+		name = "shared implementer",
+		scope = "shared",
+		device = "mac",
+		model = { inherit = true },
+		memory = "own",
+		readOnly = false,
+		done = false,
+		worker = false,
+	},
+	{
+		id = "s11",
+		name = "Ada's reviewer",
+		scope = "own",
+		owner = "Ada",
+		device = "mac",
+		model = { inherit = false, harness = "claude-code", model = "sonnet-5" },
+		memory = "inherit",
+		readOnly = true,
+		done = false,
+		worker = false,
+	},
+	{
+		id = "Ada:worker",
+		name = "worker",
+		scope = "own",
+		owner = "Ada",
+		device = "mac",
+		model = { inherit = true },
+		memory = "inherit",
+		readOnly = false,
+		done = false,
+		worker = true,
+	},
+}) :: any)
+
+-- Every role cleared: the rows show the bot's worker, which is what an
+-- unassigned role runs.
+ui.command {
+	id = "test.bot_pane_roles_clear",
+	title = "No role bound",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local bot = table.clone(b)
+			bot.roles = {}
+			table.insert(rows, bot)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
 
 -- The default its threads fall back to (issue #78), first the shared one the
 -- bot inherits, then — after this command — Ada's own, which wins over it. The

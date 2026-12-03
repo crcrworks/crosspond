@@ -39,6 +39,10 @@ local function open(page: string?, offer: boolean?): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
+	-- (Cloud and Billing are listed at the list's foot, past its fold at this
+	-- window's size: scrolled to them first.)
+	app:scroll(NAV, 400)
+	app:frames(10)
 	if page then
 		app:click(`{NAV} >> role:tab "{page}"`)
 		app:frames(30)
@@ -153,6 +157,8 @@ end)
 test("a billing read that fails says so, and tries again", function()
 	local app = open(nil)
 	app:command("cloud_stub.fail_next")
+	app:scroll(NAV, 400)
+	app:frames(10)
 	app:click(`{NAV} >> role:tab "Billing"`)
 	app:frames(30)
 	expect(shows(app, PAGE, "Couldn't load billing")).to_be(true)

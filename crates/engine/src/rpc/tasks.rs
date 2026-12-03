@@ -104,6 +104,27 @@ impl EngineRpc {
         let templates =
             crate::workflows::TemplateLibrary::for_bot_home(&self.bot_store().home(&bot.id));
         let prepared = tasks::prepare(&new, &templates).map_err(RpcError::Failed)?;
+        // Who does the work (ADR 0046 §5, issue #241): the subbot this bot binds
+        // to the entry stage's role (`implementer` for the bundled workflow),
+        // else the bot itself. A plain task names no workflow and so no role,
+        // and runs exactly as it did.
+        let entry_role = prepared
+            .template
+            .as_ref()
+            .and_then(|template| template.role_of(&template.entry))
+            .map(str::to_string);
+        let implements = match entry_role.as_deref() {
+            Some(role) => crate::subbots::role(
+                &self
+                    .workspace
+                    .read_subbots()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?,
+                &bot,
+                role,
+            )
+            .map_err(|error| RpcError::Failed(error.to_string()))?,
+            None => None,
+        };
         // The work: an ordinary thread, written down durably, sent by its
         // supervisor. The task adopts it below.
         let thread = self
@@ -117,9 +138,9 @@ impl EngineRpc {
                 // A task's thread is placed where its spawn says (issue #90);
                 // a task names no device, so it is the parent's, as before.
                 None,
-                // And it runs as the bot itself: a task's thread is the bot's
-                // work, not a subbot's (ADR 0046, #240 gives tasks subbots).
-                None,
+                // The role's subbot, when the workflow's entry stage names one
+                // this bot fills; the bot's own worker otherwise.
+                implements.map(|subbot| subbot.id),
             )
             .await?;
         // The machine layer, when the task walks a workflow: one run, whose task

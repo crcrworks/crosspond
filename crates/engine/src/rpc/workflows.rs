@@ -268,13 +268,14 @@ impl EngineRpc {
     /// the next judged stage is a new brief in the same thread, and only a
     /// repeat request for a stage visit it was already sent is not sent again.
     ///
-    /// The role's subbot is the caller's `subbot` when it names one; otherwise a
-    /// subbot whose name is the role (`reviewer`), and the bot's `worker` when
-    /// the bot has none — ADR 0046 §5's "an unassigned role falls back to
-    /// `worker`", until the bot's own role map lands. The implementer's thread is
-    /// never offered the verdict, and this thread is offered nothing that moves
-    /// or writes: separation is the session's construction, not a rule it is
-    /// asked to follow.
+    /// The role's subbot is the caller's `subbot` when it names one; otherwise
+    /// the subbot the bot binds to its `reviewer` role (`SetBotRole` in the
+    /// sidepane), and the bot's `worker` when the role is unassigned — ADR 0046
+    /// §5's "an unassigned role falls back to `worker`". A binding this bot
+    /// cannot run is refused by name rather than quietly worked by the worker.
+    /// The implementer's thread is never offered the verdict, and this thread is
+    /// offered nothing that moves or writes: separation is the session's
+    /// construction, not a rule it is asked to follow.
     pub(super) async fn start_workflow_review(
         &self,
         params: serde_json::Value,
@@ -390,21 +391,18 @@ impl EngineRpc {
             .bot(&bot_id)
             .map_err(|error| RpcError::Failed(error.to_string()))?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-        // Who reviews (ADR 0046 §5): the subbot the caller named, else the one
-        // named for the role, else the bot's `worker`. A reviewer named for the
-        // role is the binding available before the bot's own role map lands.
+        // Who reviews (ADR 0046 §5, issue #241): the subbot the caller named,
+        // else the one this bot binds to the `reviewer` role, else its `worker`.
+        // The binding is the bot's own row, so the role and the sidebar agree;
+        // naming the worker is the same binding as leaving the role unassigned.
         let role_subbot = if p.subbot.is_none() {
-            self.workspace
+            let rows = self
+                .workspace
                 .read_subbots()
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            crate::subbots::role(&rows, &bot, REVIEWER_ROLE)
                 .map_err(|error| RpcError::Failed(error.to_string()))?
-                .into_iter()
-                .find(|row| {
-                    !row.is_worker()
-                        && !row.is_done()
-                        && row.name.trim().eq_ignore_ascii_case(REVIEWER_ROLE)
-                        && row.serves(&bot.id)
-                })
-                .map(|row| row.id)
+                .map(|subbot| subbot.id)
         } else {
             None
         };

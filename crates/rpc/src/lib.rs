@@ -262,6 +262,21 @@ pub mod methods {
     /// finish; nothing new starts under it. The `worker` cannot be done: it is
     /// what a thread that names nothing runs.
     pub const SET_SUBBOT_DONE: &str = "SetSubbotDone";
+    /// `SetBotRole {botId, role, subbot?}` → the bot row: which subbot fills a
+    /// workflow role for this bot (`implementer`, `reviewer`, …), ADR 0046 §5
+    /// and issue #241.
+    ///
+    /// The binding lives with the bot, so the sidepane's role rows and what a
+    /// workflow thread actually runs are one fact: a task's work thread runs the
+    /// subbot bound to its entry stage's role, a review runs the one bound to
+    /// `reviewer`, and a role with no binding falls back to the bot's `worker` —
+    /// exactly what every role did before bindings existed. `subbot` is resolved
+    /// as a run resolves one (id, id prefix or name) and refused by name when
+    /// this bot may not run it, rather than quietly leaving the role unassigned;
+    /// naming nothing, or the bot's own `worker`, clears the binding. The same
+    /// gate as the subbot surface: the person's app, or the settings bot's own
+    /// conversation.
+    pub const SET_BOT_ROLE: &str = "SetBotRole";
     /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
     /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),
     /// each with its id, the name its frontmatter declares, a one-line
@@ -1628,6 +1643,9 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_SUBBOTS
             | methods::CONFIGURE_SUBBOT
             | methods::SET_SUBBOT_DONE
+            // And the per-bot role binding those identities fill (issue #241):
+            // a bot's own row says which subbot runs `implementer`, `reviewer`, …
+            | methods::SET_BOT_ROLE
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is
             // in no allow-list, like `WakeBot`.)

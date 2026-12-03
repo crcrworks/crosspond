@@ -313,6 +313,7 @@ mod tests {
             projects: Vec::new(),
             skills: skills.iter().map(|id| (*id).to_owned()).collect(),
             mcp_servers: Vec::new(),
+            roles: Vec::new(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

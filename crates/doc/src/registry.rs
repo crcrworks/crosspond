@@ -1462,6 +1462,9 @@ impl RegistryDoc {
             // re-asserts them, so a bot with nothing attached keeps nothing.
             ("skills", serde_json::to_value(&bot.skills)?),
             ("mcpServers", serde_json::to_value(&bot.mcp_servers)?),
+            // And the role bindings (ADR 0046 §5): the whole list, so an
+            // unbound role stays unbound rather than keeping a peer's binding.
+            ("roles", serde_json::to_value(&bot.roles)?),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -1597,6 +1600,28 @@ impl RegistryDoc {
             OpKind::Update,
             fields([
                 ("mcpServers", serde_json::to_value(servers)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The bot's role bindings, written whole (ADR 0046 §5, issue #241): who
+    /// fills `implementer`, `reviewer`, … for this bot. `false` when no such row.
+    pub fn set_bot_roles(
+        &mut self,
+        id: &str,
+        roles: &[zeron_proto::subbot::RoleBinding],
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("roles", serde_json::to_value(roles)?),
                 ("updatedAt", json!(Self::now_ms())),
             ]),
         );

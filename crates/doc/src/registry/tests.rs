@@ -3501,6 +3501,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
+        roles: Vec::new(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -3546,6 +3547,66 @@ fn a_bots_linked_projects_travel_with_its_row() {
     host.upsert_bot(&bot_row("ada", "host")).unwrap();
     assert!(host.bot("ada").unwrap().unwrap().projects.is_empty());
     assert!(!host.set_bot_projects("nobody", &[]).unwrap(), "no such row");
+}
+
+/// A bot's role bindings travel with its row, like its links and its
+/// capability sets (ADR 0046 §5, issue #241): written by whichever device the
+/// sidepane is on, whole, and read back by the other.
+#[test]
+fn a_bots_role_bindings_travel_with_its_row() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert!(
+        viewer.read_bots().unwrap()[0].roles.is_empty(),
+        "a row written before bindings existed has none, and every role falls back"
+    );
+
+    let binding = |role: &str, subbot_id: &str| zeron_proto::RoleBinding {
+        role: role.into(),
+        subbot_id: subbot_id.into(),
+    };
+    assert!(
+        viewer
+            .set_bot_roles("ada", &[binding("reviewer", "ada-reviewer")])
+            .unwrap()
+    );
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    let read = host.bot("ada").unwrap().unwrap();
+    assert_eq!(read.roles, vec![binding("reviewer", "ada-reviewer")]);
+    // What a run asks: the role as a template spells it, whatever the case.
+    assert_eq!(read.role_subbot("reviewer"), Some("ada-reviewer"));
+    assert_eq!(read.role_subbot(" Reviewer "), Some("ada-reviewer"));
+    assert_eq!(read.role_subbot("implementer"), None);
+
+    // Written whole: a second role replaces the list rather than adding to a
+    // peer's, and an upsert with none clears them (the row is re-asserted).
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(
+        host.set_bot_roles(
+            "ada",
+            &[binding("implementer", "ada-impl"), binding("reviewer", "ada-reviewer")]
+        )
+        .unwrap()
+    );
+    assert_eq!(host.bot("ada").unwrap().unwrap().roles.len(), 2);
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    assert!(host.bot("ada").unwrap().unwrap().roles.is_empty());
+    assert!(!host.set_bot_roles("nobody", &[]).unwrap(), "no such row");
+}
+
+/// A role name is one short word, and the proto refuses the rest by name: an
+/// empty one has nothing to bind, and a sentence is a subbot's business.
+#[test]
+fn a_bound_role_is_one_short_word() {
+    assert_eq!(zeron_proto::RoleBinding::clean_role("  reviewer ").unwrap(), "reviewer");
+    assert!(zeron_proto::RoleBinding::clean_role("   ").is_err());
+    let long = "r".repeat(zeron_proto::MAX_ROLE_BYTES + 1);
+    assert!(zeron_proto::RoleBinding::clean_role(&long).is_err());
+    assert!(zeron_proto::RoleBinding::clean_role("implementer").is_ok());
 }
 
 #[test]

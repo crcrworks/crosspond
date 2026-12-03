@@ -1098,3 +1098,142 @@ async fn a_bot_cannot_take_a_subbots_id() {
     assert!(reserved_shape.contains("worker"), "{reserved_shape}");
     rig.core.shutdown().await;
 }
+
+/// A bot's role bindings (ADR 0046 §5, issue #241): the sidepane says which
+/// subbot fills `implementer`/`reviewer`, and the workflow that names the role
+/// runs it — the task's work thread for the entry stage's role, the review
+/// thread for `reviewer`. A role with no binding keeps running the bot's
+/// `worker`, which is what every role did before bindings existed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_binding_decides_which_subbot_does_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    let _bobs = rig.bot("bob", "Bob").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-impl",
+        "name": "implementer",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "memory": "off",
+    }))
+    .await
+    .expect("createSubbot");
+    rig.create_subbot(json!({
+        "subbotId": "bob-reviewer",
+        "name": "bob-reviewer",
+        "scope": "own",
+        "ownerBotId": "bob",
+    }))
+    .await
+    .expect("createSubbot");
+
+    // The sidepane's write: one role, one subbot, on the bot's own row.
+    let bound = rig
+        .rpc(
+            methods::SET_BOT_ROLE,
+            json!({ "botId": "ada", "role": "implementer", "subbot": "implementer" }),
+        )
+        .await
+        .expect("setBotRole");
+    assert_eq!(
+        bound["roles"],
+        json!([{ "role": "implementer", "subbotId": "ada-impl" }]),
+        "{bound}"
+    );
+
+    // A task's work thread is the role's subbot: the entry stage of the bundled
+    // workflow names `implementer`, so that is who implements.
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Sort the pond",
+                "brief": "sort the pond",
+                "workflow": "development",
+                "criteria": ["the pond is sorted"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    assert_eq!(started["thread"]["subbotId"], "ada-impl", "{started}");
+    let run_chat = started["thread"]["childChatId"].as_str().expect("a chat").to_string();
+    let row = rig
+        .core
+        .workspace
+        .chat(&run_chat)
+        .unwrap()
+        .expect("the work chat");
+    assert_eq!(row.subbot_id.as_deref(), Some("ada-impl"));
+
+    // The same bot with no binding runs its worker, exactly as before roles
+    // were bindable at all — and naming the worker again is that same row.
+    rig.rpc(
+        methods::SET_BOT_ROLE,
+        json!({ "botId": "ada", "role": "implementer" }),
+    )
+    .await
+    .expect("clear the binding");
+    assert!(
+        rig.core.workspace.bot("ada").unwrap().unwrap().roles.is_empty(),
+        "naming nobody clears the binding"
+    );
+    rig.rpc(
+        methods::SET_BOT_ROLE,
+        json!({ "botId": "ada", "role": "implementer", "subbot": "worker" }),
+    )
+    .await
+    .expect("binding the worker");
+    assert!(
+        rig.core.workspace.bot("ada").unwrap().unwrap().roles.is_empty(),
+        "the worker is the fallback, not a binding of its own"
+    );
+    let unbound = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "bob",
+                "title": "Sort the reeds",
+                "brief": "sort the reeds",
+                "workflow": "development",
+                "criteria": ["the reeds are sorted"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    // The thread names no subbot at all, which is the worker by definition.
+    let reed_chat = unbound["thread"]["childChatId"].as_str().expect("a chat");
+    let reed = rig
+        .core
+        .workspace
+        .chat(reed_chat)
+        .unwrap()
+        .expect("the work chat");
+    assert_eq!(reed.subbot_id, None, "{unbound}");
+
+    // A binding this bot cannot run is refused by name, and the row it had
+    // stays what it was: the refusal never leaves a half-written list.
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_ROLE,
+            json!({ "botId": "ada", "role": "reviewer", "subbot": "bob-reviewer" }),
+        )
+        .await
+        .expect_err("another bot's own subbot");
+    assert!(refused.contains("bob-reviewer"), "{refused}");
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_ROLE,
+            json!({ "botId": "ada", "role": "reviewer", "subbot": "nobody" }),
+        )
+        .await
+        .expect_err("a subbot nothing answers");
+    assert!(refused.contains("nobody"), "{refused}");
+    assert_eq!(
+        rig.core.workspace.bot("ada").unwrap().unwrap().roles,
+        Vec::new(),
+        "a refusal writes nothing"
+    );
+    rig.core.shutdown().await;
+}

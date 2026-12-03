@@ -909,6 +909,15 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_mcp_servers(bot_id, servers))?)
     }
 
+    /// The bot's role bindings, written whole (ADR 0046 §5, issue #241).
+    pub fn set_bot_roles(
+        &self,
+        bot_id: &str,
+        roles: &[zeron_proto::RoleBinding],
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_roles(bot_id, roles))?)
+    }
+
     pub fn set_bot_home(&self, bot_id: &str, home: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_bot_home(bot_id, home))?)
     }

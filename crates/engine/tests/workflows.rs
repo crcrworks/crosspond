@@ -2585,8 +2585,8 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     )
     .await;
 
-    // The role's binding: a subbot named `reviewer`, with no memory and a
-    // narrower model — the reviewer-type subbot ADR 0046's amendment describes.
+    // The reviewer-type subbot ADR 0046's amendment describes: no memory, a
+    // narrower model, read-only.
     rig.rpc(
         methods::CREATE_SUBBOT,
         json!({
@@ -2601,6 +2601,17 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     )
     .await
     .expect("createSubbot");
+    // And the role's binding (issue #241): the bot's own row says who fills
+    // `reviewer`, which is what the sidepane writes and the review reads.
+    let bound = rig
+        .rpc(
+            methods::SET_BOT_ROLE,
+            json!({ "botId": "ada", "role": "reviewer", "subbot": "ada-reviewer" }),
+        )
+        .await
+        .expect("setBotRole");
+    assert_eq!(bound["roles"][0]["role"], "reviewer", "{bound}");
+    assert_eq!(bound["roles"][0]["subbotId"], "ada-reviewer", "{bound}");
 
     // A subbot named but not serving this bot is refused by name, before a chat
     // is made.
