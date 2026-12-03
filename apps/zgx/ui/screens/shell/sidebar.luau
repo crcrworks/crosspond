@@ -507,6 +507,10 @@ local bots = ui.computed(function(): { any }
 				-- issue #24. The count is the row's, never a row of its own:
 				-- issue #211.)
 				subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
+				-- (When it last moved — its last message, else when it was made:
+				-- the tree orders a bot's chats by it, newest first, the id as
+				-- the tiebreak — issue #259.)
+				updated = c.updated,
 				created = c.created,
 				-- (Nothing said in it yet — the host reads it off the chat row's
 				-- `lastMessageAt` — so the row can be one the bot's `+` opens

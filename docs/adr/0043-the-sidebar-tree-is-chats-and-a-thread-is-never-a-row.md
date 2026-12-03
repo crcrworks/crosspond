@@ -63,3 +63,19 @@ cluttered the list of the chats that do matter.
   and the nesting still claims a parent/child relation the person doesn't use.
 - **A separate "Threads" section in the sidebar.** Threads are not a place the
   person navigates; the chat, the tray, the archive and tasks are.
+
+## Revision (2026-12-03, issue #259)
+
+Decision 4 said a new sibling appears as it arrives, and the tree drew a bot's
+chats in the order the engine listed them: the order they were made. That put
+the newest chat at the bottom of the branch, under everything the person had
+already read past, while the newest chat is what they reach for.
+
+A bot's chats now sort **newest first — by `lastActivity` (the chat row's
+`updated`: its last message, else when it was made), the id as the tiebreak**
+— the rule the phone's bot rows already settled for the same branch (ADR
+0033's #227 revision). It is the Chats list's own rule, so no second ordering
+rule exists, and it applies to the chats already in the branch, not only to
+one made now: a chat that moves takes the top, the rows around it moving down.
+The tree's last row — where its branch line ends — is read from the ordered
+list, so the line still ends at the chat drawn last.
