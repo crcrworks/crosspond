@@ -79,7 +79,8 @@ local function last_word(row: AutomationStore.Row): string
 	if row.lastAt <= 0 then
 		return said
 	end
-	return `{said} · {status.ago(math.max(0, os.time() - row.lastAt))}`
+	local when = locale.s("automations.ago", { age = status.ago(math.max(0, os.time() - row.lastAt)) })
+	return `{said} · {when}`
 end
 
 -- One fact of the detail: its name, then what it is, wrapped so a long prompt
@@ -173,9 +174,9 @@ local function note(row: AutomationStore.Row): { text: string, tone: badge.Tone 
 		return { text = locale.s("automations.blocked_why"), tone = "danger" }
 	elseif row.status == "held" then
 		return { text = locale.s("automations.held_why"), tone = "warning" }
-	elseif row.lastStatus == "failed" then
-		local ago = if row.lastAt > 0 then status.ago(math.max(0, os.time() - row.lastAt)) else ""
-		return { text = locale.s("automations.last_failed", { age = ago }), tone = "danger" }
+	elseif row.lastStatus == "failed" and row.lastAt > 0 then
+		local when = locale.s("automations.ago", { age = status.ago(math.max(0, os.time() - row.lastAt)) })
+		return { text = locale.s("automations.last_failed", { when = when }), tone = "danger" }
 	end
 	return nil
 end

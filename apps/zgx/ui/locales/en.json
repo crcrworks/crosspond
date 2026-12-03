@@ -3262,7 +3262,8 @@
     "in": "in {age}",
     "blocked_why": "Blocked: the engine is still settling after a restart, so nothing fires until it is ready.",
     "held_why": "Held while you are away. It fires again the next time you write.",
-    "last_failed": "Last run failed {age}",
+    "ago": "{age} ago",
+    "last_failed": "Last run failed {when}",
     "action_failed": "That didn't go through: {reason}",
     "detail": {
       "expand": "What {name} does",

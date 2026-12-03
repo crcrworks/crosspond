@@ -3292,7 +3292,8 @@
     "in": "{age}后",
     "blocked_why": "受阻：引擎重启后仍在准备，准备好之前不会触发。",
     "held_why": "你不在时暂挂。你下次说话后它会继续。",
-    "last_failed": "上次运行失败（{age}）",
+    "ago": "{age}前",
+    "last_failed": "上次运行失败（{when}）",
     "action_failed": "没有成功：{reason}",
     "detail": {
       "expand": "{name} 做什么",
