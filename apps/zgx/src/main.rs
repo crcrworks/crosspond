@@ -201,6 +201,30 @@ fn raise_open_files() {
     }
 }
 
+/// Every panic is mirrored into this app's log with the place it happened:
+/// zgx catches one in a frame and shows the person a toast carrying its
+/// message alone, no file and no line, and such a message names no site to
+/// fix (issue #272's "end byte index 5 is out of bounds for string of length
+/// 3" could only be traced by where it was thrown). It goes to
+/// `{data dir}/logs/zeron-ui.log`, beside the engine's own panic log
+/// (crates/cli's `long_running_setup`), which is where a crash is looked for;
+/// zgx's hook then runs as before.
+fn log_panics() {
+    use std::io::Write;
+    let log = std::sync::Mutex::new(zeron_cli::open_log_file("ui").map(|(file, _)| file));
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut log) = log.lock()
+            && let Some(file) = log.as_mut()
+        {
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            let _ = write!(file, "{info}\n{backtrace}\n");
+            let _ = file.flush();
+        }
+        previous(info);
+    }));
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     raise_open_files();
@@ -210,6 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if argv.get(1).map(String::as_str) == Some("terminal-bridge") {
         std::process::exit(terminal::bridge(&argv[2..]));
     }
+    log_panics();
     // This launch as it started, for Reload Crosspond (src/relaunch.rs), before
     // anything below sets a variable; started by one, the launch it
     // replaces waited out first.

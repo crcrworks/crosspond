@@ -9251,6 +9251,77 @@ mod tests {
         assert_eq!(chip.field("meta").map(crate::auth::text).as_deref(), Some("い"));
     }
 
+    /// A chat written a Japanese character or two at a time: the real chat
+    /// screen (ui/chat_fixture.luau) lays out and shapes its rows — the bot's
+    /// name, prompts, a reply's words, a thought, a command and a markdown
+    /// table — without a panic (issue #272: a contained render panic came to
+    /// the person as "Something went wrong: end byte index 5 is out of bounds
+    /// for string of length 3", and short non-ASCII rows are where it shows).
+    #[test]
+    fn a_chat_written_a_japanese_character_or_two_at_a_time_renders() {
+        use serde_json::{Value as Json, json};
+        let at = std::sync::atomic::AtomicI64::new(1_794_000_000_000);
+        let row = |role: &str, parts: Vec<Json>| {
+            let at = at.fetch_add(60_000, std::sync::atomic::Ordering::Relaxed);
+            crate::chat::built_entry(
+                &json!({
+                    "id": format!("j{at}"),
+                    "role": role,
+                    "status": "complete",
+                    "parts": parts,
+                    "createdAt": at,
+                    "durationMs": 90_000,
+                }),
+                "doc",
+                None,
+                Some("Opus"),
+                Some("あ"),
+            )
+            .expect("a row")
+        };
+        let text = |id: &str, words: &str| json!({ "id": id, "kind": "text", "text": words });
+        let rows = vec![
+            row("user", vec![text("u1", "あ")]),
+            row(
+                "assistant",
+                vec![
+                    json!({ "id": "t1", "kind": "reasoning", "text": "あ" }),
+                    text("x1", "あい"),
+                ],
+            ),
+            row("user", vec![text("u2", "漢")]),
+            row(
+                "assistant",
+                vec![
+                    text(
+                        "x2",
+                        "あ\n\n| あ | い |\n| --- | --- |\n| う | え |\n\n- あ\n- あい\n\n```\nあい\n```\n\n**あ**と`い`",
+                    ),
+                    json!({ "id": "w1", "kind": "tool", "call": { "kind": "exec", "command": "echo あ" }, "output": "あ", "exitCode": 0 }),
+                    text("x3", "あい"),
+                ],
+            ),
+            row("user", vec![text("u3", &"あ".repeat(200))]),
+        ];
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/chat_fixture.luau");
+        let mut app =
+            zgx_script::testing::TestApp::with_spare_time(move |runtime| ScriptHost::new(runtime, fixture));
+        app.ui.scene.borrow_mut().resize(960., 700.);
+        app.frames(20);
+        assert!(app.host.run_command("go_s7"), "the fixture's chat opens");
+        for _ in 0..20 {
+            app.spend_spare_time();
+            app.frame();
+        }
+        app.host.shared("chat.messages", Value::Nil).set(Value::List(rows.into()));
+        for _ in 0..60 {
+            app.spend_spare_time();
+            app.frame();
+        }
+        let tree = app.tree();
+        assert!(tree.contains("あい"), "the reply's words show:\n{tree}");
+    }
+
     #[test]
     fn comments_on_a_diff_part_from_the_prompt_with_their_sides_and_ranges() {
         // As screens/chat/comments writes them (production's
