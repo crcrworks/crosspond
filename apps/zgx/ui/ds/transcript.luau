@@ -62,6 +62,7 @@ local glass = require("@self/glass")
 local control = require("@self/control")
 local Quote = require("@self/quote")
 local ReplyRef = require("@self/reply_ref")
+local ThreadChip = require("@self/thread_chip")
 local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
@@ -302,6 +303,14 @@ export type Props = {
 	-- target — its id, and the snapshot taken now — for the composer to hold
 	-- over the draft. Without it, no message offers Reply.
 	on_reply: ((t: ReplyRef.Target) -> ())?,
+	-- The threads a prompt's turn started (issue #234): a chip each, at the
+	-- foot of the message whose turn spawned it (`turn` is the prompt's id, as
+	-- a thread's `parentTurnId` is). Settled ones stay: they are the
+	-- transcript's record, not a running indicator. Without it, no chips.
+	threads_of: ((turn: string) -> { ThreadChip.Chip })?,
+	-- What a chip's click opens: the thread's child chat, as the tray's and the
+	-- sidebar's rows open one (`lanes.open`).
+	on_open_thread: ((chat: string, title: string) -> ())?,
 }
 export type Anchor = { id: string, dy: number }
 export type TranscriptFind = {
@@ -2974,6 +2983,25 @@ local function Transcript(props: Props): Node
 			end)()
 			elseif props.speaker then props.speaker()
 			else nil
+		-- The threads this prompt's turn started (issue #234): a chip each, at
+		-- the foot of the message's box — inside the bubble when it has words,
+		-- over the row when it hasn't (as its reference is). A bot mail and a
+		-- wake open a turn too (both are user entries, as `chat.rs` reads a
+		-- turn), so they carry the chips of the threads their turn started. It
+		-- reads the store as it draws, so a thread spawned after the prompt went
+		-- is a chip too, and a settled one keeps its own.
+		local threads_of = props.threads_of
+		local open_thread = props.on_open_thread
+		local opens = mine or m.role == "wake"
+		local chips: Node? = nil
+		if opens and threads_of ~= nil and open_thread ~= nil then
+			chips = ThreadChip.ThreadChips {
+				threads = function()
+					return threads_of(m.id)
+				end,
+				open = open_thread,
+			}
+		end
 		return ui.row {
 			ref = outer,
 			on_wheel = wheeled,
@@ -3043,6 +3071,10 @@ local function Transcript(props: Props): Node
 						Backstage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
+						-- (A wake is a turn's start too (`chat.rs` takes the turn from
+						-- the newest user entry, and a wake is one): a thread started
+						-- in its turn is its chip (issue #234).)
+						chips,
 					}
 					-- Mail from another bot (issue #112): the sender speaking, in
 					-- their own card — never the person's bubble, and not a
@@ -3054,6 +3086,10 @@ local function Transcript(props: Props): Node
 						BotMessage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
+						-- (Mail from a bot is the person's own turn too (it is a user
+						-- entry): a thread started in its turn is its chip, at the
+						-- foot of the card (issue #234).)
+						chips,
 					}
 					elseif mine then ui.column {
 						hook = "chat.message.prompt",
@@ -3064,8 +3100,10 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
 						-- (A prompt with no words has no bubble to hold its
-						-- reference (issue #111): it stands over the row.)
+						-- reference (issue #111) nor the chips of its threads
+						-- (issue #234): both stand over the row.)
 						if m.text == "" then reference() else nil,
+						if m.text == "" then chips else nil,
 						UserMessage {
 							id = m.id,
 							text = m.text,
@@ -3082,6 +3120,9 @@ local function Transcript(props: Props): Node
 							link_menu = props.link_menu,
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
+							-- (The threads this turn started (issue #234): at the foot
+							-- of the message's own bubble.)
+							footer = chips,
 						},
 						strip(m, state, hovered, if answerable() then choose_reply else nil),
 						waiting_line(state, props.on_retry, props.turn_state),
