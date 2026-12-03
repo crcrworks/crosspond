@@ -48,9 +48,6 @@ slid 14 points left every time the bot's conversation changed state.
    no state keeps its slot, empty, as `ds/session_row`'s corner keeps an empty
    one. A spinner appearing or vanishing moves nothing beside it: not the
    words, not the unread count, not the `+`.
-   empty, as `ds/session_row`'s corner keeps an empty one. A spinner appearing
-   or vanishing moves nothing beside it: not the words, not the unread count,
-   not the `+`.
 
 ## Consequences
 
