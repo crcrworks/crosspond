@@ -3256,6 +3256,22 @@
     "deleted": "Deleted",
     "waiting": "Waiting",
     "in": "in {age}",
+    "detail": {
+      "expand": "What {name} does",
+      "collapse": "Hide what {name} does",
+      "prompt": "Prompt",
+      "no_prompt": "No prompt",
+      "fires": "Fires",
+      "next": "Next",
+      "next_at": "{at} (in {age})",
+      "no_next": "No next run",
+      "thread": "Runs in",
+      "thread_child": "Its own thread",
+      "thread_main": "The bot's conversation",
+      "missed": "If missed",
+      "missed_skip": "Skip the slot",
+      "missed_catch_up": "Catch up when it can"
+    },
     "card": {
       "made": "{name} will wake {bot}",
       "wakes": "wakes {bot}",

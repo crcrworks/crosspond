@@ -6,6 +6,12 @@
 -- same row is also on the card in the conversation, because they are one row in
 -- the engine.
 --
+-- A row also opens onto the rest of its definition (issue #250), read-only:
+-- the prompt it is asked to do, the trigger in words, the moment it next
+-- fires, the thread its work happens in, and what a slot it was not awake for
+-- does. Everything that defines an automation is checkable here instead of
+-- asking the bot; editing stays where it was.
+--
 --   Automations { bot = fn, session = fn }
 --
 -- The rows are read again as the conversation moves (`account/automations`),
@@ -22,6 +28,90 @@ local AutomationStore = require("@account/automations")
 local M = {}
 
 local ROW = 56
+
+-- Which rows are open onto their detail, by row id. Kept for the pane, as the
+-- settings groups are, so a row left open stays open as the list is read
+-- again.
+local unfurled = ui.state("panel_automations_open", {} :: { [string]: boolean })
+
+local function open(row: AutomationStore.Row): boolean
+	return unfurled:get()[row.id] == true
+end
+
+-- When it next fires, exactly and in short: "Dec 3, 2026 at 07:00 (in 2h)".
+-- A row with no slot ahead (an event, or a one-shot that has run) says so
+-- rather than showing a stale moment.
+local function next_word(row: AutomationStore.Row): string
+	if row.next <= 0 then
+		return locale.s("automations.detail.no_next")
+	end
+	local ahead = math.max(0, row.next - math.max(os.time(), 0))
+	return locale.s("automations.detail.next_at", {
+		at = locale.exact(row.next),
+		age = status.ago(ahead),
+	})
+end
+
+-- Where a run's work happens: a thread of its own, or the bot's conversation.
+local function thread_word(row: AutomationStore.Row): string
+	if row.thread == "main" then
+		return locale.s("automations.detail.thread_main")
+	end
+	return locale.s("automations.detail.thread_child")
+end
+
+-- What a slot the engine was not awake for does.
+local function missed_word(row: AutomationStore.Row): string
+	if row.whenMissed == "catchUp" then
+		return locale.s("automations.detail.missed_catch_up")
+	end
+	return locale.s("automations.detail.missed_skip")
+end
+
+-- One fact of the detail: its name, then what it is, wrapped so a long prompt
+-- crosses no edge of a narrow pane.
+local function fact(id: string, label: string, value: string): Node
+	return ui.row {
+		id = id,
+		w_full = true,
+		gap = "$space.2",
+		items = "start",
+		ui.text {
+			label,
+			w = 58,
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+		ui.text {
+			value,
+			grow = 1,
+			min_w = 0,
+			wrap = true,
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+		},
+	}
+end
+
+-- A row opened: what it is asked to do, when, where, and what a missed slot
+-- does — all read-only (a row is edited by asking the bot, as it is made).
+local function detail(row: AutomationStore.Row): Node
+	local prompt = row.prompt or ""
+	return ui.column {
+		id = `automation-{row.id}-detail`,
+		class = "automation-detail",
+		w_full = true,
+		gap = "$zeron.space.hair",
+		pt = "$space.1",
+		pb = ui.raw(2, "the detail sits a little above the row's own actions"),
+		fact(`automation-{row.id}-prompt`, locale.s("automations.detail.prompt"), if prompt ~= "" then prompt else locale.s("automations.detail.no_prompt")),
+		fact(`automation-{row.id}-fires`, locale.s("automations.detail.fires"), row.trigger),
+		fact(`automation-{row.id}-next`, locale.s("automations.detail.next"), next_word(row)),
+		fact(`automation-{row.id}-thread`, locale.s("automations.detail.thread"), thread_word(row)),
+		fact(`automation-{row.id}-missed`, locale.s("automations.detail.missed"), missed_word(row)),
+	}
+end
 
 local function state_kind(row: AutomationStore.Row): status.Kind
 	if row.status == "paused" then
@@ -92,58 +182,98 @@ function M.Automations(props: Props): Node
 			rounded = "$radius.md",
 			bg = "#00000000",
 			hover = { bg = "$hover" },
-			ui.row {
+			-- (The row's summary, and the way into its detail: one button, so a
+			-- click anywhere on the name or the trigger opens the read-only
+			-- definition under it. The two actions stay below it, never inside.)
+			ui.button {
+				id = `automation-{r.id}-toggle`,
+				class = "automation-summary",
 				w_full = true,
-				items = "center",
-				gap = "$space.2",
-				ui.div {
-					y = 2,
-					status.StatusIcon { kind = state_kind(r), size = 14 },
+				direction = "column",
+				gap = "$zeron.space.hair",
+				bg = "#00000000",
+				cursor = "pointer",
+				focus = control.ring,
+				expanded = function(): boolean
+					return open(r)
+				end,
+				label = function(): string
+					return locale.s(
+						if open(r) then "automations.detail.collapse" else "automations.detail.expand",
+						{ name = r.name }
+					)
+				end,
+				on_click = function()
+					unfurled:set_key({ r.id }, not open(r))
+				end,
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.div {
+						y = 2,
+						status.StatusIcon { kind = state_kind(r), size = 14 },
+					},
+					ui.text {
+						function(): string
+							return r.name
+						end,
+						grow = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					badge.Badge {
+						function(): string
+							return state_word(r)
+						end,
+						tone = tone(r),
+						size = "sm",
+						shape = "pill",
+					},
+					ui.div {
+						w = 12,
+						shrink = 0,
+						items = "center",
+						color = "$text.tertiary",
+						Icon {
+							name = function(): Icon.Name
+								return if open(r) then "alt-arrow-down" else "alt-arrow-right"
+							end,
+							size = 11,
+						},
+					},
 				},
-				ui.text {
-					function(): string
-						return r.name
-					end,
-					grow = 1,
-					min_w = 0,
-					truncate = true,
-					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
-					color = "$text.primary",
-				},
-				badge.Badge {
-					function(): string
-						return state_word(r)
-					end,
-					tone = tone(r),
-					size = "sm",
-					shape = "pill",
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						function(): string
+							return r.trigger
+						end,
+						grow = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
+					ui.text { "·", text_size = "$font.size.xs", color = "$text.tertiary" },
+					ui.text {
+						function(): string
+							return when(r)
+						end,
+						truncate = true,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
 				},
 			},
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.2",
-				ui.text {
-					function(): string
-						return r.trigger
-					end,
-					grow = 1,
-					min_w = 0,
-					truncate = true,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-				},
-				ui.text { "·", text_size = "$font.size.xs", color = "$text.tertiary" },
-				ui.text {
-					function(): string
-						return when(r)
-					end,
-					truncate = true,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-				},
-			},
+			ui.show(function(): boolean
+				return open(r)
+			end, detail(r)),
 			-- (The two things a person does from the list: pause or resume, and
 			-- delete. Each is the row in the engine, not a copy of it.)
 			ui.row {

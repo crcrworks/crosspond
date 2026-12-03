@@ -15,7 +15,10 @@
 -- A row is `{ id, bot, name, trigger, status, paused, keepRunning, next,
 -- lastStatus, lastAt, lastResult, threadChat }` (`trigger`: what fires when,
 -- in words; `status`: "active", "paused", "held" while the person is away, or
--- "blocked" by a restart's settle).
+-- "blocked" by a restart's settle). A row that the section opens carries the
+-- rest of its definition too: `prompt` (the goal it is asked to do), `kind`
+-- ("recurring", "once" or "event"), `thread` ("child" or "main") and
+-- `whenMissed` ("skip" or "catchUp").
 
 local M = {}
 
@@ -23,9 +26,18 @@ export type Row = {
 	id: string,
 	bot: string,
 	name: string,
+	-- The goal the run is handed, read-only here.
+	prompt: string?,
+	-- The trigger's shape: "recurring", "once", "event".
+	kind: string?,
 	trigger: string,
 	status: string,
 	paused: boolean,
+	-- Where a run works: "child" (a thread of its own) or "main" (the bot's
+	-- conversation).
+	thread: string?,
+	-- What a slot it was not awake for does: "skip" or "catchUp".
+	whenMissed: string?,
 	keepRunning: boolean,
 	next: number,
 	lastStatus: string?,
