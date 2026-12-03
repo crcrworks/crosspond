@@ -21,7 +21,8 @@
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool?,
 --            on_new_chat = fn? }
 --   BotBranch { bot = fn, chats = fn?, selected = fn?, on_click = fn?,
---               compact = bool?, on_new_chat = fn?, on_chat = fn? }
+--               compact = bool?, on_new_chat = fn?, on_chat = fn?,
+--               on_archive = fn? }
 --
 -- `BotBranch` is the row and what hangs under it: the additional chats the
 -- person talks to the bot in (issue #180: a bot is an identity, a chat is a
@@ -31,7 +32,9 @@
 -- chats its `+` makes hang under it. Its `+` makes one more chat
 -- (`on_new_chat`); a chat row opens that chat. Threads are execution internals
 -- and hang under no row of the sidebar (issue #211): their work is read where
--- it was asked for, in the chat that started them.
+-- it was asked for, in the chat that started them. A chat row's corner is its
+-- state at rest and, under the pointer, its archive (`on_archive`), as a
+-- session row's corner is (issue #223).
 --
 -- A bot with no additional chat draws its row alone (issue #212): no empty
 -- branch, no line under it — also when its main conversation is here, since
@@ -116,6 +119,9 @@ export type BranchProps = {
 	on_new_chat: (() -> ())?,
 	-- (A chat of it opened: the chat's own conversation.)
 	on_chat: ((chat: Chat) -> ())?,
+	-- (A chat of it archived from its corner, as a session row's archive is:
+	-- the chat's own id.)
+	on_archive: ((id: string) -> ())?,
 }
 
 -- A state's tone: what needs the person first, an agent at work after it.
@@ -378,6 +384,9 @@ function M.BotBranch(props: BranchProps): Node
 	end
 	local function chat_row(c: Chat, last: () -> boolean): Node
 		local tree = chat_tree(last)
+		-- (Its own pointer, as a session row's: what trails its words turns
+		-- to its archive while it is rested on.)
+		local hovered = ui.use_state(false)
 		local body = SessionRow.Frame {
 			name = function(): string
 				return current(c).title or ""
@@ -413,18 +422,24 @@ function M.BotBranch(props: BranchProps): Node
 					-- (Its state in the row's corner slot, the box held when it has
 					-- none: the spinner is centred on the row's middle and the
 					-- unread count beside it does not move as it comes and goes
-					-- (issue #222).)
-					ui.presence(function(): string
-						return current(c).status or "none"
-					end, function(kind: string): Node
-						if kind == "none" then
-							return ui.div { w = 16, h = 16 }
-						end
-						return SessionRow.state(kind :: status.Kind)
-					end),
+					-- (issue #222). Under the pointer the corner is the chat's
+					-- archive, as a session row's is (issue #223).)
+					SessionRow.Corner {
+						cur = function(): SessionRow.Session
+							local now = current(c)
+							return { id = now.id, title = now.title or "", status = now.status }
+						end,
+						hovered = hovered,
+						action = if props.on_archive
+							then SessionRow.corner_button("ds.sidebar.archive", "archive-minimalistic", function()
+								(props.on_archive :: any)(c.id)
+							end)
+							else nil,
+					},
 				},
 			},
 			h = SessionRow.SLOT,
+			hovered = hovered,
 			center = true,
 			indent = function(): number
 				return SessionRow.gutter(tree)

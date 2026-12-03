@@ -5310,6 +5310,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 					else nil,
 				on_chat = props.on_bot_chat,
+				-- (A chat under the bot archives from its corner, as one of the
+				-- person's own rows does: the shell's archive, the same as the
+				-- Chat section's (issue #223).)
+				on_archive = props.on_archive,
 			}
 		end
 		table.insert(body, ui.column {
