@@ -426,6 +426,27 @@ test("a bot's own spinner stands just inside the `+` that ends its row", functio
 	expect(app:error()).to_be(nil)
 end)
 
+-- A chat waiting on the work under it wears the background's mark (its
+-- layered glyph, in the background hue), never the working ring it borrows
+-- nothing from (issue #233): the mark says work runs underneath, and the
+-- running thread's count reads beside it, not as a second working ring.
+test("a chat waiting on its background work wears the background mark, not the ring", function()
+	local app = open()
+	local row = `{SIDE} >> #sidebar-bots >> role:button "Sora"`
+	-- (Working: the ring is a shader, so no picture stands in its corner.)
+	expect(app:has('#bot-corner-sora >> role:img')).to_be(false)
+	app:command("fixture.sora_waiting")
+	app:frames(30)
+	-- (Waiting on its thread: the background's glyph, and its name, which a
+	-- reader hears where the picture says nothing.)
+	expect(app:has('#bot-corner-sora >> role:img')).to_be(true)
+	expect(app:tree('#bot-corner-sora'):find('Waiting', 1, true) ~= nil).to_be(true)
+	-- (The thread it runs is the mark's count: a glyph and its numeral.)
+	expect(app:has(`{row} >> "1 subagent running" >> role:img`)).to_be(true)
+	expect(app:has(`{row} >> "1 subagent running" >> "1"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 -- Its state is its corner's glyph alone (issue #249): the words a pill beside
 -- it said were the glyph's news twice over, and what the row's end keeps is
 -- the `+`, the last mark always.

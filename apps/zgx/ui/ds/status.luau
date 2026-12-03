@@ -52,9 +52,10 @@ end
 local KINDS: { [Kind]: KindInfo } = {
 	working = kind("working", "status-working", true),
 	connecting = kind("connecting", "status-working", true),
-	-- Waiting on background work that will wake it: under way, drawn as
-	-- working is (its ring, in working's hue), its name its own.
-	waiting = kind("waiting", "status-working", true),
+	-- Waiting on background work that will wake it: under way, in the
+	-- background's own mark (its layered glyph, in background's hue), never
+	-- the working ring (issue #233).
+	waiting = kind("waiting", "status-underway", true),
 	queued = kind("queued", "checklist"),
 	input = kind("input", "status-input"),
 	approval = kind("approval", "status-approval"),
@@ -66,16 +67,17 @@ local KINDS: { [Kind]: KindInfo } = {
 }
 M.KINDS = KINDS
 
--- The hue a state is drawn in: waiting wears working's, and queued wears
--- waiting's (still, but not working).
+-- The hue a state is drawn in: waiting wears the background's (it waits on
+-- work under it), and queued wears waiting's (still, but not working).
 local function hue(kind: Kind): string
 	if kind == "waiting" then
-		return "working"
+		return "background"
 	elseif kind == "queued" then
 		return "waiting"
 	end
 	return kind
 end
+M.hue = hue
 
 -- How long it has worked ("42s", "5m", "1h 5m"), and how long ago in a
 -- corner's room ("now", "5m", "3d"), in the locale's words (ds/locale).
@@ -272,45 +274,41 @@ function M.Spinner(props: { size: number?, ink: string? }): Node
 	return ring(props.ink or "$zeron.status.working", props.size or 14)
 end
 
--- How many threads run under a row, counted inside its working ring: the
--- ring is the state's glyph, the numeral its count, so a row that has room
--- for one mark says both (issue #161). Past 99 it says "99+", the clamp the
--- count pill has always had. The ring grows a step per digit — a two- or
--- three-character numeral in a 16-point ring would not read at 1×.
-function M.RingCount(props: { n: number | () -> number, size: number? }): Node
+-- How many threads run under a row, counted beside the background mark: the
+-- layered "running underneath" glyph is the mark waiting wears, the numeral
+-- its count, both in the background hue, so a row that has room for one mark
+-- says both (issue #161) and neither reads as a second working ring (issue
+-- #233). Past 99 it says "99+", the clamp the count pill has always had.
+function M.BackgroundCount(props: { n: number | () -> number, size: number? }): Node
 	local given = props.n
-	local base = props.size or 16
+	local size = props.size or 14
 	local function count(): number
 		return if type(given) == "function" then (given :: any)() else (given :: any)
 	end
-	-- (One digit: the row's corner size. Two: a step wider. Three: another.)
-	local function span(): number
-		local n = count()
-		return base + (if n > 99 then 10 elseif n > 9 then 5 else 0)
-	end
-	return ring(
-		"$zeron.status.working",
-		span,
+	return ui.row {
+		shrink = 0,
+		items = "center",
+		gap = "$zeron.space.hair",
+		color = "$zeron.status.background",
+		Icon { name = "status-underway", size = size },
 		ui.text {
 			function(): string
 				local n = count()
 				return if n > 99 then "99+" else tostring(n)
 			end,
-			text_size = function(): number
-				return if count() > 9 then 8 else 9
-			end,
+			text_size = "$font.size.xs",
 			weight = "$font.weight.medium",
-			color = "$zeron.status.working",
+			color = "$zeron.status.background",
 			tabular = true,
-		}
-	)
+		},
+	}
 end
 
--- A state's glyph, `size` points: working, waiting and connecting their
--- ring.
+-- A state's glyph, `size` points: working and connecting their ring,
+-- waiting background's layered mark, the rest their own glyph.
 local function glyph(kind: Kind, size: number): Node?
 	local k = KINDS[kind]
-	if kind == "working" or kind == "connecting" or kind == "waiting" then
+	if kind == "working" or kind == "connecting" then
 		return ring(`$zeron.status.{hue(kind)}`, size)
 	end
 	return if k.glyph then Icon { name = k.glyph, size = size } else nil
@@ -327,7 +325,8 @@ function M.StatusIcon(props: { kind: Kind | () -> Kind, size: number? }): Node
 		return ui.div { shrink = 0, color = `$zeron.status.{hue(kind)}`, glyph(kind, size) }
 	end
 	local kind = given :: () -> Kind
-	-- (Working and waiting share one ring: a move between them keeps it.)
+	-- (Working and connecting share one ring: a move between them keeps it.
+	-- Waiting's background mark is a glyph of its own.)
 	local function drawn(): string
 		local k = hue(kind())
 		return if k == "working" or k == "connecting" then k else "glyph"

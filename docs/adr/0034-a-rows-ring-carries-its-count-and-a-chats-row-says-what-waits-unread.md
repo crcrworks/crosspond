@@ -3,6 +3,9 @@
 - Status: accepted
 - Date: 2026-12-02
 - Issue: #161
+- Superseded in part: the ring carrying its count, by
+  [0053](0053-background-work-wears-its-own-mark.md) (background work's count
+  reads beside its own layered mark, not inside the working ring)
 - Builds on: 0009 (the bots' place in the sidebar), 0022 (a task holds the
   threads), 0033 (the phone lists bots above the chats)
 
