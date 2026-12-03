@@ -826,7 +826,7 @@ impl EngineRpc {
                 // engine's placeholder, not a name: the first turn's prompt
                 // names the chat like any other, and a person's rename still
                 // wins (issue #225).
-                let title = self.bot_chat_placeholder(&bot)?;
+                let title = self.bot_chat_placeholder(&bot, &chat_id)?;
                 self.workspace
                     .rename_chat_auto(&chat_id, &title)
                     .map_err(failed)?;
@@ -1047,20 +1047,43 @@ impl EngineRpc {
     }
 
     /// The name a bot's additional chat is made with until its content names it:
-    /// the bot's name and the chat's number ("Ada 2", issue #225).
-    fn bot_chat_placeholder(&self, bot: &Bot) -> Result<String, RpcError> {
-        let nth = self.bot_user_chat_ids(bot)?.len();
+    /// the bot's name and the chat's number ("Ada 2", issue #225) — its own
+    /// place among the bot's chats, counted from its conversation as 1, which
+    /// is what `NewBotChat` writes when it makes one more. A chat put back to
+    /// no name keeps the number it was made with (issue #267), so clearing an
+    /// older chat cannot take the newest chat's number: the count the bot has
+    /// now is not this chat's place.
+    fn bot_chat_placeholder(&self, bot: &Bot, chat_id: &str) -> Result<String, RpcError> {
+        let mut chats: Vec<_> = self
+            .workspace
+            .read_chats()
+            .map_err(failed)?
+            .into_iter()
+            .filter(|chat| chat.is_bot_user_chat_of(bot))
+            .collect();
+        // (`read_chats` sorts by id; a chat's place is where it was made.)
+        chats.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let nth = chats
+            .iter()
+            .position(|chat| chat.id == chat_id)
+            .map(|place| place + 1)
+            .unwrap_or(chats.len());
         Ok(format!("{} {}", bot.name, nth))
     }
 
     /// `RenameChat {chatId, title}` with a blank title: a person renamed the
     /// chat to empty, which is no name rather than a name of nothing (issue
     /// #267). The chat falls back to the name the engine generates for it. A
-    /// bot's additional chat takes its placeholder back ("Ada 2"), just as the
-    /// `+` names it (issue #225) and the auto-titler may name it again once the
-    /// chat has content; every other chat is left with no title at all, which
-    /// the app reads as its own word for an untitled chat and the auto-titler
-    /// replaces from the chat's content on its next turn.
+    /// bot's additional chat takes its placeholder back ("Ada 2"), the number
+    /// it was made with, just as the `+` named it (issue #225) and the
+    /// auto-titler may name it again once the chat has content; every other
+    /// chat is left with no title at all, which the app reads as its own word
+    /// for an untitled chat and the auto-titler replaces from the chat's
+    /// content on its next turn.
     ///
     /// A bot's main conversation is the bot's row, never a row under it, so it
     /// is left untitled like any other chat rather than named after the bot.
@@ -1079,7 +1102,7 @@ impl EngineRpc {
         let Some(bot) = placeholder_of else {
             return self.workspace.clear_chat_title(chat_id).map_err(failed);
         };
-        let title = self.bot_chat_placeholder(&bot)?;
+        let title = self.bot_chat_placeholder(&bot, chat_id)?;
         self.workspace
             .rename_chat_auto(chat_id, &title)
             .map_err(failed)

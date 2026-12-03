@@ -1640,9 +1640,10 @@ async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
 }
 
 /// Issue #267: a chat renamed to empty takes back the name the engine
-/// generates for it — a bot's additional chat its placeholder ("Ada 2"), and
-/// any other chat no name at all, which the app reads as an untitled chat and
-/// the auto-titler may name from the chat's content again (issue #225). The
+/// generates for it — a bot's additional chat its placeholder, the number it
+/// was made with ("Ada 2", while a chat made after it keeps "Ada 3"), and any
+/// other chat no name at all, which the app reads as an untitled chat and the
+/// auto-titler may name from the chat's content again (issue #225). The
 /// chat's id, its bot and everything that refers to it stay put: a title is
 /// what the row says, never what it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1651,6 +1652,21 @@ async fn a_chat_renamed_to_empty_takes_its_generated_name_back() {
     let rig = Rig::new(dir.path());
     rig.bot_with_instructions("ada", "Be terse.").await;
     let second = rig.new_chat("ada").await;
+    // (A chat's place in the bot's chats is where it was made, so the clock
+    // below orders the two: they must not land in the same instant.)
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let third = rig.new_chat("ada").await;
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&third)
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Ada 3"),
+        "the chat after it counts the one before"
+    );
 
     // Named by a person: their name, settled.
     rig.rpc(
@@ -1674,6 +1690,53 @@ async fn a_chat_renamed_to_empty_takes_its_generated_name_back() {
     let row = rig.core.workspace.chat(&second).unwrap().unwrap();
     assert_eq!(row.title.as_deref(), Some("Ada 2"), "blank is no name");
     assert_eq!(row.title_auto, Some(true));
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&third)
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Ada 3"),
+        "clearing an older chat does not take the newest chat's number"
+    );
+    // Each chat keeps the number it was made with, whatever the bot's count is
+    // now — the number is the chat's place, not how many chats the bot has.
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "renameChat", "chatId": third, "title": "Q3 close" }),
+    )
+    .await
+    .expect("renameChat");
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "renameChat", "chatId": third, "title": "" }),
+    )
+    .await
+    .expect("renameChat");
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&third)
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Ada 3"),
+        "its own number, not the count"
+    );
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&second)
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Ada 2"),
+        "and the older chat keeps its own"
+    );
     assert_eq!(row.id, second, "a title is not the chat's identity");
     assert_eq!(row.bot_id.as_deref(), Some("ada"));
     assert_eq!(

@@ -441,8 +441,10 @@ stub.collapse = function(id: string, folded: boolean)
 end
 -- The name the engine generates for a chat with none of its own (issue #267):
 -- a bot's additional chat reads its bot's name and its number ("Umi 2",
--- issue #225); every other chat has no name at all, which the host reads as
--- its own word for an untitled chat — what `stub.rename` with "" writes.
+-- issue #225) — the chat's own place among the bot's chats, in the order they
+-- were made, not how many the bot has now — and every other chat has no name
+-- at all, which the host reads as its own word for an untitled chat — what
+-- `stub.rename` with "" writes.
 local function generated_title(c: any): string
 	if c.bot then
 		for _, b in model.bots or {} do
@@ -451,6 +453,9 @@ local function generated_title(c: any): string
 				for _, o in model.chats or {} do
 					if o.bot == c.bot and (o.bot_kind or "chat") == "chat" then
 						nth = nth + 1
+						if o.id == c.id then
+							return `{b.name} {nth}`
+						end
 					end
 				end
 				return `{b.name} {nth}`

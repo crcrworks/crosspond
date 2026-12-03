@@ -36,9 +36,13 @@ from the chat's content.
    the same as one emptied.
 
 2. **A bot's additional chat takes its generated placeholder back.** The
-   engine writes it through `rename_chat_auto` — the same call, and the same
-   formula, that `NewBotChat` names the chat with when it makes it, now shared
-   as one helper rather than written twice. The placeholder carries
+   engine writes the number that chat was made with — its own place among the
+   bot's chats, counted from the bot's conversation as 1, which is the count
+   `NewBotChat` used when it made the chat — through `rename_chat_auto`, the
+   same call `NewBotChat` names a chat with, so the formula lives in one
+   helper rather than two. The number is the chat's place, not how many chats
+   the bot has now: clearing an older chat must not write the newest chat's
+   number onto it, leaving two chats called "Ada 3". The placeholder carries
    `titleAuto: true`, so the auto-titler may replace it once the chat has
    content, exactly as it may for a chat just made (ADR 0049).
 
@@ -73,10 +77,11 @@ from the chat's content.
   Android rename prompts); the engine's rule only applies to a blank title
   that reaches it.
 - Tests: `crates/engine/tests/bots.rs` (a bot's chat takes its placeholder
-  back, marked as one; a person's own chat ends untitled; the bot and the chat
-  id stay put), `apps/zgx/ui/tests/bot_context_menu.test.luau` (the dialog's
-  emptied field sends no name and the tree's row reads its bot and number),
-  and `apps/zgx/src/shell_tests.rs` (the row's emptied field, in place).
+  back — the number it was made with, while a newer chat keeps its own — marked
+  as one; a person's own chat ends untitled; the bot and the chat id stay put),
+  `apps/zgx/ui/tests/bot_context_menu.test.luau` (the dialog's emptied field
+  sends no name and the tree's row reads its bot and number), and
+  `apps/zgx/src/shell_tests.rs` (the row's emptied field, in place).
 
 ## Alternatives
 
