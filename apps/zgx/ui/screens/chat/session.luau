@@ -409,6 +409,32 @@ local function Session(id: Id?): Node
 						on_attach = shared.attach_quote,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
+						-- The threads a prompt's turn started (issue #234): a chip at
+						-- the foot of the message that spawned it, that opens the
+						-- thread's child chat. Settled ones are chips too — the
+						-- transcript is the record of what was handed out (the tray
+						-- and the archive are the running lists). Read from the
+						-- chat's own thread store, which the effect above follows.
+						threads_of = function(turn: string): { BotThreads.Thread }
+							local s = which()
+							local out: { BotThreads.Thread } = {}
+							if s then
+								for _, t in BotThreads.of(s) do
+									if t.turn == turn then
+										table.insert(out, t)
+									end
+								end
+							end
+							return out
+						end,
+						-- (A lane of the session, as the tray's child rows and the
+						-- sidebar's archive open one.)
+						on_open_thread = function(chat: string, title: string)
+							local s = which()
+							if s then
+								lanes.open(s, { kind = "subagent", id = chat, title = title, data = { parent = s } })
+							end
+						end,
 						-- A subagent's spawn opens its lane, a panel tab
 						-- (the shipping app's `OpenSubagent`).
 						on_open_subagent = function(sub: any)

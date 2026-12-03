@@ -1209,6 +1209,9 @@
         "done": "Done",
         "cancelled": "Cancelled"
       }
+    },
+    "thread_chip": {
+      "open": "Open thread {title}"
     }
   },
   "settings": {

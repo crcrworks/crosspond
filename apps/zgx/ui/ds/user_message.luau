@@ -60,6 +60,12 @@ export type Props = {
 	-- message box. (A prompt with no words has no bubble to hold it; its
 	-- caller draws the reference beside the row.)
 	reply: Node?,
+	-- What the message carries at its foot, inside the bubble under its words
+	-- (the threads its turn started, issue #234): part of the message's own
+	-- box, so the record of what was handed out stays with what asked for it.
+	-- (A prompt with no words has no bubble; its caller draws them beside the
+	-- row, as it does the reference.)
+	footer: Node?,
 }
 
 -- What a prompt carries, by the name its words give each (an `@`
@@ -420,6 +426,11 @@ return ui.component(function(props: Props): Node
 					},
 				}
 			),
+			-- What the message carries at its foot, inside the bubble (issue #234):
+			-- the chips of the threads its turn started. At the words' left edge,
+			-- hugging their own line as the words do, so they read as the message's
+			-- (their own air over them, and their row wraps when it must).
+			props.footer,
 		} else nil,
 	}
 end)
