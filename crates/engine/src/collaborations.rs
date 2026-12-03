@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::collaboration::{
-    Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET, Member, MemberStatus,
+    Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET, Member, MemberStatus, TurnFailure,
+    TurnFailureKind,
 };
 
 /// Kept rows: a closed collaboration is history, not a reason to grow forever.
@@ -124,6 +125,7 @@ impl CollaborationStore {
             closed_by: None,
             close_reason: String::new(),
             host_told: false,
+            last_turn_failure: None,
         };
         self.update(|state| {
             state.collaborations.push(row.clone());
@@ -222,6 +224,8 @@ impl CollaborationStore {
     pub fn set_speaker(&self, id: &str, bot_id: &str) -> Option<Collaboration> {
         self.change(id, |row| {
             row.speaker_bot_id = Some(bot_id.to_string());
+            // The thread moves again: whatever ended the last turn is history.
+            row.last_turn_failure = None;
         })
     }
 
@@ -320,6 +324,37 @@ impl CollaborationStore {
         self.change(id, |row| {
             row.bot_turns = 0;
             row.paused = false;
+            row.last_turn_failure = None;
+        })
+    }
+
+    /// The turn running in `chat_id` ended without a hand-off (issue #269):
+    /// the person stopped it, or the engine settled it because nothing was
+    /// running it any more. Recorded against the speaker whose turn it was,
+    /// with the reason, so the thread says what became of it instead of
+    /// reading as running forever. Idempotent per turn: the last ending wins.
+    pub fn note_chat_turn_failure(
+        &self,
+        chat_id: &str,
+        kind: TurnFailureKind,
+        reason: &str,
+    ) -> Option<Collaboration> {
+        self.update(|state| {
+            let row = state
+                .collaborations
+                .iter_mut()
+                .find(|row| row.chat_id == chat_id && row.is_open())?;
+            let bot_id = row
+                .speaker_bot_id
+                .clone()
+                .unwrap_or_else(|| row.host_bot_id.clone());
+            row.last_turn_failure = Some(TurnFailure {
+                kind,
+                bot_id,
+                reason: reason.trim().to_string(),
+                at: Utc::now(),
+            });
+            Some(row.clone())
         })
     }
 
@@ -671,5 +706,49 @@ mod tests {
         // And it is usable straight away.
         let row = thread(&store);
         assert_eq!(store.get(&row.id).unwrap().id, row.id);
+    }
+
+    #[test]
+    fn a_turn_that_ends_without_a_hand_off_is_written_down_against_its_speaker() {
+        let (dir, store) = store();
+        let row = thread(&store);
+        store.set_speaker(&row.id, "bo");
+        let stopped = store
+            .note_chat_turn_failure("collab-chat", TurnFailureKind::Stopped, " the person stopped it ")
+            .expect("recorded");
+        let failure = stopped.last_turn_failure.expect("a failure is kept");
+        assert_eq!(failure.kind, TurnFailureKind::Stopped);
+        assert_eq!(failure.bot_id, "bo");
+        assert_eq!(failure.reason, "the person stopped it");
+        // It outlives the engine: a row that says why is the whole point.
+        drop(store);
+        let reopened = CollaborationStore::open(dir.path());
+        assert_eq!(
+            reopened.by_chat("collab-chat").unwrap().last_turn_failure,
+            Some(TurnFailure {
+                kind: TurnFailureKind::Stopped,
+                bot_id: "bo".into(),
+                reason: "the person stopped it".into(),
+                at: failure.at,
+            })
+        );
+        // The thread moving again clears it: a new speaker, or the person.
+        assert!(reopened.set_speaker(&row.id, "ada").unwrap().last_turn_failure.is_none());
+        reopened
+            .note_chat_turn_failure("collab-chat", TurnFailureKind::Failed, "silent")
+            .expect("recorded");
+        assert!(
+            reopened
+                .person_spoke(&row.id)
+                .unwrap()
+                .last_turn_failure
+                .is_none()
+        );
+        // A chat that is no thread records nothing.
+        assert!(
+            reopened
+                .note_chat_turn_failure("ada-chat", TurnFailureKind::Stopped, "nope")
+                .is_none()
+        );
     }
 }

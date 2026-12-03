@@ -33,11 +33,14 @@ use zeron_proto::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, UserInputAnswer,
     UserInputQuestion,
 };
+use zeron_proto::collaboration::TurnFailureKind;
 
 use crate::doc_host::{ChatDocHandle, DocHost};
 
 #[path = "session_activity.rs"]
 mod activity;
+#[path = "turn_reconcile.rs"]
+mod reconcile;
 use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
@@ -174,6 +177,10 @@ struct RunHandle {
     /// The harness stream is open. Before that there is no runtime to keep:
     /// a stop tears the pending start down instead.
     started: Arc<std::sync::atomic::AtomicBool>,
+    /// When this run last showed a sign of life (a harness event, epoch
+    /// millis): the age the reconcile reads to notice a turn nothing is
+    /// driving any more (issue #269).
+    last_activity: Arc<std::sync::atomic::AtomicI64>,
     /// Engine-level cancel: arms the run task's grace deadline so a harness that
     /// ignores its token can never strand the run.
     cancel: watch::Sender<bool>,
@@ -1754,6 +1761,7 @@ impl SessionsEngine {
         let interrupt_token = CancellationToken::new();
         let turn = TurnControl::default();
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let last_activity = Arc::new(std::sync::atomic::AtomicI64::new(crate::now_ms()));
         let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (voice_handle, realtime, _voice_events) = zeron_harness::codex::realtime::channel();
         let voice_active = Arc::new(VoiceActivity::default());
@@ -1833,6 +1841,7 @@ impl SessionsEngine {
                 redeliver: Arc::new(Mutex::new(Vec::new())),
                 turn: turn.clone(),
                 started: started.clone(),
+                last_activity: last_activity.clone(),
                 cancel: cancel_tx,
                 engine_tx,
                 pending_inputs,
@@ -1904,6 +1913,7 @@ impl SessionsEngine {
                 stops_seen: stops,
                 fork_history_sent,
                 started,
+                last_activity,
             },
             turn,
             side_chats_only,
@@ -2364,6 +2374,7 @@ impl SessionsEngine {
     /// models never come here: they keep the runtime and its work.)
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
         self.note_user_stop(chat_id);
+        self.note_collaboration_stop(chat_id);
         self.terminate(chat_id).await
     }
 
@@ -2390,6 +2401,18 @@ impl SessionsEngine {
         }
     }
 
+    /// The person's Stop on `chat_id`: the collaboration thread it speaks in
+    /// learns its turn ended without a hand-off, written down now — before a
+    /// settle that can itself hang — so a stopped thread never keeps reading
+    /// as running (issue #269). Elsewhere, nothing.
+    fn note_collaboration_stop(&self, chat_id: &str) {
+        self.note_collaboration_turn_failure(
+            chat_id,
+            TurnFailureKind::Stopped,
+            "the person stopped the turn",
+        );
+    }
+
     /// End the in-flight turn so another prompt can take its place ("send
     /// now"), keeping the runtime and its background work. Its streaming
     /// entry is stamped `aborted`; this waits (bounded) for that settlement
@@ -2404,6 +2427,7 @@ impl SessionsEngine {
     pub async fn stop_turn(&self, chat_id: &str) -> Result<bool, EngineError> {
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         self.note_user_stop(chat_id);
+        self.note_collaboration_stop(chat_id);
         let target = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| {
@@ -2449,7 +2473,10 @@ impl SessionsEngine {
             )
         });
         let Some((run_id, token, cancel, pending, ledger, retiring)) = target else {
-            return Ok(false);
+            // Nothing to tear down — but the chat may still read as working,
+            // its run gone without settling. A Stop ends that too (issue
+            // #269): the person acted, and Loading must not outlive it.
+            return Ok(self.settle_stopped_turn(chat_id));
         };
         // From here the runtime takes no prompt: a send now starts a fresh
         // runtime, and one that raced into this mailbox is re-dispatched.
@@ -2686,6 +2713,17 @@ impl SessionsEngine {
                 ),
                 Pickup::Skip => "Run interrupted by engine restart".to_owned(),
             };
+            // A thread whose turn was cut off here learns it, so its row says
+            // what became of it instead of reading as running (issue #269).
+            // A turn being resumed is still running: it keeps its own row.
+            if pickup != Pickup::Resume {
+                let kind = if stopped {
+                    TurnFailureKind::Stopped
+                } else {
+                    TurnFailureKind::Failed
+                };
+                self.note_collaboration_turn_failure(&chat_id, kind, &note);
+            }
             if crashed {
                 let done = AgentEvent::Done {
                     status: DoneStatus::Interrupted,
@@ -5483,6 +5521,9 @@ struct RunResumeState {
     fork_history_sent: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the harness stream is open (see [`RunHandle::started`]).
     started: Arc<std::sync::atomic::AtomicBool>,
+    /// When the run last showed a sign of life, epoch millis (see
+    /// [`RunHandle::last_activity`]).
+    last_activity: Arc<std::sync::atomic::AtomicI64>,
 }
 
 fn cursor_unstarted_history(
@@ -7052,6 +7093,9 @@ async fn drive_run(
         // push the quiesce watchdog's window out.
         inner.touch_session(&chat_id);
         last_stream_activity = tokio::time::Instant::now();
+        resume_state
+            .last_activity
+            .store(crate::now_ms(), std::sync::atomic::Ordering::Release);
         // The engine's input bridge is the sole authority on input requests:
         // it mints the id and parks the resolver BEFORE emitting the event,
         // so a legitimate id is always pending here. A harness emitting its
@@ -8904,6 +8948,134 @@ mod tests {
             Some((SessionStatus::Idle, 1)),
             "parked, with the subagent's sink open"
         );
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #269 (acceptance 2): a turn nothing is driving — its harness
+    /// says nothing, ever — is settled by the reconcile with the reason in the
+    /// transcript and on its thread's ledger row, instead of leaving the chat
+    /// loading forever.
+    #[tokio::test]
+    async fn a_turn_nothing_is_driving_is_settled_and_its_thread_says_why() {
+        use super::*;
+        // The sender is held: the stream stays open and says nothing, which is
+        // the zombie's shape (a live process, no event, no end).
+        let (_feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-zombie-turn";
+        let handle = core.doc_host.open(chat).unwrap();
+        let store = core
+            .doc_host
+            .collaborations()
+            .expect("the engine hosts threads");
+        let thread = store.open_thread(
+            &store.next_id(),
+            crate::collaborations::NewCollaboration {
+                chat_id: chat.into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Fix the pond".into(),
+                brief: String::new(),
+                invited: vec![],
+            },
+        );
+        store.set_speaker(&thread.id, "ada");
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        assert!(core.sessions.turn_in_flight(chat), "the turn is running");
+        // Its process is alive and its stream open, but nothing ever comes: the
+        // shape the production zombie had.
+        let settled = core.sessions.reconcile_turns_with(0, 0);
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert!(settled[0].reason.contains("no sign of life"), "{settled:?}");
+        // The row settles instead of loading, ...
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while core.sessions.turn_in_flight(chat) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!core.sessions.turn_in_flight(chat), "the turn settled");
+        assert_eq!(
+            core.sessions.session_status(chat).map(|s| s.status),
+            Some(SessionStatus::Errored)
+        );
+        // ... its thread says what became of the turn, ...
+        let failure = store
+            .by_chat(chat)
+            .unwrap()
+            .last_turn_failure
+            .expect("the thread records it");
+        assert_eq!(
+            failure.kind,
+            zeron_proto::collaboration::TurnFailureKind::Failed
+        );
+        assert_eq!(failure.bot_id, "ada");
+        assert!(failure.reason.contains("no sign of life"), "{failure:?}");
+        // ... and the transcript carries the reason the person reads.
+        let transcript = serde_json::to_string(&handle.doc().read_entries().unwrap()).unwrap();
+        assert!(transcript.contains("no sign of life"), "{transcript}");
+        // A second pass has nothing left to settle.
+        assert!(core.sessions.reconcile_turns_with(0, 0).is_empty());
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #269 (acceptance 1): a Stop that finds no run still ends what the
+    /// chat shows — a row left reading as working — and writes the stop on the
+    /// thread it speaks in, so the thread never keeps reading as running.
+    #[tokio::test]
+    async fn a_stop_ends_a_row_left_loading_with_nothing_running_it() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "chat-stuck-loading";
+        core.doc_host.open(chat).unwrap();
+        let store = core.doc_host.collaborations().unwrap();
+        let thread = store.open_thread(
+            &store.next_id(),
+            crate::collaborations::NewCollaboration {
+                chat_id: chat.into(),
+                host_bot_id: "ada".into(),
+                host_chat_id: "ada-chat".into(),
+                title: "Fix the pond".into(),
+                brief: String::new(),
+                invited: vec![],
+            },
+        );
+        store.set_speaker(&thread.id, "ada");
+        // The production shape: the chat reads as working and no run backs it
+        // (its run died without ever settling).
+        core.sessions.inner.set_status(chat, SessionStatus::Working, true);
+        assert!(core.sessions.turn_in_flight(chat));
+        assert!(core.sessions.interrupt(chat).await.unwrap(), "the Stop landed");
+        assert!(!core.sessions.turn_in_flight(chat), "the Stop settled the row");
+        assert_eq!(
+            core.sessions.session_status(chat).map(|s| s.status),
+            Some(SessionStatus::Idle)
+        );
+        let failure = store
+            .by_chat(chat)
+            .unwrap()
+            .last_turn_failure
+            .expect("the thread records it");
+        assert_eq!(
+            failure.kind,
+            zeron_proto::collaboration::TurnFailureKind::Stopped
+        );
+        assert_eq!(failure.bot_id, "ada");
         core.sessions.shutdown().await;
     }
 

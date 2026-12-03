@@ -75,10 +75,48 @@ pub struct Collaboration {
     /// one closing, one report.
     #[serde(default)]
     pub host_told: bool,
+    /// The thread's last turn ended without handing on: the person stopped it
+    /// or the engine settled a turn that went silent (issue #269). It says
+    /// which and why, so a thread whose turn died stops reading as running
+    /// and the person sees what became of it. Cleared when the thread moves
+    /// again — a turn is addressed, a bot speaks, the person writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_failure: Option<TurnFailure>,
 }
 
 fn default_budget() -> u32 {
     DEFAULT_TURN_BUDGET
+}
+
+/// How a collaboration's last turn ended without a hand-off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnFailure {
+    pub kind: TurnFailureKind,
+    /// The bot whose turn it was.
+    pub bot_id: String,
+    /// Why, in the person's words: what the stop or the settle means.
+    pub reason: String,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnFailureKind {
+    /// The person stopped it (`chat.interrupt`): nothing will finish it.
+    Stopped,
+    /// The engine settled it: no activity past its patience, or the process
+    /// that ran it was gone. The thread never hangs in Loading (issue #269).
+    Failed,
+}
+
+impl TurnFailureKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnFailureKind::Stopped => "stopped",
+            TurnFailureKind::Failed => "failed",
+        }
+    }
 }
 
 /// One bot in a collaboration.
@@ -280,6 +318,7 @@ mod tests {
             closed_by: None,
             close_reason: String::new(),
             host_told: false,
+            last_turn_failure: None,
         }
     }
 

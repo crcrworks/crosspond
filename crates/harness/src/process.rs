@@ -542,6 +542,32 @@ mod proc_table {
     }
 }
 
+/// Whether the process `pid` is still running on this machine, as the
+/// process table sees it (`None` where no table can be read: Windows). A
+/// turn whose agent process is gone cannot finish, so the engine settles it
+/// rather than leaving the thread loading (issue #269). Blocking: one table
+/// read.
+pub fn live(pid: u32) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        let pid = pid as i32;
+        if proc_table::start_time(pid).is_none() {
+            return Some(false);
+        }
+        // One waiting to be reaped has already exited.
+        #[cfg(target_os = "linux")]
+        if proc_table::zombie(pid) {
+            return Some(false);
+        }
+        Some(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// An MCP server a run was configured with: its command and leading args,
 /// as the agent starts it (`McpServer::command`/`args`).
 pub type KnownServer = (String, Vec<String>);
