@@ -66,8 +66,8 @@ pub use subbot::{
 };
 pub use task::{Task, TaskStatus, TaskThread};
 pub use workflow::{
-    ChildStatus, Verdict, WorkflowArtifact, WorkflowJudgment, WorkflowRun, WorkflowScore,
-    WorkflowStep, WorkflowVerdict,
+    ChildStatus, IMPLEMENTER_ROLE, REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowRun,
+    WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 pub use workspace::*;
 

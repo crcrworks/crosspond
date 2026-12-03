@@ -70,12 +70,12 @@ pub struct Origin {
     /// is offered (issue #46, ADR 0021). Separate from [`Self::bot_id`], which
     /// carries the bot's own authority and is a thread's to nobody.
     pub bot_workspace: bool,
-    /// The workflow run this chat was built to judge (issue #87,
-    /// [`zeron_proto::McpServer::WORKFLOW_JUDGE_ENV`]): the id of the run whose
-    /// one stage this session reads and rules on. `Some` makes the session a
-    /// judging context, offered `workflow_verdict` and the read tools and
+    /// The workflow run this chat reviews (ADR 0046 §7-8, issue #240,
+    /// [`zeron_proto::McpServer::WORKFLOW_REVIEW_ENV`]): the id of the run whose
+    /// one stage this session reads and rules on. `Some` makes the session the
+    /// run's review thread, offered `workflow_verdict` and the read tools and
     /// refused the tools that write.
-    pub workflow_judge: Option<String>,
+    pub workflow_review: Option<String>,
     /// The child execution this chat is, when the engine built it as one
     /// (issue #89, [`zeron_proto::McpServer::WORKFLOW_CHILD_ENV`]): the child's
     /// id. `Some` offers the run's read tools and `workflow_child_report`, and
@@ -143,7 +143,7 @@ impl Origin {
             bot_id: read(zeron_proto::McpServer::BOT_ID_ENV),
             collaboration: read(zeron_proto::McpServer::COLLABORATION_ID_ENV),
             bot_workspace: read(zeron_proto::McpServer::BOT_WORKSPACE_ENV).as_deref() == Some("1"),
-            workflow_judge: read(zeron_proto::McpServer::WORKFLOW_JUDGE_ENV),
+            workflow_review: read(zeron_proto::McpServer::WORKFLOW_REVIEW_ENV),
             workflow_child: read(zeron_proto::McpServer::WORKFLOW_CHILD_ENV),
             harness: read(zeron_proto::McpServer::HARNESS_ENV)
                 .and_then(|slug| zeron_proto::HarnessId::from_slug(&slug)),

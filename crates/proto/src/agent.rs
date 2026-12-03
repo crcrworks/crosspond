@@ -930,16 +930,16 @@ impl McpServer {
     /// ([ADR 0008](../adr/0008-bot-to-bot-mail.md)).
     pub const BOT_WORKSPACE_ENV: &'static str = "ZERON_BOT_WORKSPACE";
 
-    /// Set to the workflow run's id on a chat the engine built to judge one
-    /// stage of it (issue #87).
+    /// Set to the workflow run's id on a chat that is the run's reviewer thread
+    /// (ADR 0046 §8, issue #240).
     ///
-    /// The judging chat is a *different* context from the one that did the
-    /// work — that is the whole point — so the marker names the run being
-    /// judged rather than a task the caller walks. A session carrying it is
-    /// offered the read side of the run and `workflow_verdict`, and refused
-    /// the tools that write: separation is enforced by the ledger and by this
-    /// session's construction, not by asking the model to be careful.
-    pub const WORKFLOW_JUDGE_ENV: &'static str = "ZERON_WORKFLOW_JUDGE";
+    /// The reviewer thread is a *different* context from the one that did the
+    /// work — that is the whole point — so the marker names the run it judges
+    /// rather than a task the caller walks. A session carrying it is offered the
+    /// read side of the run and `workflow_verdict`, and refused the tools that
+    /// write: separation is enforced by the ledger and by this session's
+    /// construction, not by asking the model to be careful.
+    pub const WORKFLOW_REVIEW_ENV: &'static str = "ZERON_WORKFLOW_REVIEW";
 
     /// Set to a child's id on a chat the engine built as one independent child
     /// execution of a workflow stage (issue #89).
@@ -989,12 +989,12 @@ impl McpServer {
                 .is_some_and(|value| value == "1")
     }
 
-    /// The workflow run this session was built to judge, when it was (issue
-    /// #87). `None` for every work context: a chat judges what it was made for
-    /// and nothing else.
-    pub fn workflow_judge(&self) -> Option<&str> {
+    /// The workflow run this session judges, when it is that run's reviewer
+    /// thread (issue #240). `None` for every work context: a thread judges what
+    /// it was made for and nothing else.
+    pub fn workflow_review(&self) -> Option<&str> {
         self.env
-            .get(Self::WORKFLOW_JUDGE_ENV)
+            .get(Self::WORKFLOW_REVIEW_ENV)
             .map(String::as_str)
             .filter(|id| !id.is_empty())
     }

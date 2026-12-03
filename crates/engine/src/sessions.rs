@@ -3664,12 +3664,13 @@ impl Inner {
         (!bot.is_archived()).then_some(bot)
     }
 
-    /// The run whose judging context `chat_id` is, when it is one (issue #87).
-    /// Read from the ledger rather than the chat row: the assignment is what
-    /// makes the chat a judge, so a removed one is a chat judged no more.
-    fn workflow_judged_by(&self, chat_id: &str) -> Option<String> {
+    /// The run whose reviewer thread `chat_id` is, when it is one (ADR 0046
+    /// §7-8, issue #240). Read from the ledger rather than the chat row: the
+    /// recorded thread is what makes the chat a reviewer, so a removed one is a
+    /// chat that reviews no more.
+    fn workflow_reviewed_by(&self, chat_id: &str) -> Option<String> {
         let store = self.doc_host()?.workflows()?;
-        store.of_judge(chat_id).map(|run| run.id)
+        store.of_review(chat_id).map(|run| run.id)
     }
 
     /// The child execution `chat_id` is, when it is one (issue #89). Read from
@@ -3801,6 +3802,11 @@ impl Inner {
         // are not offered.
         let collaboration = self.collaboration_of(chat_id);
         let speaker = collaboration.as_ref().and_then(|row| row.speaker_bot_id.clone());
+        // Issue #240: a run's review thread runs as the bot's subbot, so its
+        // chat carries the bot's id — but it is not a bot workspace. It is a
+        // review context: offered the run's read side and the verdict, and none
+        // of the tools that move or write.
+        let review = self.workflow_reviewed_by(chat_id);
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
@@ -3809,8 +3815,10 @@ impl Inner {
             delegation: self.delegation(chat_id),
             bot_id: speaker.or_else(|| self.bot_of_conversation(chat_id).map(|bot| bot.id)),
             collaboration: collaboration.as_ref().map(|row| row.id.clone()),
-            bot_workspace: collaboration.is_none() && self.bot_of_chat(chat_id).is_some(),
-            workflow_judge: self.workflow_judged_by(chat_id),
+            bot_workspace: collaboration.is_none()
+                && review.is_none()
+                && self.bot_of_chat(chat_id).is_some(),
+            workflow_review: review,
             workflow_child: self.workflow_child_of(chat_id),
             harness: Some(harness),
         }
@@ -3901,13 +3909,14 @@ impl Inner {
                 "1".to_owned(),
             );
         }
-        // A chat the engine built to judge one stage of a run (issue #87): the
-        // marker names the run, and the session is offered the read tools and
-        // the verdict rather than the tools that move or write. The judging
-        // chat is never a bot's conversation, so the two markers never meet.
-        if let Some(run_id) = origin.workflow_judge.as_deref() {
+        // The reviewer subbot's thread for one stage of a run (ADR 0046 §7-8,
+        // issue #240): the marker names the run, and the session is offered the
+        // read tools and the verdict rather than the tools that move or write.
+        // The review thread is never a bot's conversation, so the two markers
+        // never meet.
+        if let Some(run_id) = origin.workflow_review.as_deref() {
             env.insert(
-                zeron_proto::McpServer::WORKFLOW_JUDGE_ENV.to_owned(),
+                zeron_proto::McpServer::WORKFLOW_REVIEW_ENV.to_owned(),
                 run_id.to_owned(),
             );
         }

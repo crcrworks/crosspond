@@ -528,31 +528,34 @@ pub mod methods {
     /// run: hand over a stage's declared deliverable (issue #87).
     ///
     /// The content is written to the run's own durable directory and the row to
-    /// the ledger, so the next stage and the judging context read the artifact
+    /// the ledger, so the next stage and the reviewer's thread read the artifact
     /// itself rather than a summary the producing turn wrote. The name has to be
     /// one the stage's contract declares (refused by name otherwise), and one
     /// deliverable per stage and name: the artifact is what crossed the
     /// boundary, not a scratchpad.
     pub const RECORD_WORKFLOW_ARTIFACT: &str = "RecordWorkflowArtifact";
-    /// `StartWorkflowJudgment {run? | task?}` → `{judgment, run}`: build the
-    /// separate context that judges the stage the run is in (issue #87).
+    /// `StartWorkflowReview {run? | task?, subbot?}` → `{thread, run}`: open the
+    /// reviewer subbot's thread on the stage the run is in (ADR 0046 §7-9,
+    /// issue #240).
     ///
-    /// The engine makes a chat of its own for it — read-only, no bot, marked as
-    /// the judging context — writes the assignment to the ledger and sends it
-    /// the frozen criteria and the deliverables. That construction is the
-    /// separation: the chat doing the work is refused a verdict on its own run,
-    /// and the judge is refused every write but the verdict. Refused by name
+    /// The thread is a chat of the task — a child of the chat that did the
+    /// work, running as the reviewer subbot, read-only and supervised by
+    /// construction — recorded in the ledger by role before its brief is sent.
+    /// It persists across this task's review rounds. That construction is the
+    /// separation: the implementer's thread is never offered a verdict, the
+    /// ledger refuses one from any chat but the recorded review thread, and the
+    /// review thread is refused every write but the verdict. Refused by name
     /// while a declared deliverable is missing, on a stage that declares no
-    /// judgment, and while this stage already has a running judgment.
-    pub const START_WORKFLOW_JUDGMENT: &str = "StartWorkflowJudgment";
+    /// judgment, and while this stage already has an unspent verdict.
+    pub const START_WORKFLOW_REVIEW: &str = "StartWorkflowReview";
     /// `RecordWorkflowVerdict {verdict, reason, inputs?, run? | task?, judge?}`
     /// → the run: record a judgment of the stage the run is in (issue #87).
     ///
     /// The verdict is `advance`, `loopBack` or `escalate`, with the reason and
-    /// the artifact names it rested on; the ledger keeps it with the identity of
-    /// the context that produced it. A verdict from the run's own chat is
-    /// refused by name — separation is identity, not instruction text — and one
-    /// is spent by the move it allowed. `escalate` is a durable outcome: the
+    /// the artifact names it rested on; the ledger keeps it with the thread and
+    /// subbot that produced it. A verdict from any chat but the run's recorded
+    /// review thread is refused by name — separation is identity, not
+    /// instruction text — and one is spent by the move it allowed. `escalate` is a durable outcome: the
     /// run does not move on it, and the person decides.
     pub const RECORD_WORKFLOW_VERDICT: &str = "RecordWorkflowVerdict";
     /// `StartWorkflowFanOut {run? | task?, children, join?, quorum?}` →
@@ -1543,12 +1546,13 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
-            // The two primitives of issue #87: a stage's declared deliverable,
-            // and a judgment produced in a context the engine built for it. The
-            // judge chat may send only the verdict; the work chat may record
-            // deliverables and start a judgment, never verdicts of its own.
+            // The two primitives of issue #87, carried by subbot identity in
+            // issue #240: a stage's declared deliverable, and the verdict the
+            // reviewer subbot's thread records. The review thread may send only
+            // the verdict; the work chat may record deliverables and open a
+            // review, never verdicts of its own.
             | methods::RECORD_WORKFLOW_ARTIFACT
-            | methods::START_WORKFLOW_JUDGMENT
+            | methods::START_WORKFLOW_REVIEW
             | methods::RECORD_WORKFLOW_VERDICT
             // Cross-chat execution (issue #89): a stage fans out into children
             // the engine builds (read-only by construction where the caller asks

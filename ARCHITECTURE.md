@@ -796,7 +796,7 @@ move.
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
   (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, workflow, template?,
   stage, criteria, criteriaFrozenAt?, loops, history, artifacts, verdicts,
-  judgment?, createdAt, updatedAt`; history is `WorkflowStep` rows (`from, to,
+  threads, createdAt, updatedAt`; history is `WorkflowStep` rows (`from, to,
   edge?, note?, verdict?, at`), the entry into the first stage included.
   `template` is the copy the run froze at birth (ADR 0030): every later write
   validates against it, so editing the YAML does not move a run in flight, and a
@@ -812,7 +812,9 @@ move.
 - **The template is data, and a bot can write its own.** The types are
   `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, StageContract}`:
   `id, title, entry, terminal, stages, loops, contracts`, where a loop is
-  `edge, limit?` and a contract is `stage, produces, judged, fanout`. The
+  `edge, limit?` and a contract is `stage, role?, produces, judged, fanout`
+  (`role` is ADR 0046 §5's role — never a subbot — and absent when a workflow
+  names none). The
   bundled `development` is built in code (`crates/engine/src/workflows.rs`) and
   is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
   terminal `done`, with the five counted edges — `implement-review`,
@@ -828,22 +830,24 @@ move.
   engine never parses the markdown. A unit test reads the bundled markdown and
   fails if a template stage is never named, so the two cannot drift apart
   silently.
-- **Each stage declares what it hands over, and which stages are judged.** A
-  `StageContract` (`stage, produces, judged`) is data on the template: `implement`
-  produces `implementation-report`, `fix` produces `fix-report`, `merge-proposal`
-  produces `merge-proposal`, and `review`/`merge-proposal` are judged (ADR 0025).
+- **Each stage declares what it hands over, which role runs it, and whether it
+  is judged.** A `StageContract` (`stage, role?, produces, judged, fanout`) is
+  data on the template: `implement` produces `implementation-report`, `fix`
+  produces `fix-report`, `merge-proposal` produces `merge-proposal`;
+  `implement`/`fix` name the `implementer` role, `review`/`merge-proposal` the
+  `reviewer`, and the latter two are judged (ADR 0025, ADR 0051).
   `advance` refuses a move while a declared deliverable is missing — naming the
   one it is owed — and a judged stage refuses without an unconsumed verdict for
   that stage. The deliverable is a `WorkflowArtifact` row (`name, stage, visit,
   summary, file, bytes, author, at`) whose content is written to
   `<store root>/workflow-artifacts/<run id>/<stage>-v<visit>-<name>.md` before the
-  row is recorded, so the next stage and the judging context read the artifact
+  row is recorded, so the next stage and the review thread read the artifact
   itself. One deliverable per stage **and visit**: a loop's second round hands
   over its own report rather than rewriting the first, and `visit` is derived
   from the history, not counted separately.
-- **A judgment is a separate context, not a second opinion in the same chat.**
-  `WorkflowVerdict` (`id, stage, verdict, reason, inputs, scores, judge, at`)
-  records the
+- **A review is the reviewer subbot's thread, not a second opinion in the same
+  chat.** `WorkflowVerdict` (`id, stage, verdict, reason, inputs, scores, judge,
+  thread, subbot, at`) records the
   outcome (`advance` or `loopBack` allow a move; `escalate` stops the walk), and
   the step that consumed it names it — so a verdict is spent by the move it
   allowed. `scores` is the rubric (issue #144): one `WorkflowScore`
@@ -852,20 +856,27 @@ move.
   in the prose. Scores are optional and never a condition of the move — a
   verdict given as one line stays valid — and a malformed row (no criterion,
   neither `pass` nor `score`, a score above 100) is refused by name.
-  `StartWorkflowJudgment` builds the judging chat itself: a child of the
-  chat that did the work, read-only sandbox, supervised access, no bot, stamped
-  with `ZERON_WORKFLOW_JUDGE=<run id>`. That marker offers the session the read
-  tools and `workflow_verdict` and nothing that writes; the work chat is offered
-  no verdict and is refused one by identity in the ledger. Separation is
-  construction, not instruction text. `escalate` leaves the run where it is and
-  waits for the person, who records their own verdict through the app's
-  connection with `judge: "person"`. The construction is not the model: the
-  judge runs the work chat's configuration unless the caller names a `model` — a
-  registry purpose label or entry id — which is resolved through the same
-  `ModelRegistry::resolve_spawn` a spawn uses, and catalog-checked, before the
-  judging chat exists (issue #142). The `WorkflowJudgment` row keeps what it ran
-  on (`model`, `modelLabel`) and, when the registry's `default` answered a name
-  nothing resolved, the name that was asked for (`modelRequested`).
+  `StartWorkflowReview` opens the thread itself: a child of the chat that did
+  the work, in that chat's checkout, running as the reviewer subbot (a chat row
+  with the bot's id and the subbot's, read-only sandbox, supervised access, no
+  plan), stamped with `ZERON_WORKFLOW_REVIEW=<run id>`. That marker offers the
+  session `workflow_state`, `workflow_skill` and `workflow_verdict` and nothing
+  that writes or moves — the bot's id on the chat does not make it a bot
+  workspace. The work chat is offered no verdict and is refused one by the
+  ledger. Separation is construction, not instruction text. `WorkflowRun.threads`
+  records the thread it is (`role, chatId, subbotId?, startedAt, sentAt?`): the
+  entry stage's chat as `implementer`, and the `reviewer` thread once a review
+  opens. A verdict counts only from that recorded thread with its recorded
+  subbot; the ledger refuses the work chat by name, a run with no reviewer
+  thread, another chat, and a subbot that does not match. One reviewer thread
+  per run, persistent across its rounds — a reviewer has to remember its own
+  findings to verify a fix — and fresh across tasks (ADR 0046 §7, ADR 0051).
+  The role resolves to a subbot the caller may name (id, prefix or name); omitted,
+  it is a subbot named `reviewer` this bot may run, else its `worker`, until the
+  per-bot role map (ADR 0046 §5) lands. A review runs on that subbot's own model
+  configuration, not on a registry purpose label. `escalate` leaves the run
+  where it is and waits for the person, who records their own verdict through
+  the app's connection with `judge: "person"`.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the
@@ -890,15 +901,16 @@ move.
 - **Tools and boundary.** `workflow_state` (read or `action: start`),
   `advance`, `workflow_criteria` (read or `action: set`), `workflow_skill`,
   `workflow_templates` (what this bot can choose from, and which of its files
-  did not load — ADR 0030), `workflow_artifact`, `workflow_judgment` and
+  did not load — ADR 0030), `workflow_artifact`, `workflow_review` and
   `workflow_fanout`
   are offered where a bot works — its own conversation and the threads it
   started, marked on the session by `ZERON_BOT_WORKSPACE`. That marker is not
   the bot's identity: `ZERON_BOT_ID` still belongs to the conversation alone, so
   a thread gets the task's workflow and none of the bot's authority
-  (`create_thread`, `message_bot`, ADR 0006/0008). A judging session is the
-  mirror image: `ZERON_WORKFLOW_JUDGE` offers `workflow_state`, `workflow_skill`
-  and `workflow_verdict`, and the engine refuses it every other workflow write.
+  (`create_thread`, `message_bot`, ADR 0006/0008). A review thread is the
+  mirror image: `ZERON_WORKFLOW_REVIEW` offers `workflow_state`,
+  `workflow_skill` and `workflow_verdict`, and the engine refuses it every other
+  workflow write — including on the bot's own id, which the chat carries.
   The IPC calls resolve the run from the *calling* chat, so a thread cannot read
   or move its conversation's
   position, or another task's; the app's own connection can name a run and reads
@@ -907,7 +919,7 @@ move.
 
 #### One stage, several contexts: fan-out and its join (ADR 0028)
 
-A stage usually runs in one chat, and issue #87 already made *judging* a
+A stage usually runs in one chat, and issue #87 already made *review* a
 different context. Issue #89 makes that general: a stage may fan out into
 several **independent child executions**, and the machine joins them so that
 "several independent attempts" is a fact of the ledger rather than a claim in

@@ -5,10 +5,11 @@
 //! Two of these are issue #87's primitives, and they are what makes a stage
 //! mean something rather than a claim: `workflow_artifact` hands over the
 //! deliverable the stage declares (the content itself, written to the run's own
-//! directory) and `workflow_judgment` asks for a context built to judge it —
-//! `workflow_verdict` is that context's one write. A stage can therefore refuse
-//! to move while its deliverable is missing, and a judged stage refuses without
-//! a verdict from a chat that did not do the work.
+//! directory) and `workflow_review` opens the reviewer subbot's thread on it —
+//! `workflow_verdict` is that thread's one write (ADR 0046 §7-9, issue #240). A
+//! stage can therefore refuse to move while its deliverable is missing, and a
+//! judged stage refuses without a verdict from the thread the run says reviews
+//! it: the implementer's thread is never offered the verdict at all.
 //!
 //! The shape is deliberate (issue #46, ADR 0021): **behaviour lives in the
 //! skill, state lives in the machine**. The skill markdown says how to
@@ -39,16 +40,16 @@ pub(super) const WORKFLOW_SKILL: &str = "workflow_skill";
 pub(super) const WORKFLOW_TEMPLATES: &str = "workflow_templates";
 /// Hand over a stage's declared deliverable (issue #87).
 pub(super) const WORKFLOW_ARTIFACT: &str = "workflow_artifact";
-/// Ask for a judgment in a chat built for it (issue #87).
-pub(super) const WORKFLOW_JUDGMENT: &str = "workflow_judgment";
-/// The judging context's one write (issue #87).
+/// Open the reviewer subbot's thread on this stage (ADR 0046 §7-9, issue #240).
+pub(super) const WORKFLOW_REVIEW: &str = "workflow_review";
+/// The reviewer thread's one write (ADR 0046 §8, issue #240).
 pub(super) const WORKFLOW_VERDICT: &str = "workflow_verdict";
 /// Fan a stage out into independent child executions, and join them (issue #89).
 pub(super) const WORKFLOW_FANOUT: &str = "workflow_fanout";
 /// A fan-out child's own report to its parent (issue #89).
 pub(super) const WORKFLOW_CHILD_REPORT: &str = "workflow_child_report";
 
-/// How long `workflow_judgment` waits for the verdict, and how often it looks.
+/// How long `workflow_review` waits for the verdict, and how often it looks.
 const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 const VERDICT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -60,9 +61,7 @@ const VERDICT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 const JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 const JOIN_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
-const STILL_JUDGING_NOTE: &str = "The judgment is still running — it was not abandoned, and its \
-     verdict lands in the run. Read `workflow_state` again before you move: its `unspentVerdict` is \
-     the answer, and `judgmentRunning` says whether it is still going.";
+const STILL_JUDGING_NOTE: &str = "The reviewer's thread is still working — it was not abandoned,      and its verdict lands in the run. Read `workflow_state` again before you move: its      `unspentVerdict` is the answer, and `reviewRunning` says whether the thread is open.";
 
 const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
      (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \
@@ -138,10 +137,11 @@ pub(super) struct WorkflowArtifactArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WorkflowJudgmentArgs {
-    /// The model the judge runs on: a registered purpose label or id. Omitted,
-    /// it inherits this chat's configuration.
-    model: Option<String>,
+pub(super) struct WorkflowReviewArgs {
+    /// The subbot that reviews, by id, id prefix or name (ADR 0046 §5).
+    /// Omitted resolves the role's binding: a subbot named `reviewer`, and the
+    /// bot's `worker` when it has none.
+    subbot: Option<String>,
 }
 
 /// One child of a fan-out, as the parent asks for it.
@@ -205,7 +205,7 @@ pub(super) struct WorkflowChildReportArgs {
     content: Option<String>,
 }
 
-/// One criterion's result in a judgment (issue #144).
+/// One criterion's result in a verdict (issue #144).
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkflowScoreArgs {
@@ -450,21 +450,21 @@ impl Tools {
         }))
     }
 
-    /// Ask for a judgment of the stage the run is in, and wait for its verdict
-    /// (issue #87).
-    pub(super) async fn workflow_judgment(
+    /// Open the reviewer subbot's thread on the stage the run is in, and wait
+    /// for its verdict (ADR 0046 §7-9, issue #240).
+    pub(super) async fn workflow_review(
         &self,
-        args: WorkflowJudgmentArgs,
+        args: WorkflowReviewArgs,
     ) -> anyhow::Result<Value> {
         let reply = self
             .zeron
             .call(
-                methods::START_WORKFLOW_JUDGMENT,
-                json!({ "model": args.model }),
+                methods::START_WORKFLOW_REVIEW,
+                json!({ "subbot": args.subbot }),
             )
             .await?;
-        let judgment = reply.get("judgment").cloned().unwrap_or(Value::Null);
-        let stage = judgment
+        let thread = reply.get("thread").cloned().unwrap_or(Value::Null);
+        let stage = thread
             .get("stage")
             .and_then(Value::as_str)
             .unwrap_or_default()
@@ -476,9 +476,9 @@ impl Tools {
             .map(str::to_string)
             .unwrap_or_else(|| STILL_JUDGING_NOTE.to_string());
         // The verdict lands in the run, not in this conversation: wait for it
-        // rather than end the turn guessing. The wait is bounded — a judgment
-        // that has not finished is read again with `workflow_state`, and its id
-        // is in `judgment` either way.
+        // rather than end the turn guessing. The wait is bounded — a review
+        // that has not finished is read again with `workflow_state`, and its
+        // thread is in `thread` either way.
         let deadline = std::time::Instant::now() + VERDICT_WAIT;
         while std::time::Instant::now() < deadline {
             let state = self
@@ -492,14 +492,14 @@ impl Tools {
                 .filter(|verdict| verdict.get("stage").and_then(Value::as_str) == Some(&stage))
             {
                 return Ok(json!({
-                    "judgment": judgment,
+                    "thread": thread,
                     "verdict": verdict,
                     "verdictKind": verdict.get("verdict").cloned().unwrap_or(Value::Null),
                     "run": run,
                     "note": ACT_ON_VERDICT_NOTE,
                 }));
             }
-            // A stage that is no longer the one judged did not move on this
+            // A stage that is no longer the one reviewed did not move on this
             // call's account: say what the run says now.
             if run
                 .get("stage")
@@ -507,16 +507,16 @@ impl Tools {
                 .is_some_and(|now| !now.eq_ignore_ascii_case(&stage))
             {
                 return Ok(json!({
-                    "judgment": judgment,
+                    "thread": thread,
                     "verdict": Value::Null,
                     "run": run,
-                    "note": "The run is no longer in the stage this judgment was asked for: read `workflow_state` before acting.",
+                    "note": "The run is no longer in the stage this review was asked for: read `workflow_state` before acting.",
                 }));
             }
             tokio::time::sleep(VERDICT_POLL).await;
         }
         Ok(json!({
-            "judgment": judgment,
+            "thread": thread,
             "verdict": Value::Null,
             "run": Value::Null,
             "note": note,
@@ -782,7 +782,7 @@ impl Tools {
         }))
     }
 
-    /// The judging context's one write (issue #87).
+    /// The reviewer thread's one write (ADR 0046 §8, issue #240).
     pub(super) async fn workflow_verdict(
         &self,
         args: WorkflowVerdictArgs,
@@ -795,7 +795,7 @@ impl Tools {
         anyhow::ensure!(
             !args.reason.trim().is_empty(),
             "workflow_verdict needs `reason`: what you checked and what you found. A verdict without \
-             one is a claim, and this tool exists so the judgment can be read afterwards"
+             one is a claim, and this tool exists so the verdict can be read afterwards"
         );
         let scores: Vec<Value> = args
             .scores
@@ -835,7 +835,7 @@ impl Tools {
         Ok(json!({
             "verdict": reply.get("verdict").cloned().unwrap_or(Value::Null),
             "run": run,
-            "note": "Recorded, with your chat as the identity that produced it. `advance` lets this stage leave; `loopBack` sends it round again; `escalate` stops the walk for the person to decide. The verdict is spent by the move it allowed — a later question is a new judgment.",
+            "note": "Recorded, with this review thread and the subbot it runs as as the identity that produced it. `advance` lets this stage leave; `loopBack` sends it round again; `escalate` stops the walk for the person to decide. The verdict is spent by the move it allowed — a later round is a new review.",
         }))
     }
 }

@@ -53,9 +53,9 @@ use tasks::{
 };
 use workflows::{
     WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CHILD_REPORT, WORKFLOW_CRITERIA, WORKFLOW_FANOUT,
-    WORKFLOW_JUDGMENT, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES, WORKFLOW_VERDICT,
+    WORKFLOW_REVIEW, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES, WORKFLOW_VERDICT,
     WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs, WorkflowCriteriaArgs,
-    WorkflowFanoutArgs, WorkflowJudgmentArgs, WorkflowSkillArgs, WorkflowStateArgs,
+    WorkflowFanoutArgs, WorkflowReviewArgs, WorkflowSkillArgs, WorkflowStateArgs,
     WorkflowVerdictArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
@@ -162,11 +162,11 @@ const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen 
 const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure, as markdown: the stages, what each one requires, the fix-round limit and what to do when it is reached. `development` ships with this engine (implement → review → fix loop → merge-proposal → done); a workflow this bot wrote lives in its home as `workflows/<id>.yaml` with its procedure beside it, and `workflow_templates` lists what is on offer. Read it before the first move of a task, then follow it stage by stage, recording each move with `advance`.";
 const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach to a task: the bundled `development`, plus every `workflows/<id>.yaml` in its home directory — workflows are data here, so a pstack-style method (arena, swarm, why) is a file rather than engine code. Each template answers with its stages, its counted loop edges (with their limit) and its per-stage contracts (`produces`, `judged`, `fanout`), so choosing one is informed. A file that is there but does not load appears under `rejected` with its reason, and is never offered as a workflow.";
 
-const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the judge to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
+const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the reviewer to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
 
-const WORKFLOW_JUDGMENT_DESCRIPTION: &str = "Ask for this stage to be judged, when the workflow says it is judged (`review`, `merge-proposal`). The engine builds a chat of its own for it — read-only, no bot, a child of this one — hands it the frozen acceptance criteria and your deliverables, and lets it record a verdict. Do not judge your own stage: this chat cannot record a verdict on its own run, because the judge is a different context by construction, not by instruction. A declared deliverable missing is refused by name; the same judgment already running is returned rather than started twice. `model` runs the judge on a registered purpose label or entry id instead of this chat's configuration — the ledger then says which model judged the work, which is what makes an independent judge checkable; a name nothing answers takes the registry's `default` when one is set and the row keeps the name you asked for, and is refused by name when there is none. The same judgment already running is returned as it is, whatever model a second call names. The verdict lands in the run: `advance` consumes it, and `escalate` waits for the person.";
+const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread, when the workflow says it is judged (`review`, `merge-proposal`). The thread is the reviewer subbot's: a chat of this task, a child of this one, running as the reviewer subbot with read-only, supervised access by construction. It receives the frozen acceptance criteria and your deliverables as its evidence — never your transcript — and its one write is the verdict. It persists across this task's review rounds, so a reviewer remembers its own findings when it verifies a fix. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role: a subbot named `reviewer`, and the bot's `worker` when it has none. Do not review your own stage: this chat cannot record a verdict on its own run, and it is not offered the verdict tool. A declared deliverable missing is refused by name; an open review for the stage is returned rather than started twice. The verdict lands in the run: `advance` consumes it, and `escalate` waits for the person.";
 
-const WORKFLOW_VERDICT_DESCRIPTION: &str = "Record your judgment of the stage you were built to judge. `verdict` is `advance` if it is complete against the frozen criteria, `loopBack` if it needs another round, `escalate` if it cannot be judged here or the person has to decide. Read the deliverables in full first — the run's artifacts are files, and their summaries are not a substitute. `reason` is what you checked and what you found, and `inputs` names the deliverables the verdict rests on. `scores` is the rubric itself: one row per acceptance criterion you can judge, each with the `criterion`, a `pass` (true/false) or a 0-100 `score`, and a `note` saying what you found — so the ledger shows what was scored instead of a sentence claiming it was. Leave `scores` out only when the criteria cannot be scored one by one, and say why in `reason`. This is the one write a judging chat has: it does not edit, it does not advance the run, and a verdict from the chat that did the work is refused by name.";
+const WORKFLOW_VERDICT_DESCRIPTION: &str = "Record the verdict of the stage this review thread was opened for. `verdict` is `advance` if it is complete against the frozen criteria, `loopBack` if it needs another round, `escalate` if it cannot be judged here or the person has to decide. Read the deliverables in full first — the run's artifacts are files, and their summaries are not a substitute. `reason` is what you checked and what you found, and `inputs` names the deliverables the verdict rests on. `scores` is the rubric itself: one row per acceptance criterion you can judge, each with the `criterion`, a `pass` (true/false) or a 0-100 `score`, and a `note` saying what you found — so the ledger shows what was scored instead of a sentence claiming it was. Leave `scores` out only when the criteria cannot be scored one by one, and say why in `reason`. This is a review thread's one write: it does not edit or advance the run, and a verdict counts only from the run's recorded review thread — one from the thread that did the work is refused by name.";
 
 const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` names the checkout it runs in (make the worktree yourself); omitted, it runs in this chat's cwd. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again. A child may name a `model` — a registered purpose label or entry id — so one fan-out can run several models (arena runners, reviewers per model) and the ledger records which each child ran on; a name nothing answers takes the registry's `default` when one is set, and the row keeps both the entry that ran and the name you asked for. Asking again for the same stage and visit returns the children already built: a model named the second time does not retune a child that is already running.";
 
@@ -210,7 +210,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     // member whose turn it is.
     let replies = own.is_some() || origin.collaboration.is_some();
     let bot_workspace = origin.bot_workspace;
-    let workflow_judge = is_workflow_judge(origin);
+    let workflow_review = is_workflow_review(origin);
     let workflow_child = is_workflow_child(origin);
     let waits = origin.chat_id.is_some() && origin.waits_on_background;
     let delegation = match origin.chat_id {
@@ -266,18 +266,19 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // (ADR 0020: threads own the work): offered in a bot's own
             // conversation and in a thread it started, which is where the
             // task's stages are actually recorded (issue #46, ADR 0021).
-            // The judging chat reads the same position (issue #87) but may
-            // record nothing but the verdict, so it gets the read tools and
-            // the verdict and none of the writes.
+            // The review thread reads the same position (ADR 0046 §7-9,
+            // issue #240) but may record nothing but the verdict, so it gets
+            // the read tools and the verdict and none of the writes. The
+            // implementer's thread is not offered the verdict at all.
             // A fan-out child reads the run it works for and reports its own
             // outcome; it is refused the writes, the fan-out and the verdict
             // (issue #89), so several children cannot move one stage.
             WORKFLOW_STATE | WORKFLOW_SKILL | WORKFLOW_TEMPLATES => {
-                bot_workspace || workflow_judge || workflow_child
+                bot_workspace || workflow_review || workflow_child
             }
-            WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_JUDGMENT
+            WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
             | WORKFLOW_FANOUT => bot_workspace,
-            WORKFLOW_VERDICT => workflow_judge,
+            WORKFLOW_VERDICT => workflow_review,
             WORKFLOW_CHILD_REPORT => workflow_child,
             // Making and configuring bots is the settings bot's job, not
             // every bot's (design 3.9): offered only in its conversation,
@@ -304,9 +305,9 @@ fn is_workflow_child(origin: &Origin) -> bool {
         .is_some_and(|child| !child.is_empty())
 }
 
-fn is_workflow_judge(origin: &Origin) -> bool {
+fn is_workflow_review(origin: &Origin) -> bool {
     origin
-        .workflow_judge
+        .workflow_review
         .as_deref()
         .is_some_and(|run| !run.is_empty())
 }
@@ -747,12 +748,12 @@ fn catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
-            name: WORKFLOW_JUDGMENT,
-            description: WORKFLOW_JUDGMENT_DESCRIPTION,
+            name: WORKFLOW_REVIEW,
+            description: WORKFLOW_REVIEW_DESCRIPTION,
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "model": { "type": "string", "description": "A registered purpose label or id (`list_model_registry`): the judge runs on it instead of this chat's configuration. Omitted, it inherits this chat's model. A name nothing answers takes the registry's `default` when one is set, and the row keeps both." }
+                    "subbot": { "type": "string", "description": "The subbot that reviews, by id, a unique id prefix, or its name (`list_subbots`). Omitted resolves the role: a subbot named `reviewer`, and this bot's `worker` when it has none." }
                 }
             }),
         },
@@ -1912,8 +1913,8 @@ impl Tools {
             WORKFLOW_ARTIFACT => {
                 Box::pin(self.workflow_artifact(parse::<WorkflowArtifactArgs>(args)?)).await
             }
-            WORKFLOW_JUDGMENT => {
-                Box::pin(self.workflow_judgment(parse::<WorkflowJudgmentArgs>(args)?)).await
+            WORKFLOW_REVIEW => {
+                Box::pin(self.workflow_review(parse::<WorkflowReviewArgs>(args)?)).await
             }
             WORKFLOW_VERDICT => {
                 Box::pin(self.workflow_verdict(parse::<WorkflowVerdictArgs>(args)?)).await
@@ -4097,7 +4098,7 @@ mod tests {
                 | methods::ADVANCE_WORKFLOW
                 | methods::SET_WORKFLOW_CRITERIA
                 | methods::RECORD_WORKFLOW_ARTIFACT
-                | methods::START_WORKFLOW_JUDGMENT
+                | methods::START_WORKFLOW_REVIEW
                 | methods::RECORD_WORKFLOW_VERDICT
                 | methods::START_WORKFLOW_FAN_OUT
                 | methods::RECORD_WORKFLOW_CHILD_OUTCOME
@@ -4756,7 +4757,7 @@ mod tests {
             WORKFLOW_CRITERIA,
             WORKFLOW_SKILL,
             WORKFLOW_ARTIFACT,
-            WORKFLOW_JUDGMENT,
+            WORKFLOW_REVIEW,
         ] {
             assert!(thread.list().iter().any(|def| def.name == name), "{name}");
         }
@@ -4769,29 +4770,29 @@ mod tests {
             "a thread still starts none of its own: the workflow marker grants no authority"
         );
 
-        // The judging context the engine builds (issue #87): the same run's
-        // read side and the verdict, and none of the writes.
-        let judge = agent_tools(
+        // The reviewer subbot's thread (ADR 0046 §7-9, issue #240): the same
+        // run's read side and the verdict, and none of the writes.
+        let review = agent_tools(
             world.clone(),
             Origin {
-                chat_id: Some("chat-judge".into()),
+                chat_id: Some("chat-review".into()),
                 device_id: Some("dev-local".into()),
-                workflow_judge: Some("workflow-1".into()),
+                workflow_review: Some("workflow-1".into()),
                 ..Default::default()
             },
         );
         for name in [WORKFLOW_STATE, WORKFLOW_SKILL, WORKFLOW_VERDICT] {
-            assert!(judge.list().iter().any(|def| def.name == name), "{name}");
+            assert!(review.list().iter().any(|def| def.name == name), "{name}");
         }
         for name in [
             WORKFLOW_ADVANCE,
             WORKFLOW_CRITERIA,
             WORKFLOW_ARTIFACT,
-            WORKFLOW_JUDGMENT,
+            WORKFLOW_REVIEW,
         ] {
             assert!(
-                !judge.list().iter().any(|def| def.name == name),
-                "a judge writes nothing but the verdict: {name}"
+                !review.list().iter().any(|def| def.name == name),
+                "a review thread writes nothing but the verdict: {name}"
             );
         }
 
@@ -4815,7 +4816,7 @@ mod tests {
             WORKFLOW_ADVANCE,
             WORKFLOW_CRITERIA,
             WORKFLOW_ARTIFACT,
-            WORKFLOW_JUDGMENT,
+            WORKFLOW_REVIEW,
             WORKFLOW_FANOUT,
             WORKFLOW_VERDICT,
         ] {
@@ -4914,7 +4915,7 @@ mod tests {
             .await
             .expect_err("a deliverable needs its content");
         assert!(refused.to_string().contains("content"), "{refused}");
-        let refused = judge
+        let refused = review
             .call(WORKFLOW_VERDICT, json!({ "verdict": "advance" }))
             .await
             .expect_err("a verdict needs its reason");

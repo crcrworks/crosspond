@@ -827,7 +827,7 @@ async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
         "workflow_criteria",
         "workflow_skill",
         "workflow_artifact",
-        "workflow_judgment",
+        "workflow_review",
     ] {
         assert!(thread_tools.has(name), "a thread gets {name}");
     }
@@ -880,12 +880,13 @@ async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
     assert_eq!(still["run"]["stage"], "review");
 }
 
-/// Issue #87's second primitive: a judged stage moves on a verdict from a
-/// context the engine built for it — a separate chat, read-only, with the
-/// frozen criteria and the deliverables — and the chat that did the work is
-/// refused a verdict on its own run by identity, not by instruction.
+/// Issue #87's second primitive, carried by identity (ADR 0046 §7-9, issue
+/// #240): a judged stage moves on a verdict from the reviewer subbot's own
+/// thread — a separate chat of the task, read-only, with the frozen criteria and
+/// the deliverables as its evidence — and the chat that did the work is refused
+/// a verdict on its own run because it is not offered the tool at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_stage() {
+async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_stage() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
@@ -896,6 +897,10 @@ async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_
     )
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    // The entry stage is the implementer's, recorded by role: the run's own
+    // chat is never a review thread.
+    assert_eq!(started["run"]["threads"][0]["role"], "implementer");
+    assert_eq!(started["run"]["threads"][0]["chatId"], chat.as_str());
     call(
         &tools,
         "workflow_artifact",
@@ -913,8 +918,9 @@ async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_
     )
     .await;
 
-    // The stage is owed a judgment, and it names what is missing before one can
-    // be asked for — here nothing, because the report is in.
+    // The work chat is not offered the verdict, and the ledger refuses one from
+    // it even when it is asked for directly.
+    assert!(!tools.has("workflow_verdict"), "the implementer is not offered the verdict");
     let refused_own = refused(
         &tools,
         "workflow_verdict",
@@ -927,43 +933,48 @@ async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_
     );
     assert!(rig.store().get(&run_id).unwrap().verdicts.is_empty());
 
-    // The engine builds the judging context: a chat of its own, a child of the
-    // one that did the work.
+    // The review thread is the reviewer subbot's chat of this task: a child of
+    // the one that did the work, in its checkout, read-only by construction.
     let begun = rig
-        .rpc(methods::START_WORKFLOW_JUDGMENT, json!({ "run": run_id }))
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
         .await
-        .expect("startWorkflowJudgment");
-    let judgment = &begun["judgment"];
-    assert_eq!(judgment["stage"], "review");
-    let judge_chat = judgment["chatId"].as_str().expect("a judge chat").to_string();
-    assert_ne!(judge_chat, chat, "a different context, by construction");
+        .expect("startWorkflowReview");
+    let thread = &begun["thread"];
+    assert_eq!(thread["role"], "reviewer");
+    let review_chat = thread["chatId"].as_str().expect("a review chat").to_string();
+    assert_ne!(review_chat, chat, "a different context, by construction");
+    assert_eq!(
+        thread["subbotId"], "ada:worker",
+        "an unassigned role falls back to the worker: {thread}"
+    );
     let row = rig
         .core
         .workspace
-        .chat(&judge_chat)
+        .chat(&review_chat)
         .unwrap()
-        .expect("the judging chat exists");
+        .expect("the review chat exists");
     assert_eq!(row.parent_chat_id.as_deref(), Some(chat.as_str()));
-    assert!(row.bot_id.is_none(), "no bot, so none of a bot's authority");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"), "it runs as the bot's subbot");
+    assert_eq!(row.subbot_id.as_deref(), Some("ada:worker"));
     let config = row.config.clone().expect("a configuration");
     assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
     assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
 
-    // Its session is stamped with the run it judges — and carries no marker
+    // Its session is stamped with the run it reviews — and carries no marker
     // that would offer it the tools of the chat that did the work.
-    rig.wait_for("the judge ran", |rig| {
+    rig.wait_for("the reviewer ran", |rig| {
         rig.runs()
             .iter()
-            .any(|(prompt, _)| prompt.contains("You are the judgment context"))
+            .any(|(prompt, _)| prompt.contains("You are the reviewer thread"))
     })
     .await;
     let (prompt, env) = rig
         .runs()
         .into_iter()
-        .find(|(prompt, _)| prompt.contains("You are the judgment context"))
-        .expect("the judge's run");
+        .find(|(prompt, _)| prompt.contains("You are the reviewer thread"))
+        .expect("the reviewer's run");
     assert_eq!(
-        env.get(zeron_proto::McpServer::WORKFLOW_JUDGE_ENV)
+        env.get(zeron_proto::McpServer::WORKFLOW_REVIEW_ENV)
             .map(String::as_str),
         Some(run_id.as_str()),
         "env: {env:?}"
@@ -972,44 +983,44 @@ async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_
     assert!(prompt.contains("the parser rejects an unknown stage"), "{prompt}");
     assert!(prompt.contains("implementation-report"), "{prompt}");
 
-    // What the judge is offered: the run's read side, and the verdict.
-    let judge_tools = Tools::new(Arc::new(Crosspond::with_client(
+    // What the review thread is offered: the run's read side, and the verdict.
+    let review_tools = Tools::new(Arc::new(Crosspond::with_client(
         zeron_rpc::memory_client(zeron_rpc::agent_service(
             rig.core.rpc_service(),
-            judge_chat.clone(),
+            review_chat.clone(),
         )),
         Origin {
-            chat_id: Some(judge_chat.clone()),
+            chat_id: Some(review_chat.clone()),
             device_id: Some(rig.core.device_id.clone()),
-            workflow_judge: Some(run_id.clone()),
+            workflow_review: Some(run_id.clone()),
             ..Default::default()
         },
     )));
     for name in ["workflow_state", "workflow_skill", "workflow_verdict"] {
-        assert!(judge_tools.has(name), "a judge gets {name}");
+        assert!(review_tools.has(name), "a review thread gets {name}");
     }
-    for name in ["advance", "workflow_artifact", "workflow_judgment", "workflow_criteria"] {
-        assert!(!judge_tools.has(name), "a judge writes nothing but the verdict: {name}");
+    for name in ["advance", "workflow_artifact", "workflow_review", "workflow_criteria"] {
+        assert!(!review_tools.has(name), "a review thread writes nothing but the verdict: {name}");
     }
 
-    // It reads the run it was built for, and reads it as the chat that walks
-    // it — the same position, not another task's.
-    let state = call(&judge_tools, "workflow_state", json!({})).await;
+    // It reads the run it reviews, as the chat that walks it — the same
+    // position, not another task's.
+    let state = call(&review_tools, "workflow_state", json!({})).await;
     assert_eq!(state["run"]["id"], run_id.as_str());
     assert_eq!(state["run"]["stage"], "review");
     assert_eq!(state["run"]["contract"]["judged"], true);
+    assert_eq!(state["run"]["contract"]["role"], "reviewer");
+    assert_eq!(state["run"]["reviewRunning"], true);
     assert_eq!(state["run"]["owed"], json!([]));
 
-    // The run is not the judge's to move, though.
-    let refusal = refused(&judge_tools, "advance", json!({ "stage": "queue" })).await;
-    assert!(
-        refusal.contains("judging context moves nothing"),
-        "{refusal}"
-    );
+    // The run is not the review thread's to move, though.
+    let refusal = refused(&review_tools, "advance", json!({ "stage": "merge-proposal" })).await;
+    assert!(refusal.contains("review thread"), "{refusal}");
+    assert!(refusal.contains("moves nothing"), "{refusal}");
 
     // The verdict: identity, reason, and the deliverable it rested on.
     let recorded = call(
-        &judge_tools,
+        &review_tools,
         "workflow_verdict",
         json!({
             "verdict": "advance",
@@ -1021,7 +1032,9 @@ async fn a_judgment_runs_in_its_own_read_only_context_and_its_verdict_moves_the_
     let verdict = &recorded["verdict"];
     assert_eq!(verdict["verdict"], "advance");
     assert_eq!(verdict["stage"], "review");
-    assert_eq!(verdict["judge"], judge_chat);
+    assert_eq!(verdict["judge"], review_chat);
+    assert_eq!(verdict["thread"], review_chat);
+    assert_eq!(verdict["subbot"], "ada:worker");
     assert_eq!(verdict["inputs"], json!(["implementation-report"]));
 
     // And the work chat moves on it, spending it: the step names the verdict.
@@ -1182,7 +1195,7 @@ async fn a_stage_fans_out_into_read_only_children_and_the_join_moves_it() {
     let state = call(&child_tools, "workflow_state", json!({})).await;
     assert_eq!(state["run"]["id"], run_id.as_str());
     assert_eq!(state["run"]["fanout"]["children"].as_array().unwrap().len(), 2);
-    for name in ["advance", "workflow_artifact", "workflow_judgment", "workflow_fanout", "workflow_verdict"] {
+    for name in ["advance", "workflow_artifact", "workflow_review", "workflow_fanout", "workflow_verdict"] {
         let refusal = refused(&child_tools, name, json!({ "stage": "merge-proposal", "name": "fix-report", "verdict": "advance", "reason": "x", "action": "start" })).await;
         assert!(!refusal.is_empty(), "a child is refused {name}");
     }
@@ -2249,10 +2262,11 @@ async fn a_fanout_records_the_model_each_child_runs_on() {
     assert_eq!(fanout.children[1].model_label.as_deref(), Some("arena-runner-b"));
 }
 
-/// Issue #142: a judgment may name the model its judge runs on, and the row
-/// records it — "an independent judge" becomes checkable rather than claimed.
+/// ADR 0046 §5: a workflow names only roles, and the role's subbot decides what
+/// the review runs on. The thread and the verdict row record that identity, so
+/// "an independent reviewer" is checkable rather than claimed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_judgment_runs_on_the_model_its_caller_names() {
+async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
@@ -2276,63 +2290,68 @@ async fn a_judgment_runs_on_the_model_its_caller_names() {
     )
     .await;
 
+    // The role's binding: a subbot named `reviewer`, with no memory and a
+    // narrower model — the reviewer-type subbot ADR 0046's amendment describes.
     rig.rpc(
-        methods::SET_MODEL_REGISTRY_ENTRY,
-        json!({ "entry": {
-            "label": "cross-judge", "harness": "mock", "model": "mock-2", "reasoning": "high",
-        }}),
+        methods::CREATE_SUBBOT,
+        json!({
+            "subbotId": "ada-reviewer",
+            "name": "reviewer",
+            "scope": "own",
+            "ownerBotId": "ada",
+            "model": { "inheritParent": false, "binding": { "harness": "mock", "model": "mock-2", "reasoning": "high" } },
+            "memory": "off",
+            "readOnly": true,
+        }),
     )
     .await
-    .expect("register the judge's purpose");
+    .expect("createSubbot");
 
-    // A name nothing answers is refused before a judging chat is made.
+    // A subbot named but not serving this bot is refused by name, before a chat
+    // is made.
     let refusal = rig
         .rpc(
-            methods::START_WORKFLOW_JUDGMENT,
-            json!({ "run": run_id, "model": "nowhere" }),
+            methods::START_WORKFLOW_REVIEW,
+            json!({ "run": run_id, "subbot": "nobody" }),
         )
         .await
         .expect_err("a name nothing answers is refused");
-    assert!(refusal.contains("nowhere"), "{refusal}");
+    assert!(refusal.contains("nobody"), "{refusal}");
     assert!(
-        rig.store().get(&run_id).unwrap().judgment.is_none(),
-        "a refusal records no judgment"
+        rig.store().get(&run_id).unwrap().thread("reviewer").is_none(),
+        "a refusal records no review thread"
     );
 
     let begun = rig
-        .rpc(
-            methods::START_WORKFLOW_JUDGMENT,
-            json!({ "run": run_id, "model": "cross-judge" }),
-        )
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
         .await
-        .expect("startWorkflowJudgment");
-    assert_eq!(begun["judgment"]["model"], "mock-2");
-    assert_eq!(begun["judgment"]["modelLabel"], "cross-judge");
-    let judge_chat = begun["judgment"]["chatId"].as_str().expect("a judge chat").to_string();
+        .expect("startWorkflowReview");
+    assert_eq!(begun["thread"]["subbotId"], "ada-reviewer");
+    let review_chat = begun["thread"]["chatId"].as_str().expect("a review chat").to_string();
     let row = rig
         .core
         .workspace
-        .chat(&judge_chat)
+        .chat(&review_chat)
         .unwrap()
-        .expect("the judging chat exists");
+        .expect("the review chat exists");
+    assert_eq!(row.subbot_id.as_deref(), Some("ada-reviewer"));
     let config = row.config.clone().expect("a configuration");
     assert_eq!(
         config.model.as_deref(),
         Some("mock-2"),
-        "the chat runs the model, not only the row"
+        "the subbot's model, not only the row"
     );
     assert_eq!(config.reasoning, Some(ReasoningLevel::High));
     assert_eq!(
         config.sandbox,
         zeron_proto::SandboxLevel::ReadOnly,
-        "another model is still a read-only judge"
+        "a reviewer cannot write, whatever its subbot row says"
     );
     assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
 
     let run = rig.store().get(&run_id).unwrap();
-    let judgment = run.judgment.clone().expect("the judgment");
-    assert_eq!(judgment.model.as_deref(), Some("mock-2"));
-    assert_eq!(judgment.model_label.as_deref(), Some("cross-judge"));
+    let thread = run.thread("reviewer").expect("the review thread");
+    assert_eq!(thread.subbot_id.as_deref(), Some("ada-reviewer"));
 }
 
 /// Issue #142: a name nothing answers runs the registry's `default` entry when
