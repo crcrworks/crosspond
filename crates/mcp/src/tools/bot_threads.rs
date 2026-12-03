@@ -48,6 +48,12 @@ pub(super) struct CreateThreadArgs {
     /// one, and one whose home is on another device, each by name; a subbot's
     /// own model configuration decides what the thread runs (ADR 0046).
     subbot: Option<String>,
+    /// Not offered in the schema and not used: a thread runs the subbot it is
+    /// started as, so its model is that subbot's configuration (ADR 0054).
+    /// Kept here so a caller that still names one reaches the engine's refusal
+    /// by name — with where the choice now lives — instead of being dropped by
+    /// serde.
+    model: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -106,6 +112,7 @@ impl Tools {
                     "project": args.project,
                     "device": args.device,
                     "subbot": args.subbot,
+                    "model": args.model,
                 }),
             )
             .await?;

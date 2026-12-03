@@ -284,8 +284,9 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         super::WORKFLOW_FANOUT => {
             "Fan this stage out into independent children, then join them. `action` is `start`, \
              `join`, `record` or `abandon`. `start` with two or more `children` (`label`, `brief` \
-             each, and `model`) builds one chat per child — read-only unless `readOnly: false` — \
-             and sends it that brief; `cwd` is the worktree it runs in. `join` is `all` (default), \
+             each) builds one chat per child — read-only unless `readOnly: false` — and sends it \
+             that brief; `cwd` is the worktree it runs in, and a child runs this chat's model \
+             (naming a `model` is refused by name). `join` is `all` (default), \
              `any`, or `quorum` (`quorum` says how many). `join` waits a bounded time and refuses \
              while a child runs or the rule is unmet. `record` writes down a `child` that cannot \
              report for itself (`outcome` `failed` or `cancelled`; only the child says it \

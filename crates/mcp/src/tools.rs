@@ -5027,6 +5027,24 @@ mod tests {
             .expect("join");
         assert_eq!(joined["joined"], true, "{joined}");
 
+        // A child that still names a `model` is the real engine's to refuse by
+        // name (ADR 0054, issue #243) — so this boundary has to hand it over
+        // rather than drop it: a serde field this struct lacks would make the
+        // refusal unreachable. This engine is a mock and accepts it.
+        tools
+            .call(
+                WORKFLOW_FANOUT,
+                json!({
+                    "action": "start",
+                    "children": [
+                        { "label": "verifier-a", "brief": "check the diff", "model": "review" },
+                        { "label": "verifier-b", "brief": "run the suite" },
+                    ],
+                }),
+            )
+            .await
+            .expect("the mock engine takes what it is sent");
+
         // The parent records a child that cannot report for itself. The join
         // and advance refusals, the skill and ADR 0028 all tell this chat to do
         // it, so the chat's own tool list has to be able to: `record` is the
@@ -5127,6 +5145,18 @@ mod tests {
         assert_eq!(
             by_method(methods::START_WORKFLOW_FAN_OUT)["children"][1]["cwd"],
             json!(null)
+        );
+        // The name a parent still asks for travels, so the engine can refuse it
+        // by name instead of the fan-out quietly running on this chat's model.
+        let named = writes
+            .iter()
+            .rev()
+            .find(|(method, _)| method == methods::START_WORKFLOW_FAN_OUT)
+            .map(|(_, params)| params.clone())
+            .expect("the second start");
+        assert_eq!(
+            named["children"][0]["model"], "review",
+            "a named model is the engine's to refuse, not this crate's to drop"
         );
         let reported = writes
             .iter()
@@ -6367,6 +6397,16 @@ mod tests {
             .expect("the agent guard admits a bot's own thread");
         assert_eq!(started["thread"]["childChatId"], "chat-child-9");
         assert!(started["note"].as_str().unwrap().contains("end your turn"));
+        // A caller that still names a `model` reaches the engine's refusal by
+        // name (ADR 0054, issue #243): the field travels, so the boundary does
+        // not silently ignore what a thread no longer takes. This engine is a
+        // mock and starts the thread anyway.
+        bot.call(
+            "create_thread",
+            json!({ "brief": "fix the parser", "model": "review" }),
+        )
+        .await
+        .expect("the mock engine takes what it is sent");
         let writes = world.writes.lock().unwrap();
         let (method, params) = writes
             .iter()
@@ -6377,6 +6417,21 @@ mod tests {
         // bot. The guard also pins the request to the calling chat.
         assert!(params.get("botId").is_none(), "{params}");
         assert_eq!(params["brief"], "fix the failing parser test");
+        assert_eq!(
+            params["model"],
+            json!(null),
+            "a spawn that names none says so"
+        );
+        let named = writes
+            .iter()
+            .rev()
+            .find(|(method, _)| method == methods::SPAWN_BOT_THREAD)
+            .map(|(_, params)| params.clone())
+            .expect("the second spawn");
+        assert_eq!(
+            named["model"], "review",
+            "a named model is the engine's to refuse, not this crate's to drop"
+        );
         drop(writes);
 
         // A brief that says nothing is refused by the tool itself, on any
@@ -6476,6 +6531,20 @@ mod tests {
             world.writes.lock().unwrap().last().unwrap().1["criteria"],
             json!(["the importer accepts the sample file"]),
             "the criteria go out with the task, as given"
+        );
+
+        // A task that still names a `model` reaches the engine's refusal by
+        // name (ADR 0054, issue #243) — the field is not silently dropped here.
+        ada.call(
+            START_TASK,
+            json!({ "title": "named", "brief": "the same work", "model": "review" }),
+        )
+        .await
+        .expect("the mock engine takes what it is sent");
+        assert_eq!(
+            world.writes.lock().unwrap().last().unwrap().1["model"],
+            json!("review"),
+            "a named model is the engine's to refuse, not this crate's to drop"
         );
 
         // The list, newest first, and narrowed by id or title.

@@ -9,7 +9,9 @@ Supersedes: [0025](0025-a-default-thread-model-is-the-fallback-for-unnamed-spawn
 Supersedes in part: [0021](0021-a-thread-runs-a-registered-model-entry.md) — the
   entry stays, the label-as-a-spawn's-model does not; the registry is the device
   catalog a subbot's model configuration picks from
-  ([0046](0046-subbots-are-bot-entities-that-act-in-threads.md)).
+  ([0046](0046-subbots-are-bot-entities-that-act-in-threads.md)) — and
+  [0030](0030-a-child-runs-the-model-its-role-names.md) — a fan-out child names
+  no model either, and the row no longer records one.
 Related: issue #243.
 
 ## Context

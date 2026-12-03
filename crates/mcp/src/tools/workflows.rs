@@ -164,6 +164,11 @@ pub(super) struct FanoutChildArgs {
     /// for it (`git worktree add`), so parallel children that write cannot tread
     /// on each other. Omitted, it runs in this chat's cwd, as before.
     cwd: Option<String>,
+    /// Not offered in the schema and not used: a child runs this chat's
+    /// configuration (issue #243). Kept here so a caller that still names one
+    /// reaches the engine's refusal by name instead of being dropped by serde —
+    /// a silently ignored model is the answer ADR 0054 rules out.
+    model: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -562,6 +567,7 @@ impl Tools {
                             .as_deref()
                             .map(str::trim)
                             .filter(|cwd| !cwd.is_empty()),
+                        "model": child.model,
                     }));
                 }
                 let reply = self
