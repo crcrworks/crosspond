@@ -242,9 +242,8 @@ local function looping(props: ContainerProps, start: (el: Element) -> Animation,
 	return ui.div(props)
 end
 
--- The working ring, `size` points, in `ink` (a token), with `inside` drawn
--- in the middle of it (a count: see `M.RingCount`).
-local function ring(ink: string, size: number | () -> number, inside: Node?): Node
+-- The working ring, `size` points, in `ink` (a token).
+local function ring(ink: string, size: number | () -> number): Node
 	return looping({
 		w = size,
 		h = size,
@@ -254,7 +253,6 @@ local function ring(ink: string, size: number | () -> number, inside: Node?): No
 		bg_shader = RING,
 		-- (A token: its colour follows the theme.)
 		shader_params = { ink, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
-		inside,
 	}, function(el)
 		-- A run, then a rest that draws nothing (the loop's pause), and again.
 		return anime.animate(el, {
