@@ -194,6 +194,10 @@ pub struct Subbot {
     /// The narrowest capability this subbot may be given: a read-only subbot
     /// builds its runs in a read-only sandbox (a reviewer's least capability,
     /// ADR 0025/0046). A subbot may be narrower than its parent, never wider.
+    ///
+    /// Enforced where the run is made (`DocHost::harness_for_turn`), not read
+    /// hopefully: the thread it acts in is born `ReadOnly` and every turn is
+    /// clamped to it, so nothing that reaches the chat can widen it.
     #[serde(default)]
     pub read_only: bool,
     /// Retired: kept as reference (row, home and memory readable), never a
@@ -237,8 +241,14 @@ impl Subbot {
 
     /// Whether this is a bot's default `worker` — the reframing of today's
     /// plain thread execution.
+    ///
+    /// The reserved name says so, and so does the id it is given
+    /// (`<botId>:worker`): a row carrying the worker's id is the worker even if
+    /// its name was written to something else, so no stored row can ever become
+    /// a second identity under the same id.
     pub fn is_worker(&self) -> bool {
-        self.name == WORKER_NAME && self.scope == SubbotScope::Own
+        self.scope == SubbotScope::Own
+            && (self.name == WORKER_NAME || self.id.ends_with(WORKER_ID_SEPARATOR))
     }
 
     /// Retired: kept for reference, refused as a run's actor.

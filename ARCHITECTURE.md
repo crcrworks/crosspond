@@ -200,7 +200,8 @@ a reviewer is least capability by construction. A subbot's home is bot-shaped an
 lives in the same root (`{data}/bots/<id>`: `BOTS.md`, `MEMORY.md`, `memory/`),
 so the memory index, the home-relative chat cwd and the skill sync work for it
 unchanged; a subbot's id may not collide with a bot's, refused when the row is
-made.
+made — in both directions (`CreateSubbot` refuses a bot's id, `CreateBot` a
+subbot's) and for the `<botId>:worker` shape, which is a bot's reserved worker.
 
 The row is a registry row (`subbots`, `crates/doc/src/registry.rs`), so it syncs
 and survives a restart with the chats: `{id, name, scope, ownerBotId?, deviceId,
@@ -230,6 +231,15 @@ memory (memory writes route by actor — `DocHost::run_bot` is what the prompt,
 the sessions' capability check and `memory_search` read), and its own model
 configuration, so a purpose label cannot be named alongside it. A subbot's home
 is made on its own device, and a thread placed elsewhere is refused by name.
+`readOnly` is enforced, not stored: the child chat is born with
+`SandboxLevel::ReadOnly` as its config *and* every dispatch clamps the run
+(`DocHost::harness_for_turn` → `apply_subbot_capability`, `crates/engine/src/
+doc_host.rs`), so a chat row loosened later — or a run rebuilt from the row after
+another device takes it over — is still narrowed. The clamp only ever moves
+toward less capability, and nothing that reaches a chat can widen a read-only
+subbot's run. A bot's `worker` cannot be renamed either: its id and reserved name
+are what a thread that names nothing resolves to, so `ConfigureSubbot {name}` on
+it is refused by name rather than leaving a phantom row under the worker's id.
 **Memory is part of the definition, not a property of its folder** (ADR 0046,
 amendment 2026-12-03): `SubbotMemory` is `inherit` (the parent bot's `MEMORY.md`
 and `memory/` — the `worker`'s and every unconfigured subbot's default, which is

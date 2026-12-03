@@ -12,16 +12,18 @@
 //!
 //! - **The parent bot is the ceiling.** A subbot's skills and MCP servers are
 //!   clamped to the acting bot's at run time
-//!   ([`zeron_proto::Subbot::skills_for`]), and `readOnly` can only narrow
-//!   further. A shared subbot therefore reaches nothing a bot it serves could
-//!   not reach itself.
+//!   ([`zeron_proto::Subbot::skills_for`]), and `readOnly` narrows further still:
+//!   the run is clamped to `ReadOnly` at every dispatch
+//!   (`DocHost::harness_for_turn`), not left to the chat row it was born with. A
+//!   shared subbot therefore reaches nothing a bot it serves could not reach
+//!   itself, and a reviewer cannot write.
 //! - **Refusals are by name.** An id a bot or subbot already uses, the reserved
 //!   `worker`, an `own` subbot with no owner, a device that holds no engine, a
 //!   skill or server this device does not offer, a model configuration that
 //!   names neither the parent's model nor its own, and a retired subbot named by
 //!   a run — each is refused with the name in the error, never substituted.
 
-use zeron_proto::{Subbot, SubbotMemory, SubbotModel, SubbotScope, WORKER_NAME};
+use zeron_proto::{Subbot, SubbotMemory, SubbotModel, SubbotScope, WORKER_ID_SEPARATOR, WORKER_NAME};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -281,6 +283,14 @@ impl EngineRpc {
         if id.is_empty() {
             return Err(RpcError::BadParams("a subbot needs an id".into()));
         }
+        // `:` is how a bot's implicit worker is named (`<botId>:worker`), and a
+        // row carrying one of those ids *is* that worker whatever else it says.
+        if id.contains(':') {
+            return Err(RpcError::BadParams(format!(
+                "a subbot id may not contain ':': `{id}` names the shape of a bot's implicit \
+                 {WORKER_NAME} (`<botId>{WORKER_ID_SEPARATOR}`), so the two would be the same identity"
+            )));
+        }
         let name = p.name.trim();
         subs::check_name(name).map_err(failed)?;
         // The owner is the bot the subbot answers for, and — for an own subbot
@@ -419,6 +429,65 @@ impl EngineRpc {
         // answers for; a shared one answers for every bot, so the run-time clamp
         // is what holds it inside each of them.
         let ceiling = self.subbot_parent(&subbot)?;
+        // Every refusal is decided before the first write: a call that names
+        // something this subbot may not have leaves the workspace exactly as it
+        // was — not even the implicit worker's row, which the writes below make
+        // when one is needed.
+        let name = match p.name.as_deref() {
+            // The worker is a bot's reserved identity: its id and name are what
+            // every thread that names nothing resolves to. Renaming it would
+            // leave a row under the worker's id that no longer answers to the
+            // reserved name — a phantom subbot sharing the bot's home — so the
+            // name is refused like the worker's other fixed fields.
+            Some(_) if subbot.is_worker() => {
+                return Err(RpcError::Failed(format!(
+                    "the {WORKER_NAME} keeps its name: it is what a thread that names no subbot \
+                     runs, so renaming it would leave a second identity under {} — name a subbot \
+                     of its own instead",
+                    subbot.id
+                )));
+            }
+            Some(name) => {
+                subs::check_name(name).map_err(failed)?;
+                Some(name.trim().to_string())
+            }
+            None => None,
+        };
+        if let Some(model) = p.model.as_ref() {
+            self.check_model(ceiling.as_ref(), model).await?;
+        }
+        if let Some(memory) = p.memory {
+            // The worker is the bot: its memory is the bot's own files, and a
+            // policy that pointed anywhere else would be a second memory for the
+            // same identity. Changing what the bot remembers is editing the bot.
+            if subbot.is_worker() && memory != SubbotMemory::Inherit {
+                return Err(RpcError::Failed(format!(
+                    "the {WORKER_NAME} remembers with its bot: its memory is the bot's own \
+                     `MEMORY.md` and `memory/` — edit those, or configure a subbot of its own"
+                )));
+            }
+        }
+        // The worker's skills and MCP servers are its parent bot's: it does not
+        // hold a list of its own to edit, so naming one is refused rather than
+        // written where nothing reads it.
+        let skills = match p.skills.as_ref() {
+            Some(_) if subbot.is_worker() => {
+                return Err(RpcError::Failed(format!(
+                    "the {WORKER_NAME} runs with its bot's skills: configure the bot instead (`SetBotSkills`)"
+                )));
+            }
+            Some(skills) => Some(self.check_skills(ceiling.as_ref(), skills)?),
+            None => None,
+        };
+        let servers = match p.mcp_servers.as_ref() {
+            Some(_) if subbot.is_worker() => {
+                return Err(RpcError::Failed(format!(
+                    "the {WORKER_NAME} runs with its bot's MCP servers: configure the bot instead (`SetBotMcpServers`)"
+                )));
+            }
+            Some(servers) => Some(self.check_mcp_servers(ceiling.as_ref(), servers)?),
+            None => None,
+        };
         // The worker is implicit until somebody configures it: the first write
         // makes its row, which is where the overrides live (its home, skills
         // and MCP servers stay its parent bot's — only the model configuration
@@ -426,30 +495,18 @@ impl EngineRpc {
         if subbot.is_worker() && self.workspace.subbot(&subbot.id).map_err(failed)?.is_none() {
             self.workspace.upsert_subbot(&subbot).map_err(failed)?;
         }
-        if let Some(name) = p.name.as_deref() {
-            subs::check_name(name).map_err(failed)?;
+        if let Some(name) = name.as_deref() {
             self.workspace
-                .rename_subbot(&subbot.id, name.trim())
+                .rename_subbot(&subbot.id, name)
                 .map_err(failed)?;
         }
         if let Some(model) = p.model.as_ref() {
-            self.check_model(ceiling.as_ref(), model).await?;
             self.workspace
                 .set_subbot_model(&subbot.id, model)
                 .map_err(failed)?;
         }
         if let Some(memory) = p.memory {
-            // The worker is the bot: its memory is the bot's own files, and a
-            // policy that pointed anywhere else would be a second memory for the
-            // same identity. Changing what the bot remembers is editing the bot.
-            if subbot.is_worker() {
-                if memory != SubbotMemory::Inherit {
-                    return Err(RpcError::Failed(format!(
-                        "the {WORKER_NAME} remembers with its bot: its memory is the bot's own \
-                         `MEMORY.md` and `memory/` — edit those, or configure a subbot of its own"
-                    )));
-                }
-            } else {
+            if !subbot.is_worker() {
                 self.workspace
                     .set_subbot_memory(&subbot.id, memory)
                     .map_err(failed)?;
@@ -470,29 +527,14 @@ impl EngineRpc {
                 .set_subbot_read_only(&subbot.id, read_only)
                 .map_err(failed)?;
         }
-        // The worker's skills and MCP servers are its parent bot's: it does not
-        // hold a list of its own to edit, so naming one is refused rather than
-        // written where nothing reads it.
-        if let Some(skills) = p.skills.as_ref() {
-            if subbot.is_worker() {
-                return Err(RpcError::Failed(format!(
-                    "the {WORKER_NAME} runs with its bot's skills: configure the bot instead (`SetBotSkills`)"
-                )));
-            }
-            let skills = self.check_skills(ceiling.as_ref(), skills)?;
+        if let Some(skills) = skills.as_ref() {
             self.workspace
-                .set_subbot_skills(&subbot.id, &skills)
+                .set_subbot_skills(&subbot.id, skills)
                 .map_err(failed)?;
         }
-        if let Some(servers) = p.mcp_servers.as_ref() {
-            if subbot.is_worker() {
-                return Err(RpcError::Failed(format!(
-                    "the {WORKER_NAME} runs with its bot's MCP servers: configure the bot instead (`SetBotMcpServers`)"
-                )));
-            }
-            let servers = self.check_mcp_servers(ceiling.as_ref(), servers)?;
+        if let Some(servers) = servers.as_ref() {
             self.workspace
-                .set_subbot_mcp_servers(&subbot.id, &servers)
+                .set_subbot_mcp_servers(&subbot.id, servers)
                 .map_err(failed)?;
         }
         RpcReply::value(&self.workspace.subbot(&subbot.id).map_err(failed)?)

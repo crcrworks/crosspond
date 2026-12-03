@@ -27,7 +27,9 @@
 //! The parent bot stays the ceiling. A subbot's skills and MCP servers are
 //! intersected with the acting bot's ([`Subbot::skills_for`],
 //! [`Subbot::mcp_servers_for`]) so a shared subbot can never reach past the bot
-//! it runs for, and a read-only subbot builds its runs read-only.
+//! it runs for, and a read-only subbot's runs are clamped to
+//! `SandboxLevel::ReadOnly` at every dispatch (`DocHost::harness_for_turn`), so
+//! the capability is enforced rather than described.
 
 use std::path::PathBuf;
 

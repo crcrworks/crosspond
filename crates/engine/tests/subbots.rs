@@ -214,10 +214,21 @@ impl Rig {
 
     /// The last run whose prompt carried `needle` (the brief, or an
     /// instruction), so a test can say which run it means.
+    ///
+    /// A finished thread reports into its bot's conversation, and that turn's
+    /// prompt quotes the thread's title — the same words the brief carries. Those
+    /// turns are the bot's own conversation ("you are the one they are talking
+    /// to"), so they are skipped: a test asking which run a *thread* is means the
+    /// thread's own run.
     fn run_containing(&self, needle: &str) -> RunRequest {
         self.ran()
             .into_iter()
             .filter(|request| request.prompt.contains(needle))
+            .filter(|request| {
+                !request
+                    .prompt
+                    .contains("This is your own conversation with your person")
+            })
             .next_back()
             .unwrap_or_else(|| panic!("no run carried {needle}: {:?}", self.ran()))
     }
@@ -912,5 +923,178 @@ async fn creation_and_configuration_refuse_by_name() {
         .expect("inheriting is what the worker already does");
     assert_eq!(unchanged["memory"], json!("inherit"), "{unchanged}");
 
+    rig.core.shutdown().await;
+}
+
+/// `readOnly` is a capability, not a label: a run that resolves to a read-only
+/// subbot executes read-only, whether the thread was spawned as it or runs as a
+/// `worker` that was narrowed — and the chat row it runs under says so too, so a
+/// steer rebuilt from the row is narrowed with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_subbot_runs_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-reviewer",
+        "name": "reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "readOnly": true,
+    }))
+    .await
+    .expect("createSubbot");
+
+    let spawned = rig
+        .spawn(json!({ "botId": "ada", "brief": "review the fix", "subbot": "reviewer" }))
+        .await
+        .expect("spawn as the reviewer");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(
+        row.config.expect("the child's config").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "a read-only subbot's thread is born read-only"
+    );
+
+    rig.wait_for("the reviewer ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("review the fix"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("review the fix").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "the run itself is narrowed, not just the row"
+    );
+
+    // The bot's own threads are untouched: naming no subbot still runs with the
+    // bot's workspace-write sandbox.
+    rig.spawn(json!({ "botId": "ada", "brief": "tidy the pond notes" }))
+        .await
+        .expect("spawn as the worker");
+    rig.wait_for("the worker ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("tidy the pond notes"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("tidy the pond notes").sandbox,
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "an ordinary thread keeps the bot's sandbox"
+    );
+
+    // A `worker` configured read-only narrows what the bot's threads run, since
+    // the worker is what a thread that names nothing runs.
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({ "subbotId": "ada:worker", "readOnly": true }),
+    )
+    .await
+    .expect("narrow the worker");
+    rig.spawn(json!({ "botId": "ada", "brief": "sweep the shed notes" }))
+        .await
+        .expect("spawn as the configured worker");
+    rig.wait_for("the configured worker ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("sweep the shed notes"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("sweep the shed notes").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "a read-only worker narrows its threads too"
+    );
+
+    // Nothing that reaches the chat widens it again: the dispatch clamp is the
+    // invariant, not the row the thread was born with.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "setChatConfig",
+            "chatId": child,
+            "config": { "harness": "mock", "sandbox": "danger-full-access" },
+        }),
+    )
+    .await
+    .expect("loosen the chat row");
+    rig.spawn(json!({ "botId": "ada", "brief": "review it once more", "subbot": "reviewer" }))
+        .await
+        .expect("spawn again");
+    rig.wait_for("the reviewer ran again", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("review it once more"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("review it once more").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "a loosened row does not loosen the run"
+    );
+    rig.core.shutdown().await;
+}
+
+/// A bot's `worker` cannot be renamed: its id and reserved name are what a
+/// thread that names nothing resolves to, so a rename would split the identity
+/// into a phantom row sharing the bot's home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_cannot_be_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+
+    let refused = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada:worker", "name": "helper" }),
+        )
+        .await
+        .expect_err("the worker keeps its name");
+    assert!(refused.contains("worker"), "{refused}");
+    assert!(refused.contains("keeps its name"), "{refused}");
+
+    // Still one worker, still `ada:worker`, and nothing phantom was written.
+    let listed = rig.subbots(Some("ada")).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"], json!("ada:worker"));
+    assert_eq!(listed[0]["name"], json!("worker"));
+    assert!(
+        rig.core.workspace.subbot("ada:worker").unwrap().is_none(),
+        "a refused rename leaves no row behind"
+    );
+    // And the worker still answers by its own name.
+    rig.spawn(json!({ "botId": "ada", "brief": "tidy the pond notes", "subbot": "worker" }))
+        .await
+        .expect("the worker still runs");
+    rig.core.shutdown().await;
+}
+
+/// A bot may not be made on a subbot's id either: both are bot-shaped folders
+/// under one root, keyed by the same id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_cannot_take_a_subbots_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({ "subbotId": "ghost", "name": "ghost", "scope": "shared" }))
+        .await
+        .expect("createSubbot");
+
+    let refused = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ghost",
+                "name": "Ghost",
+                "backend": { "harness": "mock", "model": "mock-1" },
+            }),
+        )
+        .await
+        .expect_err("a subbot's id is taken");
+    assert!(refused.contains("ghost"), "{refused}");
+    assert!(rig.core.workspace.bot("ghost").unwrap().is_none());
+
+    // A subbot's id may not be shaped like a bot's worker either.
+    let reserved_shape = rig
+        .create_subbot(json!({ "subbotId": "bob:worker", "name": "bob", "scope": "shared" }))
+        .await
+        .expect_err("the worker's id shape is reserved");
+    assert!(reserved_shape.contains("worker"), "{reserved_shape}");
     rig.core.shutdown().await;
 }

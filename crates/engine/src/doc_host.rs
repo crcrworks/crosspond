@@ -6981,7 +6981,48 @@ impl DocHost {
         request: &mut zeron_proto::RunRequest,
     ) -> HarnessId {
         self.apply_bot_model_default(chat_id, request);
+        self.apply_subbot_capability(chat_id, request);
         self.harness_for_request(chat_id, request)
+    }
+
+    /// A read-only subbot's run is narrowed, whatever the chat row or the call
+    /// asked for (ADR 0046, issue #239): `readOnly` is a capability of the
+    /// identity — a reviewer is least-capable by construction — so the sandbox
+    /// of every run that resolves to such a subbot is `ReadOnly`. The level only
+    /// ever moves toward less capability: nothing here can widen a run, and a
+    /// chat whose row was later loosened is narrowed again on its next turn.
+    ///
+    /// This is where the clamp holds for every dispatch site (first turn, steer,
+    /// a run rebuilt from the row after a restart), because they all resolve
+    /// their harness through [`Self::harness_for_turn`].
+    fn apply_subbot_capability(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
+        if request.sandbox == zeron_proto::SandboxLevel::ReadOnly {
+            return;
+        }
+        let Some(workspace) = self.workspace() else {
+            return;
+        };
+        let Ok(Some(chat)) = workspace.chat(chat_id) else {
+            return;
+        };
+        let Some(bot_id) = chat.bot_id.as_deref() else {
+            return;
+        };
+        let Ok(Some(bot)) = workspace.bot(bot_id) else {
+            return;
+        };
+        let Ok(rows) = workspace.read_subbots() else {
+            return;
+        };
+        // The actor the row names, or the bot's implicit `worker` (which may
+        // itself have been configured read-only). A subbot this build cannot
+        // resolve raises its own refusal elsewhere; there is nothing to narrow.
+        let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref()) else {
+            return;
+        };
+        if subbot.read_only {
+            request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        }
     }
 
     /// A bot's own conversation runs its binding — and where the binding pins

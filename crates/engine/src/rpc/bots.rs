@@ -163,6 +163,17 @@ impl EngineRpc {
             }
             return RpcReply::value(&existing);
         }
+        // A subbot's home is a bot-shaped folder under the same root, and its id
+        // is the key that folder (and its memory index) is made from — so a bot
+        // may not take one, in either direction (issue #239). `CreateSubbot`
+        // refuses a bot's id the same way.
+        if let Some(existing) = self.workspace.subbot(&p.bot_id).map_err(failed)? {
+            return Err(RpcError::Failed(format!(
+                "subbot {} already has the id {}: a subbot's home is a bot-shaped folder, so the two may not share one",
+                existing.name.trim(),
+                p.bot_id
+            )));
+        }
         self.check_binding(&p.backend).await?;
         let name = p.name.unwrap_or_else(|| p.bot_id.clone());
         let store = self.bot_store();

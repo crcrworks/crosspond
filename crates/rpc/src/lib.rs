@@ -186,7 +186,9 @@ pub mod methods {
     /// makes its home directory (`BOTS.md`, `MEMORY.md`) and, when named, makes
     /// that chat the bot's conversation — whether the chat exists already or is
     /// created afterwards (`createChat` and `OpenBotConversation` both apply
-    /// the marker and the bot's binding). Idempotent by id.
+    /// the marker and the bot's binding). Idempotent by id. A subbot's id is
+    /// refused: the two are bot-shaped folders under one root, so a bot may not
+    /// take a subbot's id (`CreateSubbot` refuses the other direction).
     pub const CREATE_BOT: &str = "CreateBot";
     /// `RenameBot {botId, name}`, `SetBotArchived {botId, archived}`,
     /// `DeleteBot {botId}` (the row only — its home and conversation stay).
@@ -200,7 +202,7 @@ pub mod methods {
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
     /// `CreateSubbot {subbotId, name, scope, ownerBotId?, deviceId?, model?,
-    /// skills?, mcpServers?, readOnly?}` → the subbot row (ADR 0046): an
+    /// memory?, skills?, mcpServers?, readOnly?}` → the subbot row (ADR 0046): an
     /// identity that acts in threads and never talks to the person, with its
     /// own home directory, model configuration, memory and capability.
     ///
@@ -209,7 +211,13 @@ pub mod methods {
     /// it, with one identity and one memory). Ownership is fixed at birth —
     /// re-scoping a row would silently change who may run it — and `deviceId`
     /// names the computer that holds the subbot's home and runs the threads it
-    /// acts in (this device when omitted).
+    /// acts in (this device when omitted). `memory` is what it remembers between
+    /// tasks: `inherit` (the default — the parent bot's `MEMORY.md` and
+    /// `memory/`, which is what a thread always read), `own` (a memory of its
+    /// own, kept across tasks, with one bot's site knowledge filed per bot when
+    /// the subbot is shared), or `off` (a reviewer-type subbot: nothing read,
+    /// nothing written, and a search says so by name). `readOnly` narrows every
+    /// run of it to a read-only sandbox.
     ///
     /// Refused by name: an id already used by a bot or a subbot, the reserved
     /// name `worker` (every bot has that subbot already), an `own` subbot with no
@@ -224,22 +232,25 @@ pub mod methods {
     /// ones owned by bots here). Retired subbots are included: they are kept as
     /// reference, and their `doneAt` says so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
-    /// `ConfigureSubbot {subbotId, name?, model?, skills?, mcpServers?,
-    /// readOnly?}` → the subbot row, each field applied only when named (one
-    /// call may change several).
+    /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?,
+    /// mcpServers?, readOnly?}` → the subbot row, each field applied only when
+    /// named (one call may change several).
     ///
     /// `model` is the whole configuration: `{inheritParent: true}` runs the
     /// parent bot's model, `{inheritParent: false, binding}` runs its own — the
     /// explicit inherit choice sits beside concrete catalog picks, so a subbot
-    /// follows a change to its parent instead of pinning a copy of it. Skills and
-    /// MCP servers are written whole, like a bot's, and are clamped to the acting
-    /// bot's own set at run time: a subbot is never wider than the bot it runs
-    /// for. `readOnly` narrows further still (a reviewer's least capability).
+    /// follows a change to its parent instead of pinning a copy of it. `memory`
+    /// is the policy [`CREATE_SUBBOT`] describes (`inherit` / `own` / `off`).
+    /// Skills and MCP servers are written whole, like a bot's, and are clamped to
+    /// the acting bot's own set at run time: a subbot is never wider than the bot
+    /// it runs for. `readOnly` narrows further still (a reviewer's least
+    /// capability), and every run of it is executed read-only.
     ///
     /// The `worker` may be configured too — its model and capability — but not
-    /// its skills or MCP servers: those are its parent bot's, and configuring
-    /// them is configuring the bot. Refused by name: an unknown subbot, the
-    /// reserved `worker` name, a shared subbot's owner, another bot's own
+    /// its name, skills or MCP servers: the name is the bot's reserved identity
+    /// and the rest are its parent bot's, so configuring them is configuring the
+    /// bot. Refused by name: an unknown subbot, the reserved `worker` name, a
+    /// rename of a bot's `worker`, a shared subbot's owner, another bot's own
     /// subbot, a device other than the one holding the subbot's home, a skill or
     /// server this device does not offer, and a model configuration that names
     /// no model while refusing the parent's.
