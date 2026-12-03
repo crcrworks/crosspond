@@ -383,6 +383,13 @@ async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there
         invitation.contains("## Collaboration thread") && invitation.contains("Fix the pond parser"),
         "the run knows the thread it was invited into: {invitation}"
     );
+    // Issue #273: the thread's rules say the thread is the default even for a
+    // single question, not only for a back-and-forth.
+    assert!(
+        invitation.contains("collaboration thread is the default")
+            && invitation.contains("even one that closes"),
+        "the run is told the thread is the default for a question too: {invitation}"
+    );
     assert!(invitation.contains("Host: Ada"), "{invitation}");
     assert!(
         !invitation.contains("You are Ada"),
