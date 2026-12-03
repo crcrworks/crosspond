@@ -237,6 +237,116 @@ do
 			})
 		end,
 	}
+	-- The threads a prompt's turn started (issue #234): s2's prompt "Hello
+	-- there" (`x1`, a message the transcript holds) started three — one
+	-- working, one asking with no title of its own (its brief's first line
+	-- stands in for one), and one already settled (its chip stays) — and one
+	-- whose turn is no message at all (`t9`, as an automation's would be):
+	-- that one has no chip anywhere.
+	local function threads_of_x1(running: string, settled_at: number): { any }
+		local at = os.time()
+		return {
+			{
+				id = "bt1",
+				bot = "ada",
+				chat = "k9",
+				parent = "s2",
+				turn = "x1",
+				title = "Audit the parser's fuzz targets",
+				brief = "Add a fuzz target for the parser and report what it finds in a day's run.",
+				device = "mac",
+				status = running,
+				created = at - 900,
+				updated = at - 30,
+				settled = settled_at,
+			},
+			{
+				id = "bt2",
+				bot = "ada",
+				chat = "k10",
+				parent = "s2",
+				turn = "x1",
+				title = "",
+				brief = "Check the release notes\nand the changelog's claims.",
+				device = "mac",
+				status = "awaitingInput",
+				created = at - 600,
+				updated = at - 60,
+				settled = 0,
+			},
+			{
+				id = "bt3",
+				bot = "ada",
+				chat = "k11",
+				parent = "s2",
+				turn = "x1",
+				title = "Measure the transcript's layout",
+				brief = "Time a long reply's layout and write down where it goes.",
+				device = "mac",
+				status = "completed",
+				created = at - 7200,
+				updated = at - 7000,
+				settled = at - 7000,
+			},
+			{
+				id = "bt4",
+				bot = "ada",
+				chat = "k12",
+				parent = "s2",
+				turn = "t9",
+				title = "Sweep the night's automations",
+				brief = "Read what the night's runs left and say what is worth a look.",
+				device = "mac",
+				status = "running",
+				created = at - 8000,
+				updated = at - 7000,
+				settled = 0,
+			},
+		}
+	end
+	ui.command {
+		id = "thread_chips",
+		title = "The prompt's turn started threads: a chip each",
+		run = function()
+			require("@account/bot_threads").seed("s2", threads_of_x1("running", 0))
+		end,
+	}
+	ui.command {
+		id = "thread_chips_settle",
+		title = "The prompt's working thread settles",
+		run = function()
+			local bot_threads = require("@account/bot_threads")
+			bot_threads.seed("s2", threads_of_x1("completed", os.time()))
+		end,
+	}
+	-- A thread a turn began without the person's words: s2 was woken with
+	-- what its children came back with (`delegated_woke` pushes that wake as
+	-- `wake1`), and started one from there. A wake opens a turn in the doc
+	-- (`chat.rs` takes the turn from the newest user entry), so its row is the
+	-- spawning message (issue #234).
+	ui.command {
+		id = "thread_chips_wake",
+		title = "A wake started a thread",
+		run = function()
+			local at = os.time()
+			require("@account/bot_threads").seed("s2", {
+				{
+					id = "bt5",
+					bot = "ada",
+					chat = "k12",
+					parent = "s2",
+					turn = "wake1",
+					title = "Time the benchmark",
+					brief = "Run the benchmark before and after and write the numbers down.",
+					device = "mac",
+					status = "running",
+					created = at - 60,
+					updated = at - 30,
+					settled = 0,
+				},
+			})
+		end,
+	}
 	-- s2's tasks (issue #117, ADR 0022): one walking a workflow with two of the
 	-- threads above doing it, one waiting on the person, and one already done
 	-- — which the chips do not carry.

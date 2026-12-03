@@ -974,6 +974,7 @@ return {
 	["ds.task_chip.status.waiting_user"] = "Waiting on you",
 	["ds.task_chip.status.done"] = "Done",
 	["ds.task_chip.status.cancelled"] = "Cancelled",
+	["ds.thread_chip.open"] = "Open thread {title}",
 	["common.loading"] = "Loading…",
 	["common.something_went_wrong"] = "Something went wrong.",
 	["common.open"] = "Open",
