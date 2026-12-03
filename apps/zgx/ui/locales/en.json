@@ -1189,7 +1189,8 @@
       "bots": "Bots",
       "a_bot": "A bot",
       "context": "Context used",
-      "new_chat": "New chat with this bot"
+      "new_chat": "New chat with this bot",
+      "actions": "Bot actions"
     },
     "speaker_card": {
       "label": "{name}'s message",
@@ -2885,6 +2886,9 @@
         "rename_title": "Rename session",
         "name": "Name",
         "name_placeholder": "Session name"
+      },
+      "bot": {
+        "rename_title": "Rename bot"
       }
     },
     "boundary": {

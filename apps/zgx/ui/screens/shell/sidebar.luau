@@ -1051,6 +1051,11 @@ end
 -- Renaming a session: which, and the name being typed.
 local renaming = ui.state("shell_renaming", nil :: string?)
 local rename_open = ui.state("shell_rename_open", false)
+-- Renaming a bot from its row's menu (issue #224): which, the name being
+-- typed, and whether its dialog asks.
+local bot_renaming = ui.state("shell_bot_renaming", nil :: string?)
+local bot_rename_open = ui.state("shell_bot_rename_open", false)
+local bot_new_name = ui.state("shell_bot_rename_name", "")
 -- The session renamed in its row (Crosspond's inline rename), while it is.
 local renaming_row = ui.state("shell_renaming_row", nil :: string?)
 -- The sessions asked about deleting (one, or those picked out), and their
@@ -1592,6 +1597,43 @@ end
 -- and tabs): a side chat's without Pin and Move to.
 M.session_menu = menu
 
+-- A bot's own row's menu (issue #224): of a session's items, those that mean
+-- something for a bot. The bot's row is its main conversation's (issue #220),
+-- so Copy is that conversation's, and Rename is the bot's own name, which is
+-- what the row says (the same host call its settings use). It has no place of
+-- its own in the list — Pin and the sections are the person's chats' — and the
+-- app has no archive or delete of a bot of its own yet: those are left out
+-- rather than offered and doing nothing.
+local function bot_menu(b: any): { any }?
+	local main = if b.conversation then chat(b.conversation) else nil
+	local all: { any } = {
+		{
+			label = locale.s("shell.sidebar.menu.rename"),
+			icon = "pen",
+			on_select = function()
+				M.rename_bot(b.id, b.name or "")
+			end,
+		},
+		main ~= nil and {
+			label = locale.s("common.copy"),
+			icon = "copy",
+			submenu = copies_menu(main :: sessions.Chat),
+		},
+		main ~= nil and stop_waiting_entry({ main :: sessions.Chat }),
+		main ~= nil and stop_delegated_entry({ main :: sessions.Chat }),
+	}
+	local entries: { any } = {}
+	for _, e in all do
+		if e then
+			table.insert(entries, e)
+		end
+	end
+	if #entries == 0 then
+		return nil
+	end
+	return entries
+end
+
 -- The rename dialog, one for the window.
 -- A project edited (its name and its icon: screens/shell/project_editor),
 -- or removed with its sessions ("Remove project?"), from its header's
@@ -1893,6 +1935,35 @@ local function rename_dialog(): Node
 	}
 end
 
+-- A bot's own name, from its row's Rename… (issue #224): the host's
+-- `RenameBot`, the call its settings' name field makes.
+local function bot_rename_dialog(): Node
+	local function done()
+		local id = bot_renaming:peek()
+		local name = string.match(bot_new_name:peek(), "^%s*(.-)%s*$") or ""
+		bot_renaming:set(nil)
+		bot_rename_open:set(false)
+		if id and name ~= "" then
+			sessions.rename_bot(id, string.sub(name, 1, 200)):after(function() end, function(err: any)
+				ds.toast.show {
+					title = locale.s("panel.bot_info.name.failed"),
+					body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+					tone = "danger",
+				}
+			end)
+		end
+	end
+	return ds.Dialog {
+		open = bot_rename_open,
+		title = ui.t("shell.sidebar.bot.rename_title") :: any,
+		size = "sm",
+		confirm = { label = ui.t("common.rename") :: any, on_click = done },
+		ds.TextField { value = bot_new_name, label = ui.t("shell.sidebar.session.name"), placeholder = function(): string
+			return locale.s("panel.bot_info.name.placeholder")
+		end, select_on_focus = true, w_full = true },
+	}
+end
+
 M.Sidebar = ui.component(function(props: Props): Node
 	-- (Made again, a reload: no row is rested on yet.)
 	if not props.island then
@@ -1959,6 +2030,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 		bots = if props.island
 			then nil
 			else bots :: any,
+		-- (A bot's own row's menu, and its chats' (the Chat section's own), as
+		-- issue #224 hands them over.)
+		bot_menu = if props.island then nil else bot_menu,
 		on_bot = if props.island then nil else open_bot,
 		on_new_bot_chat = if props.island then nil else new_bot_chat,
 		on_bot_chat = if props.island
@@ -2032,6 +2106,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	end
 	table.insert(holder, bar)
 	table.insert(holder, rename_dialog())
+	table.insert(holder, bot_rename_dialog())
 	table.insert(holder, delete_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, project_dialogs())
@@ -2061,6 +2136,14 @@ function M.rename(id: string)
 		renaming:set(id)
 		rename_open:set(true)
 	end
+end
+
+-- A bot renamed from its row's menu (issue #224): its dialog, the one
+-- `sidebar.rename_bot(id, name)` fills.
+function M.rename_bot(id: string, name: string)
+	bot_renaming:set(id)
+	bot_new_name:set(name)
+	bot_rename_open:set(true)
 end
 -- Its width, kept: the settings window's list shares it (screens/shell/
 -- settings), so the two sidebars are one width, dragged in either.
