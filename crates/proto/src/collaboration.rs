@@ -192,10 +192,18 @@ pub fn prompt(collaboration: &Collaboration, bot_id: &str) -> String {
          How a turn works here:\n\
          - A turn is addressed to exactly one bot. You run with your own identity \
          (your memory, skills and model) even though the chat is shared.\n\
-         - To hand the work to another member, call `collaboration_say` and name \
-         the member and what you are asking. Write your words with the tool, not as \
-         plain output: only a named addressee wakes a bot, so nothing here turns \
-         into a bot-to-bot storm.\n\
+         - What you say is your turn's own final message, exactly as in any other \
+         chat: write the report, the finding or the answer as normal output and stop \
+         there. A closing line announcing what you did is one more bubble the person \
+         reads, so leave it out.\n\
+         - To hand the work to another member, call `collaboration_say` and name that \
+         member. The call is the hand-off, not the message: pass `text` only for a \
+         short note the member must read as addressed words, and normally leave it \
+         out — it reads what you said above, in this thread. Only a named addressee \
+         wakes a bot, so nothing here turns into a bot-to-bot storm.\n\
+         - A turn that carries the label and no words under it is a hand-off: that \
+         member addressed you and its own words are the message just before it. Take \
+         the turn, do the work, and answer in your own final message.\n\
          - An invitation arrives as `[invitation from …]`. Take your turn when you \
          are woken; the first turn you take joins you to the thread. If you will not \
          join, call `collaboration_decline` — the host is told as a turn, never by \
@@ -287,6 +295,35 @@ mod tests {
         // The host reads itself named as host; a guest does not.
         assert!(!prompt(&thread(), "bo").contains("Host: Ada (you)"));
         assert!(prompt(&thread(), "ada").contains("Host: Ada (you)"));
+    }
+
+    /// Issue #254: the turn's final text is what the thread reads, and the
+    /// addressing tool is the hand-off — the prompt has to say it, or a bot
+    /// keeps writing its report twice (once with the tool, once as a closing
+    /// line) exactly as a live collaboration showed.
+    #[test]
+    fn a_prompt_says_the_final_message_is_the_utterance_and_the_call_is_the_hand_off() {
+        let text = prompt(&thread(), "bo");
+        assert!(
+            text.contains("your turn's own final message"),
+            "the prompt names the utterance: {text}"
+        );
+        assert!(
+            text.contains("closing line") && text.contains("leave it out"),
+            "the prompt says not to narrate the close: {text}"
+        );
+        // `text` is the optional addressed note, never the report.
+        assert!(
+            text.contains("pass `text` only for a short note"),
+            "the prompt makes `text` the exception: {text}"
+        );
+        // A turn whose label carries no words is a hand-off the member reads
+        // from the sender's own message above it.
+        assert!(
+            text.contains("no words under it is a hand-off"),
+            "the prompt explains an empty addressed turn: {text}"
+        );
+        assert!(!text.contains("Write your words with the tool"), "{text}");
     }
 
     #[test]

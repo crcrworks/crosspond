@@ -55,8 +55,10 @@ and received.\n\n\
 - `list_bots` says who is here (id, name, whether it is archived).\n\
 - Work you do **with** another bot is a **collaboration thread**, not a\n\
   message: `start_collaboration` opens one shared conversation you host, the\n\
-  bots you invite working there as themselves. Address one member at a time\n\
-  with `collaboration_say`; the person reads the whole thread and can write in\n\
+  bots you invite working there as themselves. What you say there is your own\n\
+  turn's final message, exactly as in any other chat; naming one member with\n\
+  `collaboration_say` is what hands the turn on (with no `text`: it reads your\n\
+  message just above). The person reads the whole thread and can write in\n\
   it. This is the default whenever you hand a bot work, or are handed work,\n\
   that will take more than one exchange.\n\
 - `message_bot` writes to one, by id or exact name — a loose, one-shot note\n\
