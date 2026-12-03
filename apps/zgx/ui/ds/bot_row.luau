@@ -3,8 +3,10 @@
 -- its threads run. The bots sit at the top of the sidebar, above the
 -- person's sessions (ADR 0009): one row each, drawn as a session's row
 -- is — its avatar placeholder in the leading slot, its name, its corner —
--- with its state badge, how many of its messages wait unread, and the ring
--- of its running threads.
+-- with how many of its messages wait unread and the ring of its running
+-- threads. What state it is in is its corner's glyph alone (issue #249): the
+-- word beside it said what the glyph already showed, twice over, and took the
+-- width the name and the handle need.
 --
 -- One line tall, as an activity row is (issue #22): its `@handle` rides
 -- beside its name rather than under it, and its content sits across the
@@ -66,7 +68,6 @@
 -- is not here, shows what it knows and nothing more.
 
 local Avatar = require("@self/avatar")
-local badge = require("@self/badge")
 local ContextMenu = require("@self/context_menu")
 local FadeText = require("@self/fade_text")
 local Icon = require("@self/icon")
@@ -137,47 +138,14 @@ export type BranchProps = {
 	menu_bot: ((bot: Bot) -> { ContextMenu.Entry }?)?,
 }
 
--- A state's tone: what needs the person first, an agent at work after it.
-local function tone(kind: string): badge.Tone
-	if kind == "failed" then
-		return "danger"
-	elseif kind == "input" or kind == "approval" then
-		return "warning"
-	elseif kind == "working" or kind == "waiting" then
-		return "accent"
-	elseif kind == "done" then
-		return "success"
-	end
-	return "neutral"
-end
-
--- The badge of the state it is in, none while it is idle. (Built again as
--- the kind moves: a badge's tone is fixed as it is made.)
-local function state_badge(bot: () -> Bot): Node
-	return ui.presence(function(): string
-		return bot().status or "idle"
-	end, function(kind: string): Node
-		if kind == "idle" then
-			return ui.div { w = 0, h = 0 }
-		end
-		return badge.Badge {
-			function(): string
-				return locale.s(`ds.status.{bot().status or kind}`)
-			end,
-			tone = tone(kind),
-			size = "sm",
-			shape = "pill",
-		}
-	end)
-end
-
 -- What stands in its corner: the state's glyph, and nothing while it has
 -- no state. The glyph follows the state in place (the kind is read when it
 -- is drawn, not fixed as the corner is built: a row built while working
--- showed the ring forever, issue #161). Not its context: the ring read as
--- noise in a row already dense with the bot's name, handle, state and
--- running threads (issue #59), so the bot's context shows only where context
--- has a surface of its own.
+-- showed the ring forever, issue #161). It is the row's one word on its
+-- state (issue #249: the text pill beside it said the same thing again).
+-- Not its context: the ring read as noise in a row already dense with the
+-- bot's name, handle, state and running threads (issue #59), so the bot's
+-- context shows only where context has a surface of its own.
 --
 -- The corner is the slot a sidebar row keeps for its end, held whether or not
 -- there is a state: the ring's own 14 points, just inside the `+` that ends
@@ -291,7 +259,6 @@ function M.BotRow(props: Props): Node
 					else ui.show(function(): boolean
 						return bot().here == false
 					end, Icon { name = "monitor", size = 12, color = "$text.tertiary" }),
-				if compact then nil else state_badge(bot),
 				-- (How many of its conversation's messages wait unread: the
 				-- engine counts them for every device, and reading the chat
 				-- anywhere clears them.)
@@ -306,10 +273,14 @@ function M.BotRow(props: Props): Node
 					return bot().subagents or 0
 				end),
 				-- (One more chat with it: the control that makes one, issue
-				-- #180. Last in the row, so its box ends at the line's trailing
-				-- pad, where a chat's state ends too: the one inset every mark
-				-- of a row's end shares (issue #222). The bot's own corner
-				-- stands just inside it, in its own 14-point slot.)
+				-- #180. The row's last box, always, after every mark the row
+				-- says itself — its running threads, its unread count, its
+				-- corner's glyph — so where the `+` stands never depends on
+				-- which of those are showing (issue #249): its box ends at the
+				-- line's trailing pad, where a chat's state ends too, the one
+				-- inset every mark of a row's end shares (issue #222). The
+				-- bot's own corner stands just inside it, in its own 14-point
+				-- slot, held whether or not the bot has a state.)
 				ui.row {
 					shrink = 0,
 					items = "center",

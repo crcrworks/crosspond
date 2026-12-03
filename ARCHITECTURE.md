@@ -236,9 +236,10 @@ before it); recovery after compaction is the commitments layer's job, and
 ### The bots' place in the sidebar
 The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
 of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
-session row's frame with the bot's avatar placeholder, its `@handle`, a badge of
-its **conversation's** state (the chat row's own `status`, so nothing is polled)
-and the pill of its running threads; a click opens
+session row's frame with the bot's avatar placeholder, its `@handle`, its
+**conversation's** state at its corner (the chat row's own `status`, so nothing
+is polled; the corner's glyph alone says it, issue #249,
+ADR 0051) and the pill of its running threads; a click opens
 that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
 and the rail shows none. The rows sit on the sidebar tree's one indent step and
 one baseline (ADR 0044): a chat hangs a step in from its bot, its glyph and
@@ -246,7 +247,8 @@ words where a session row's under a project stand, and every row's words, its
 unread count and its state icon cross the row's own middle. What a row has to
 say at its end ends at one inset too: the words carry the line's trailing pad
 and the mark that closes a row finishes on it — a chat's state slot (the 16
-points a session row's corner is) and the `+` that ends a bot's row. The bot's
+points a session row's corner is) and the `+` that ends a bot's row, which is
+the row's last box whatever the state it is in (ADR 0051). The bot's
 own corner is the ring's 14, held in a slot of its own just inside that `+`,
 and a chat's slot is held too, so a spinner coming and going moves nothing
 beside it (ADR 0046). A row whose unread count is showing draws no done check
