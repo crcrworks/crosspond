@@ -321,7 +321,10 @@ and the mark that closes a row finishes on it — a chat's state slot (the 16
 points a session row's corner is) and the `+` that ends a bot's row. The bot's
 own corner is the ring's 14, held in a slot of its own just inside that `+`,
 and a chat's slot is held too, so a spinner coming and going moves nothing
-beside it (ADR 0046).
+beside it (ADR 0046). A row whose unread count is showing draws no done check
+in that corner — the count already says the chat went unread — and the slot is
+held empty, so the count, the words and the archive under the pointer stay put
+(ADR 0050).
 The bot's main
 conversation is the row itself — a click opens it — so only the additional
 chats made with `+` hang under it (ADR 0045). A bot with no additional chat is
