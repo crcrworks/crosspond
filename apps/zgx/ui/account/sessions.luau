@@ -151,7 +151,13 @@ export type Bot = {
 	-- The bot's binding (`WatchBots`, the engine's `BotBinding`): its
 	-- conversation runs this, not its chat's config (issue #18).
 	backend: BotBinding?,
+	-- Which subbot fills which workflow role for this bot (ADR 0046 §5, issue
+	-- #241): `{ role, subbotId }` each. Empty (or absent, on a row written
+	-- before bindings existed) means every role falls back to its `worker`.
+	roles: { RoleBinding },
 }
+
+export type RoleBinding = { role: string, subbotId: string }
 export type Now = {
 	state: string,
 	here: string?,

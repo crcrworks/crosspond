@@ -25,6 +25,7 @@ local profile = require("@app/screens/settings/profile")
 local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
 local bots_page = require("@app/screens/settings/bots")
+local subbots_page = require("@app/screens/settings/subbots")
 local devices = require("@app/screens/settings/devices")
 local projects_page = require("@app/screens/settings/projects")
 local files = require("@app/screens/settings/files")
@@ -82,6 +83,9 @@ add(providers, "widget", "Devices")
 -- Every bot at once: the model each runs, and the thread models they may be
 -- started on (the per-bot view of the same is its own pane, ADR 0016).
 add(bots_page, "bot", "Devices")
+-- The identities those bots' threads run as (ADR 0046): account-level, beside
+-- Bots, and never somebody you message.
+add(subbots_page, "access-supervised", "Devices")
 add(mcp_page, "remote-server", "Devices", true)
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")

@@ -40,6 +40,7 @@ local ThreadsView = require("@app/screens/panel/bot_threads")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 local BotModels = require("@account/models")
+local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
 
@@ -1089,13 +1090,23 @@ local ThreadModels = ui.component(function(props: { bot: string }): Node
 		},
 		ui.row {
 			w_full = true,
-			py = "$space.1",
+			pt = "$space.1",
 			ui.text {
 				locale.t("panel.bot_info.threads.presets"),
 				text_size = SUB,
 				weight = "$font.weight.medium",
 				color = "$text.secondary",
 			},
+		},
+		-- (A purpose label names a model for a thread you name; a role above
+		-- decides which subbot acts. Said here so the two are not read as one
+		-- setting with two answers, while the labels last (issue #243).)
+		ui.text {
+			locale.t("panel.bot_info.roles.legacy_note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
 		},
 		ui.show(function(): boolean
 			return #purposes:get() == 0
@@ -1152,6 +1163,131 @@ local ThreadModels = ui.component(function(props: { bot: string }): Node
 				end,
 			}
 		end),
+	}
+end)
+
+-- The subbot a role runs (issue #241, ADR 0046 §5): one row per role the bot's
+-- workflow templates name, each a choice among the subbots this bot may run.
+-- Unassigned, the role falls back to the bot's `worker` — said as a choice of
+-- its own, because naming the worker and naming nothing are the same fact, and
+-- one of them would otherwise read as a second, different answer.
+--
+-- The binding lives on the bot's row (`SetBotRole` writes it, `WatchBots` brings
+-- it back), so this reads the same fact the engine runs: a task's implement
+-- thread runs `implementer`'s subbot, a review runs `reviewer`'s.
+local RoleRow = ui.component(function(props: { bot: string, role: string }): Node
+	local function stored(): string
+		return subbots.bound(props.bot, props.role) or ""
+	end
+	local chosen = ui.use_state(stored())
+	local seen = ui.use_state(stored())
+	-- Follow the row when it changes (a write landing, a binding made in
+	-- Settings → Subbots), and not while a pick is on its way to it.
+	ui.effect(function()
+		local want = stored()
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		chosen:set(want)
+	end)
+	local function choices(): { any }
+		-- The bot's own `worker`: what fills the role while nothing else does.
+		local out: { any } = {
+			{ value = "", label = locale.s("panel.bot_info.roles.worker") },
+		}
+		for _, s in subbots.of_bot(props.bot) do
+			table.insert(out, {
+				value = s.id,
+				label = s.name,
+				description = subbots.describe(s),
+			})
+		end
+		return out
+	end
+	return ui.div {
+		id = `panel-bot-info-role-{props.role}`,
+		w_full = true,
+		ds.Select {
+			value = chosen,
+			name = props.role,
+			label = props.role,
+			w_full = true,
+			size = "sm",
+			options = choices,
+			on_change = function(value: string)
+				local next = if value == "" then nil else value
+				subbots.set_role(props.bot, props.role, next):after(function()
+					subbots.load()
+				end, function(err: any)
+					chosen:set(stored())
+					toast.show {
+						title = locale.s("panel.bot_info.roles.failed"),
+						body = if type(err) == "table" or type(err) == "userdata"
+							then tostring(err.message or err)
+							else tostring(err),
+						tone = "danger",
+					}
+				end)
+			end,
+		},
+	}
+end)
+
+-- The roles a bot's workflows name, and which subbot fills each: the roles come
+-- from its templates (`bots.roles`, read once), so a role a person writes into a
+-- YAML is assignable without this pane knowing its name — and a binding left over
+-- from a role no template names any more stays listed, so it can be cleared.
+local RoleAssignments = ui.component(function(props: { bot: string, chat: (() -> string?)? }): Node
+	local asked = ui.use_state(false)
+	ui.effect(function()
+		if asked:peek() then
+			return
+		end
+		asked:set(true)
+		if subbots.now:peek().state ~= "ready" then
+			pcall(subbots.load)
+		end
+		-- (The bot's conversation is where the engine reads its home from, and
+		-- so the `workflows/*.yaml` its templates declare.)
+		if props.chat then
+			pcall(subbots.load_roles, props.bot, props.chat())
+		else
+			pcall(subbots.load_roles, props.bot, nil)
+		end
+	end)
+	local roles = ui.computed(function(): { string }
+		return subbots.roles(props.bot)
+	end)
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.roles.title"),
+			w_full = true,
+			text_size = SUB,
+			weight = "$font.weight.medium",
+			color = "$text.secondary",
+		},
+		ui.text {
+			locale.t("panel.bot_info.roles.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.each(roles, function(role: string): Node
+			return ui.column {
+				w_full = true,
+				gap = "$zeron.space.hair",
+				RoleRow { bot = props.bot, role = role },
+			}
+		end, {
+			key = function(role: string): string
+				return role
+			end,
+			w_full = true,
+		}),
 	}
 end)
 
@@ -1991,6 +2127,8 @@ function M.Pane(props: Props): Node
 						},
 						model_fields(bot.id),
 					},
+					rule(),
+					RoleAssignments { bot = bot.id, chat = props.chat },
 					rule(),
 					part("panel-bot-info-model-part-thread", locale.s("panel.bot_info.model_part.thread")),
 					ThreadModels { bot = bot.id },

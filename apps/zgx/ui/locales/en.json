@@ -2735,6 +2735,66 @@
         "notice_enable": "An agent asks to turn on {name}",
         "notice_disable": "An agent asks to turn off {name}"
       }
+    },
+    "subbots": {
+      "title": "Subbots",
+      "terms": "subbot subbots worker implementer reviewer role roles identity",
+      "description": "The identities a bot's threads run as. They act in threads and never talk to you: a bot answers for them, and what that bot may do is the ceiling on what they may.",
+      "never": "Never talks to you",
+      "retire": "Retire",
+      "restore": "Restore",
+      "retired": "{n} retired",
+      "done_failed": "That subbot wasn't changed",
+      "row": {
+        "description": "{scope} · {model}",
+        "retired": "Retired · {scope} · {model}"
+      },
+      "scope": {
+        "everyone": "Every bot",
+        "one_bot": "One bot"
+      },
+      "list": {
+        "title": "This profile's subbots",
+        "terms": "list subbots retire restore",
+        "description": "Every subbot this profile knows, here and on another device. Each has its own model configuration; what it may do is clamped to the bot it answers for.",
+        "empty": "No subbots yet. Make one below, or let a bot's pane name the one a role runs."
+      },
+      "model": {
+        "label": "Model",
+        "description": "What its runs think with. By default it follows the parent bot's model.",
+        "inherited": "Follows {bot}'s model",
+        "inherited_shared": "Follows the bot's model",
+        "failed": "The model wasn't changed",
+        "agent_default": "Agent default"
+      },
+      "memory": {
+        "label": "Memory",
+        "description": "What it remembers between tasks: the bot's memory down the thread, a memory of its own, or none.",
+        "inherit": "The bot's",
+        "own": "Its own",
+        "off": "None",
+        "failed": "The memory wasn't changed"
+      },
+      "read_only": {
+        "label": "Read-only",
+        "description": "Its runs may read the files they work on but not write them, whatever the thread says.",
+        "failed": "That subbot wasn't changed"
+      },
+      "name": {
+        "label": "Name",
+        "description": "What this subbot is called, in a role's picker and in a task's timeline. A name is the account's: the engine refuses one already taken.",
+        "placeholder": "implementer",
+        "save": "Save",
+        "failed": "The name wasn't changed"
+      },
+      "add": {
+        "title": "Add a subbot",
+        "terms": "add create subbot new",
+        "description": "Give it a name and say whose it is. Its model, memory and capability are changed in its own row once it exists.",
+        "scope": "Whose",
+        "owner": "Bot",
+        "action": "Add"
+      }
     }
   },
   "common": {
@@ -3860,7 +3920,14 @@
         "threads": "Threads",
         "threads_none": "No thread yet."
       },
-      "running_no_loose": "No thread outside a task."
+      "running_no_loose": "No thread outside a task.",
+      "roles": {
+        "title": "Roles",
+        "note": "Each role's work runs in that subbot's own thread. A role with nothing assigned runs this bot's worker.",
+        "worker": "Worker — the bot itself",
+        "failed": "That role wasn't set",
+        "legacy_note": "Purpose labels name a model for a thread you name; a role decides who acts, so the two are read apart."
+      }
     }
   },
   "files": {

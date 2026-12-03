@@ -59,6 +59,7 @@ mod mcp;
 mod menu_bar;
 mod mermaid;
 mod models;
+mod subbots;
 mod plugins;
 mod previews;
 mod projects;
@@ -855,6 +856,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         // The model registry a bot's threads are started from
         // (src/models.rs): Settings → Bots and the bot's own pane.
         models::install(&host);
+        // Subbots, and which one fills which workflow role (src/subbots.rs,
+        // ADR 0046): Settings → Subbots and the bot's own pane.
+        subbots::install(&host);
         // What there is to update, on every device (src/updates.rs).
         updates::install(&host);
         // Adding a project, removing one (src/projects.rs).
