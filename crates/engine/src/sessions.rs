@@ -1378,6 +1378,18 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        // A thread that names a subbot which may no longer run stops here, by
+        // name (ADR 0046): retired subbots are kept as reference and start
+        // nothing new, and one whose model configuration names neither the
+        // parent's binding nor its own is never guessed at. No subbot named —
+        // every chat written before the entity existed — is no check at all.
+        if let Some(refusal) = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.subbot_refusal(&chat_id))
+        {
+            return Err(EngineError::Other(refusal));
+        }
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the
         // run spawns, creating a new chat's scratch folder.
@@ -1397,6 +1409,16 @@ impl SessionsEngine {
             .and_then(|host| host.collaboration_speaker(&chat_id))
         {
             request.cwd = crate::bots::BotStore::home_cwd(&bot.id);
+        } else if let Some(cwd) = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.subbot_home_cwd(&chat_id))
+        {
+            // A thread that runs as a subbot more specific than its bot's
+            // `worker` stands in the subbot's home (ADR 0046): its file tools
+            // read and write its identity, memory and work, not its bot's. The
+            // worker keeps the folder it always had — the bot's own.
+            request.cwd = cwd;
         }
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
@@ -4028,6 +4050,12 @@ impl Inner {
             .doc_host()
             .and_then(|host| host.collaboration_speaker(chat_id))
         {
+            return Some(bot);
+        }
+        // A thread that runs as a subbot holds the subbot's capability set
+        // (ADR 0046): its clamped skills and MCP servers, and its own home for
+        // the skill files — the worker's are its parent bot's, unchanged.
+        if let Some(bot) = self.doc_host().and_then(|host| host.run_bot(chat_id)) {
             return Some(bot);
         }
         let workspace = self.workspace()?;

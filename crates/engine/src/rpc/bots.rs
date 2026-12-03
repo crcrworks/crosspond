@@ -15,7 +15,10 @@
 //!   and its id is kept on the row. Opening it is idempotent, so a client that
 //!   retries after a dropped reply gets the same chat rather than a second one.
 
-use zeron_proto::{Bot, BotBinding, ChatConfig, ReasoningLevel, Space, TurnLabel};
+use zeron_proto::{
+    Bot, BotBinding, ChatConfig, ReasoningLevel, Space, SubbotScope, TurnLabel,
+    WORKER_ID_SEPARATOR,
+};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -159,6 +162,17 @@ impl EngineRpc {
                 return RpcReply::value(&self.workspace.bot(&p.bot_id).map_err(failed)?);
             }
             return RpcReply::value(&existing);
+        }
+        // A subbot's home is a bot-shaped folder under the same root, and its id
+        // is the key that folder (and its memory index) is made from — so a bot
+        // may not take one, in either direction (issue #239). `CreateSubbot`
+        // refuses a bot's id the same way.
+        if let Some(existing) = self.workspace.subbot(&p.bot_id).map_err(failed)? {
+            return Err(RpcError::Failed(format!(
+                "subbot {} already has the id {}: a subbot's home is a bot-shaped folder, so the two may not share one",
+                existing.name.trim(),
+                p.bot_id
+            )));
         }
         self.check_binding(&p.backend).await?;
         let name = p.name.unwrap_or_else(|| p.bot_id.clone());
@@ -848,6 +862,50 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "path": path.to_string_lossy() }))
     }
 
+    /// The folder whose index answers a memory query for `id`: the bot whose
+    /// home holds the memory, resolved from the subbot policy when `id` names a
+    /// subbot (ADR 0046, amendment 2026-12-03).
+    ///
+    /// A shared subbot that inherits has no single answer — its memory is
+    /// whichever bot it is acting for — so asking by the subbot's own id is
+    /// refused rather than answered with one bot's knowledge.
+    fn memory_folder(&self, id: &str) -> Result<String, RpcError> {
+        let id = id.trim();
+        if let Some(subbot) = self.workspace.subbot(id).map_err(failed)? {
+            return match (subbot.memory, subbot.is_worker(), subbot.scope) {
+                (zeron_proto::SubbotMemory::Own, _, _) => Ok(subbot.id),
+                (zeron_proto::SubbotMemory::Off, _, _) => {
+                    Err(keeps_no_memory(subbot.name.trim()))
+                }
+                (zeron_proto::SubbotMemory::Inherit, true, _) => subbot
+                    .owner_bot_id
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {id}"))),
+                (zeron_proto::SubbotMemory::Inherit, false, SubbotScope::Own) => subbot
+                    .owner_bot_id
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {id}"))),
+                (zeron_proto::SubbotMemory::Inherit, false, SubbotScope::Shared) => {
+                    Err(RpcError::Failed(format!(
+                        "{} remembers with the bot it acts for, and is shared: search as that bot \
+                         (its memory is the bot's own)",
+                        subbot.name.trim()
+                    )))
+                }
+            };
+        }
+        // A `worker` is implicit (ADR 0046): with no row of its own, its id is
+        // its bot's plus the reserved suffix, and so is its memory.
+        let folder_id = match id.strip_suffix(WORKER_ID_SEPARATOR) {
+            Some(bot) if !bot.is_empty() => bot.to_string(),
+            _ => id.to_string(),
+        };
+        // The bot named is checked so an unknown id is refused rather than
+        // answered with an empty listing.
+        if self.workspace.bot(&folder_id).map_err(failed)?.is_none() {
+            return Err(RpcError::Failed(format!("no such bot: {id}")));
+        }
+        Ok(folder_id)
+    }
+
     /// `MemorySearch {botId?, query, limit?}` → `{hits, topics}`: ranked
     /// passages from a bot's `memory/` topic files, and the topic listing the
     /// prompt carries (so an empty folder reads as empty, not as no match).
@@ -860,6 +918,11 @@ impl EngineRpc {
     ///
     /// A query with no words is refused like the tool refuses it: FTS5 has
     /// nothing to match, and a forwarded caller must not get the whole store.
+    ///
+    /// Whose memory answers is the identity's policy, not its folder (ADR 0046,
+    /// amendment 2026-12-03): the bot's for a `worker` or an inheriting subbot,
+    /// the subbot's own for an `own` one, and none at all for a subbot that
+    /// keeps no memory — which is a refusal by name, not an empty listing.
     pub(super) fn memory_search(
         &self,
         params: serde_json::Value,
@@ -880,19 +943,28 @@ impl EngineRpc {
         if p.query.trim().is_empty() {
             return Err(RpcError::BadParams("memory search needs a query".into()));
         }
-        // An agent searches its own memory: the bot is read from the calling
+        // An agent searches its own memory: whose it is comes from the calling
         // conversation, so a caller cannot read another bot's topics by asking.
+        // A run's memory is its subbot policy's, not its folder's (ADR 0046,
+        // amendment 2026-12-03) — the worker's is its bot's, a reviewer-type
+        // subbot has none.
         if let Some(calling) = super::bot_threads::calling_chat() {
-            p.bot_id = Some(self.bot_conversation(&calling)?);
+            match self.doc_host.run_memory(&calling) {
+                Some(crate::doc_host::RunMemory::Folder(owner)) => p.bot_id = Some(owner),
+                Some(crate::doc_host::RunMemory::Off(name)) => {
+                    return Err(keeps_no_memory(&name));
+                }
+                None => p.bot_id = Some(self.bot_conversation(&calling)?),
+            }
         }
         let bot_id = p
             .bot_id
             .ok_or_else(|| RpcError::BadParams("memory search needs a botId".into()))?;
-        let bot = self
-            .workspace
-            .bot(&bot_id)
-            .map_err(failed)?
-            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+        // Which memory the named identity has (ADR 0046, amendment 2026-12-03):
+        // its policy decides, not its folder, so a `worker` reads its bot's, an
+        // `own` subbot its own, and a subbot that keeps none is answered by
+        // name instead of with its parent's knowledge.
+        let folder_id = self.memory_folder(&bot_id)?;
         let Some(index) = self.doc_host.memory_index() else {
             return Err(RpcError::Failed(
                 "this engine has no bot memory index; read the bot's memory/ files directly"
@@ -906,14 +978,14 @@ impl EngineRpc {
         }
         let hits = index
             .search(
-                Some(&crate::bots::home_dir_name(&bot.id)),
+                Some(&crate::bots::home_dir_name(&folder_id)),
                 &p.query,
                 p.limit.map(usize::from),
             )
             .map_err(failed)?;
         // The listing goes with the hits: a bot that has not written a topic
         // yet should hear that the folder is empty, not that nothing matched.
-        let topics = index.topics(&bot.id).unwrap_or_default();
+        let topics = index.topics(&folder_id).unwrap_or_default();
         RpcReply::value(&serde_json::json!({ "hits": hits, "topics": topics }))
     }
 
@@ -1679,4 +1751,14 @@ pub(super) fn display_name(bot: &Bot) -> String {
 
 fn failed(error: EngineError) -> RpcError {
     RpcError::Failed(error.to_string())
+}
+
+/// The refusal for a memory read on a subbot that keeps none (ADR 0046,
+/// amendment 2026-12-03): named, and told why, rather than answered with an
+/// empty listing that would read as "knows nothing yet".
+fn keeps_no_memory(name: &str) -> RpcError {
+    RpcError::Failed(format!(
+        "{name} keeps no memory: each task is judged from the evidence in front of it, so there is \
+         no `MEMORY.md` or `memory/` to search"
+    ))
 }

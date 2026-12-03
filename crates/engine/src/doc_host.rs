@@ -748,6 +748,15 @@ pub struct TranscriptSnapshot {
     pub replay_baseline: Arc<zeron_doc::TranscriptBaseline>,
 }
 
+/// Whose memory a run reads and writes (ADR 0046, amendment 2026-12-03).
+pub(crate) enum RunMemory {
+    /// The bot id whose home holds the `MEMORY.md` and `memory/` this run uses:
+    /// the parent bot's for a `worker`, the subbot's own for an `own` one.
+    Folder(String),
+    /// The run keeps no memory; the name is the subbot's, for the refusal.
+    Off(String),
+}
+
 /// One open chat doc: the `SessionDoc`, its change plumbing, and the room client.
 pub struct ChatDocHandle {
     chat_id: String,
@@ -2037,6 +2046,97 @@ impl DocHost {
         workspace.bot(&bot_id).ok().flatten()
     }
 
+    /// The identity a run of `chat_id` actually uses (ADR 0046, issue #239): the
+    /// bot itself when the chat names no subbot or names its `worker`, and the
+    /// subbot otherwise, as [`crate::subbots::effective_bot`] spells it.
+    ///
+    /// This is the seam the run machinery reads: the prompt, the home cwd, the
+    /// skills/MCP sets and the memory index all follow this identity, so a
+    /// subbot's own `BOTS.md`, `MEMORY.md` and `memory/` are what its runs read
+    /// and write, while the worker's stay the parent bot's — byte for byte what
+    /// an unconfigured bot did before the entity existed.
+    ///
+    /// A chat that names a subbot it may no longer run (retired, misconfigured)
+    /// falls back to the bot rather than failing the whole doc read: the refusal
+    /// belongs to the spawn and to the run's start, which raise it by name
+    /// ([`Self::subbot_refusal`]).
+    pub(crate) fn run_bot(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        if chat.subbot_id.is_none() {
+            return Some(bot);
+        }
+        let rows = workspace.read_subbots().ok()?;
+        let subbot = crate::subbots::of_chat(&rows, &bot, &chat).ok().flatten()?;
+        crate::subbots::effective_bot(&subbot, &bot).ok()
+    }
+
+    /// Why a run of `chat_id` may not start as the subbot it names, when it may
+    /// not: retired, no longer answering for its bot, or a model configuration
+    /// that names nothing. `None` for every chat that names no subbot, and for
+    /// the ones that resolve.
+    pub(crate) fn subbot_refusal(&self, chat_id: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        let rows = workspace.read_subbots().ok()?;
+        match crate::subbots::of_chat(&rows, &bot, &chat) {
+            // Retired, no longer answering for its bot, ambiguous, or a model
+            // configuration with no model in it: each is refused by name.
+            Ok(Some(subbot)) => {
+                crate::subbots::binding(&subbot, &bot).err().map(|error| error.to_string())
+            }
+            Ok(None) => None,
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
+    /// Whose memory a run of `chat_id` reads and writes (ADR 0046, amendment
+    /// 2026-12-03): the subbot's policy decides it, not the run's folder.
+    ///
+    /// `Folder` is the bot id whose home holds `MEMORY.md` — the parent bot's
+    /// for a `worker` (or any subbot that inherits), the subbot's own for an
+    /// `own` one. `Off` is a subbot that keeps no memory: a read of it is
+    /// refused by name rather than answered with its parent's knowledge.
+    pub(crate) fn run_memory(&self, chat_id: &str) -> Option<RunMemory> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        if chat.subbot_id.is_none() {
+            return Some(RunMemory::Folder(bot.id.clone()));
+        }
+        let rows = workspace.read_subbots().ok()?;
+        let subbot = crate::subbots::of_chat(&rows, &bot, &chat).ok().flatten()?;
+        Some(match subbot.memory_owner_id(&bot) {
+            Some(owner) => RunMemory::Folder(owner.to_string()),
+            None => RunMemory::Off(subbot.name.trim().to_string()),
+        })
+    }
+
+    /// The home a run of `chat_id` stands in, when it runs as a subbot more
+    /// specific than its bot's `worker` (ADR 0046): the subbot's own folder,
+    /// which is where its identity, memory and work live.
+    ///
+    /// `None` for every chat that runs as its bot (the worker's folder already
+    /// is the bot's home), and for a thread standing in one of the bot's project
+    /// checkouts — a checkout is the work's place, and the row says so.
+    pub(crate) fn subbot_home_cwd(&self, chat_id: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        chat.subbot_id.as_ref()?;
+        if chat.space_id.is_some() {
+            return None;
+        }
+        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
+        let rows = workspace.read_subbots().ok()?;
+        let subbot = crate::subbots::of_chat(&rows, &bot, &chat).ok().flatten()?;
+        if subbot.is_worker() {
+            return None;
+        }
+        Some(crate::subbots::home_cwd(&subbot, &bot))
+    }
+
     /// The note a turn cut off without leaving a reply of its own leaves in
     /// `chat_id`'s transcript, attributed to the member whose turn it was when
     /// the chat is a collaboration thread (issue #159): an assistant row that
@@ -2206,7 +2306,14 @@ impl DocHost {
             Some(row) => (row.speaker_bot_id.clone()?, Some(row)),
             None => (chat.bot_id.clone()?, None),
         };
-        let bot = workspace.bot(&bot_id).ok().flatten()?;
+        // A thread that runs as a subbot speaks as that subbot (ADR 0046): its
+        // own name, instructions and memory, under the capability its parent
+        // bot allows. The worker is the bot itself, so a chat that names no
+        // subbot reads exactly as it did before the entity existed.
+        let bot = match collaboration.is_some() {
+            true => workspace.bot(&bot_id).ok().flatten()?,
+            false => self.run_bot(chat_id)?,
+        };
         if bot.is_archived() {
             return None;
         }
@@ -2251,11 +2358,25 @@ impl DocHost {
                 .as_deref()
                 .and_then(|id| projects.iter().find(|project| project.space_id == id))
         };
+        // Whether this run is a subbot's rather than the bot's own: its
+        // identity is the subbot, so its instructions are its own file and its
+        // threads read them (ADR 0046).
+        let as_subbot = bot.id != bot_id;
         let (prompt, problems) = if collaboration.is_some() {
             // A collaboration thread is a room the bot was invited into, not a
             // worker it started (issue #159, ADR 0036): the thread-started
             // boilerplate is replaced by the shared-transcript one.
             bots.prompt_in_collaboration(&bot, &projects)
+        } else if as_subbot {
+            match (workspace.bot(&bot_id).ok().flatten(), workspace.subbot(&bot.id).ok().flatten())
+            {
+                (Some(parent), Some(subbot)) => {
+                    bots.prompt_as_subbot(&bot, &subbot, &parent, &projects, standing)
+                }
+                // A row that is gone (a peer deleted it mid-run): the bot's own
+                // prompt is the honest fallback, never a panicked turn.
+                _ => bots.prompt_with_links(&bot, main_conversation, &projects, standing),
+            }
         } else {
             bots.prompt_with_links(&bot, main_conversation, &projects, standing)
         };
@@ -6860,7 +6981,48 @@ impl DocHost {
         request: &mut zeron_proto::RunRequest,
     ) -> HarnessId {
         self.apply_bot_model_default(chat_id, request);
+        self.apply_subbot_capability(chat_id, request);
         self.harness_for_request(chat_id, request)
+    }
+
+    /// A read-only subbot's run is narrowed, whatever the chat row or the call
+    /// asked for (ADR 0046, issue #239): `readOnly` is a capability of the
+    /// identity — a reviewer is least-capable by construction — so the sandbox
+    /// of every run that resolves to such a subbot is `ReadOnly`. The level only
+    /// ever moves toward less capability: nothing here can widen a run, and a
+    /// chat whose row was later loosened is narrowed again on its next turn.
+    ///
+    /// This is where the clamp holds for every dispatch site (first turn, steer,
+    /// a run rebuilt from the row after a restart), because they all resolve
+    /// their harness through [`Self::harness_for_turn`].
+    fn apply_subbot_capability(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
+        if request.sandbox == zeron_proto::SandboxLevel::ReadOnly {
+            return;
+        }
+        let Some(workspace) = self.workspace() else {
+            return;
+        };
+        let Ok(Some(chat)) = workspace.chat(chat_id) else {
+            return;
+        };
+        let Some(bot_id) = chat.bot_id.as_deref() else {
+            return;
+        };
+        let Ok(Some(bot)) = workspace.bot(bot_id) else {
+            return;
+        };
+        let Ok(rows) = workspace.read_subbots() else {
+            return;
+        };
+        // The actor the row names, or the bot's implicit `worker` (which may
+        // itself have been configured read-only). A subbot this build cannot
+        // resolve raises its own refusal elsewhere; there is nothing to narrow.
+        let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref()) else {
+            return;
+        };
+        if subbot.read_only {
+            request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        }
     }
 
     /// A bot's own conversation runs its binding — and where the binding pins

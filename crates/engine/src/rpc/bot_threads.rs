@@ -95,6 +95,13 @@ impl EngineRpc {
             // device, so nothing changes for a spawn that names no device.
             #[serde(default)]
             device: Option<String>,
+            // The identity this thread runs as (ADR 0046, issue #239): one of
+            // the bot's subbots — its own, a shared one, or the implicit
+            // `worker` — by id, a unique id prefix, or its name. Absent is the
+            // worker, which is exactly what every thread ran as before subbots
+            // existed, so an unconfigured bot spawns as it always did.
+            #[serde(default)]
+            subbot: Option<String>,
             #[serde(default, alias = "chatId")]
             parent_chat_id: Option<String>,
         }
@@ -110,7 +117,9 @@ impl EngineRpc {
         }
         let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
         let thread = self
-            .start_thread(&bot, &parent, p.brief, p.title, p.project, p.model, p.device)
+            .start_thread(
+                &bot, &parent, p.brief, p.title, p.project, p.model, p.device, p.subbot,
+            )
             .await?;
         RpcReply::value(&thread)
     }
@@ -286,6 +295,9 @@ impl EngineRpc {
         // parent's own. `StartTask` names none — a task's thread is local
         // unless its spawn says otherwise.
         device: Option<String>,
+        // The identity it runs as (ADR 0046): a subbot the bot may use, or the
+        // implicit `worker` when nothing is named.
+        subbot: Option<String>,
     ) -> Result<BotThread, RpcError> {
         if brief.trim().is_empty() {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
@@ -321,6 +333,35 @@ impl EngineRpc {
         // project it may use, the child chat's host, the row — reads this, so
         // there is one answer rather than two spellings of it.
         let placement = self.placement_device(device.as_deref(), parent)?;
+        // Who runs it (ADR 0046): the subbot the spawn named, or the bot's
+        // `worker`. Refused by name when the subbot is unknown, another bot's,
+        // retired, or names a model configuration with no model in it. A
+        // subbot's home is one folder on one device, so a thread may only run
+        // as it where that folder is — the alternative would be a run reading
+        // an empty home and reporting work it never had.
+        let subbot = self.resolve_subbot(&bot, subbot.as_deref())?;
+        let distinctive = !subbot.is_worker();
+        // What a run uses (ADR 0046): the subbot's model configuration decides —
+        // the parent's binding when it inherits, its own when it does not — so a
+        // purpose label and a subbot that pins a model are refused together
+        // rather than one silently winning. A `worker` that inherits is the bot
+        // itself, so it keeps answering to a label as every thread did.
+        let decides_model = distinctive || !subbot.model.inherit_parent;
+        if decides_model && model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+            return Err(RpcError::Failed(format!(
+                "subbot {} decides what it runs: set its model on the subbot, and leave `model` \
+                 off the spawn",
+                subbot.name.trim()
+            )));
+        }
+        if distinctive && subbot.device_id != placement {
+            return Err(RpcError::Failed(format!(
+                "subbot {} has its home on {}: a thread running as it runs there — place the \
+                 thread on that device, or spawn it as a subbot of this one",
+                subbot.name.trim(),
+                subbot.device_id
+            )));
+        }
         // Where it works: the project the bot named (one of its links), else the
         // conversation's own. A thread with no project inherits its parent's
         // folder **and** its parent's project (ADR 0012), so a bot conversation
@@ -366,6 +407,14 @@ impl EngineRpc {
             // The project's own folder, exactly as a chat of that project is
             // made (the host's checkout for it).
             Some(space) => Some(space.path.clone()),
+            // A thread that runs as a subbot more specific than the bot's
+            // `worker` works in the subbot's home (ADR 0046): its own folder,
+            // its own identity files, its own memory. It inherits a checkout
+            // like any other child when there is one — a checkout is the
+            // work's place, and the row says so.
+            None if distinctive && child_space_id.is_none() => {
+                Some(crate::subbots::home_cwd(&subbot, &bot))
+            }
             None => parent.cwd.clone(),
         };
         // Where it ran, recorded on the row: the project the bot chose, the one
@@ -422,6 +471,16 @@ impl EngineRpc {
                 None => (bot.backend.clone(), None, None, None),
             },
         };
+        let (binding, label, model_entry_id, model_requested) = if decides_model {
+            (
+                crate::subbots::binding(&subbot, &bot).map_err(failed)?,
+                None,
+                None,
+                None,
+            )
+        } else {
+            (binding, label, model_entry_id, model_requested)
+        };
         let child_chat_id = crate::new_id();
         // The child is the bot's: that binding is the child's config, its folder
         // is the project's checkout (the named one, else the parent's — the
@@ -430,7 +489,15 @@ impl EngineRpc {
         // placement: that row is what makes another device's engine execute it
         // (the command plane gates execution on the row's device), while the
         // result still comes back here, to the conversation it reports to.
-        let config = crate::bots::conversation_config(&binding);
+        // A read-only subbot's run is narrowed here as well as at dispatch
+        // (ADR 0046): the chat row is born with the least capability, so a
+        // steer that rebuilds its request from the row — or a device that reads
+        // the row and runs it there — starts from `ReadOnly` rather than from
+        // the bot's.
+        let mut config = crate::bots::conversation_config(&binding);
+        if subbot.read_only {
+            config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+        }
         self.workspace
             .create_chat_hosted(
                 &child_chat_id,
@@ -446,6 +513,14 @@ impl EngineRpc {
         self.workspace
             .set_chat_bot(&child_chat_id, &bot.id)
             .map_err(failed)?;
+        // The identity the chat runs as (ADR 0046): written on the row only
+        // when it is more specific than the bot's `worker`, so a thread that
+        // names none reads exactly as every thread did before subbots existed.
+        if distinctive {
+            self.workspace
+                .set_chat_subbot(&child_chat_id, Some(&subbot.id))
+                .map_err(failed)?;
+        }
         self.workspace
             .rename_chat(&child_chat_id, &title)
             .map_err(failed)?;
@@ -466,6 +541,7 @@ impl EngineRpc {
             model_requested,
             reasoning: binding.reasoning,
             workspace,
+            subbot_id: distinctive.then(|| subbot.id.clone()),
             status: BotThreadStatus::Queued,
             // The message the supervisor sends under: its id is the transcript's
             // record that the brief went out, so a restart sends it once.

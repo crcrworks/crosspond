@@ -132,6 +132,13 @@ pub struct BotThread {
     /// row or the parent's own cwd has moved on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<BotThreadWorkspace>,
+    /// The subbot this thread runs as (ADR 0046), when one more specific than
+    /// the bot's default `worker` was named at birth. Absent reads as the
+    /// bot's `worker` — what every thread written before subbots existed is.
+    /// The child chat carries the same id, which is what a placed thread's host
+    /// resolves its actor from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subbot_id: Option<String>,
     pub status: BotThreadStatus,
     /// The message id of the turn the child was started with: the reply the
     /// result is read from, and the transcript's record that the brief went
@@ -305,6 +312,7 @@ mod tests {
             model_requested: None,
             reasoning: None,
             workspace: None,
+            subbot_id: None,
             status,
             message_id: "m-1".into(),
             sent_at: None,

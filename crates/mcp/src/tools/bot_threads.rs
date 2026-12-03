@@ -46,6 +46,14 @@ pub(super) struct CreateThreadArgs {
     /// engine refuses a device that is unknown, Cloud, a phone or offline, by
     /// name — never a silent wait for it to come back.
     device: Option<String>,
+    /// The identity the thread runs as (ADR 0046): one of the bot's subbots —
+    /// its own, a shared one, or its implicit `worker` — by id, a unique id
+    /// prefix, or its name. Omitted is the `worker`, which is what a thread
+    /// always was. The engine refuses a subbot this bot may not use, a retired
+    /// one, and one whose home is on another device, each by name; a subbot's
+    /// own model configuration decides what the thread runs, so `model` cannot
+    /// be named alongside it.
+    subbot: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -104,6 +112,7 @@ impl Tools {
                     "project": args.project,
                     "model": args.model,
                     "device": args.device,
+                    "subbot": args.subbot,
                 }),
             )
             .await?;

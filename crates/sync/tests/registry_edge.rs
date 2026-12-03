@@ -25,6 +25,7 @@ fn ts(ms: i64) -> DateTime<Utc> {
 fn chat(id: &str, device_id: &str) -> Chat {
     Chat {
         bot_chat_kind: None,
+        subbot_id: None,
         id: id.into(),
         device_id: device_id.into(),
         title: Some("live chat".into()),

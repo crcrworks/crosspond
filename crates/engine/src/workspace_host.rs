@@ -923,6 +923,93 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.delete_bot(bot_id))?)
     }
 
+    /// Every subbot row this profile knows (ADR 0046). The implicit `worker` is
+    /// not one of them: it is synthesized per bot by [`crate::subbots`] and only
+    /// becomes a row once it is configured.
+    pub fn read_subbots(&self) -> Result<Vec<zeron_proto::Subbot>, EngineError> {
+        Ok(self.read(|doc| doc.read_subbots())?)
+    }
+
+    /// One subbot row as currently known (overlay view).
+    pub fn subbot(&self, subbot_id: &str) -> Result<Option<zeron_proto::Subbot>, EngineError> {
+        Ok(self.read(|doc| doc.subbot(subbot_id))?)
+    }
+
+    /// Create (or re-assert) a subbot row. The caller owns its home directory on
+    /// the device that holds it.
+    pub fn upsert_subbot(&self, subbot: &zeron_proto::Subbot) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.upsert_subbot(subbot))?)
+    }
+
+    pub fn rename_subbot(&self, subbot_id: &str, name: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.rename_subbot(subbot_id, name))?)
+    }
+
+    /// The subbot's model configuration, written whole (`ConfigureSubbot`): the
+    /// explicit inherit-parent choice plus the binding it runs when it does not.
+    pub fn set_subbot_model(
+        &self,
+        subbot_id: &str,
+        model: &zeron_proto::SubbotModel,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_model(subbot_id, model))?)
+    }
+
+    /// What a subbot remembers between tasks (ADR 0046, amendment 2026-12-03):
+    /// the parent bot's memory, its own, or none at all.
+    pub fn set_subbot_memory(
+        &self,
+        subbot_id: &str,
+        memory: zeron_proto::SubbotMemory,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_memory(subbot_id, memory))?)
+    }
+
+    /// The shared skills a subbot may use, written whole, like a bot's.
+    pub fn set_subbot_skills(
+        &self,
+        subbot_id: &str,
+        skills: &[String],
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_skills(subbot_id, skills))?)
+    }
+
+    /// The MCP servers a subbot may use, written whole, like a bot's.
+    pub fn set_subbot_mcp_servers(
+        &self,
+        subbot_id: &str,
+        servers: &[String],
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_mcp_servers(subbot_id, servers))?)
+    }
+
+    pub fn set_subbot_read_only(
+        &self,
+        subbot_id: &str,
+        read_only: bool,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_read_only(subbot_id, read_only))?)
+    }
+
+    pub fn set_subbot_home(&self, subbot_id: &str, home: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_home(subbot_id, home))?)
+    }
+
+    /// Retire a subbot (or bring it back): the row, its home and its memory stay
+    /// as reference; a run that names it is refused by name.
+    pub fn set_subbot_done(&self, subbot_id: &str, done: bool) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_done(subbot_id, done))?)
+    }
+
+    /// Record the subbot a chat runs as (`None` = its bot's `worker`).
+    pub fn set_chat_subbot(
+        &self,
+        chat_id: &str,
+        subbot_id: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_subbot(chat_id, subbot_id))?)
+    }
+
     /// How the person runs `harness` on Cloud (Settings → Providers, Cloud):
     /// the account's choices, which every Cloud machine follows.
     pub fn cloud_agent_choices(&self, harness: HarnessId) -> zeron_doc::CloudAgentChoices {
@@ -1379,6 +1466,7 @@ impl WorkspaceHost {
                 bot_chat_kind: claimed_by
                     .as_ref()
                     .map(|_| zeron_proto::BotChatKind::Chat),
+                subbot_id: None,
                 title_auto: None,
             })
         })?;

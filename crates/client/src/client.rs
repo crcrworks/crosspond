@@ -993,6 +993,7 @@ impl Client {
         };
         let chat = Chat {
             bot_chat_kind: None,
+            subbot_id: None,
             id,
             device_id,
             title: new.title.filter(|t| !t.trim().is_empty()),

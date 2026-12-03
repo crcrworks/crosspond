@@ -1,0 +1,1100 @@
+//! Subbots, end to end (ADR 0046, issue #239): the entity and its lifecycle —
+//! creating, listing and configuring them, the implicit `worker` every bot has,
+//! what a run of one actually reads and writes, and what retiring one means.
+//!
+//! These run against a real `EngineCore` (registry, doc host, sessions, the turn
+//! queue and the thread supervisor) over the in-memory IPC transport, with a
+//! scripted harness that records every request it runs, so every assertion goes
+//! through the same code a client's call would.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::json;
+
+use zeron_engine::HarnessRegistry;
+use zeron_engine::EngineCore;
+use zeron_engine::bot_threads::Timing as ThreadTiming;
+use zeron_engine::bot_turns::Timing as TurnTiming;
+use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_proto::{
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+};
+use zeron_rpc::methods;
+
+/// Records every prompt and request, and answers at once.
+struct Recorder {
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+}
+
+#[async_trait]
+impl Harness for Recorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![
+            Model {
+                default: true,
+                id: "mock-1".into(),
+                label: "Mock 1".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+                options: vec![],
+            },
+            Model {
+                default: false,
+                id: "mock-narrow".into(),
+                label: "Mock narrow".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Minimal],
+                options: vec![],
+            },
+        ])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.requests.lock().unwrap().push(request);
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "noted".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("subbot-session".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
+
+struct Rig {
+    core: EngineCore,
+    requests: Arc<Mutex<Vec<RunRequest>>>,
+}
+
+impl Rig {
+    fn new(dir: &std::path::Path) -> Self {
+        let requests: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(Recorder {
+            requests: requests.clone(),
+        }));
+        let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
+            .expect("engine core assembles");
+        core.sessions.set_no_ipc_port();
+        // Seconds of default waiting would make these tests slow; the machinery
+        // is the same, only tighter.
+        if let Some(turns) = core.doc_host.bot_turns() {
+            turns.set_timing(TurnTiming {
+                tick: Duration::from_millis(50),
+                retry: Duration::from_millis(20),
+            });
+        }
+        if let Some(threads) = core.doc_host.bot_threads() {
+            threads.set_timing(ThreadTiming {
+                tick: Duration::from_millis(50),
+                retry: Duration::from_millis(20),
+            });
+        }
+        Self { core, requests }
+    }
+
+    async fn rpc(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        zeron_rpc::memory_client(self.core.rpc_service())
+            .call(method, params)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// A bot with its conversation, as a client makes one.
+    async fn bot(&self, id: &str, name: &str) -> String {
+        let chat_id = format!("{id}-chat");
+        self.rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": id,
+                "name": name,
+                "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" },
+                "conversationChatId": chat_id,
+            }),
+        )
+        .await
+        .expect("createBot");
+        self.rpc(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "deviceId": self.core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+        self.core
+            .workspace
+            .rename_chat(&chat_id, name)
+            .expect("pre-title so no title run starts");
+        chat_id
+    }
+
+    /// The bot's own instructions, in the file its runs read.
+    fn write_instructions(&self, bot_id: &str, text: &str) {
+        let home = self.home_of(bot_id);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("BOTS.md"), text).unwrap();
+    }
+
+    /// The folder a bot or subbot's row says holds it.
+    fn home_of(&self, id: &str) -> std::path::PathBuf {
+        if let Some(row) = self.core.workspace.subbot(id).expect("the subbot row") {
+            return std::path::PathBuf::from(row.home.expect("the subbot's home"));
+        }
+        std::path::PathBuf::from(
+            self.core
+                .workspace
+                .bot(id)
+                .expect("the bot row")
+                .expect("the bot")
+                .home
+                .expect("the bot's home"),
+        )
+    }
+
+    async fn create_subbot(&self, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.rpc(methods::CREATE_SUBBOT, params).await
+    }
+
+    async fn spawn(&self, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.rpc(methods::SPAWN_BOT_THREAD, params).await
+    }
+
+    async fn subbots(&self, bot_id: Option<&str>) -> Vec<serde_json::Value> {
+        let params = match bot_id {
+            Some(bot_id) => json!({ "botId": bot_id }),
+            None => json!({}),
+        };
+        let listed = self.rpc(methods::LIST_SUBBOTS, params).await.expect("listSubbots");
+        listed["subbots"].as_array().cloned().unwrap_or_default()
+    }
+
+    fn ran(&self) -> Vec<RunRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    /// The last run whose prompt carried `needle` (the brief, or an
+    /// instruction), so a test can say which run it means.
+    ///
+    /// A finished thread reports into its bot's conversation, and that turn's
+    /// prompt quotes the thread's title — the same words the brief carries. Those
+    /// turns are the bot's own conversation ("you are the one they are talking
+    /// to"), so they are skipped: a test asking which run a *thread* is means the
+    /// thread's own run.
+    fn run_containing(&self, needle: &str) -> RunRequest {
+        self.ran()
+            .into_iter()
+            .filter(|request| request.prompt.contains(needle))
+            .filter(|request| {
+                !request
+                    .prompt
+                    .contains("This is your own conversation with your person")
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("no run carried {needle}: {:?}", self.ran()))
+    }
+
+    async fn wait_for(&self, what: &str, mut ready: impl FnMut(&Rig) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !ready(self) {
+            if tokio::time::Instant::now() >= deadline {
+                panic!(
+                    "timed out waiting: {what}\nrequests: {:?}",
+                    self.ran()
+                        .iter()
+                        .map(|request| request.prompt.clone())
+                        .collect::<Vec<_>>()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+}
+
+/// The `worker` is implicit: every bot has one, no bot has to have a row for
+/// it, and a bot that was made before subbots existed still reports one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_bot_has_a_worker_without_a_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot("ada", "Ada").await;
+    let _ = chat;
+    assert!(
+        rig.core.workspace.read_subbots().unwrap().is_empty(),
+        "an unconfigured bot writes no subbot row"
+    );
+
+    let listed = rig.subbots(Some("ada")).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let worker = &listed[0];
+    assert_eq!(worker["name"], json!("worker"));
+    assert_eq!(worker["id"], json!("ada:worker"));
+    assert_eq!(worker["scope"], json!("own"));
+    assert_eq!(worker["ownerBotId"], json!("ada"));
+    assert_eq!(worker["model"]["inheritParent"], json!(true));
+    assert_eq!(worker["readOnly"], json!(false));
+    assert!(worker.get("doneAt").is_none(), "{worker}");
+
+    // Every listing (no botId) holds rows only: the worker is synthesized, not
+    // stored, so the app's table of subbots does not grow one per bot.
+    let rows = rig.subbots(None).await;
+    assert!(rows.is_empty(), "{rows:?}");
+    rig.core.shutdown().await;
+}
+
+/// A thread that names no subbot runs as it always did: the bot's own folder,
+/// the bot's own prompt, and no row saying otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_that_names_no_subbot_is_the_worker_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot("ada", "Ada").await;
+    rig.write_instructions("ada", "Be terse about ponds.");
+
+    let spawned = rig
+        .spawn(json!({ "botId": "ada", "brief": "tidy the pond notes" }))
+        .await
+        .expect("spawnBotThread");
+    assert!(spawned.get("subbotId").is_none(), "{spawned}");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert!(
+        row.subbot_id.is_none(),
+        "a thread that names no subbot writes none"
+    );
+
+    // Naming the worker outright is the same run, not a second kind of one.
+    let named = rig
+        .spawn(json!({
+            "botId": "ada",
+            "brief": "tidy the shed notes",
+            "subbot": "worker",
+        }))
+        .await
+        .expect("spawn as the worker");
+    assert!(named.get("subbotId").is_none(), "{named}");
+
+    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    for (brief, worker) in [
+        ("tidy the pond notes", rig.run_containing("tidy the pond notes")),
+        ("tidy the shed notes", rig.run_containing("tidy the shed notes")),
+    ] {
+        assert!(worker.prompt.contains("You are Ada, a Crosspond bot"), "{brief}");
+        // A bot's thread reads its memory, not its `BOTS.md` (ADR 0004) — the
+        // worker is the bot, so that is still what its threads see. A subbot
+        // that is not the bot has no conversation to read its instructions in,
+        // and gets them here (the next test).
+        assert!(!worker.prompt.contains("Be terse about ponds."), "{brief}");
+        assert_eq!(
+            worker.cwd,
+            rig.home_of("ada").to_string_lossy(),
+            "{brief}: the worker works in the bot's own folder"
+        );
+    }
+    let _ = chat;
+    rig.core.shutdown().await;
+}
+
+/// An `own` subbot is an identity of its own: its own folder, its own
+/// instructions and memory, and a model configuration that follows its parent
+/// until somebody says otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_own_subbot_runs_in_its_own_home_with_its_own_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.write_instructions("ada", "Be terse about ponds.");
+
+    let created = rig
+        .create_subbot(json!({
+            "subbotId": "ada-reviewer",
+            "name": "reviewer",
+            "scope": "own",
+            "ownerBotId": "ada",
+            "model": { "inheritParent": false, "binding": { "harness": "mock", "model": "mock-narrow" } },
+            "readOnly": true,
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(created["scope"], json!("own"));
+    assert_eq!(created["ownerBotId"], json!("ada"));
+    assert_eq!(created["deviceId"], json!(rig.core.device_id));
+    assert_eq!(created["readOnly"], json!(true));
+    assert_eq!(created["model"]["binding"]["model"], json!("mock-narrow"));
+    // Its home is bot-shaped, made when the row is: `BOTS.md`, `MEMORY.md` and
+    // `memory/` are plain files there, exactly like a bot's.
+    let home = rig.home_of("ada-reviewer");
+    assert_eq!(created["home"], json!(home.to_string_lossy()), "{created}");
+    for file in ["BOTS.md", "MEMORY.md"] {
+        assert!(home.join(file).is_file(), "{file} is made with the subbot");
+    }
+    assert!(home.join("memory").is_dir());
+
+    std::fs::write(home.join("BOTS.md"), "Review the diff, never the author.").unwrap();
+    let listed = rig.subbots(Some("ada")).await;
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(listed[0]["name"], json!("worker"));
+    assert_eq!(listed[1]["name"], json!("reviewer"));
+
+    let spawned = rig
+        .spawn(json!({
+            "botId": "ada",
+            "brief": "review the parser fix",
+            "subbot": "reviewer",
+        }))
+        .await
+        .expect("spawn as the reviewer");
+    assert_eq!(spawned["subbotId"], json!("ada-reviewer"));
+    assert_eq!(spawned["model"], json!("mock-narrow"));
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(row.subbot_id.as_deref(), Some("ada-reviewer"));
+    assert_eq!(row.bot_id.as_deref(), Some("ada"), "still the bot's thread");
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(zeron_engine::bots::BotStore::home_cwd("ada-reviewer").as_str()),
+        "the subbot's own folder, not the bot's"
+    );
+
+    rig.wait_for("the subbot's thread ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("review the parser fix"))
+    })
+    .await;
+    let run = rig.run_containing("review the parser fix");
+    assert!(run.prompt.contains("You are reviewer, a Crosspond bot"), "{}", run.prompt);
+    assert!(
+        run.prompt.contains("Review the diff, never the author."),
+        "the subbot's own instructions: {}",
+        run.prompt
+    );
+    assert!(
+        !run.prompt.contains("Be terse about ponds."),
+        "the bot's instructions are not the subbot's: {}",
+        run.prompt
+    );
+    assert_eq!(run.model.as_deref(), Some("mock-narrow"));
+    assert_eq!(
+        run.cwd,
+        rig.home_of("ada-reviewer").to_string_lossy(),
+        "the subbot's run expands its home-relative folder on the host"
+    );
+    rig.core.shutdown().await;
+}
+
+/// A shared subbot answers for every bot that binds it, with one identity and
+/// one memory; a bot's own answers for that bot alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_subbot_serves_every_bot_and_an_own_one_serves_its_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada = rig.bot("ada", "Ada").await;
+    let _bo = rig.bot("bo", "Bo").await;
+
+    let shared = rig
+        .create_subbot(json!({
+            "subbotId": "auditor",
+            "name": "auditor",
+            "scope": "shared",
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(shared["scope"], json!("shared"));
+    assert!(shared.get("ownerBotId").is_none(), "{shared}");
+
+    for bot in ["ada", "bo"] {
+        let names: Vec<String> = rig
+            .subbots(Some(bot))
+            .await
+            .iter()
+            .map(|row| row["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(names, vec!["worker".to_string(), "auditor".to_string()], "{bot}");
+    }
+    let rows = rig.subbots(None).await;
+    let listed: Vec<&str> = rows
+        .iter()
+        .map(|row| row["id"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        listed,
+        vec!["auditor"],
+        "the row listing holds no synthesized worker"
+    );
+
+    rig.create_subbot(json!({
+        "subbotId": "ada-reviewer",
+        "name": "reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+    }))
+    .await
+    .expect("ada's own");
+
+    // Bo may run the shared one and not Ada's own — refused by name, never
+    // quietly swapped for the worker.
+    rig.spawn(json!({ "botId": "bo", "brief": "audit the sync loop", "subbot": "auditor" }))
+        .await
+        .expect("bo runs the shared subbot");
+    let refused = rig
+        .spawn(json!({ "botId": "bo", "brief": "look at the parser", "subbot": "reviewer" }))
+        .await
+        .expect_err("another bot's own subbot");
+    assert!(refused.contains("reviewer") && refused.contains("ada"), "{refused}");
+    rig.wait_for("the shared subbot's thread ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("audit the sync loop"))
+    })
+    .await;
+    rig.core.shutdown().await;
+}
+
+/// Memory follows the actor (acceptance #3): a worker's writes land in the
+/// bot's memory, a subbot's in its own, and a search from a thread finds the
+/// one it runs as.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_writes_follow_the_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-reviewer",
+        "name": "reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "memory": "own",
+    }))
+    .await
+    .expect("createSubbot");
+
+    // An `own` subbot keeps its own memory, in the folder it works in.
+    let bot_home = rig.home_of("ada");
+    let subbot_home = rig.home_of("ada-reviewer");
+    std::fs::write(bot_home.join("memory/pond.md"), "# Pond\nThe bot's own pond.\n").unwrap();
+    std::fs::write(subbot_home.join("memory/pond.md"), "# Pond\nThe reviewer's pond.\n").unwrap();
+
+    let worker_thread = rig
+        .spawn(json!({ "botId": "ada", "brief": "tidy the pond notes" }))
+        .await
+        .expect("spawn as the worker");
+    let subbot_thread = rig
+        .spawn(json!({ "botId": "ada", "brief": "review the pond notes", "subbot": "reviewer" }))
+        .await
+        .expect("spawn as the reviewer");
+    let worker_chat = worker_thread["childChatId"].as_str().unwrap().to_string();
+    let subbot_chat = subbot_thread["childChatId"].as_str().unwrap().to_string();
+
+    rig.wait_for("both threads ran", |rig| rig.ran().len() >= 2).await;
+    assert_eq!(
+        rig.run_containing("tidy the pond notes").cwd,
+        rig.home_of("ada").to_string_lossy(),
+        "the worker works in the bot's folder, where the bot's memory lives"
+    );
+    assert_eq!(
+        rig.run_containing("review the pond notes").cwd,
+        rig.home_of("ada-reviewer").to_string_lossy(),
+        "the reviewer works in its own folder, where its memory lives"
+    );
+    let _ = worker_chat;
+
+    // A search from each thread reads the memory of the identity it runs as.
+    let found = rig
+        .rpc(
+            methods::MEMORY_SEARCH,
+            json!({ "botId": "ada-reviewer", "query": "pond" }),
+        )
+        .await
+        .expect("the reviewer's search");
+    let hits = found["hits"].as_array().cloned().unwrap_or_default();
+    assert_eq!(hits.len(), 1, "{found}");
+    assert_eq!(hits[0]["botId"], json!("ada-reviewer"));
+    assert!(
+        hits[0]["snippet"].as_str().unwrap().contains("reviewer's pond"),
+        "{found}"
+    );
+    // The bot's own memory is where the worker's writes went, and it is still
+    // the bot's: one folder each, no crossover.
+    let bots = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "ada", "query": "pond" }))
+        .await
+        .expect("the bot's search");
+    let hits = bots["hits"].as_array().cloned().unwrap_or_default();
+    assert_eq!(hits.len(), 1, "{bots}");
+    assert!(
+        hits[0]["snippet"].as_str().unwrap().contains("bot's own pond"),
+        "{bots}"
+    );
+    // The worker searches as its bot, because it *is* its bot's memory.
+    let worker = rig
+        .rpc(
+            methods::MEMORY_SEARCH,
+            json!({ "botId": "ada:worker", "query": "pond" }),
+        )
+        .await
+        .expect("the worker's search");
+    assert_eq!(worker["hits"], bots["hits"]);
+    let _ = (worker_chat, subbot_chat);
+    rig.core.shutdown().await;
+}
+
+/// Memory policy is part of the definition (ADR 0046, amendment 2026-12-03):
+/// the `worker` inherits the bot's memory, an `own` subbot keeps its own — with
+/// site knowledge filed per bot when it is shared — and a reviewer-type subbot
+/// keeps none, which a search says by name instead of answering with an empty
+/// list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_policy_decides_what_a_subbot_remembers() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    let bot_home = rig.home_of("ada");
+    std::fs::write(
+        bot_home.join("MEMORY.md"),
+        "# Memory\n\n- pond.md: the pond the bot tends.\n",
+    )
+    .unwrap();
+    std::fs::write(bot_home.join("memory/pond.md"), "# Pond\nThe bot's own pond.\n").unwrap();
+
+    // Inheriting is the default: a subbot nobody configured remembers with the
+    // bot, reading the same index any thread of the bot reads.
+    let drafter = rig
+        .create_subbot(json!({
+            "subbotId": "ada-drafter",
+            "name": "drafter",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(drafter["memory"], json!("inherit"), "{drafter}");
+
+    // An own memory and a retired one, born beside it.
+    let implementer = rig
+        .create_subbot(json!({
+            "subbotId": "ada-implementer",
+            "name": "implementer",
+            "scope": "shared",
+            "memory": "own",
+            "readOnly": false,
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(implementer["memory"], json!("own"), "{implementer}");
+    let critic = rig
+        .create_subbot(json!({
+            "subbotId": "ada-critic",
+            "name": "critic",
+            "scope": "own",
+            "ownerBotId": "ada",
+            "memory": "off",
+            "readOnly": true,
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(critic["memory"], json!("off"), "{critic}");
+
+    // A run that keeps no memory has no index on disk to be invited by: its
+    // home holds its instructions and nothing that says "write here".
+    let critic_home = rig.home_of("ada-critic");
+    assert!(critic_home.join("BOTS.md").exists(), "its instructions are there");
+    assert!(
+        !critic_home.join("MEMORY.md").exists(),
+        "a reviewer-type subbot's home has no memory index: {:?}",
+        std::fs::read_dir(&critic_home)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name())
+            .collect::<Vec<_>>()
+    );
+    assert!(!critic_home.join("memory").exists());
+
+    for (brief, subbot) in [
+        ("draft the pond notes", "drafter"),
+        ("implement the pond notes", "implementer"),
+        ("review the pond notes", "critic"),
+    ] {
+        rig.spawn(json!({ "botId": "ada", "brief": brief, "subbot": subbot }))
+            .await
+            .expect("spawn");
+    }
+    rig.wait_for("all three threads ran", |rig| rig.ran().len() >= 3).await;
+
+    // Inheriting: the bot's index reaches the run, and the site-knowledge split
+    // is not imposed — the memory is simply the bot's.
+    let inherited = rig.run_containing("draft the pond notes");
+    assert!(
+        inherited.prompt.contains("the pond the bot tends"),
+        "an inheriting subbot reads its parent bot's memory index"
+    );
+    assert!(
+        !inherited.prompt.contains("`ada/`")
+            && !inherited.prompt.contains("is that bot's, not yours"),
+        "an own subbot of one bot has nowhere else to travel: no per-bot split"
+    );
+    // Own + shared: the craft is its own, the site knowledge is the bot's, and
+    // the prompt says where each goes.
+    let own = rig.run_containing("implement the pond notes");
+    assert!(
+        !own.prompt.contains("the pond the bot tends"),
+        "an own subbot does not read the bot's index"
+    );
+    assert!(
+        own.prompt.contains("is that bot's, not yours") && own.prompt.contains("`ada/`"),
+        "a shared own subbot files what it learns about a bot under that bot: {}",
+        own.prompt
+    );
+    // Off: told plainly, not left to read as an empty memory.
+    let off = rig.run_containing("review the pond notes");
+    assert!(
+        off.prompt.contains("You keep no memory between tasks"),
+        "a reviewer-type subbot is told it keeps none: {}",
+        off.prompt
+    );
+    assert!(!off.prompt.contains("the pond the bot tends"), "{off:?}", off = off.prompt);
+    assert!(
+        !off.prompt.contains("**Write while you work.**"),
+        "and nothing tells it to write memory it does not keep"
+    );
+
+    // A search answers for the policy, not for whatever folder the id has.
+    let bot = rig
+        .rpc(methods::MEMORY_SEARCH, json!({ "botId": "ada", "query": "pond" }))
+        .await
+        .expect("the bot's search");
+    let inherited_hits = rig
+        .rpc(
+            methods::MEMORY_SEARCH,
+            json!({ "botId": "ada-drafter", "query": "pond" }),
+        )
+        .await
+        .expect("the inheriting subbot's search");
+    assert_eq!(inherited_hits["hits"], bot["hits"], "inherited memory is the bot's");
+    let refused = rig
+        .rpc(
+            methods::MEMORY_SEARCH,
+            json!({ "botId": "ada-critic", "query": "pond" }),
+        )
+        .await
+        .expect_err("a subbot that keeps no memory refuses a search");
+    assert!(refused.contains("critic"), "{refused}");
+    assert!(refused.contains("keeps no memory"), "{refused}");
+    rig.core.shutdown().await;
+}
+
+/// Done is a lifecycle, not a delete: the row, its home and its memory stay as
+/// reference, nothing new starts under it, and the `worker` cannot be retired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_done_subbot_is_kept_as_reference_and_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-reviewer",
+        "name": "reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+    }))
+    .await
+    .expect("createSubbot");
+
+    let done = rig
+        .rpc(methods::SET_SUBBOT_DONE, json!({ "subbotId": "ada-reviewer", "done": true }))
+        .await
+        .expect("setSubbotDone");
+    assert!(done["doneAt"].is_string(), "{done}");
+
+    // Kept: the row is listed, and its folder and memory are still readable.
+    let listed = rig.subbots(Some("ada")).await;
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(listed[1]["doneAt"], done["doneAt"]);
+    let home = rig.home_of("ada-reviewer");
+    assert!(home.join("BOTS.md").is_file(), "a done subbot keeps its home");
+
+    // Refused by name, never replaced by the worker.
+    let refused = rig
+        .spawn(json!({ "botId": "ada", "brief": "review the fix", "subbot": "reviewer" }))
+        .await
+        .expect_err("a done subbot starts nothing");
+    assert!(
+        refused.contains("reviewer") && refused.contains("done"),
+        "{refused}"
+    );
+
+    // Its own work still runs: bringing it back is one call, and the identity
+    // it had is the identity it has.
+    rig.rpc(methods::SET_SUBBOT_DONE, json!({ "subbotId": "ada-reviewer", "done": false }))
+        .await
+        .expect("back");
+    rig.spawn(json!({ "botId": "ada", "brief": "review it again", "subbot": "reviewer" }))
+        .await
+        .expect("a live subbot runs");
+
+    // The worker is what a thread that names nothing runs, so it is never done.
+    let refused = rig
+        .rpc(methods::SET_SUBBOT_DONE, json!({ "subbotId": "ada:worker", "done": true }))
+        .await
+        .expect_err("the worker stays");
+    assert!(refused.contains("worker"), "{refused}");
+    rig.core.shutdown().await;
+}
+
+/// The worker follows its bot until it is configured, and configuration is the
+/// explicit choice the ADR asks for: inherit the parent, or name a model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_configured_worker_keeps_its_bots_home_and_capability() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+
+    let configured = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({
+                "subbotId": "ada:worker",
+                "model": { "inheritParent": false, "binding": { "harness": "mock", "model": "mock-narrow" } },
+            }),
+        )
+        .await
+        .expect("configure the worker");
+    assert_eq!(configured["id"], json!("ada:worker"));
+    assert_eq!(configured["model"]["binding"]["model"], json!("mock-narrow"));
+
+    let spawned = rig
+        .spawn(json!({ "botId": "ada", "brief": "tidy the shed notes", "subbot": "worker" }))
+        .await
+        .expect("spawn as the configured worker");
+    assert_eq!(spawned["model"], json!("mock-narrow"));
+    rig.wait_for("the worker ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("tidy the shed notes"))
+    })
+    .await;
+    let run = rig.run_containing("tidy the shed notes");
+    assert!(run.prompt.contains("You are Ada, a Crosspond bot"), "{}", run.prompt);
+    assert_eq!(
+        run.cwd,
+        rig.home_of("ada").to_string_lossy(),
+        "the worker still works in its bot's folder"
+    );
+
+    // A worker's skills and MCP servers are its bot's: naming them here would
+    // write a list nothing reads.
+    let refused = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada:worker", "skills": [] }),
+        )
+        .await
+        .expect_err("the worker's skills are the bot's");
+    assert!(refused.contains("worker") && refused.contains("SetBotSkills"), "{refused}");
+    rig.core.shutdown().await;
+}
+
+/// Every refusal names what was refused: an id a bot already uses, the
+/// reserved `worker`, an unknown or ambiguous subbot, and a model
+/// configuration with no model in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creation_and_configuration_refuse_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+
+    let reserved = rig
+        .create_subbot(json!({
+            "subbotId": "ada-worker",
+            "name": "worker",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect_err("the worker name is reserved");
+    assert!(reserved.contains("worker"), "{reserved}");
+
+    let collision = rig
+        .create_subbot(json!({
+            "subbotId": "ada",
+            "name": "twin",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect_err("a bot's id is a bot-shaped folder too");
+    assert!(collision.contains("ada"), "{collision}");
+
+    let ownerless = rig
+        .create_subbot(json!({ "subbotId": "nobody", "name": "nobody", "scope": "own" }))
+        .await
+        .expect_err("an own subbot names its bot");
+    assert!(ownerless.contains("ownerBotId"), "{ownerless}");
+
+    let unmoored = rig
+        .create_subbot(json!({
+            "subbotId": "floating",
+            "name": "floating",
+            "scope": "shared",
+            "model": { "inheritParent": false },
+        }))
+        .await
+        .expect_err("a model configuration must name a model");
+    assert!(unmoored.contains("names no model"), "{unmoored}");
+
+    let unknown = rig
+        .spawn(json!({ "botId": "ada", "brief": "do the thing", "subbot": "ghost" }))
+        .await
+        .expect_err("no such subbot");
+    assert!(unknown.contains("ghost"), "{unknown}");
+
+    // A purpose label and a subbot decide different things about a run; naming
+    // both is refused rather than one silently winning.
+    rig.create_subbot(json!({
+        "subbotId": "ada-reviewer",
+        "name": "reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+    }))
+    .await
+    .expect("createSubbot");
+    let both = rig
+        .spawn(json!({
+            "botId": "ada",
+            "brief": "review the fix",
+            "subbot": "reviewer",
+            "model": "review",
+        }))
+        .await
+        .expect_err("a subbot decides its own model");
+    assert!(both.contains("reviewer"), "{both}");
+
+    // The worker is the bot: a memory policy on it would be a second memory for
+    // the same identity, so it is refused by name — while `inherit`, which is
+    // what it already does, is accepted as a no-op.
+    let second_memory = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada:worker", "memory": "own" }),
+        )
+        .await
+        .expect_err("the worker remembers with its bot");
+    assert!(second_memory.contains("worker"), "{second_memory}");
+    assert!(second_memory.contains("remembers with its bot"), "{second_memory}");
+    let unchanged = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada:worker", "memory": "inherit" }),
+        )
+        .await
+        .expect("inheriting is what the worker already does");
+    assert_eq!(unchanged["memory"], json!("inherit"), "{unchanged}");
+
+    rig.core.shutdown().await;
+}
+
+/// `readOnly` is a capability, not a label: a run that resolves to a read-only
+/// subbot executes read-only, whether the thread was spawned as it or runs as a
+/// `worker` that was narrowed — and the chat row it runs under says so too, so a
+/// steer rebuilt from the row is narrowed with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_subbot_runs_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-reviewer",
+        "name": "reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "readOnly": true,
+    }))
+    .await
+    .expect("createSubbot");
+
+    let spawned = rig
+        .spawn(json!({ "botId": "ada", "brief": "review the fix", "subbot": "reviewer" }))
+        .await
+        .expect("spawn as the reviewer");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(
+        row.config.expect("the child's config").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "a read-only subbot's thread is born read-only"
+    );
+
+    rig.wait_for("the reviewer ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("review the fix"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("review the fix").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "the run itself is narrowed, not just the row"
+    );
+
+    // The bot's own threads are untouched: naming no subbot still runs with the
+    // bot's workspace-write sandbox.
+    rig.spawn(json!({ "botId": "ada", "brief": "tidy the pond notes" }))
+        .await
+        .expect("spawn as the worker");
+    rig.wait_for("the worker ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("tidy the pond notes"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("tidy the pond notes").sandbox,
+        zeron_proto::SandboxLevel::WorkspaceWrite,
+        "an ordinary thread keeps the bot's sandbox"
+    );
+
+    // A `worker` configured read-only narrows what the bot's threads run, since
+    // the worker is what a thread that names nothing runs.
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({ "subbotId": "ada:worker", "readOnly": true }),
+    )
+    .await
+    .expect("narrow the worker");
+    rig.spawn(json!({ "botId": "ada", "brief": "sweep the shed notes" }))
+        .await
+        .expect("spawn as the configured worker");
+    rig.wait_for("the configured worker ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("sweep the shed notes"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("sweep the shed notes").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "a read-only worker narrows its threads too"
+    );
+
+    // Nothing that reaches the chat widens it again: the dispatch clamp is the
+    // invariant, not the row the thread was born with.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "setChatConfig",
+            "chatId": child,
+            "config": { "harness": "mock", "sandbox": "danger-full-access" },
+        }),
+    )
+    .await
+    .expect("loosen the chat row");
+    rig.spawn(json!({ "botId": "ada", "brief": "review it once more", "subbot": "reviewer" }))
+        .await
+        .expect("spawn again");
+    rig.wait_for("the reviewer ran again", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("review it once more"))
+    })
+    .await;
+    assert_eq!(
+        rig.run_containing("review it once more").sandbox,
+        zeron_proto::SandboxLevel::ReadOnly,
+        "a loosened row does not loosen the run"
+    );
+    rig.core.shutdown().await;
+}
+
+/// A bot's `worker` cannot be renamed: its id and reserved name are what a
+/// thread that names nothing resolves to, so a rename would split the identity
+/// into a phantom row sharing the bot's home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_cannot_be_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+
+    let refused = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada:worker", "name": "helper" }),
+        )
+        .await
+        .expect_err("the worker keeps its name");
+    assert!(refused.contains("worker"), "{refused}");
+    assert!(refused.contains("keeps its name"), "{refused}");
+
+    // Still one worker, still `ada:worker`, and nothing phantom was written.
+    let listed = rig.subbots(Some("ada")).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"], json!("ada:worker"));
+    assert_eq!(listed[0]["name"], json!("worker"));
+    assert!(
+        rig.core.workspace.subbot("ada:worker").unwrap().is_none(),
+        "a refused rename leaves no row behind"
+    );
+    // And the worker still answers by its own name.
+    rig.spawn(json!({ "botId": "ada", "brief": "tidy the pond notes", "subbot": "worker" }))
+        .await
+        .expect("the worker still runs");
+    rig.core.shutdown().await;
+}
+
+/// A bot may not be made on a subbot's id either: both are bot-shaped folders
+/// under one root, keyed by the same id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_cannot_take_a_subbots_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({ "subbotId": "ghost", "name": "ghost", "scope": "shared" }))
+        .await
+        .expect("createSubbot");
+
+    let refused = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({
+                "botId": "ghost",
+                "name": "Ghost",
+                "backend": { "harness": "mock", "model": "mock-1" },
+            }),
+        )
+        .await
+        .expect_err("a subbot's id is taken");
+    assert!(refused.contains("ghost"), "{refused}");
+    assert!(rig.core.workspace.bot("ghost").unwrap().is_none());
+
+    // A subbot's id may not be shaped like a bot's worker either.
+    let reserved_shape = rig
+        .create_subbot(json!({ "subbotId": "bob:worker", "name": "bob", "scope": "shared" }))
+        .await
+        .expect_err("the worker's id shape is reserved");
+    assert!(reserved_shape.contains("worker"), "{reserved_shape}");
+    rig.core.shutdown().await;
+}

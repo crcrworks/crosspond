@@ -369,6 +369,14 @@ pub struct Chat {
         deserialize_with = "lenient_bot_chat_kind"
     )]
     pub bot_chat_kind: Option<BotChatKind>,
+    /// The subbot this chat runs as an actor (ADR 0046), when one more
+    /// specific than the bot's default `worker` was named at birth. Absent
+    /// reads as the bot's `worker` — today's plain thread execution — and on
+    /// every row written before subbots existed, so nothing is rewritten on
+    /// upgrade. The row is what lets a thread placed on another device resolve
+    /// the same actor there; the identity itself lives on the subbot's row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subbot_id: Option<String>,
     /// Whether the engine made this chat's title itself rather than a person
     /// (the placeholder a bot's additional chat is made with, "Ada 2").
     /// `Some(true)`: the auto-titler may replace it once the chat has content,

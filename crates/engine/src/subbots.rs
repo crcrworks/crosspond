@@ -1,0 +1,388 @@
+//! Subbots: the identity a bot's thread runs as (ADR 0046, issue #239).
+//!
+//! A subbot is a bot entity that never talks to the person — it acts in
+//! threads, speaking to other bots. The engine keeps its two executors (a bot
+//! and a chat); a subbot adds no scheduler, queue or state machine. It is
+//! identity and configuration, resolved into a run the same way a bot's
+//! identity already is:
+//!
+//! - **Every bot has a `worker`**, synthesized by [`Subbot::worker`] and never
+//!   a row of its own unless somebody configures it. Its home is the parent
+//!   bot's, it inherits the parent's model and capability, and a chat that
+//!   names no other subbot runs it — which is exactly what a plain bot thread
+//!   already was, so an unconfigured bot behaves as it did before.
+//! - **A chat carries the subbot it runs as** ([`zeron_proto::Chat::subbot_id`]),
+//!   absent meaning the bot's `worker`. That row is what a thread placed on
+//!   another device resolves its actor from ([`resolve_chat`]).
+//! - **Refusals are by name.** A run that names a subbot this bot may not use,
+//!   a retired one, or one whose model configuration names no model is refused
+//!   with the name in the error — never a silent fallback to `worker`.
+//!
+//! A subbot's home is bot-shaped and lives in the same root as the bots'
+//! (`{data}/bots/<id>`): `BOTS.md` (instructions), `MEMORY.md` (the index) and
+//! `memory/` (the knowledge). The memory index, the home-relative chat cwd and
+//! the skill sync therefore work for a subbot unchanged, and a subbot id may not
+//! collide with a bot id's folder (refused when the row is made).
+//!
+//! The parent bot stays the ceiling. A subbot's skills and MCP servers are
+//! intersected with the acting bot's ([`Subbot::skills_for`],
+//! [`Subbot::mcp_servers_for`]) so a shared subbot can never reach past the bot
+//! it runs for, and a read-only subbot's runs are clamped to
+//! `SandboxLevel::ReadOnly` at every dispatch (`DocHost::harness_for_turn`), so
+//! the capability is enforced rather than described.
+
+use std::path::PathBuf;
+
+use zeron_proto::{Bot, BotBinding, Subbot, WORKER_NAME};
+
+use crate::bots::BotStore;
+use crate::EngineError;
+
+/// The bot's implicit `worker`, with any configuration row's overrides applied.
+///
+/// A configured worker is the same identity with a model configuration (the
+/// explicit inherit-parent choice or a concrete binding) and a capability flag
+/// on top; its home, skills and MCP servers stay the parent's — configuring the
+/// worker to have *fewer* skills than its bot would be configuring the bot.
+pub fn worker(rows: &[Subbot], bot: &Bot) -> Subbot {
+    let mut worker = Subbot::worker(bot);
+    if let Some(row) = rows.iter().find(|row| row.id == worker.id) {
+        worker.model = row.model.clone();
+        worker.read_only = row.read_only;
+        worker.updated_at = row.updated_at;
+    }
+    worker
+}
+
+/// The subbots `bot` may use: its implicit `worker` first, then its own, then
+/// the shared ones, by name.
+pub fn for_bot(rows: &[Subbot], bot: &Bot) -> Vec<Subbot> {
+    let mut out = vec![worker(rows, bot)];
+    for row in rows.iter().filter(|row| !row.is_worker() && row.serves(&bot.id)) {
+        out.push(row.clone());
+    }
+    out[1..].sort_by(|a, b| {
+        (a.scope != zeron_proto::SubbotScope::Own)
+            .cmp(&(b.scope != zeron_proto::SubbotScope::Own))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// Resolve the subbot a caller named (`None` = the bot's `worker`): by id, by a
+/// unique id prefix, by name, or by the reserved name `worker`.
+///
+/// Refused by name, never guessed: a subbot this bot may not use, one that fits
+/// several names, one that is retired, and one whose model configuration names
+/// no model. The worker is always the fallback the caller asked for by naming
+/// nothing — never what a failed lookup becomes.
+pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot, EngineError> {
+    let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
+        return Ok(worker(rows, bot));
+    };
+    let worker_row = worker(rows, bot);
+    if named == WORKER_NAME || named == worker_row.id {
+        return Ok(worker_row);
+    }
+    let visible: Vec<&Subbot> = rows.iter().filter(|row| !row.is_worker()).collect();
+    let found: Option<Subbot> = if let Some(exact) = visible.iter().find(|row| row.id == named) {
+        Some((*exact).clone())
+    } else {
+        let prefix: Vec<&Subbot> = visible.iter().copied().filter(|row| row.id.starts_with(named)).collect();
+        let by_name: Vec<&Subbot> = visible
+            .iter()
+            .copied()
+            .filter(|row| row.name.trim() == named)
+            .collect();
+        match (prefix.as_slice(), by_name.as_slice()) {
+            ([one], _) | (_, [one]) => Some((*one).clone()),
+            ([], []) => None,
+            (prefix, []) if prefix.len() > 1 => {
+                return Err(EngineError::Other(format!(
+                    "{named} fits {} subbots: {} — name one by its full id",
+                    prefix.len(),
+                    prefix
+                        .iter()
+                        .map(|row| row.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+            _ => {
+                return Err(EngineError::Other(format!(
+                    "{named} names {} subbots: {} — use the id",
+                    by_name.len(),
+                    by_name
+                        .iter()
+                        .map(|row| row.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+    };
+    let Some(subbot) = found else {
+        return Err(EngineError::Other(format!(
+            "no such subbot: {named} ({} has its worker{}; add one before naming it)",
+            bot.name.trim(),
+            if visible.is_empty() { "" } else { " and its own" }
+        )));
+    };
+    if !subbot.serves(&bot.id) {
+        return Err(EngineError::Other(match subbot.scope {
+            zeron_proto::SubbotScope::Own => format!(
+                "subbot {} belongs to {}: {} cannot run it",
+                subbot.name.trim(),
+                subbot.owner_bot_id.as_deref().unwrap_or("another bot"),
+                bot.name.trim()
+            ),
+            zeron_proto::SubbotScope::Shared => format!(
+                "subbot {} does not answer for {}",
+                subbot.name.trim(),
+                bot.name.trim()
+            ),
+        }));
+    }
+    if subbot.is_done() {
+        return Err(EngineError::Other(format!(
+            "subbot {} is done: it is kept as reference and starts no run — bind another subbot",
+            subbot.name.trim()
+        )));
+    }
+    Ok(subbot)
+}
+
+/// The subbot the chat runs as, resolved on the device that executes it: its
+/// `subbot_id`, or the bot's `worker` when it names none.
+///
+/// The block a done or misconfigured subbot raises here is what makes a placed
+/// thread's host refuse the same run its spawner would have.
+pub fn resolve_chat(rows: &[Subbot], bot: &Bot, subbot_id: Option<&str>) -> Result<Subbot, EngineError> {
+    resolve(rows, bot, subbot_id)
+}
+
+/// The binding a resolved subbot runs under, refused by name when its model
+/// configuration names neither the parent's nor its own.
+pub fn binding(subbot: &Subbot, bot: &Bot) -> Result<BotBinding, EngineError> {
+    subbot.binding(bot).cloned().ok_or_else(|| {
+        EngineError::Other(format!(
+            "subbot {} is misconfigured: it does not inherit {}'s model and names none of its own — set its model",
+            subbot.name.trim(),
+            bot.name.trim()
+        ))
+    })
+}
+
+/// The folder a run of this subbot works in when it works in no project: the
+/// worker's home is the parent bot's, every other subbot's is its own.
+pub fn home_cwd(subbot: &Subbot, bot: &Bot) -> String {
+    BotStore::home_cwd(subbot.home_owner_id(bot))
+}
+
+/// The same folder as a path on this device.
+pub fn home(store: &BotStore, subbot: &Subbot, bot: &Bot) -> PathBuf {
+    store.home(subbot.home_owner_id(bot))
+}
+
+/// Make the subbot's home (a `BOTS.md` / `MEMORY.md` starter and an empty
+/// `memory/`) when it is not there yet. The worker's is the bot's own home,
+/// already made with the bot; a distinct subbot's is made when it acts.
+pub fn ensure_home(store: &BotStore, subbot: &Subbot, bot: &Bot) -> Result<PathBuf, EngineError> {
+    store.ensure_home(subbot.home_owner_id(bot))
+}
+
+/// The identity a run of `subbot` actually uses when it acts for `bot`: the bot
+/// itself for the implicit `worker` (byte for byte — a bot that never configured
+/// a subbot runs precisely as it did before the entity existed), and the subbot
+/// otherwise.
+///
+/// The effective bot is the seam every piece of run machinery already reads: its
+/// `id` is whose home the prompt files, the cwd and the memory index come from
+/// (the parent's for the worker, the subbot's own otherwise), its `name` is what
+/// the prompt says the run is, its `backend` is the model configuration resolved
+/// for it, and its `skills` / `mcp_servers` are the clamped lists of
+/// [`Subbot::skills_for`] / [`Subbot::mcp_servers_for`]. A subbot does not gain
+/// the parent's projects twice: it may work in the bot's linked checkouts, so
+/// those ride along unchanged.
+pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
+    if subbot.is_worker() {
+        return Ok(bot.clone());
+    }
+    let backend = binding(subbot, bot)?;
+    Ok(Bot {
+        id: subbot.id.clone(),
+        name: subbot.name.clone(),
+        // The home, and every run it acts in, is on the device that holds it:
+        // the subbot's row is where this device reads that from.
+        device_id: subbot.device_id.clone(),
+        home: subbot.home.clone(),
+        backend,
+        conversation_chat_id: None,
+        projects: bot.projects.clone(),
+        skills: subbot.skills_for(bot),
+        mcp_servers: subbot.mcp_servers_for(bot),
+        created_at: subbot.created_at,
+        updated_at: subbot.updated_at,
+        archived_at: None,
+    })
+}
+
+/// The subbot a chat runs as, from its own row: `None` when the row names no
+/// subbot at all (a chat of no bot, or every chat written before subbots
+/// existed).
+pub fn of_chat(rows: &[Subbot], bot: &Bot, chat: &zeron_proto::Chat) -> Result<Option<Subbot>, EngineError> {
+    match chat.subbot_id.as_deref() {
+        None => Ok(None),
+        named => Ok(Some(resolve_chat(rows, bot, named)?)),
+    }
+}
+
+/// Whether `name` is usable as a subbot name: not empty, and not the reserved
+/// `worker` (each bot's is implicit and cannot be replaced).
+pub fn check_name(name: &str) -> Result<(), EngineError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(EngineError::Other("a subbot needs a name".into()));
+    }
+    if name == WORKER_NAME {
+        return Err(EngineError::Other(format!(
+            "{WORKER_NAME} is reserved: every bot has that subbot already, and it cannot be replaced"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use zeron_proto::{HarnessId, SubbotModel, SubbotScope};
+
+    fn bot() -> Bot {
+        Bot {
+            id: "ada".into(),
+            name: "Ada".into(),
+            device_id: "device-1".into(),
+            home: None,
+            backend: BotBinding {
+                harness: HarnessId::Mock,
+                model: Some("mock-1".into()),
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: vec!["rust".into()],
+            mcp_servers: vec!["github".into()],
+            created_at: Utc::now(),
+            updated_at: None,
+            archived_at: None,
+        }
+    }
+
+    fn subbot(id: &str, name: &str, scope: SubbotScope, owner: Option<&str>) -> Subbot {
+        Subbot {
+            id: id.into(),
+            name: name.into(),
+            scope,
+            owner_bot_id: owner.map(str::to_string),
+            device_id: "device-1".into(),
+            home: None,
+            model: SubbotModel::default(),
+            memory: zeron_proto::SubbotMemory::Inherit,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_only: false,
+            done_at: None,
+            created_at: Utc::now(),
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn naming_nothing_is_the_worker() {
+        let bot = bot();
+        let resolved = resolve(&[], &bot, None).unwrap();
+        assert!(resolved.is_worker());
+        assert_eq!(home_cwd(&resolved, &bot), BotStore::home_cwd("ada"));
+        assert_eq!(binding(&resolved, &bot).unwrap(), bot.backend);
+    }
+
+    #[test]
+    fn a_bot_sees_its_worker_its_own_and_the_shared() {
+        let bot = bot();
+        let rows = vec![
+            subbot("mine", "implementer", SubbotScope::Own, Some("ada")),
+            subbot("theirs", "reviewer", SubbotScope::Own, Some("bob")),
+            subbot("shared", "auditor", SubbotScope::Shared, None),
+        ];
+        let names: Vec<String> = for_bot(&rows, &bot)
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        // The worker, then the bot's own, then the shared ones: what a bot
+        // reaches for most, first.
+        assert_eq!(names, vec!["worker", "implementer", "auditor"]);
+        assert_eq!(resolve(&rows, &bot, Some("implementer")).unwrap().id, "mine");
+        assert_eq!(resolve(&rows, &bot, Some("auditor")).unwrap().id, "shared");
+        assert_eq!(resolve(&rows, &bot, Some("worker")).unwrap().id, "ada:worker");
+        assert_eq!(resolve(&rows, &bot, Some("ada:worker")).unwrap().id, "ada:worker");
+    }
+
+    #[test]
+    fn another_bots_own_subbot_is_refused_by_name() {
+        let bot = bot();
+        let rows = vec![subbot("theirs", "reviewer", SubbotScope::Own, Some("bob"))];
+        let error = resolve(&rows, &bot, Some("reviewer")).unwrap_err().to_string();
+        assert!(error.contains("reviewer") && error.contains("bob"), "{error}");
+    }
+
+    #[test]
+    fn a_done_subbot_is_refused_and_kept() {
+        let bot = bot();
+        let mut row = subbot("mine", "reviewer", SubbotScope::Own, Some("ada"));
+        row.done_at = Some(Utc::now());
+        let error = resolve(&[row], &bot, Some("reviewer")).unwrap_err().to_string();
+        assert!(error.contains("reviewer") && error.contains("done"), "{error}");
+    }
+
+    #[test]
+    fn a_misconfigured_model_is_refused_by_name() {
+        let bot = bot();
+        let mut row = subbot("mine", "reviewer", SubbotScope::Own, Some("ada"));
+        row.model = SubbotModel {
+            inherit_parent: false,
+            binding: None,
+        };
+        let resolved = resolve(&[row], &bot, Some("reviewer")).unwrap();
+        let error = binding(&resolved, &bot).unwrap_err().to_string();
+        assert!(error.contains("reviewer"), "{error}");
+    }
+
+    #[test]
+    fn a_configured_worker_keeps_its_parents_home_and_capability() {
+        let bot = bot();
+        let mut row = Subbot::worker(&bot);
+        row.model = SubbotModel {
+            inherit_parent: false,
+            binding: Some(BotBinding {
+                harness: HarnessId::Mock,
+                model: Some("mock-narrow".into()),
+                reasoning: None,
+            }),
+        };
+        row.read_only = true;
+        let resolved = worker(&[row], &bot);
+        assert_eq!(home_cwd(&resolved, &bot), BotStore::home_cwd("ada"));
+        assert_eq!(resolved.skills_for(&bot), bot.skills);
+        assert_eq!(binding(&resolved, &bot).unwrap().model.as_deref(), Some("mock-narrow"));
+        assert!(resolved.read_only);
+    }
+
+    #[test]
+    fn the_reserved_worker_name_cannot_be_taken() {
+        assert!(check_name("worker").is_err());
+        assert!(check_name("  ").is_err());
+        assert!(check_name("reviewer").is_ok());
+    }
+}

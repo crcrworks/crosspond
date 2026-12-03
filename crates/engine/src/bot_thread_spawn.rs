@@ -105,6 +105,7 @@ pub(crate) fn spawn_thread(
         model_requested: None,
         reasoning: binding.reasoning,
         workspace: child_workspace,
+        subbot_id: None,
         status: BotThreadStatus::Queued,
         // The message the supervisor sends under: its id is the transcript's
         // record that the brief went out, so a restart sends it once.

@@ -811,7 +811,8 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "What the thread is called in this conversation's strip. Otherwise its brief's first line." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the thread then works in that checkout instead of your home. Code work belongs in a checkout; leave it out to work here." },
                     "model": { "type": "string", "description": "One of the registered model entries (its purpose label, or its id): the thread then runs that instead of the default. Leave it out to run the default thread model when one is registered (yours, then the shared one), and your own binding when none is. An unknown label takes the default; with no default it is refused, and no other model is ever swapped in." },
-                    "device": { "type": "string", "description": "One of your person's other computers (`list_devices`, its id or name), when the work has to happen on that machine — the files are there, or the checkout is. The thread then runs there (its own worktree is made there) and its result still comes back here. Leave it out to run on this device. A device that is offline, a phone or a Cloud machine is refused now, not queued." }
+                    "device": { "type": "string", "description": "One of your person's other computers (`list_devices`, its id or name), when the work has to happen on that machine — the files are there, or the checkout is. The thread then runs there (its own worktree is made there) and its result still comes back here. Leave it out to run on this device. A device that is offline, a phone or a Cloud machine is refused now, not queued." },
+                    "subbot": { "type": "string", "description": "The identity this thread runs as: one of your subbots (its id, or its name) — your own, a shared one, or your `worker`. Leave it out to run as your `worker`, which is what a thread always was. A subbot has its own model configuration, memory and folder, and is never wider than you: an unknown subbot, one that is retired, another bot's own, and one whose home is on another device are each refused by name. A subbot decides what it runs, so name either `subbot` or `model`, not both." }
                 },
                 "required": ["brief"]
             }),
@@ -2514,6 +2515,7 @@ impl Tools {
             // chat locally from what we just wrote rather than re-reading.
             let chat = Chat {
                 bot_chat_kind: None,
+                subbot_id: None,
                 id: chat_id.clone(),
                 device_id: device_id.clone(),
                 title: args.title.clone(),

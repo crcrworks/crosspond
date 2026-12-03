@@ -35,6 +35,7 @@ pub mod run_errors;
 pub mod reply_expectation;
 pub mod skill;
 pub mod sidebar_pins;
+pub mod subbot;
 pub mod task;
 pub mod view;
 pub mod voice;
@@ -60,6 +61,9 @@ pub use preview::*;
 pub use program_status::*;
 pub use skill::{SharedSkill, MAX_SHARED_SKILL_ID, valid_shared_skill_id};
 pub use sidebar_pins::*;
+pub use subbot::{
+    Subbot, SubbotMemory, SubbotModel, SubbotScope, WORKER_ID_SEPARATOR, WORKER_NAME,
+};
 pub use task::{Task, TaskStatus, TaskThread};
 pub use workflow::{
     ChildStatus, Verdict, WorkflowArtifact, WorkflowJudgment, WorkflowRun, WorkflowScore,

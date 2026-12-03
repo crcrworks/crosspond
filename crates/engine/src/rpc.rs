@@ -70,6 +70,7 @@ mod model_registry;
 mod remote_plugins;
 mod reply_expectations;
 mod settings_bot;
+mod subbots;
 mod tasks;
 mod workflows;
 mod voice_chat;
@@ -4882,6 +4883,22 @@ impl RpcService for EngineRpc {
             methods::SET_BOT_MCP_SERVERS => {
                 self.settings_writer()?;
                 self.set_bot_mcp_servers(params)
+            }
+            // Subbots (ADR 0046, issue #239): the same surface and gate as
+            // making and configuring a bot. Listing is for everyone — a bot
+            // reads which identities its threads may run as.
+            methods::CREATE_SUBBOT => {
+                self.settings_writer()?;
+                Box::pin(self.create_subbot(params)).await
+            }
+            methods::LIST_SUBBOTS => self.list_subbots(params),
+            methods::CONFIGURE_SUBBOT => {
+                self.settings_writer()?;
+                Box::pin(self.configure_subbot(params)).await
+            }
+            methods::SET_SUBBOT_DONE => {
+                self.settings_writer()?;
+                self.set_subbot_done(params)
             }
             methods::LIST_SHARED_SKILLS => self.list_shared_skills(params),
             methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),

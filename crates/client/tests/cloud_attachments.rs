@@ -37,6 +37,7 @@ fn chat() -> Chat {
     let now = Utc::now();
     Chat {
         bot_chat_kind: None,
+        subbot_id: None,
         id: CHAT.into(),
         device_id: HOST.into(),
         title: Some("Cloud chat".into()),

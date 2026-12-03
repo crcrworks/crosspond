@@ -42,6 +42,11 @@ pub const KIND_PREFERENCES: &str = "preferences";
 /// Persistent bots ([`zeron_proto::Bot`]): identity rows whose content (the
 /// home directory's markdown) stays plain files on the owning device.
 pub const KIND_BOTS: &str = "bots";
+/// Subbots ([`zeron_proto::Subbot`], ADR 0046): identities that act in threads
+/// and never talk to the person. Same shape as a bot — the row syncs, the home
+/// directory's markdown stays plain files on the owning device — and the
+/// implicit `worker` subbot is never a row of its own unless it is configured.
+pub const KIND_SUBBOTS: &str = "subbots";
 
 /// Readiness only; membership and order live on individual pins.
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
@@ -1644,6 +1649,199 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    // ── subbots ─────────────────────────────────────────────────────────────
+
+    /// Create or replace a subbot's row (ADR 0046). Its *content* is not here:
+    /// the row points at the home directory, whose `BOTS.md` / `MEMORY.md` are
+    /// plain files on the owning device.
+    pub fn upsert_subbot(&mut self, subbot: &zeron_proto::Subbot) -> Result<(), DocError> {
+        let set = fields([
+            ("id", json!(subbot.id)),
+            ("name", json!(subbot.name)),
+            ("scope", json!(subbot.scope.as_str())),
+            ("ownerBotId", opt_str(subbot.owner_bot_id.as_deref())),
+            ("deviceId", json!(subbot.device_id)),
+            ("home", opt_str(subbot.home.as_deref())),
+            ("model", serde_json::to_value(&subbot.model)?),
+            ("memory", json!(subbot.memory.as_str())),
+            // Whole, empty lists included: an upsert re-asserts the row, so a
+            // subbot with nothing attached does not keep an old peer's list.
+            ("skills", serde_json::to_value(&subbot.skills)?),
+            ("mcpServers", serde_json::to_value(&subbot.mcp_servers)?),
+            ("readOnly", json!(subbot.read_only)),
+            ("createdAt", json!(subbot.created_at.timestamp_millis())),
+            ("updatedAt", opt_ms(subbot.updated_at)),
+            ("doneAt", opt_ms(subbot.done_at)),
+        ]);
+        self.write(KIND_SUBBOTS, &subbot.id.clone(), OpKind::Upsert, set);
+        Ok(())
+    }
+
+    pub fn subbot(&self, id: &str) -> Result<Option<zeron_proto::Subbot>, DocError> {
+        Ok(self
+            .overlay_row(KIND_SUBBOTS, id)
+            .and_then(|row| row_to::<crate::workspace::RawSubbot>(&row))
+            .map(zeron_proto::Subbot::from))
+    }
+
+    pub fn read_subbots(&self) -> Result<Vec<zeron_proto::Subbot>, DocError> {
+        let mut subbots: Vec<zeron_proto::Subbot> =
+            self.read_cached::<crate::workspace::RawSubbot, zeron_proto::Subbot>(
+                KIND_SUBBOTS,
+                zeron_proto::Subbot::from,
+            );
+        subbots.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(subbots)
+    }
+
+    /// LWW display name. `false` when no such row.
+    pub fn rename_subbot(&mut self, id: &str, name: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([("name", json!(name)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// The subbot's model configuration, written whole (inherit-parent plus the
+    /// binding it runs when it does not). `false` when no such row.
+    pub fn set_subbot_model(
+        &mut self,
+        id: &str,
+        model: &zeron_proto::SubbotModel,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("model", serde_json::to_value(model)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The shared skills a subbot may use, written whole (one list, LWW).
+    /// `false` when no such row.
+    /// What it remembers between tasks (ADR 0046, amendment 2026-12-03):
+    /// `inherit` (the parent bot's), `own` (its own, craft plus per-bot site
+    /// knowledge) or `off` (nothing — each task judged from its evidence).
+    pub fn set_subbot_memory(
+        &mut self,
+        id: &str,
+        memory: zeron_proto::SubbotMemory,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([("memory", json!(memory.as_str()))]),
+        );
+        Ok(true)
+    }
+
+    pub fn set_subbot_skills(&mut self, id: &str, skills: &[String]) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("skills", serde_json::to_value(skills)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The MCP servers a subbot may use, written whole (one list, LWW). `false`
+    /// when no such row.
+    pub fn set_subbot_mcp_servers(
+        &mut self,
+        id: &str,
+        servers: &[String],
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("mcpServers", serde_json::to_value(servers)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// The subbot's capability flag (read-only runs), written alone. `false`
+    /// when no such row.
+    pub fn set_subbot_read_only(&mut self, id: &str, read_only: bool) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("readOnly", json!(read_only)),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// Where the subbot's home directory is. `false` when no such row.
+    pub fn set_subbot_home(&mut self, id: &str, home: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([("home", json!(home)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// Retire (or bring back) a subbot: a done subbot keeps its row, its home
+    /// and its memory as reference, and a run that names it is refused by name.
+    /// `false` when no such row.
+    pub fn set_subbot_done(&mut self, id: &str, done: bool) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        let at = match done {
+            true => json!(Self::now_ms()),
+            false => Value::Null,
+        };
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([("doneAt", at), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
     // ── spaces ──────────────────────────────────────────────────────────────
 
     pub fn upsert_space(&mut self, space: &Space) -> Result<(), DocError> {
@@ -1803,6 +2001,7 @@ impl RegistryDoc {
                 "botChatKind",
                 opt_str(chat.bot_chat_kind.map(zeron_proto::BotChatKind::as_str)),
             ),
+            ("subbotId", opt_str(chat.subbot_id.as_deref())),
             // (Its own field, so a rename and a placeholder write are each
             // their own last write — issue #225.)
             ("titleAuto", json!(chat.title_auto)),
@@ -1958,6 +2157,26 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("botChatKind", json!(kind.as_str()))]),
+        );
+        Ok(true)
+    }
+
+    /// Record the subbot a chat runs as (ADR 0046). `None` clears it back to the
+    /// bot's default `worker` — what an unconfigured bot's threads already are.
+    /// `false` when no such row.
+    pub fn set_chat_subbot(
+        &mut self,
+        chat_id: &str,
+        subbot_id: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("subbotId", opt_str(subbot_id))]),
         );
         Ok(true)
     }
