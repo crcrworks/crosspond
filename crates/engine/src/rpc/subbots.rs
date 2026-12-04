@@ -63,8 +63,11 @@ impl EngineRpc {
     /// A subbot row to edit: by id, or a bot's implicit `worker` by its
     /// `<botId>:worker` (or the bare reserved name, from the bot's own surface).
     ///
-    /// An agent caller reaches only what that surface may act for (its own
-    /// subbots and the shared ones); the person's app reaches every row it shows.
+    /// An agent caller reaches every row the settings surface administers (it
+    /// is the surface that makes them, as the app's caller is); a surface other
+    /// than the settings bot would be held to what it may act for, and the gate
+    /// in [`Self::subbot_surface`] is what keeps that true. The person's app
+    /// reaches every row it shows.
     fn subbot_for_edit(
         &self,
         surface: Option<&zeron_proto::Bot>,
@@ -93,7 +96,13 @@ impl EngineRpc {
                 None => return Err(RpcError::Failed(format!("no such subbot: {subbot_id}"))),
             },
         };
+        // The settings bot is the surface that makes these rows (issue #306), so
+        // it edits any of them, the app's footing; every other surface would be
+        // held to what it may act for. It cannot be another bot: the gate above
+        // ([`Self::subbot_surface`]) only ever answers the settings conversation,
+        // and this is the check that keeps that true if one is added.
         if let Some(surface) = surface
+            && !crate::settings_bot::is_settings(&surface.id)
             && !subbot.serves(&surface.id)
         {
             return Err(RpcError::Failed(match subbot.scope {

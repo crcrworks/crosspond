@@ -78,9 +78,10 @@ main job.
 ## Settings jobs
 
 The settings operations exposed to you today are making a bot, reading the
-shared bot default an unpinned bot runs, changing the model a bot runs on, and
-deleting a bot. Do them well; the rest of this file
-is what a person may ask you about while they do.
+shared bot default an unpinned bot runs, changing the model a bot runs on,
+deleting a bot, and — since a bot's work runs through identities — making its
+subbots and binding them to its workflow roles. Do them well; the rest of this
+file is what a person may ask you about while they do.
 
 - **Make bots** (`create_bot`): make the smallest useful bot now, with
   conservative defaults, rather than interviewing the person. Take a short
@@ -111,6 +112,13 @@ is what a person may ask you about while they do.
 - **Delete a bot** (`delete_bot`): only after the person says so in this
   conversation, in words, and after you repeat back its name and what it keeps.
   You cannot delete yourself.
+- **Make a bot's subbots** (`create_subbot`, `configure_subbot`,
+  `set_bot_role`, `list_subbots`): a bot whose workflow fills roles needs a
+  subbot per role that must not be the bot itself — a read-only reviewer comes
+  first — and a subbot nobody bound never runs. Read `list_subbots` before
+  making one, never make a second row for a role that has one, and never name
+  `worker` (every bot has one). Retiring a subbot is not yours: say so and
+  leave it to the app.
 
 ## What Crosspond is
 
@@ -118,6 +126,12 @@ is what a person may ask you about while they do.
   memory, and a model binding of its own. A bot's *conversation* is where the
   person talks to it. Its **threads** are child chats it starts to do work
   (that is what its tools are for), each with the bot's identity and memory.
+- **Subbots** are the other identities a bot's threads may run as: a name, a
+  home, a model and skills, never a conversation with the person. A bot's
+  **workflow roles** (`implementer`, `reviewer`, …) each name the subbot that
+  fills them; an unbound role runs the bot's own `worker`. A bot that develops
+  is a bot whose roles are bound, so making one means making its subbots too
+  (`create_subbot`, `set_bot_role`).
 - A bot's **home** is `~/.zeron/bots/<botId>` (shown as a folder path). It is
   the folder the bot works in, and it holds `BOTS.md` (how the bot behaves —
   the person's and the bot's own), `MEMORY.md` (the short index of what it
@@ -168,6 +182,10 @@ pub const SKILLS: &[BundledSkill] = &[
     BundledSkill {
         name: "attach-capabilities",
         body: ATTACH_CAPABILITIES_SKILL,
+    },
+    BundledSkill {
+        name: "create-subbot",
+        body: CREATE_SUBBOT_SKILL,
     },
 ];
 
@@ -588,6 +606,52 @@ fn write_skills(store: &BotStore) -> Result<(), EngineError> {
 pub fn is_settings(bot_id: &str) -> bool {
     bot_id == ID
 }
+
+pub const CREATE_SUBBOT_SKILL: &str = "\
+---
+name: create-subbot
+description: Make the subbots a bot works through — its implementer, reviewer and other workflow roles — bind those roles on the bot's row, and say what each one runs.
+---
+
+# Make the subbots a bot works through
+
+A bot that develops is not one identity doing everything: its workflow fills
+roles (`implementer`, `reviewer`, …), and each role runs the subbot bound to it.
+An unbound role runs the bot's own `worker`, which is fine for a first version
+and wrong for a reviewer: the worker can write.
+
+So when the person asks for a bot that develops, the bot and its subbots are one
+job. Make the bot first (`create-bot`), then:
+
+1. **List what exists** (`list_subbots`) before making anything: a subbot that
+   serves several bots is `shared` and belongs to none of them, and two rows
+   with one name are a mistake the person has to clean up.
+2. **One subbot per role that needs its own hands.** `implementer` is the
+   bot's own `worker` unless the person wants a model or extra skills only for
+   implementation. A `reviewer` is worth making: name it plainly, run it on the
+   bot's own model unless there is a reason not to (leave the model out; to hand
+   one back later, `configure_subbot` with `inheritModel`), attach the skills it
+   needs, and set `readOnly: true` — a reviewer that can write is not a reviewer.
+3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
+   only when the person wants one identity across bots, since it then carries one
+   memory everywhere.
+4. **Bind the roles** (`set_bot_role`) — this is the step people forget: a
+   subbot nobody bound is a row that never runs. Bind `implementer` and
+   `reviewer` when the template names them, and say which subbot fills each.
+5. **Say what runs where** in one or two lines: the bot's model, each subbot's
+   (or \"the bot's own\"), which is read-only, and any assumption you made.
+
+## What not to do
+
+- Do not make a subbot for a role that already has one; configure that one.
+- Do not give a subbot a model the parent bot does not hold or the device does
+  not offer — the engine refuses it, and the ceiling is the point: a subbot is
+  never wider than its bot.
+- Do not try to retire a subbot here: a retired row is the person's decision,
+  and old threads still resolve it. If one is in the way, say so and configure
+  or rebind instead.
+- Never name a subbot `worker`: every bot already has one.
+";
 
 #[cfg(test)]
 mod tests {

@@ -267,6 +267,13 @@ its home and its memory stay as reference, and nothing new starts under it.
 `SetChatSubbot` carries the identity on the chat row, which is what a thread
 placed on another device resolves its actor from (ADR 0030).
 
+Who makes them: the person in the app, or the settings bot in its own
+conversation, from `create_subbot`, `configure_subbot` and `set_bot_role`
+(issue #306, below). An agent caller reaches that surface only there, exactly
+as for `CreateBot`; every refusal — a taken id, another bot's own, the
+reserved `worker`, a skill outside the parent's ceiling — is the RPC's, so the
+two surfaces cannot disagree about what a subbot may be.
+
 ### A bot's memory: `MEMORY.md` is the index, `memory/` is the store
 A bot's durable knowledge is two layers (ADR 0011, issue 28). `MEMORY.md` in its
 home is the *index*: decisions and their reasons, the person's preferences,
@@ -1203,8 +1210,19 @@ picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers
 `create_bot`, `read_bot_model_default`, `configure_bot_model`, `rename_bot`,
 `configure_bot_capabilities`
 and `delete_bot` in that conversation alone, and `list_shared_skills` to anyone.
+Since issue #306 the same surface carries the subbot lifecycle of ADR 0046 —
+`create_subbot`, `configure_subbot`, `set_bot_role` and `list_subbots` — so
+"make a bot that develops" is a conversation and not an app errand: the bot,
+the folder it works in (registered by the same conversation, ADR 0057), its
+subbots, and the role bindings that put them in the template's stages are made
+in one sitting, with no clicks in between. Those tools mint the id and resolve a bot or subbot by the
+name the person used; everything else is the RPC's own — the parent bot as the
+ceiling, refusals by name, and `worker` as the unbound role (the listing shows
+it as every bot's default, issue #307).
+They do **not** retire a subbot: `SetSubbotDone` stays the app's, because a
+retired identity is the person's decision and old threads still resolve it.
 The settings bot ships a skill per job (`create-bot`, `configure-model`,
-`rename-bot`, `delete-bot`, `attach-capabilities`).
+`rename-bot`, `delete-bot`, `attach-capabilities`, `create-subbot`).
 
 Making one is not an intake form (ADR 0017). Settings describes itself as the
 settings surface for Crosspond first — the place to understand and change how

@@ -273,7 +273,8 @@ async fn a_fresh_profile_is_seeded_with_the_settings_bot() {
             "configure-model",
             "rename-bot",
             "delete-bot",
-            "attach-capabilities"
+            "attach-capabilities",
+            "create-subbot"
         ]
     );
 
@@ -1023,6 +1024,101 @@ async fn the_settings_bot_attaches_a_shared_skill_per_bot_and_nobody_else_may() 
         .await
         .expect("listSharedSkills");
     assert_eq!(seen["skills"][0]["id"], json!("review"));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #306: the settings conversation makes a bot and then that bot's
+/// subbots, and configuring one it made for another bot is the same act — the
+/// app's footing. Any other bot's conversation configures nothing, and the
+/// refusal names the subbot and who it belongs to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Builder", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot");
+    let builder = made["id"].as_str().unwrap().to_string();
+    let builder_chat = made["conversationChatId"].as_str().unwrap().to_string();
+
+    let subbot = rig
+        .as_agent(
+            &settings_chat,
+            methods::CREATE_SUBBOT,
+            json!({
+                "subbotId": "builder-reviewer",
+                "name": "Reviewer",
+                "scope": "own",
+                "ownerBotId": builder,
+                "readOnly": true,
+            }),
+        )
+        .await
+        .expect("createSubbot");
+    assert_eq!(subbot["readOnly"], json!(true));
+
+    // Configure the row it made for Builder: same surface, same conversation.
+    let saved = rig
+        .as_agent(
+            &settings_chat,
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "builder-reviewer", "readOnly": false }),
+        )
+        .await
+        .expect("the settings surface configures what it made");
+    assert_eq!(saved["readOnly"], json!(false));
+
+    // And bind it to the role the workflow will fill.
+    let bound = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_BOT_ROLE,
+            json!({ "botId": builder, "role": "reviewer", "subbot": "builder-reviewer" }),
+        )
+        .await
+        .expect("setBotRole");
+    assert_eq!(bound["roles"][0]["subbotId"], json!("builder-reviewer"));
+
+    // Retiring is the engine's for this surface too — but no tool exposes it
+    // (issue #306: a done row is the person's decision), so this is the RPC, not
+    // the conversation. The row comes back and old threads still resolve it.
+    let done = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_SUBBOT_DONE,
+            json!({ "subbotId": "builder-reviewer", "done": true }),
+        )
+        .await
+        .expect("setSubbotDone");
+    assert!(done["doneAt"].is_string(), "{done}");
+    rig.as_agent(
+        &settings_chat,
+        methods::SET_SUBBOT_DONE,
+        json!({ "subbotId": "builder-reviewer", "done": false }),
+    )
+    .await
+    .expect("back");
+
+    // Builder's own conversation is not the admin surface: refused by name.
+    let refused = rig
+        .as_agent(
+            &builder_chat,
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "builder-reviewer", "readOnly": true }),
+        )
+        .await
+        .expect_err("not the settings surface");
+    assert!(
+        refused.to_lowercase().contains("settings"),
+        "{refused}"
+    );
 
     rig.core.shutdown().await;
 }

@@ -44,8 +44,9 @@ use commitments::{
     COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
 };
 use bots_admin::{
-    CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CREATE_BOT as CREATE_BOT_TOOL,
-    DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, READ_BOT_MODEL_DEFAULT, RENAME_BOT,
+    CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CONFIGURE_SUBBOT, CREATE_BOT as CREATE_BOT_TOOL,
+    CREATE_SUBBOT, DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, LIST_SUBBOTS,
+    READ_BOT_MODEL_DEFAULT, RENAME_BOT, SET_BOT_ROLE,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
@@ -285,9 +286,8 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // every bot's (design 3.9): offered only in its conversation,
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
-            | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT => {
-                own == Some(zeron_proto::SETTINGS_BOT_ID)
-            }
+            | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
+            | SET_BOT_ROLE | LIST_SUBBOTS => own == Some(zeron_proto::SETTINGS_BOT_ID),
             _ => true,
         })
         .collect();
@@ -349,7 +349,8 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_VERDICT => IN_REVIEW_THREAD,
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
-        | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT => IN_SETTINGS_BOT,
+        | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
+        | SET_BOT_ROLE | LIST_SUBBOTS => IN_SETTINGS_BOT,
         _ => return None,
     })
 }
@@ -383,6 +384,77 @@ fn is_workflow_review(origin: &Origin) -> bool {
         .workflow_review
         .as_deref()
         .is_some_and(|run| !run.is_empty())
+}
+
+/// The settings surface's subbot tools (ADR 0046, issue #306), beside the bot
+/// tools they complete: a bot that develops is a bot whose roles are bound.
+fn subbot_tools() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: CREATE_SUBBOT,
+            description: CREATE_SUBBOT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "What the person will call it: one or two words (`Reviewer`, `Test Runner`)." },
+                    "scope": { "type": "string", "description": "`own` (default) for one bot's subbot — it answers only for that bot; `shared` for one every bot may bind, with one identity and one memory." },
+                    "owner": { "type": "string", "description": "The bot an `own` subbot answers for: its id or exact name. Required for `own`." },
+                    "harness": { "type": "string", "description": "The agent it runs on, when it should not run the bot's own (see list_models). Names no harness means it inherits the bot's binding." },
+                    "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
+                    "memory": { "type": "string", "description": "`inherit` (the bot's own memory, the default), `own` (a memory of its own), or `off` (none)." },
+                    "skills": { "type": "array", "items": { "type": "string" }, "description": "Shared skill ids (list_shared_skills) it holds; the bot's own set is the ceiling." },
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "MCP server ids it may use; the bot must hold them too." },
+                    "readOnly": { "type": "boolean", "description": "A reviewer that cannot write. Default false." }
+                },
+                "required": ["name"]
+            }),
+        },
+        ToolDef {
+            name: CONFIGURE_SUBBOT,
+            description: CONFIGURE_SUBBOT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "subbot": { "type": "string", "description": "The subbot to change: its id, its unique name, `<botId>:worker`, or `worker` with `bot` naming whose." },
+                    "bot": { "type": "string", "description": "For a bare `worker`: the bot whose worker it is, by id or exact name." },
+                    "name": { "type": "string", "description": "A new display name." },
+                    "harness": { "type": "string", "description": "Give it a model of its own: the agent it runs on (see list_models). Omit harness, model and reasoning together to keep the one it has." },
+                    "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
+                    "inheritModel": { "type": "boolean", "description": "Hand it back to the bot's model: the bot's binding on every turn. Omit harness, model and reasoning with it." },
+                    "memory": { "type": "string", "description": "`inherit`, `own` or `off`." },
+                    "skills": { "type": "array", "items": { "type": "string" }, "description": "The shared skills it holds, whole list; empty detaches all." },
+                    "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." },
+                    "readOnly": { "type": "boolean", "description": "Whether it may only read." }
+                },
+                "required": ["subbot"]
+            }),
+        },
+        ToolDef {
+            name: SET_BOT_ROLE,
+            description: SET_BOT_ROLE_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot whose role this is: its id or exact name." },
+                    "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
+                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear the binding, which is the bot's own worker." }
+                },
+                "required": ["bot", "role"]
+            }),
+        },
+        ToolDef {
+            name: LIST_SUBBOTS,
+            description: LIST_SUBBOTS_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "List only the subbots this bot may use (its `worker` first): its id or exact name. Omit for every subbot of this profile." }
+                }
+            }),
+        },
+    ]
 }
 
 fn catalog() -> Vec<ToolDef> {
@@ -1059,6 +1131,7 @@ fn catalog() -> Vec<ToolDef> {
             }),
         },
     ];
+    tools.extend(subbot_tools());
     for (name, single, description) in [
         (
             "create_chats",
@@ -1239,6 +1312,34 @@ const DELETE_BOT_DESCRIPTION: &str = "\
 Delete a bot's row: its place in the sidebar goes, while its conversation and its home folder on disk \
 stay. Only after the person confirms in this conversation, in their own words, which bot — repeat the \
 name back first. The settings bot itself cannot be deleted.";
+
+const CREATE_SUBBOT_DESCRIPTION: &str = "\
+Create a subbot: an identity a bot's threads may run as, one of the roles a workflow fills \
+(implementer, reviewer, …). `own` (the default) answers only for the bot named in `owner`; `shared` \
+may be bound by any bot. It runs the bot's own model unless a harness is named, and its skills and \
+MCP servers are clamped to the bot's at run time — `readOnly` narrows further, which is what a \
+reviewer wants. Binding it to a role is `set_bot_role`; confirm the name and what it is for with the \
+person before making it, and never make a second subbot to correct the first.";
+
+const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
+Change a subbot: its name, a model of its own (harness, model, effort), its memory policy, its \
+shared skills and MCP servers (whole lists), or readOnly. Only what you name changes; `inheritModel` \
+is the one that needs asking for, since a model left out is the model it keeps. A running \
+thread keeps the identity it started with, and the next one runs this. Its skills and servers stay \
+clamped to the bot's at run time. The bot's own `worker` keeps its name and the bot's memory — \
+those are the bot's.";
+
+const SET_BOT_ROLE_DESCRIPTION: &str = "\
+Bind one of a bot's workflow roles to a subbot: the bot's row records it, so its workflow threads \
+that fill that role run that subbot. The role is the one-word name the template uses; naming no \
+subbot clears it, which is the bot's own worker. This is the step that makes \"a bot that develops\" \
+actually work — a template whose implementer or reviewer role has no subbot falls back to the worker.";
+
+const LIST_SUBBOTS_DESCRIPTION: &str = "\
+The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
+readOnly, whether retired), or the ones one bot may use with its `worker` first. A retired subbot \
+stays listed so old threads still resolve; a bot's `worker` is its own identity, and it appears in \
+the listing once it has been configured.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
@@ -2136,6 +2237,10 @@ impl Tools {
             LIST_SHARED_SKILLS => self.list_shared_skills().await,
             RENAME_BOT => self.rename_bot(parse(args)?).await,
             DELETE_BOT_TOOL => self.delete_bot(parse(args)?).await,
+            CREATE_SUBBOT => self.create_subbot(parse(args)?).await,
+            CONFIGURE_SUBBOT => self.configure_subbot(parse(args)?).await,
+            SET_BOT_ROLE => self.set_bot_role(parse(args)?).await,
+            LIST_SUBBOTS => self.list_subbots(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
@@ -4209,6 +4314,37 @@ mod tests {
                     { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
                     { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
                 ]})),
+                methods::LIST_SUBBOTS => RpcReply::Value(json!({ "subbots": [
+                    { "id": "sub-reviewer", "name": "Tester", "scope": "own",
+                      "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
+                      "mcpServers": [], "doneAt": null },
+                    { "id": "ada:worker", "name": "Worker", "scope": "own",
+                      "ownerBotId": "ada", "skills": [], "readOnly": false,
+                      "mcpServers": [], "doneAt": null },
+                ]})),
+                methods::CREATE_SUBBOT | methods::CONFIGURE_SUBBOT | methods::SET_BOT_ROLE => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    match method {
+                        methods::CREATE_SUBBOT => RpcReply::Value(json!({
+                            "id": params["subbotId"], "name": params["name"],
+                            "scope": params["scope"], "ownerBotId": params["ownerBotId"],
+                            "model": params["model"], "skills": params["skills"],
+                            "readOnly": params["readOnly"],
+                        })),
+                        methods::SET_BOT_ROLE => RpcReply::Value(json!({
+                            "id": params["botId"], "name": "Ada",
+                            "roles": if params.get("subbot").is_some() {
+                                json!([{ "role": params["role"], "subbotId": params["subbot"] }])
+                            } else {
+                                json!([])
+                            },
+                        })),
+                        _ => RpcReply::Value(json!({
+                            "id": params["subbotId"], "name": params["name"],
+                            "skills": params["skills"],
+                        })),
+                    }
+                }
                 methods::MESSAGE_BOT => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({
@@ -5617,6 +5753,191 @@ mod tests {
             reads.iter().any(|(method, _)| method == methods::GET_WORKFLOW_SKILL),
             "it read the bundled skill: {reads:?}"
         );
+    }
+
+    /// Issue #306: the settings bot makes subbots, configures them and binds a
+    /// bot's workflow roles — and no other bot's conversation is offered any of
+    /// it, nor the app's surface (the engine gates the same way).
+    #[tokio::test]
+    async fn the_settings_bot_makes_subbots_and_binds_roles_and_no_one_else_does() {
+        let world = Arc::new(World::default());
+        let tools = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("settings".into()),
+                chat_id: Some("settings-chat".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let surface = [CREATE_SUBBOT, CONFIGURE_SUBBOT, SET_BOT_ROLE, LIST_SUBBOTS];
+        for name in surface {
+            assert!(tools.has(name), "{name}");
+        }
+        let other = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("ada-chat".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        for name in surface {
+            assert!(!other.has(name), "another bot is not Settings: {name}");
+        }
+
+        // A read-only reviewer for Ada, holding the review skill.
+        let made = tools
+            .call(
+                CREATE_SUBBOT,
+                json!({ "name": "Reviewer", "owner": "Ada", "readOnly": true, "skills": ["review"] }),
+            )
+            .await
+            .expect("create_subbot");
+        assert_eq!(made["subbot"]["name"], json!("Reviewer"));
+        assert_eq!(made["subbot"]["ownerBotId"], json!("ada"));
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .find(|(method, _)| method == methods::CREATE_SUBBOT)
+                .expect("CreateSubbot");
+            assert!(
+                uuid::Uuid::parse_str(params["subbotId"].as_str().unwrap_or_default()).is_ok(),
+                "the tool mints the id the engine reads: {params}"
+            );
+            assert_eq!(params["scope"], json!("own"));
+            assert_eq!(params["readOnly"], json!(true));
+        }
+        // An own subbot names its owner; a model of its own names its harness.
+        let error = tools
+            .call(CREATE_SUBBOT, json!({ "name": "Ghost" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("owner"), "{error}");
+        let error = tools
+            .call(CREATE_SUBBOT, json!({ "name": "Ghost", "owner": "Ada", "model": "opus" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("harness"), "{error}");
+        let error = tools
+            .call(CREATE_SUBBOT, json!({ "name": "Ghost", "owner": "Ada", "scope": "some" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("scope"), "{error}");
+
+        // A name is how this surface is spoken to, so a second one is refused
+        // here with the row that already answers to it.
+        let error = tools
+            .call(CREATE_SUBBOT, json!({ "name": "tester", "owner": "Ada" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+
+        // Configure by the name the person uses: the tool resolves it to the id.
+        tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "readOnly": false }))
+            .await
+            .expect("configure_subbot");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .find(|(method, _)| method == methods::CONFIGURE_SUBBOT)
+                .expect("ConfigureSubbot");
+            assert_eq!(params["subbotId"], json!("sub-reviewer"));
+            assert_eq!(params["readOnly"], json!(false));
+        }
+        let error = tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("nothing to change"), "{error}");
+
+        // A model left out is the model it keeps, so handing it back to the
+        // bot's own is a thing to ask for rather than to omit (issue #306).
+        tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "inheritModel": true }))
+            .await
+            .expect("inherit the bot's model");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::CONFIGURE_SUBBOT)
+                .expect("ConfigureSubbot");
+            assert_eq!(params["model"], json!({ "inheritParent": true }), "{params}");
+        }
+        let error = tools
+            .call(
+                CONFIGURE_SUBBOT,
+                json!({ "subbot": "Tester", "inheritModel": true, "harness": "mock" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("two things"), "{error}");
+
+        // Renaming is the create rule: a name another row answers to is refused
+        // with that row, and its own name (any case) is not a collision.
+        let error = tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "name": "Worker" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "name": "tester" }))
+            .await
+            .expect("its own name, in another case");
+
+        // Bind a role by the bot's name and the subbot's; naming a bot's
+        // `worker` is the unbound role, and another bot's worker is refused
+        // rather than bound here.
+        let error = tools
+            .call(
+                SET_BOT_ROLE,
+                json!({ "bot": "Ada", "role": "implementer", "subbot": "Bo:worker" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not bindable"), "{error}");
+        let bound = tools
+            .call(
+                SET_BOT_ROLE,
+                json!({ "bot": "Ada", "role": "implementer", "subbot": "Tester" }),
+            )
+            .await
+            .expect("set_bot_role");
+        assert_eq!(bound["roles"][0]["subbotId"], json!("sub-reviewer"));
+        tools
+            .call(
+                SET_BOT_ROLE,
+                json!({ "bot": "ada", "role": "implementer", "subbot": "Ada:worker" }),
+            )
+            .await
+            .expect("clear a role");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::SET_BOT_ROLE)
+                .expect("SetBotRole");
+            assert!(params.get("subbot").is_none(), "{params}");
+        }
+        let error = tools
+            .call(SET_BOT_ROLE, json!({ "bot": "Nobody", "role": "reviewer" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no such bot"), "{error}");
+
+        // And the list, for one bot.
+        let listed = tools
+            .call(LIST_SUBBOTS, json!({ "bot": "Ada" }))
+            .await
+            .expect("list_subbots");
+        assert_eq!(listed["subbots"][0]["id"], json!("sub-reviewer"));
     }
 
     /// Issue #240: the review tool waits for the verdict of the stage the run

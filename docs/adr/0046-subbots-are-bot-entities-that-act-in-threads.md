@@ -438,3 +438,40 @@ Nothing here widens what a subbot may do: the worker's capability is still its
 bot's, and a role binding still decides only *who acts*. A role's binding
 becoming per-workflow — the same role name in two templates filling two subbots —
 is not this amendment; it changes `SetBotRole`'s data model and needs its own.
+
+## Amendment (2026-12-04): the settings conversation is a surface too (issue #306)
+
+`CreateSubbot`, `ConfigureSubbot` and `SetBotRole` were the app's: a person
+clicked the rows in, and #241's pane was the only place to do it. A bot that
+develops needs a subbot per role, which made "make a bot that develops" an app
+errand in the middle of a conversation — and until #304's `add_project` the
+project was an app errand too, so the last click was the folder. So the surface
+a conversation already
+has for bots — the settings bot's own conversation, gated exactly as `CreateBot`
+is (`settings_caller`) — carries the subbot lifecycle now, as `create_subbot`,
+`configure_subbot`, `set_bot_role` and `list_subbots`.
+
+Two consequences are worth stating because the code enforces them:
+
+- **The settings surface edits any subbot**, not only its own. It is the
+  surface that makes rows for other bots, which the app's caller always could;
+  another surface would still be held to what it may act for, and no other
+  surface passes the gate at all. The capability ceiling does not move: a
+  subbot is still clamped to the bot it answers for, so configuring one from
+  Settings cannot widen an identity past its owner.
+- **Retiring stays the app's.** `SetSubbotDone` is not exposed as a tool: a
+  done row is the person's decision, and old threads keep resolving it. A tool
+  that could retire an identity would be a delete with a softer name.
+
+The names are the surface's, not the engine's: the tools resolve a bot or a
+subbot by id or by the name a person used, and mint a fresh subbot id, while
+every refusal — a taken id, another bot's own, the reserved `worker`, a skill
+outside the parent's ceiling — remains the RPC's, in its words.
+
+One field has to be asked for rather than omitted: a model left out of
+`configure_subbot` is the model the subbot keeps, so handing it back to its
+bot's is `inheritModel` (`{ "inheritParent": true }`), not silence. A rename
+follows `create_subbot`'s rule — a name another row answers to is refused with
+that row, its own name in any case excepted — and the reserved `worker` is a row
+every listing shows (the amendment above), so the tools say that instead of
+claiming it never appears.
