@@ -32,7 +32,7 @@ export type Message = {
 	bot_name: string?,
 }
 
-return ui.component(function(props: { m: Message }): Node
+return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 	local function row(): Automation
 		return props.m.automation or {}
 	end
@@ -197,5 +197,6 @@ return ui.component(function(props: { m: Message }): Node
 			text_size = "$font.size.xs",
 			color = "$zeron.status.failed",
 		}),
+		if props.footer then props.footer() else nil,
 	}
 end)

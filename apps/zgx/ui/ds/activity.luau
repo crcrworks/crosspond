@@ -96,6 +96,11 @@ export type Props = {
 	-- Where a tool's pictures are read from (ds/transcript's
 	-- `shown_pictures`: files on the chat's host). Without it, none show.
 	pictures: ReplyPicture.Pictures?,
+	-- A tool or a thought answered (issue #293): Reply in its row, under the
+	-- pointer, hands the tool back to the transcript, which keeps what the
+	-- row says it did for the quote (a tool's name and its line, a thought's
+	-- words). Without it, no row offers Reply.
+	on_reply: ((t: Tool) -> ())?,
 	-- A thought being written: `words`, a thought's words as they arrive, by
 	-- its id (nil for one not being written: the reply's draft holds them,
 	-- so a tick of them doesn't build its rows again); `seeded`, whether what
@@ -426,12 +431,52 @@ local function gap_counter(): (text: string) -> number
 	end
 end
 
+-- Which row of a group the pointer is over, by its tool's id: the row's
+-- Reply shows only under the pointer, as a message's lane shows under its own
+-- (issue #293: one at a time, across every group).
+local ACTIVITY_HOVER = ui.state("activity_hover", "")
+
+-- The way to answer one line of a group (issue #293): a quiet Reply at the
+-- row's end, under the pointer only, the same word and tooltip a message's
+-- lane offers. It sits on the fill the transcript is drawn on, so the line
+-- under it never reads through.
+local function reply_action(id: string, on_click: () -> ()): Node
+	return ui.presence(function(): string?
+		return if ACTIVITY_HOVER:get() == id then "shown" else nil
+	end, function(): Node
+		return ui.button {
+			label = locale.t("ds.transcript.reply"),
+			tooltip = locale.s("ds.reply_ref.answer_hint"),
+			class = "activity-reply-action",
+			h = 20,
+			px = ui.raw(6, "a word's inside air, as a message's lane is 24 square"),
+			p = 0,
+			items = "center",
+			justify = "center",
+			rounded = "$radius.md",
+			bg = "$surface.base",
+			color = "$text.secondary",
+			hover = { bg = "$zeron.secondary.bg" },
+			active = { bg = "$zeron.secondary.hover" },
+			focus = control.ring,
+			cursor = "pointer",
+			on_click = on_click,
+			ui.text {
+				locale.t("ds.transcript.reply"),
+				text_size = "$font.size.xs",
+				color = "$text.secondary",
+			},
+		}
+	end, { enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 120 } })
+end
+
 local function thought_row(
 	now: () -> Tool,
 	below: () -> boolean,
 	writing: Writing?,
 	group: string?,
-	resized: ((size: { w: number, h: number }) -> ())?
+	resized: ((size: { w: number, h: number }) -> ())?,
+	on_reply: ((t: Tool) -> ())?
 ): Node
 	local id = now().id
 	local line = ui.theme.get("zeron.prose.small.line") :: number
@@ -499,6 +544,13 @@ local function thought_row(
 		relative = true,
 		class = "thought",
 		on_resize = resized,
+		on_hover = function(inside: boolean)
+			if inside then
+				ACTIVITY_HOVER:set(id)
+			elseif ACTIVITY_HOVER:peek() == id then
+				ACTIVITY_HOVER:set("")
+			end
+		end,
 		-- No branch: the trunk alone, past the words to a tool below, when
 		-- one follows; nothing when the thought ends the group.
 		ui.canvas {
@@ -578,6 +630,20 @@ local function thought_row(
 				),
 			},
 		},
+		-- Its Reply, at the first line's end under the pointer (issue #293):
+		-- over the words rather than in them, so the prose never rewraps.
+		if on_reply
+			then ui.div {
+				absolute = true,
+				right = 0,
+				top = 0,
+				h = ROW,
+				items = "center",
+				reply_action(id, function()
+					on_reply(now())
+				end),
+			}
+			else nil,
 	}
 end
 
@@ -646,11 +712,12 @@ local function row(
 	group: string?,
 	resized: ((size: { w: number, h: number }) -> ())?,
 	settled: boolean?,
-	pictures: ReplyPicture.Pictures?
+	pictures: ReplyPicture.Pictures?,
+	on_reply: ((t: Tool) -> ())?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
-		return thought_row(now, below, writing, group, resized)
+		return thought_row(now, below, writing, group, resized, on_reply)
 	end
 	local function tint(): string
 		return if now().failed then "$danger" else "$text.secondary"
@@ -707,6 +774,13 @@ local function row(
 		w_full = true,
 		relative = true,
 		on_resize = resized,
+		on_hover = function(inside: boolean)
+			if inside then
+				ACTIVITY_HOVER:set(id)
+			elseif ACTIVITY_HOVER:peek() == id then
+				ACTIVITY_HOVER:set("")
+			end
+		end,
 		-- The branch, and the trunk on down past an opened call.
 		ui.canvas {
 			absolute = true,
@@ -850,6 +924,20 @@ local function row(
 		-- What it opens to, made only once it's opened (a component's body
 		-- runs as it mounts: closed, nothing of it is made).
 		ui.show(showing, Opened { now = now, pictures = pictures }),
+		-- Its Reply, at the line's end under the pointer (issue #293): over
+		-- what the line says past the arrow, not in it, so nothing rewraps.
+		if on_reply
+			then ui.div {
+				absolute = true,
+				right = 0,
+				top = 0,
+				h = ROW,
+				items = "center",
+				reply_action(id, function()
+					on_reply(now())
+				end),
+			}
+			else nil,
 	}
 end
 
@@ -1019,7 +1107,7 @@ return ui.component(function(props: Props): Node
 					return place() < last_branch:get()
 				end, function(): boolean
 					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures)
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_reply)
 			end
 			-- (A call arriving joins as a row joining a `ui.each` does; the rest
 			-- are made as they come into view, as they were.)

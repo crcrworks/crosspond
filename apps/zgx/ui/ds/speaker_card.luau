@@ -38,6 +38,10 @@ export type Props = {
 	-- status), built inside the card. (A builder, not made beforehand: a
 	-- component's props are copied, and elements aren't.)
 	body: () -> Node,
+	-- Its foot, for a card that draws no reply of its own (a bot's message
+	-- posted here, issue #293): the lane holding its time, its Reply and its
+	-- Copy. Inside the card, so the card keeps the cards' rhythm.
+	footer: (() -> Node)?,
 	hook: string?,
 	class: string?,
 }
@@ -114,5 +118,6 @@ return ui.component(function(props: Props): Node
 				else nil,
 		},
 		props.body(),
+		if props.footer then props.footer() else nil,
 	}
 end)

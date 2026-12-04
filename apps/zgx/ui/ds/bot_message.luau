@@ -34,7 +34,7 @@ export type Message = {
 	mail: string?,
 }
 
-return ui.component(function(props: { m: Message }): Node
+return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 	local function bot(): Bot
 		return props.m.bot or props.m.speaker or {}
 	end
@@ -79,5 +79,6 @@ return ui.component(function(props: { m: Message }): Node
 		body = function(): Node
 			return Markdown { text = props.m.text }
 		end,
+		footer = props.footer,
 	}
 end)
