@@ -437,6 +437,27 @@ impl Tools {
     pub(super) async fn create_subbot(&self, args: CreateSubbotArgs) -> anyhow::Result<Value> {
         let name = args.name.trim();
         anyhow::ensure!(!name.is_empty(), "a subbot needs a name");
+        // The engine allows two rows to share a name; a person does not. Names
+        // are how this surface is spoken to, so a second `Reviewer` is refused
+        // here with the row that already answers to it by name.
+        if let Some(taken) = self
+            .list_subbot_rows()
+            .await?
+            .iter()
+            .find(|row| {
+                row["name"]
+                    .as_str()
+                    .is_some_and(|taken| taken.trim().eq_ignore_ascii_case(name))
+            })
+            .cloned()
+        {
+            anyhow::bail!(
+                "a subbot named {} already exists ({}): configure that one, or pick a name that \
+                 says how it differs",
+                taken["name"].as_str().unwrap_or(name),
+                taken["id"].as_str().unwrap_or_default()
+            );
+        }
         let scope = match args.scope.as_deref().map(str::trim) {
             None | Some("") | Some("own") => "own",
             Some("shared") => "shared",
@@ -530,10 +551,20 @@ impl Tools {
         let bot = self.resolve_bot_id(&args.bot).await?;
         let role = args.role.trim();
         anyhow::ensure!(!role.is_empty(), "name the role to fill, one word like `reviewer`");
+        // Naming a bot's `worker` is the person saying "nobody in particular",
+        // which the engine writes as no binding at all — and it refuses a
+        // worker as a subbot to bind, so it is normalized here rather than
+        // passed on to be refused.
         let subbot = match args.subbot.as_deref().map(str::trim) {
-            Some(named) if !named.is_empty() => {
-                Some(self.resolve_subbot_id(named, Some(&bot)).await?)
-            }
+            Some(named) if !named.is_empty() => match self.worker_owner(named, &bot).await? {
+                // This bot's own worker: the unbound role.
+                Some(true) => None,
+                Some(false) => anyhow::bail!(
+                    "a bot's worker is not bindable: `{named}` names another bot's; name a subbot \
+                     row, or omit `subbot` to clear this role"
+                ),
+                None => Some(self.resolve_subbot_id(named, Some(&bot)).await?),
+            },
             _ => None,
         };
         let mut params = json!({ "botId": bot, "role": role });
@@ -562,6 +593,29 @@ impl Tools {
             "note": "`worker` is every bot's own identity and never a row here; a retired subbot \
                      stays listed so old threads still name it.",
         }))
+    }
+
+    /// Whether `named` is a bot's `worker` — `worker` (whose is `bot`'s), or
+    /// `<botId>:worker` — and, when the engine can tell, whether it is this
+    /// `bot`'s own. `None` is an ordinary subbot name or id.
+    async fn worker_owner(&self, named: &str, bot: &str) -> anyhow::Result<Option<bool>> {
+        if named == zeron_proto::WORKER_NAME {
+            return Ok(Some(true));
+        }
+        let Some(owner) = named.strip_suffix(zeron_proto::WORKER_ID_SEPARATOR) else {
+            return Ok(None);
+        };
+        if owner.trim().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.resolve_bot_id(owner).await? == bot))
+    }
+
+    /// The subbot rows this profile has, and a refusal that says what to do
+    /// when the engine is too old to have them.
+    async fn list_subbot_rows(&self) -> anyhow::Result<Vec<Value>> {
+        let listed = self.subbot_call(methods::LIST_SUBBOTS, json!({})).await?;
+        Ok(listed["subbots"].as_array().cloned().unwrap_or_default())
     }
 
     /// One subbot-surface call, with the old-engine error in the words a person
@@ -641,8 +695,7 @@ impl Tools {
             };
             return Ok(format!("{}{}", self.resolve_bot_id(bot).await?, zeron_proto::WORKER_ID_SEPARATOR));
         }
-        let listed = self.subbot_call(methods::LIST_SUBBOTS, json!({})).await?;
-        let rows = listed["subbots"].as_array().cloned().unwrap_or_default();
+        let rows = self.list_subbot_rows().await?;
         if rows.iter().any(|row| row["id"] == json!(named)) {
             return Ok(named.to_string());
         }

@@ -4072,7 +4072,7 @@ mod tests {
                     { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
                 ]})),
                 methods::LIST_SUBBOTS => RpcReply::Value(json!({ "subbots": [
-                    { "id": "sub-reviewer", "name": "Reviewer", "scope": "own",
+                    { "id": "sub-reviewer", "name": "Tester", "scope": "own",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
                 ]})),
@@ -5550,9 +5550,17 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("scope"), "{error}");
 
+        // A name is how this surface is spoken to, so a second one is refused
+        // here with the row that already answers to it.
+        let error = tools
+            .call(CREATE_SUBBOT, json!({ "name": "tester", "owner": "Ada" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+
         // Configure by the name the person uses: the tool resolves it to the id.
         tools
-            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Reviewer", "readOnly": false }))
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "readOnly": false }))
             .await
             .expect("configure_subbot");
         {
@@ -5565,22 +5573,35 @@ mod tests {
             assert_eq!(params["readOnly"], json!(false));
         }
         let error = tools
-            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Reviewer" }))
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester" }))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("nothing to change"), "{error}");
 
-        // Bind a role by the bot's name and the subbot's; clearing names none.
+        // Bind a role by the bot's name and the subbot's; naming a bot's
+        // `worker` is the unbound role, and another bot's worker is refused
+        // rather than bound here.
+        let error = tools
+            .call(
+                SET_BOT_ROLE,
+                json!({ "bot": "Ada", "role": "implementer", "subbot": "Bo:worker" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not bindable"), "{error}");
         let bound = tools
             .call(
                 SET_BOT_ROLE,
-                json!({ "bot": "Ada", "role": "implementer", "subbot": "Reviewer" }),
+                json!({ "bot": "Ada", "role": "implementer", "subbot": "Tester" }),
             )
             .await
             .expect("set_bot_role");
         assert_eq!(bound["roles"][0]["subbotId"], json!("sub-reviewer"));
         tools
-            .call(SET_BOT_ROLE, json!({ "bot": "ada", "role": "implementer" }))
+            .call(
+                SET_BOT_ROLE,
+                json!({ "bot": "ada", "role": "implementer", "subbot": "Ada:worker" }),
+            )
             .await
             .expect("clear a role");
         {

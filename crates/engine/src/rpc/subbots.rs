@@ -93,7 +93,13 @@ impl EngineRpc {
                 None => return Err(RpcError::Failed(format!("no such subbot: {subbot_id}"))),
             },
         };
+        // The settings bot is the surface that makes these rows (issue #306), so
+        // it edits any of them, the app's footing; every other surface would be
+        // held to what it may act for. It cannot be another bot: the gate above
+        // ([`Self::subbot_surface`]) only ever answers the settings conversation,
+        // and this is the check that keeps that true if one is added.
         if let Some(surface) = surface
+            && !crate::settings_bot::is_settings(&surface.id)
             && !subbot.serves(&surface.id)
         {
             return Err(RpcError::Failed(match subbot.scope {
