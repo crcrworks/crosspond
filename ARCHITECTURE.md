@@ -355,7 +355,11 @@ construction — the pill's count, the rows behind it, a row opening the child's
 chat, what a child asks answered on its row, and Stop where it applies
 (`ui/ds/composer_dock.luau`; the tray's own words are *Threads* in a bot's
 conversation, ADR 0015). A settled thread leaves the tray at once, its result
-already a turn in the conversation.
+already a turn in the conversation. A runtime's own subagent tools are not
+threads and appear here not at all (ADR 0056): the bot prompt and the server's
+`initialize` instructions name the tools a harness keeps whatever Crosspond
+asks (`invoke_subagent`, `run_subagent`) and send work product through
+`create_thread`, `start_task` or `create_chat` instead.
 The right sidebar keeps the archive, nested in the bot's pane
 (`ui/screens/panel/bot_threads.luau`, ADR 0036): every thread the bot
 started, newest first, with its state and when it moved, under a back row

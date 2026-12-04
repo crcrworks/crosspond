@@ -755,6 +755,7 @@ async fn handle(inner: Arc<Inner>, request: Request<hyper::body::Incoming>) -> R
                                     tools.waits_on_background(),
                                     tools.side_chats_only(),
                                     tools.delegation(),
+                                    tools.harness(),
                                 ),
                                 "ttlMs": TOOLS_TTL_MS,
                                 "cacheScope": "private",

@@ -1955,6 +1955,13 @@ impl Tools {
         self.zeron.origin().side_chats_only
     }
 
+    /// The harness this server was injected into, when the engine launched it:
+    /// `initialize` names the runtime's own delegation tools where Crosspond
+    /// cannot launch that harness without them (issue #283).
+    pub fn harness(&self) -> Option<zeron_proto::HarnessId> {
+        self.zeron.origin().harness
+    }
+
     /// How this server's agent works with others: only a chat's has anyone
     /// to be woken as.
     pub fn delegation(&self) -> Delegation {
