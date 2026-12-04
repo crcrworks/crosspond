@@ -1435,7 +1435,7 @@ impl EngineRpc {
     ///
     /// A run with no checkout, or one that is not a GitHub repository, has
     /// nowhere to publish to. What happens then is the template's word
-    /// (`on_unavailable`, ADR 0060): `skip` (the default) records the omission
+    /// (`on_unavailable`, ADR 0061): `skip` (the default) records the omission
     /// and lets the stage move, `fail` refuses it like any other failed step.
     async fn publish_stage(
         &self,
@@ -1490,7 +1490,7 @@ impl EngineRpc {
                 {
                     // No forge to write to and the template says that is not a
                     // reason to stop: the move happens, and this row is how the
-                    // ledger says the write did not (ADR 0060).
+                    // ledger says the write did not (ADR 0061).
                     (
                         WorkflowPublication {
                             step,
@@ -1589,7 +1589,7 @@ impl EngineRpc {
                 // No pull request to write to is "nowhere to publish", not a
                 // forge failure: a run that skipped its `publish-pr` (no
                 // repository) reaches here, and the template's policy decides
-                // whether that stops the stage (ADR 0060).
+                // whether that stops the stage (ADR 0061).
                 let Some(pull_request) = run.published_pull_request() else {
                     return Err(crate::workflow_publish::PublishFailure::Unavailable(
                         "this run has no published pull request, so there is nothing to post a \
@@ -1771,7 +1771,7 @@ impl EngineRpc {
             "judged": template.is_judged(&run.stage),
             // Issue #292: what the engine writes to the forge when this stage
             // is left, and what the gate does when there is nowhere to publish
-            // to (ADR 0060) — so a reader sees the gate rather than meeting it
+            // to (ADR 0061) — so a reader sees the gate rather than meeting it
             // in a refusal.
             "publishes": template
                 .publishes(&run.stage)

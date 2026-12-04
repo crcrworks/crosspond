@@ -1,4 +1,4 @@
-# ADR 0060: A workflow declares its forge steps, and the engine runs them at the gate
+# ADR 0061: A workflow declares its forge steps, and the engine runs them at the gate
 
 - Status: Accepted (implemented: `PublishDeclaration` on `StageContract`, the
   bundled `development` contracts, `WorkflowPublication` rows with their
@@ -59,7 +59,21 @@ how that is built.
 2. **The bundled `development` declares them where the gates are**:
    `implement` publishes `publish-pr` (the work is visible before it is
    reviewed), `review` and `merge-proposal` publish `post-review` (each
-   certification lands on the pull request). `fix` and `done` publish nothing.
+   certification lands on the pull request), and `fix` publishes `publish-pr`
+   again — see §2a. `done` publishes nothing.
+
+   The review loop is why `fix` publishes: `implement → review → fix → review →
+   merge-proposal` never returns to `implement`, so the only push in the loop
+   would be the first one, and the second review and the merge proposal would
+   certify a pull request whose head predates the fix. A person merging that
+   would get the tree the first reviewer saw.
+
+2a. **A publish step pushes before it adopts.** `GitHubForge::publish_pull_request`
+   pushes the branch *first* and looks the pull request up after, so the two
+   promises the step makes hold together: a pull request exists for the branch
+   (adopt what is there), and it holds the run's work at this gate (the push is a
+   no-op when the remote already points at the commit, so `implement`'s second
+   attempt and `fix`'s first both do the right thing).
 
 3. **The engine executes them before it moves, and only after `advance`'s own
    checks pass.** `advance` is split into `check_move` (read-only, exported as
@@ -90,6 +104,16 @@ how that is built.
    not a Git repository, a remote that names no GitHub repository, no pull
    request to post a review to. A forge that was reachable and refused is a
    failure under either policy.
+
+   "Names no GitHub repository" is decided before the forge is asked anything,
+   and it means exactly what this engine can address: `gh` is pinned to
+   github.com by every request source control makes (`github_request`), so a
+   remote that is a local path, absent, or another host (GitLab, Forgejo, an SSH
+   alias `parse_git_remote` cannot read) is **unavailable**, not a refusal. The
+   classification has to happen before the pull-request lookup: asking the
+   provider first turns "not a GitHub remote" into a lookup failure, which no
+   policy forgives — and that is how a mirror or GitLab checkout would lose
+   `implement → review` on the bundled template.
 
    *Why `skip` is the default.* Three reasons, in the order they weighed:
    1. **A thin machine carries no implicit strictness.** The engine's job is to
@@ -133,11 +157,15 @@ how that is built.
 
 - A run on the bundled workflow publishes to GitHub when it can: `gh`
   (authenticated, with a GitHub remote) opens the pull request on the way out of
-  `implement` and the reviewers' verdicts land on it. When it cannot — no
-  checkout, no GitHub remote — the default `skip` records the omission and the
-  run still finishes, so no existing task changes behaviour. A template that
+  `implement`, `fix` pushes a round's commits to it, and the reviewers' verdicts
+  land on it. When it cannot — no checkout, not a repository, a remote that is
+  not GitHub — the default `skip` records the omission and the run still
+  finishes, so no existing task changes behaviour. A template that
   means "no pull request, no result" writes `on_unavailable: fail`, and then the
   refusal names `publish-pr`, the stage and the reason.
+- The pull request is current, not merely present: the adopt path pushes too, so
+  a fix round's commits are on the pull request before the next review is posted,
+  and the URL the ledger keeps is a pull request that holds the run's `HEAD`.
 - A repair or a re-run of a stage visit does not open a second pull request: the
   publication row is the idempotence key. A row that was *skipped* is not one —
   nothing was written, so the step is attempted again if the run later does have

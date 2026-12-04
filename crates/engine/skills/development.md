@@ -93,7 +93,7 @@ checkout. Ask for the project again; do not clone a second copy because the
 first is busy.
 
 **After a run closes, the checkout stays.** Nothing removes a worktree when a
-task reaches `done` or a run finishes (ADR 0060): the tree, its `zeron/<name>`
+task reaches `done` or a run finishes (ADR 0060, issue #317): the tree, its `zeron/<name>`
 branch and the clone are the record of the work. A person — or you, on their
 word — removes one with the app's worktree action (the `DeleteWorktree` RPC,
 which removes the tree and deletes the branch only when it is `zeron/…`), or
@@ -147,10 +147,13 @@ in `workflow_state` → `publications`. A publish the forge refuses refuses the
 move — read the reason, fix what it names (a branch, a remote, an
 `gh auth login`) and advance again; the retry adopts what is already there
 rather than opening a second pull request. A run that has nowhere to publish to
-(a task started with no folder, a folder that is not a repository) is not
-refused: the step is skipped, the ledger row says `skipped` with the reason, and
-the stage moves — a template that wants the hard gate writes
-`on_unavailable: fail` on that step.
+(a task started with no folder, a folder that is not a repository, a remote that
+is not GitHub — a local mirror, GitLab, an SSH alias the engine cannot read) is
+not refused: the step is skipped, the ledger row says `skipped` with the reason,
+and the stage moves — a template that wants the hard gate writes
+`on_unavailable: fail` on that step. Do not push by hand for any of this: the
+gate does it, and a push of your own leaves the ledger claiming a URL whose head
+it does not know.
 
 ## 3. `review` — open the reviewer's thread, do not give the verdict
 
@@ -259,7 +262,10 @@ the repository asks for, then record the deliverable with `workflow_artifact`:
 Then `advance` back to `review` with `edge: "fix-review"`. The move is refused
 while `fix-report` is missing, and the next judgment reads that report against
 the last one: a round that fixes nothing and says so honestly is better than one
-that reports progress it did not make.
+that reports progress it did not make. `fix` declares `publish-pr` as well, so
+this same `advance` pushes your commits to the branch and adopts the pull request
+the first round opened — the reviewer's second verdict and the merge proposal
+certify the code the forge actually holds, so commit before you advance.
 
 ## 5. `merge-proposal` — hand over `merge-proposal`, then ask again
 
@@ -345,8 +351,9 @@ it was given, and the person's word that ended it.
 - A stage that declares `publishes` runs those forge steps when it is left, in
 the order the template lists them, and a step the forge refuses refuses the
 move (`publish-pr`: the branch is pushed and the pull request opened, or adopted
-when one is already there; `post-review`: the stage's unspent verdict is posted
-to that pull request as a `COMMENT` review). Each result is a
+when one is already there — `implement` and `fix` both declare it, so a fix
+round's commits reach the pull request; `post-review`: the stage's unspent verdict
+is posted to that pull request as a `COMMENT` review). Each result is a
 `publications` row — step, stage, visit, whether it landed, the URL, the chat
 whose move ran it, and the verdict it carried. A step already published for
 this stage visit is not run again: a retried move reuses the URL.

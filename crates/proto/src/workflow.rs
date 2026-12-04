@@ -113,7 +113,7 @@ impl PublishStep {
 }
 
 /// One declared forge step and what the gate does when the run has nowhere to
-/// publish to (issue #292, ADR 0060).
+/// publish to (issue #292, ADR 0061).
 ///
 /// A run without a checkout is a legitimate run — an investigation, a piece of
 /// work that never becomes a pull request — so the template says what happens
@@ -178,7 +178,7 @@ impl<'de> Deserialize<'de> for PublishDeclaration {
 }
 
 /// What a declared forge step does when the run has nowhere to publish to
-/// (issue #292, ADR 0060): skip the step and record it, or fail the gate.
+/// (issue #292, ADR 0061): skip the step and record it, or fail the gate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PublishAvailability {
     /// Record the omission in the ledger and let the stage move: the default,
@@ -1040,7 +1040,7 @@ pub struct WorkflowPublication {
     /// reason; the move it gated was refused, unless the step was skipped.
     pub published: bool,
     /// Whether the gate skipped the step because the run had nowhere to
-    /// publish to (issue #292, ADR 0060): a run without a checkout, or with
+    /// publish to (issue #292, ADR 0061): a run without a checkout, or with
     /// one that is not a GitHub repository. The stage still moved — this row is
     /// how the ledger says the forge write did not happen and why.
     #[serde(default)]

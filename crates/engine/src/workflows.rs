@@ -183,7 +183,11 @@ pub fn development_template() -> WorkflowTemplate {
                 judged: false,
                 // One child per finding, when the findings are independent.
                 fanout: true,
-                publishes: Vec::new(),
+                // A fix round's commits go on the branch the pull request
+                // already has (ADR 0061 §2): leaving `fix` pushes them and
+                // adopts that pull request, so the next review and the merge
+                // proposal certify the code the forge actually holds.
+                publishes: vec![PublishDeclaration::skip(PublishStep::PullRequest)],
             },
             StageContract {
                 stage: "merge-proposal".to_string(),
@@ -564,7 +568,7 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
                                 .join(", ")
                         )
                     })?;
-                    // Omitting the policy means `skip` (ADR 0060): a run with
+                    // Omitting the policy means `skip` (ADR 0061): a run with
                     // no checkout is a legitimate run, so the template's
                     // silence is not the engine's strictness.
                     let on_unavailable = match written.on_unavailable() {
@@ -3386,7 +3390,7 @@ skill: procedure.md
             .get("publishing")
             .unwrap_or_else(|| panic!("the declared steps: {:?}", library.rejected()));
         // A name alone is the step with the default policy: `skip`, because a
-        // run with no checkout is a legitimate run (ADR 0060).
+        // run with no checkout is a legitimate run (ADR 0061).
         assert_eq!(
             publishing.template.publishes("draft"),
             [PublishDeclaration::skip(PublishStep::PullRequest)]
@@ -3400,7 +3404,7 @@ skill: procedure.md
             publishing.template.view()["contracts"][0]["publishes"],
             serde_json::json!([{ "step": "publish-pr", "onUnavailable": "skip" }])
         );
-        // The policy is declared per step (ADR 0060), and a template that says
+        // The policy is declared per step (ADR 0061), and a template that says
         // nothing means `skip`: a run with no checkout is a legitimate run.
         let strict = library.get("strict").expect("the declared policy");
         assert_eq!(

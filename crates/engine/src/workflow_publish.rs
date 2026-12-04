@@ -61,7 +61,7 @@ pub struct PublishReceipt {
 /// The two are not the same question. **Unavailable** means the run has nowhere
 /// to publish to — no checkout, a checkout that is not a Git repository, a
 /// remote that names no GitHub repository, or no pull request to review — which
-/// a template may accept (`on_unavailable: skip`, the default: ADR 0060). **Failed**
+/// a template may accept (`on_unavailable: skip`, the default: ADR 0061). **Failed**
 /// means the forge was reachable and refused, which no policy forgives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublishFailure {

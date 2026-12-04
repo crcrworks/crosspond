@@ -53,6 +53,11 @@ impl GitHubForge {
     }
 
     /// Push the branch and open (or adopt) its pull request.
+    ///
+    /// The push comes before the adoption, because both promises the step makes
+    /// are about the *same* pull request: it exists (adopt what is already
+    /// there) and it holds the run's work (push first, so a fix round's commits
+    /// are on it when the next review is posted — ADR 0061 §2).
     async fn publish_pull_request(
         &self,
         request: &PublishRequest,
@@ -66,7 +71,7 @@ impl GitHubForge {
         };
         // A checkout that is not a Git repository is "nowhere to publish to",
         // not a forge refusal: the run may legitimately be working somewhere
-        // that is not a repository at all (ADR 0060).
+        // that is not a repository at all (ADR 0061).
         let source = self
             .resolver
             .inspect_checkout(cwd)
@@ -82,31 +87,52 @@ impl GitHubForge {
                     .into(),
             );
         }
-        // An open pull request for this branch is what the step would have
-        // opened: adopt it rather than refuse, so a resumed gate finishes.
+        // Where the forge is, before anything is asked of it (ADR 0061 §5): this
+        // engine's `gh` calls are pinned to github.com, so a checkout whose
+        // remote is a local path, nothing at all, or another host has *nowhere
+        // to publish to* — `Unavailable`, which `skip` forgives — rather than
+        // being refused. The classification has to happen here: asking the
+        // provider first would turn "not a GitHub remote" into a lookup failure.
+        let (owner, repository) = github_repository(&source)?;
+        // The work is on the branch the repository already is: refuse before
+        // the push, since pushing the default branch is not what a pull
+        // request needs. (The provider's own answer is checked again below.)
+        if source.default_branch.as_deref() == Some(branch.as_str()) {
+            return Err(PublishFailure::Failed(format!(
+                "the work is on `{branch}`, which is the repository's default branch: a pull \
+                 request needs a branch of its own"
+            )));
+        }
+        // Push before looking the pull request up: the branch carries whatever
+        // the run has committed at this gate — a fix round's commits reach the
+        // pull request the earlier `publish-pr` opened, because this step is
+        // declared on `fix` too (ADR 0061 §2). `push_branch` is a no-op when the
+        // remote already points at the branch's commit.
+        self.push_branch(cwd, &source, &branch).await?;
+        // A pull request for this branch is what the step would have opened:
+        // adopt it rather than refuse, so a resumed gate (and a fix round)
+        // finishes instead of writing twice.
         if let Some(found) = ChangeRequestProvider::find_for_branch(&self.resolver.github, &source)
             .await
-            .map_err(|error| format!("the pull request could not be looked up: {error}"))?
+            .map_err(|error| match error {
+                // Defensive: the guard above already answered this, but a
+                // provider that cannot address the remote is "nowhere to
+                // publish to", never a refusal.
+                ChangeRequestError::UnsupportedRepository => PublishFailure::Unavailable(
+                    "the checkout's remote does not name a GitHub repository: there is no forge \
+                     to publish to"
+                        .into(),
+                ),
+                error => {
+                    PublishFailure::Failed(format!("the pull request could not be looked up: {error}"))
+                }
+            })?
         {
             return Ok(PublishReceipt {
                 detail: format!("pull request {} already covered `{branch}`", found.url),
                 url: found.url,
             });
         }
-        let Some(owner) = source.branch.owner.clone() else {
-            return Err(PublishFailure::Unavailable(
-                "the checkout's remote does not name a GitHub repository (owner/repository): \
-                 there is no forge to publish to"
-                    .into(),
-            ));
-        };
-        let Some(repository) = source.branch.repository.clone() else {
-            return Err(PublishFailure::Unavailable(
-                "the checkout's remote does not name a GitHub repository (owner/repository): \
-                 there is no forge to publish to"
-                    .into(),
-            ));
-        };
         let base = match source.default_branch.clone() {
             Some(base) => base,
             None => self
@@ -115,10 +141,10 @@ impl GitHubForge {
                 .default_branch(&source)
                 .await
                 .ok_or_else(|| {
-                    format!(
+                    PublishFailure::Failed(format!(
                         "GitHub did not name `{owner}/{repository}`'s default branch: a pull \
                          request needs a base to be opened against"
-                    )
+                    ))
                 })?,
         };
         if base == branch {
@@ -127,7 +153,6 @@ impl GitHubForge {
                  request needs a branch of its own"
             )));
         }
-        self.push_branch(cwd, &source, &branch).await?;
         let endpoint = format!("repos/{owner}/{repository}/pulls");
         let payload = serde_json::to_vec(&serde_json::json!({
             "title": request.title,
@@ -288,6 +313,37 @@ impl GitHubForge {
     }
 }
 
+/// The GitHub repository a checkout publishes to, or why there is none.
+///
+/// `gh` is pinned to github.com by every request this engine makes
+/// (`github_request`), so that is the one host this forge can address. A
+/// checkout whose remote is a local path, no remote at all, or another host
+/// (GitLab, Forgejo, an alias `parse_git_remote` cannot read) therefore has
+/// nowhere to publish to: `Unavailable`, which a template may skip — never a
+/// refusal, which no policy forgives (ADR 0061 §5).
+fn github_repository(
+    source: &super::CheckoutSourceContext,
+) -> Result<(String, String), PublishFailure> {
+    let (Some(host), Some(owner), Some(repository)) = (
+        source.branch.host.as_deref(),
+        source.branch.owner.as_deref(),
+        source.branch.repository.as_deref(),
+    ) else {
+        return Err(PublishFailure::Unavailable(
+            "the checkout's remote does not name a GitHub repository (owner/repository): there \
+             is no forge to publish to"
+                .into(),
+        ));
+    };
+    if !host.eq_ignore_ascii_case("github.com") {
+        return Err(PublishFailure::Unavailable(format!(
+            "the checkout's remote is `{host}/{owner}/{repository}`, which is not a GitHub \
+             repository: this engine publishes to github.com, so there is nowhere to publish to"
+        )));
+    }
+    Ok((owner.to_string(), repository.to_string()))
+}
+
 #[async_trait]
 impl ForgePublisher for GitHubForge {
     async fn publish(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure> {
@@ -309,15 +365,32 @@ mod tests {
 
     const PR: &str = "https://github.com/acme/zeron/pull/7";
     const HEAD: &str = "1111111111111111111111111111111111111111";
+    const GITHUB_REMOTE: &str = "git@github.com:acme/zeron.git";
 
     /// A checkout and a forge scripted by *what a call asks for*, not by the
     /// order the calls happen in: the test names the commands a publish is made
     /// of and the answers they get, and asserts on what was asked afterwards.
-    #[derive(Default)]
     struct ScriptedForge {
         requests: Mutex<Vec<ProcessRequest>>,
         /// The pull requests `gh pr list` answers with.
         listed: String,
+        /// The commit the remote has for the branch: empty means the branch is
+        /// not there yet, so the push is the step that makes it visible.
+        remote_head: String,
+        /// How the checkout's remote reads: `None` is a checkout with no remote
+        /// at all.
+        remote_url: Option<String>,
+    }
+
+    impl Default for ScriptedForge {
+        fn default() -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                listed: "[]".into(),
+                remote_head: String::new(),
+                remote_url: Some(GITHUB_REMOTE.into()),
+            }
+        }
     }
 
     fn success(stdout: impl Into<Vec<u8>>) -> Result<ProcessOutput, ProcessRunError> {
@@ -355,30 +428,44 @@ mod tests {
         fn answer(&self, request: &ProcessRequest) -> Result<ProcessOutput, ProcessRunError> {
             let args: Vec<&str> = request.args.iter().map(String::as_str).collect();
             match (request.program.as_str(), args.as_slice()) {
-                // The checkout: a branch of its own on a GitHub remote, whose
-                // default branch is `main`.
+                // The checkout: a branch of its own on a remote this test names,
+                // whose repository default branch is `main`.
                 ("git", ["rev-parse", "--show-toplevel"]) => success(b"/work/checkout\n".to_vec()),
                 ("git", ["branch", "--show-current"]) => success(b"feature/x\n".to_vec()),
                 ("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]) => {
                     failure()
                 }
-                ("git", ["config", "--get", "branch.feature/x.remote"]) => success(b"origin\n".to_vec()),
+                ("git", ["config", "--get", "branch.feature/x.remote"]) => match &self.remote_url {
+                    Some(_) => success(b"origin\n".to_vec()),
+                    None => failure(),
+                },
                 ("git", ["config", "--get", "remote.pushDefault"]) => failure(),
-                ("git", ["remote", "get-url", "--push", "origin"]) => {
-                    success(b"git@github.com:acme/zeron.git\n".to_vec())
-                }
+                ("git", ["remote"]) => match &self.remote_url {
+                    Some(_) => success(b"origin\n".to_vec()),
+                    None => success(Vec::new()),
+                },
+                ("git", ["remote", "get-url", "--push", "origin"]) => match &self.remote_url {
+                    Some(url) => success(format!("{url}\n")),
+                    None => failure(),
+                },
+                ("git", ["remote", "get-url", "origin"]) => match &self.remote_url {
+                    Some(url) => success(format!("{url}\n")),
+                    None => failure(),
+                },
                 ("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]) => {
                     success(b"origin/main\n".to_vec())
                 }
                 ("git", ["rev-parse", "HEAD"]) => success(format!("{HEAD}\n")),
-                // The remote does not have the branch yet, so the push is the
-                // step that makes it visible.
-                ("git", ["ls-remote", "--heads", "origin", "feature/x"]) => success(Vec::new()),
+                ("git", ["ls-remote", "--heads", "origin", "feature/x"]) => {
+                    success(self.remote_head.clone())
+                }
                 ("git", ["push", "--set-upstream", "origin", "feature/x"]) => success(Vec::new()),
                 // The forge: this branch has no pull request, the repository's
                 // default branch is `main`, and the write opens one.
                 ("gh", ["pr", "list", ..]) => success(self.listed.clone()),
-                ("gh", ["repo", "view", ..]) => success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec()),
+                ("gh", ["repo", "view", ..]) => {
+                    success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec())
+                }
                 ("gh", ["pr", "view", ..]) => success(b"{}".to_vec()),
                 ("gh", ["config", "get", ..]) => failure(),
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
@@ -413,12 +500,28 @@ mod tests {
         }
     }
 
+    /// The published pull request, as `gh pr list` answers for the branch.
+    fn listed_pull_request() -> String {
+        json!([{
+            "number": 7,
+            "title": "Publish the work",
+            "url": PR,
+            "state": "OPEN",
+            "baseRefName": "main",
+            "headRefName": "feature/x",
+            "updatedAt": "2026-11-01T12:00:00Z",
+            "isCrossRepository": false,
+            "headRepositoryOwner": { "login": "acme" },
+        }])
+        .to_string()
+    }
+
     /// The `publish-pr` path from end to end: the branch is pushed, and the
     /// pull request is opened against the repository's default branch with the
     /// run's own text. The URL the forge answers with is what the ledger keeps.
     #[tokio::test]
     async fn a_publish_pushes_the_branch_and_opens_the_pull_request() {
-        let runner = Arc::new(ScriptedForge { listed: "[]".into(), ..Default::default() });
+        let runner = Arc::new(ScriptedForge::default());
         let forge = GitHubForge::with_runner(runner.clone());
 
         let receipt = forge
@@ -443,7 +546,8 @@ mod tests {
             posted.args,
             ["api", "--method", "POST", "repos/acme/zeron/pulls", "--input", "-"]
         );
-        let payload: serde_json::Value = serde_json::from_slice(posted.stdin.as_deref().unwrap()).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_slice(posted.stdin.as_deref().unwrap()).unwrap();
         assert_eq!(
             payload,
             json!({
@@ -456,22 +560,16 @@ mod tests {
     }
 
     /// A pull request the branch already has is adopted, not opened again: a
-    /// retried gate finishes instead of writing twice (ADR 0060).
+    /// retried gate finishes instead of writing twice (ADR 0061).
     #[tokio::test]
     async fn a_publish_adopts_the_pull_request_the_branch_already_has() {
-        let listed = json!([{
-            "number": 7,
-            "title": "Publish the work",
-            "url": PR,
-            "state": "OPEN",
-            "baseRefName": "main",
-            "headRefName": "feature/x",
-            "updatedAt": "2026-11-01T12:00:00Z",
-            "isCrossRepository": false,
-            "headRepositoryOwner": { "login": "acme" },
-        }])
-        .to_string();
-        let runner = Arc::new(ScriptedForge { listed, ..Default::default() });
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request(),
+            // The remote already has the run's commit, so there is nothing to
+            // push either.
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+            ..Default::default()
+        });
         let forge = GitHubForge::with_runner(runner.clone());
 
         let receipt = forge
@@ -484,11 +582,87 @@ mod tests {
         let ran = runner.ran();
         assert!(
             !ran.iter().any(|call| call.starts_with("git push")),
-            "nothing is pushed when the branch is already there: {ran:?}"
+            "the remote is current: {ran:?}"
         );
         assert!(
             !ran.iter().any(|call| call.contains("POST")),
             "nothing is opened when the pull request exists: {ran:?}"
         );
+    }
+
+    /// A fix round's commits are pushed before the pull request is adopted
+    /// (ADR 0061 §2): the second review and the merge proposal certify the code
+    /// the forge actually holds, not the tree the first review saw.
+    #[tokio::test]
+    async fn a_fix_round_pushes_its_commits_and_adopts_the_same_pull_request() {
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request(),
+            // The remote is behind: the branch has commits the pull request's
+            // head does not.
+            remote_head: format!("2222222222222222222222222222222222222222\trefs/heads/feature/x\n"),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let mut fix = request(PublishStep::PullRequest);
+        fix.stage = "fix".into();
+        fix.visit = 1;
+        let receipt = forge
+            .publish(fix)
+            .await
+            .expect("the fix reaches the pull request");
+        assert_eq!(receipt.url, PR, "the same pull request, now current");
+
+        let ran = runner.ran();
+        let pushed = ran
+            .iter()
+            .position(|call| call == "git push --set-upstream origin feature/x");
+        let looked_up = ran.iter().position(|call| call.starts_with("gh pr list"));
+        assert!(pushed.is_some(), "the fix is pushed: {ran:?}");
+        assert!(
+            pushed < looked_up,
+            "the push comes before the adoption, so the pull request is current: {ran:?}"
+        );
+        assert!(
+            !ran.iter().any(|call| call.contains("POST")),
+            "no second pull request is opened: {ran:?}"
+        );
+    }
+
+    /// A checkout that is a Git repository with no GitHub remote has nowhere to
+    /// publish to, which is `Unavailable` — the case `on_unavailable: skip`
+    /// forgives — not a refusal (ADR 0061 §5). Each of the three ways a remote
+    /// can name no GitHub repository is checked, because getting this wrong
+    /// makes the bundled `development` refuse `implement → review` for every
+    /// mirror, GitLab checkout or aliased SSH remote.
+    #[tokio::test]
+    async fn a_checkout_whose_remote_is_not_github_has_nowhere_to_publish_to() {
+        for (case, remote) in [
+            ("a local path", Some("/tmp/nowhere.git".to_string())),
+            ("no remote at all", None),
+            ("another host", Some("git@gitlab.com:acme/zeron.git".to_string())),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                remote_url: remote,
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner.clone());
+
+            let error = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .expect_err(&format!("{case} is nowhere to publish to"));
+            assert!(error.is_unavailable(), "{case}: {error}");
+            let ran = runner.ran();
+            assert!(
+                !ran.iter().any(|call| call.starts_with("git push")),
+                "{case}: nothing is pushed: {ran:?}"
+            );
+            assert!(
+                !ran.iter()
+                    .any(|call| call.starts_with("gh ") && !call.starts_with("gh config")),
+                "{case}: the forge is never asked: {ran:?}"
+            );
+        }
     }
 }
