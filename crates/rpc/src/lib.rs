@@ -226,11 +226,13 @@ pub mod methods {
     /// skill or MCP server this device does not offer, and a model configuration
     /// that names no model while refusing the parent's.
     pub const CREATE_SUBBOT: &str = "CreateSubbot";
-    /// `ListSubbots {botId?}` → `{subbots}`: the subbots `botId` may use — its
+    /// `ListSubbots {botId?, workers?}` → `{subbots}`: the subbots `botId` may use — its
     /// implicit `worker` first, then its own, then the shared ones — or, with no
     /// `botId`, every subbot row this profile knows (the shared ones and the
-    /// ones owned by bots here). Retired subbots are included: they are kept as
-    /// reference, and their `doneAt` says so.
+    /// ones owned by bots here). `workers` asks for each live bot's `worker` too,
+    /// first: the identity every bot has, configured or not (#307). Retired
+    /// subbots are included: they are kept as reference, and their `doneAt` says
+    /// so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
     /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?,
     /// mcpServers?, readOnly?}` → the subbot row, each field applied only when

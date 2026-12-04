@@ -461,6 +461,21 @@ page says where **Bots** says a bot's own. Which bot runs which subbot is the
 bot's row, so the page and the pane read the same rows (`ListSubbots`,
 `WatchBots`) and write through the same calls (`SetBotRole` below).
 
+**Each bot's `worker` stands in that list** (issue #307). It is a subbot with an
+id (`<botId>:worker`) and a row of its own, so a settings page that lists
+subbots and leaves it out lists something that is not the truth: `ListSubbots
+{workers}` asks for the workers of every live bot beside the rows with
+definitions, the worker first for its bot, and the page says what it is rather
+than what it would refuse — **Default**, "a thread that names no subbot runs
+it". What the engine refuses by name is not offered as a control: no retire (a
+retired worker would leave the default missing), no name field (the name is
+reserved), no memory pick (the worker reads and writes its bot's memory) — each
+said in words instead, while its model and its read-only capability, which the
+engine does allow, stay editable. Asking for workers only adds rows: a worker
+whose bot is no longer live (archived, or a row this device cannot read) stays
+in the tail as it did before, so archiving a bot never loses the one place its
+worker's model was set.
+
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,
 descriptions as functions, and the entry rows in a component over
@@ -481,7 +496,13 @@ cleared, and the run refuses it by name, saying which role, which subbot and
 what it lacks, rather than falling back to the worker behind the person's back.
 The roles are the only answer to *who acts* now: the purpose labels that named
 a thread's model beside them are gone (issue #243, ADR 0054), so the pane
-cannot read as two competing answers to one question.
+cannot read as two competing answers to one question. Each row also says where
+the role comes from — the workflow templates that name it (`from development`,
+or several, comma-separated, in the library's order), because a role exists
+because a template asks for it; a binding whose role no template names any more
+says that instead of naming a workflow that doesn't, and is kept so it can be
+cleared (issue #307). The templates are read once per pane (`ListWorkflowTemplates`)
+and handed to the rows as role → template ids, never a fact each row asks for.
 
 **The pane edits its model and its roles** (issue #106, ADR 0028; its rows say
 values, ADR 0034). Its Model group is one section in two parts: **Bot**, the

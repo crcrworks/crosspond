@@ -375,14 +375,19 @@ impl EngineRpc {
         RpcReply::value(&created)
     }
 
-    /// `ListSubbots {botId?}` → `{subbots}`: the subbots `botId` may use (its
-    /// `worker` first), or every row this profile knows when no bot is named.
+    /// `ListSubbots {botId?, workers?}` → `{subbots}`: the subbots `botId` may
+    /// use (its `worker` first), or every row this profile knows when no bot is
+    /// named. `workers` asks for the identity every bot has as well: each live
+    /// bot's `worker` first, then the rows — the account page shows the worker
+    /// beside the identities, as one bot's pane does (#307).
     pub(super) fn list_subbots(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
             #[serde(default)]
             bot_id: Option<String>,
+            #[serde(default)]
+            workers: bool,
         }
         let p: Params = super::parse_params(params)?;
         let rows = self.subbot_rows()?;
@@ -395,7 +400,33 @@ impl EngineRpc {
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
                 subs::for_bot(&rows, &bot)
             }
-            None => rows,
+            None => {
+                // Every live bot's `worker` first, each with any configuration
+                // row's overrides applied (`subs::worker`), then the stored rows
+                // that are identities of their own — a configured worker reads
+                // once, as the worker, not twice.
+                let mut all: Vec<Subbot> = Vec::new();
+                if p.workers {
+                    let bots = self.workspace.read_bots().map_err(failed)?;
+                    all.extend(
+                        bots.iter()
+                            .filter(|bot| !bot.is_archived())
+                            .map(|bot| subs::worker(&rows, bot)),
+                    );
+                }
+                // A worker whose bot is not live (archived, or a row whose bot
+                // this device can no longer read) stays in the tail: asking for
+                // workers adds rows of live bots, it does not take away a row
+                // this profile already knew.
+                let listed: std::collections::HashSet<String> =
+                    all.iter().map(|row| row.id.clone()).collect();
+                all.extend(
+                    rows.iter()
+                        .filter(|row| !row.is_worker() || !listed.contains(&row.id))
+                        .cloned(),
+                );
+                all
+            }
         };
         RpcReply::value(&serde_json::json!({ "subbots": subbots }))
     }
