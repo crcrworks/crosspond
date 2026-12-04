@@ -2728,15 +2728,7 @@
       "done_failed": "That subbot wasn't changed",
       "row": {
         "description": "{scope} · {model}",
-        "retired": "Retired · {scope} · {model}",
-        "worker": "The default: a thread that names no subbot runs it · {model}"
-      },
-      "worker": {
-        "default": "Default",
-        "not_retirable": "Can't be retired",
-        "memory": "The bot's — the worker shares its bot's memory.",
-        "name": "worker — the name is reserved",
-        "name_description": "Every bot's worker is called worker: it is what a thread that names no subbot runs, and the engine refuses another name."
+        "retired": "Retired · {scope} · {model}"
       },
       "scope": {
         "everyone": "Every bot",
@@ -2745,7 +2737,7 @@
       "list": {
         "title": "This profile's subbots",
         "terms": "list subbots retire restore",
-        "description": "Every subbot this profile knows, here and on another device. Each bot's worker leads the list: it is the default its threads run as, and it cannot be retired. Each other subbot has its own model configuration; what it may do is clamped to the bot it answers for.",
+        "description": "Every subbot this profile knows, here and on another device. Each has its own model configuration; what it may do is clamped to the bot it answers for. A bot's worker is the bot's own identity, configured in the bot's own pane, so no worker stands here.",
         "empty": "No subbots yet. Make one below, or let a bot's pane name the one a role runs."
       },
       "model": {
@@ -3839,6 +3831,7 @@
         "profile": "Profile",
         "projects": "Projects",
         "model": "Model",
+        "worker": "Worker",
         "mcp": "MCP servers",
         "skills": "Skills",
         "memory": "Memory",
@@ -3859,6 +3852,19 @@
       },
       "model_part": {
         "bot": "Bot"
+      },
+      "worker": {
+        "summary": "The bot's own identity",
+        "note": "The identity a thread that names no subbot runs — the bot itself.",
+        "inherited": "The bot's model",
+        "memory_label": "Memory",
+        "memory": "The bot's — the worker shares its bot's memory.",
+        "read_only": "Read-only",
+        "read_only_note": "Its runs may read the files they work on but not write them, whatever the thread says.",
+        "name_label": "Name",
+        "name": "worker — the name is reserved",
+        "not_retirable": "Can't be retired: it is what a thread that names no subbot runs.",
+        "failed": "The worker wasn't changed"
       },
       "mcp": {
         "summary": "{connected} of {total} connected",

@@ -473,20 +473,19 @@ page says where **Bots** says a bot's own. Which bot runs which subbot is the
 bot's row, so the page and the pane read the same rows (`ListSubbots`,
 `WatchBots`) and write through the same calls (`SetBotRole` below).
 
-**Each bot's `worker` stands in that list** (issue #307). It is a subbot with an
-id (`<botId>:worker`) and a row of its own, so a settings page that lists
-subbots and leaves it out lists something that is not the truth: `ListSubbots
-{workers}` asks for the workers of every live bot beside the rows with
-definitions, the worker first for its bot, and the page says what it is rather
-than what it would refuse — **Default**, "a thread that names no subbot runs
-it". What the engine refuses by name is not offered as a control: no retire (a
-retired worker would leave the default missing), no name field (the name is
-reserved), no memory pick (the worker reads and writes its bot's memory) — each
-said in words instead, while its model and its read-only capability, which the
-engine does allow, stay editable. Asking for workers only adds rows: a worker
-whose bot is no longer live (archived, or a row this device cannot read) stays
-in the tail as it did before, so archiving a bot never loses the one place its
-worker's model was set.
+**A bot's `worker` is read in that bot's pane, not in the account's list**
+(issues #307 and #316). It is the identity every bot has — a thread that names
+no subbot runs it — and it is a subbot with an id (`<botId>:worker`) and,
+whenever somebody configured it, a row of its own. `ListSubbots {botId}` names
+it first for its bot, and the bot's own pane shows it there with what the engine
+allows said plainly: **Default** ("a thread that names no subbot runs it"), no
+retire (a retired worker would leave the default missing), no name field (the
+name is reserved), no memory pick (the worker reads and writes its bot's memory)
+— each said in words instead, while its model and its read-only capability,
+which the engine does allow, stay editable. `ListSubbots` with no bot lists the
+identities people made: a worker row is the bot's own, so it is never one of
+them, and an archived bot's worker is read in that bot's pane, which still
+lists it.
 
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,
@@ -1277,8 +1276,9 @@ the folder it works in (registered by the same conversation, ADR 0057), its
 subbots, and the role bindings that put them in the template's stages are made
 in one sitting, with no clicks in between. Those tools mint the id and resolve a bot or subbot by the
 name the person used; everything else is the RPC's own — the parent bot as the
-ceiling, refusals by name, and `worker` as the unbound role (the listing shows
-it as every bot's default, issue #307).
+ceiling, refusals by name, and `worker` as the unbound role (a bot's listing
+names it first, as that bot's own identity; the account's list holds no worker,
+issue #316).
 They do **not** retire a subbot: `SetSubbotDone` stays the app's, because a
 retired identity is the person's decision and old threads still resolve it.
 The settings bot ships a skill per job (`create-bot`, `configure-model`,

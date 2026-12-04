@@ -801,6 +801,193 @@ local RoleAssignments = ui.component(function(props: { bot: string, chat: (() ->
 	}
 end)
 
+-- A subbot's model configuration as its picker reads it: "" when it follows
+-- its parent (the row's own words say whose model that is).
+local function subbot_model(s: subbots.Subbot?): string
+	if s == nil or s.model.inherit or s.model.model == nil then
+		return ""
+	end
+	local harness = s.model.harness or ""
+	local model = declared_id(harness, s.model.model) or s.model.model
+	return if harness == "" then model else `{harness}/{model}`
+end
+
+-- The picker's value read back as a subbot's model configuration: the agent
+-- comes with the model, and an effort the picked model does not declare is let
+-- go rather than refused by the engine.
+local function subbot_model_of_pick(value: string, effort: string?, fallback: string?): subbots.Model
+	if value == "" then
+		return { inherit = true }
+	end
+	local m = catalog_model(value)
+	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
+	local reasoning: string? = nil
+	for _, level in (if m then m.efforts else nil) or {} do
+		if level.value == effort then
+			reasoning = effort
+		end
+	end
+	return { inherit = false, harness = harness, model = declared_id(harness, value), reasoning = reasoning }
+end
+
+-- The bot's `worker` (issues #307 and #316): the identity a thread that names no
+-- subbot runs, which is the bot itself. It cannot be retired and its name is
+-- reserved, so those read as facts; its model and read-only capability are the
+-- person's to set. It stands here, in the bot's own pane — the account's list
+-- holds the subbots people made, and no worker.
+local WorkerCard = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): subbots.Subbot?
+		return subbots.worker(props.bot)
+	end)
+	local asked = ui.use_state(false)
+	ui.effect(function()
+		if asked:peek() then
+			return
+		end
+		asked:set(true)
+		pcall(subbots.load_bot, props.bot)
+	end)
+	-- The switch is its own until the engine's row answers (a pick on its way),
+	-- as the page's controls are.
+	local read_only = ui.use_state(false)
+	local seen = ui.use_state("")
+	ui.effect(function()
+		local now = live:get()
+		local want = if now == nil then "" else tostring(now.readOnly)
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		read_only:set(now ~= nil and now.readOnly)
+	end)
+	local function failed(): (any) -> ()
+		return function(err: any)
+			local now = subbots.worker(props.bot)
+			read_only:set(now ~= nil and now.readOnly)
+			toast.show {
+				title = locale.s("panel.bot_info.worker.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end
+	end
+	-- Each write is followed by the bot's own listing (the row it wrote), so the
+	-- card reads what the engine holds rather than a guess.
+	local function write(promise: any)
+		promise:after(function()
+			subbots.load_bot(props.bot)
+		end, failed())
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.worker.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.div {
+			id = "panel-bot-info-worker-model",
+			w_full = true,
+			py = "$space.1",
+			ds.ModelSetting {
+				model = function(): string
+					return subbot_model(live:get())
+				end,
+				effort = function(): string?
+					local now = live:get()
+					return if now then now.model.reasoning else nil
+				end,
+				none = locale.s("panel.bot_info.worker.inherited"),
+				label = locale.s("panel.bot_info.field.model"),
+				harnesses = function(): { ds.Harness }
+					return (chat_store.catalog:get() :: any).harnesses or {}
+				end,
+				models = function(): { ds.Model }
+					return (chat_store.catalog:get() :: any).models or {}
+				end,
+				loading = function(): boolean
+					return chat_store.catalog:get().state ~= "ready"
+				end,
+				panel_width = 280,
+				on_write = function(value: string, effort: string?, _revert: () -> ())
+					local now = live:peek()
+					if now == nil then
+						return
+					end
+					write(subbots.configure(now.id, { model = subbot_model_of_pick(value, effort, now.model.harness) }))
+				end,
+				on_clear = function(_revert: (() -> ())?)
+					local now = live:peek()
+					if now == nil then
+						return
+					end
+					write(subbots.configure(now.id, { model = { inherit = true } }))
+				end,
+			},
+		},
+		ui.div {
+			id = "panel-bot-info-worker-memory",
+			w_full = true,
+			field(locale.s("panel.bot_info.worker.memory_label"), locale.s("panel.bot_info.worker.memory")),
+		},
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.text {
+					locale.t("panel.bot_info.worker.read_only"),
+					w_full = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.text {
+					locale.t("panel.bot_info.worker.read_only_note"),
+					w_full = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.secondary",
+				},
+			},
+			ui.div {
+				id = "panel-bot-info-worker-read-only",
+				shrink = 0,
+				ds.Switch {
+					value = read_only,
+					label = locale.t("panel.bot_info.worker.read_only"),
+					on_change = function(value: boolean)
+						local now = live:peek()
+						if now == nil then
+							return
+						end
+						write(subbots.configure(now.id, { readOnly = value }))
+					end,
+				},
+			},
+		},
+		ui.div {
+			id = "panel-bot-info-worker-name",
+			w_full = true,
+			field(locale.s("panel.bot_info.worker.name_label"), locale.s("panel.bot_info.worker.name")),
+		},
+		ui.text {
+			locale.t("panel.bot_info.worker.not_retirable"),
+			w_full = true,
+			wrap = true,
+			py = "$space.1",
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+		},
+	}
+end)
+
 -- The projects one bot may work in (ADR 0013, issue #305), as its row keeps
 -- them: `{spaceId, role?, linkedAt}`, the app's own project by id. What a
 -- project is (its name, folder, device) is the project's — `sessions.projects`,
@@ -1841,6 +2028,18 @@ function M.Pane(props: Props): Node
 					rule(),
 					RoleAssignments { bot = bot.id, chat = props.chat },
 				}
+			end),
+			-- The worker is an identity of the bot's own, so it is read here rather
+			-- than in the account's list (issue #316): what a thread that names no
+			-- subbot runs, before the roles that may name others.
+			group(id, "worker", locale.s("panel.bot_info.group.worker"), function(): string
+				local worker = if bot then subbots.worker(bot.id) else nil
+				return if worker then subbots.describe(worker) else locale.s("panel.bot_info.worker.summary")
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return WorkerCard { bot = bot.id }
 			end),
 			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
 				local n = if bot then #link_of(bot.id) else 0

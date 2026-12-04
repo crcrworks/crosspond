@@ -1353,8 +1353,8 @@ implementer or reviewer role has no subbot falls back to the worker.";
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
 readOnly, whether retired), or the ones one bot may use with its `worker` first. A retired subbot \
-stays listed so old threads still resolve; a bot's `worker` is its own identity, and it appears in \
-the listing once it has been configured.";
+stays listed so old threads still resolve; a bot's `worker` is its own identity, listed by that \
+bot's name and never among the account's rows.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
