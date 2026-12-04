@@ -156,7 +156,13 @@ the work follows a procedure (implement, review, fix, merge proposal, done) and\
 give the acceptance criteria as they were stated: the engine freezes them with\n\
 the task. Move the status as it goes (`inProgress`, `waitingUser` when you are\n\
 blocked on the person) and close it `done` or `cancelled` when it is settled;\n\
-closing keeps its threads. A one-off with no procedure to walk is a plain task.\n";
+closing keeps its threads. A one-off with no procedure to walk is a plain task.\n\n\
+Your runtime's own subagent tools are not Crosspond — Antigravity's\n\
+`invoke_subagent`/`manage_subagents` and Devin's `run_subagent` among them:\n\
+work they do never becomes a thread, reaches no ledger and never shows in the\n\
+person's list. When the runtime suggests one for investigation or delegation,\n\
+start a thread instead (`create_thread`, or `start_task` when the work is one\n\
+task to see through).\n";
 
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
@@ -1341,6 +1347,11 @@ mod tests {
         );
         // A returned result is audited before the person hears it.
         assert!(main.contains("audit it against the brief"), "{main}");
+        // Issue #283: the runtime's own subagent tools are not threads, however
+        // invitingly the runtime's prompt names them.
+        assert!(main.contains("`invoke_subagent`/`manage_subagents`"), "{main}");
+        assert!(main.contains("never becomes a thread"), "{main}");
+        assert!(main.contains("`run_subagent`"), "{main}");
 
         // A worker is itself the thread: it has no threads of its own, so it is
         // taught neither the boundary nor the person-facing voice, and keeps

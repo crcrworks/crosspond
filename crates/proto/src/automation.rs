@@ -404,6 +404,7 @@ mod tests {
             id: "a1".into(),
             bot_id: "ada".into(),
             name: "remind me".into(),
+            chat_id: None,
             prompt: "remind the person".into(),
             trigger: Trigger::Once { at, timezone: None },
             when_missed: WhenMissed::CatchUp,
