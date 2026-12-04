@@ -2653,3 +2653,183 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     let thread = run.thread("reviewer").expect("the review thread");
     assert_eq!(thread.subbot_id.as_deref(), Some("ada-reviewer"));
 }
+
+/// A user turn in `chat` that works in `cwd`: what the app dispatches, and the
+/// only thing a run's threads — and a turn revived after a restart — take their
+/// place from (issue #297). The chat row is not it: a bot's conversation row is
+/// its home.
+fn turn_in(prompt: &str, cwd: &str) -> RunRequest {
+    RunRequest {
+        reply_to: None,
+        mcp: None,
+        prompt: prompt.into(),
+        harness: None,
+        model: None,
+        reasoning: None,
+        model_options: Default::default(),
+        cwd: cwd.into(),
+        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+        auto_approve: true,
+        access: Default::default(),
+        plan: false,
+        code_mode: false,
+        zeron_mcp_only: false,
+        attachments: Vec::new(),
+        resume: None,
+        worktree: None,
+        env: Default::default(),
+        extra_mcp: Vec::new(),
+    }
+}
+
+/// Issue #297: a run works where its turn did, not where the chat row says. The
+/// run records that checkout durably, and a fan-out child that names none runs
+/// there — the dogfood (#296) had every child recorded in the bot's home while
+/// the work happened in `/tmp/dogfood296/work/toy2`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_records_the_cwd_its_turn_carried_and_its_children_run_there() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let home = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .expect("the work chat exists")
+        .cwd
+        .expect("the conversation has a folder");
+    let work = "/tmp/issue-297/work";
+    assert_ne!(home, work, "the row must not be the answer this test proves");
+    rig.core
+        .sessions
+        .dispatch(&chat, HarnessId::Mock, turn_in("implement the change", work), None)
+        .await
+        .expect("the turn starts");
+    rig.wait_for("the turn ran", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("implement the change"))
+    })
+    .await;
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the change is in the checkout the turn used"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(
+        started["run"]["cwd"], work,
+        "the run records the turn's working directory, not the chat row's: {started}"
+    );
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().cwd.as_deref(),
+        Some(work),
+        "and keeps it durably, so a restart reads the same place"
+    );
+
+    // The entry stage fans out; neither child names a checkout, so both run
+    // where the run does.
+    let fanned = call(
+        &tools,
+        "workflow_fanout",
+        json!({ "action": "start", "children": [
+            { "label": "candidate-a", "brief": "one approach" },
+            { "label": "candidate-b", "brief": "another approach" },
+        ]}),
+    )
+    .await;
+    let children = fanned["fanout"]["children"].as_array().expect("children").clone();
+    assert_eq!(children.len(), 2);
+    for child in &children {
+        assert_eq!(
+            child["cwd"], work,
+            "a child that names no checkout runs in the run's: {child}"
+        );
+        let row = rig
+            .core
+            .workspace
+            .chat(child["chatId"].as_str().expect("a child chat"))
+            .unwrap()
+            .expect("the child chat exists");
+        assert_eq!(
+            row.cwd.as_deref(),
+            Some(work),
+            "the child's own row is where it runs, not the parent's home"
+        );
+    }
+}
+
+/// Issue #297: the reviewer thread reads the work where it was done. It is a
+/// child of the work chat, but its checkout is the run's — the dogfood's
+/// reviewer ran in the bot's home for a run that worked in a tmp checkout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let home = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .expect("the work chat exists")
+        .cwd
+        .expect("the conversation has a folder");
+    let work = "/tmp/issue-297/reviewed";
+    assert_ne!(home, work);
+    rig.core
+        .sessions
+        .dispatch(&chat, HarnessId::Mock, turn_in("implement the change", work), None)
+        .await
+        .expect("the turn starts");
+    rig.wait_for("the turn ran", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("implement the change"))
+    })
+    .await;
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the reviewer can read the change"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the diff, in full" }),
+    )
+    .await;
+    call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+
+    let begun = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowReview");
+    let review_chat = begun["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let row = rig
+        .core
+        .workspace
+        .chat(&review_chat)
+        .unwrap()
+        .expect("the review chat exists");
+    assert_eq!(row.parent_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(work),
+        "the reviewer reads the run's checkout, not the work chat's home"
+    );
+}

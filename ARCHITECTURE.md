@@ -840,10 +840,16 @@ and the acceptance criteria it started with. Nothing in the engine decides a
 move.
 
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
-  (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, workflow, template?,
-  stage, criteria, criteriaFrozenAt?, loops, history, artifacts, verdicts,
-  threads, createdAt, updatedAt`; history is `WorkflowStep` rows (`from, to,
+  (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, cwd?, workflow,
+  template?, stage, criteria, criteriaFrozenAt?, loops, history, artifacts,
+  verdicts, threads, createdAt, updatedAt`; history is `WorkflowStep` rows
+  (`from, to,
   edge?, note?, verdict?, at`), the entry into the first stage included.
+  `cwd` is where the run works (ADR 0057, issue #297): the working directory the
+  turn that started it carried, recorded rather than read back from the chat
+  row — a bot's conversation row is its home, and the work is rarely there.
+  The run's threads run in it (the reviewer's, and every fan-out child that
+  names no checkout of its own) and a turn revived after a restart lands in it.
   `template` is the copy the run froze at birth (ADR 0030): every later write
   validates against it, so editing the YAML does not move a run in flight, and a
   row without one reads as the bundled `development`. `crates/engine/src/workflows.rs` keeps them in
@@ -906,7 +912,8 @@ move.
   verdict given as one line stays valid — and a malformed row (no criterion,
   neither `pass` nor `score`, a score above 100) is refused by name.
   `StartWorkflowReview` opens the thread itself: a child of the chat that did
-  the work, in that chat's checkout, running as the reviewer subbot (a chat row
+  the work, in the run's checkout (`cwd`, ADR 0057), running as the reviewer
+  subbot (a chat row
   with the bot's id and the subbot's, read-only sandbox, supervised access, no
   plan), stamped with `ZERON_WORKFLOW_REVIEW=<run id>`. That marker offers the
   session `workflow_state`, `workflow_skill` and `workflow_verdict` and nothing
@@ -1000,7 +1007,8 @@ prose.
   because they are in different trees — not because they were told to be.
   Making the worktree stays the caller's shell work (`git worktree add` and the
   cleanup that follows); the engine never creates or removes one. Omitting
-  `cwd` keeps the work chat's own, which is what every child got before.
+  `cwd` keeps the run's own (ADR 0057), or the work chat's row when the run
+  recorded none — what every child got before.
 - **A child runs the work chat's configuration.** `workflow_fanout`
   `action: start` builds every child from the work chat, with no model to name:
   a `model` on a child is refused by name (issue #243, ADR 0054), since a thread

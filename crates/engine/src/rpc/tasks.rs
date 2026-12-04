@@ -158,6 +158,16 @@ impl EngineRpc {
                         NewRun {
                             task_id: task_id.clone(),
                             chat_id: Some(thread.child_chat_id.clone()),
+                            // The thread's own folder (issue #297): a task's
+                            // thread is placed where its spawn says, and its
+                            // run works there — the thread row is the only
+                            // place that says where.
+                            cwd: self
+                                .workspace
+                                .chat(&thread.child_chat_id)
+                                .ok()
+                                .flatten()
+                                .and_then(|row| row.cwd),
                             workflow: workflow.clone(),
                             template: prepared.template.clone(),
                             criteria: prepared.criteria.clone(),

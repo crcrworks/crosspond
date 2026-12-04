@@ -2882,9 +2882,27 @@ impl SessionsEngine {
         reply_to: Option<&zeron_proto::ReplyTarget>,
     ) -> Option<(RunRequest, HarnessId)> {
         let host = self.inner.doc_host()?;
+        // Where the run works, when this chat walks one (issue #297). The
+        // ledger keeps it across a restart; the chat row does not — a bot's
+        // conversation row is its home, and a run that worked in a checkout of
+        // its own must be revived there, not moved back to the home.
+        let run_cwd = host
+            .workflows()
+            .and_then(|store| store.of_chat(chat_id))
+            .and_then(|run| run.cwd)
+            .filter(|cwd| !cwd.trim().is_empty());
         let mut request = self
             .last_request(chat_id)
-            .or_else(|| host.request_from_chat_row(chat_id, prompt))
+            .or_else(|| {
+                // The row supplies the configuration, the run supplies the
+                // place: a run started in a folder the row never learned about
+                // is revived in the folder it was working in.
+                let mut request = host.request_from_chat_row(chat_id, prompt)?;
+                if let Some(cwd) = run_cwd.clone() {
+                    request.cwd = cwd;
+                }
+                Some(request)
+            })
             // Last resort: the journal's own cwd (zeron's draft config)
             // — a crash can predate the debounced workspace-row write.
             .or_else(|| {
