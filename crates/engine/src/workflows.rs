@@ -32,9 +32,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, REVIEWER_ROLE, Verdict,
-    WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowRun,
-    WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
+    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, REVIEWER_ROLE, Verdict, WorkflowArtifact,
+    WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowRun, WorkflowScore,
+    WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 
 /// How many stage transitions one run's history keeps (the audit trail a
@@ -81,7 +81,7 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// A stage's contract, a counted loop edge and the template itself are
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
-pub use zeron_proto::workflow::{StageContract, WorkflowLoop, WorkflowTemplate};
+pub use zeron_proto::workflow::{MergeMode, StageContract, WorkflowLoop, WorkflowTemplate};
 
 /// The bundled `development` procedure, as data: the bot reads it with the
 /// `workflow_skill` tool (or straight from this crate).
@@ -107,6 +107,11 @@ pub fn development_template() -> WorkflowTemplate {
             .iter()
             .map(|stage| stage.to_string())
             .collect(),
+        // Done is the person's word (issue #298): the reviewer certifies the
+        // proposal, and `advance` refuses the last move until a verdict the
+        // person recorded is on the run. A method that wants to finish on the
+        // reviewer's verdict says `mergeMode: auto` in its own YAML.
+        merge_mode: MergeMode::Confirm,
         loops: vec![
             WorkflowLoop {
                 edge: "implement-review".to_string(),
@@ -259,6 +264,11 @@ struct RawTemplate {
     entry: Option<String>,
     terminal: Option<String>,
     stages: Vec<String>,
+    /// Who says done (issue #298): `confirm` (the default) waits for the
+    /// person's verdict before the terminal stage, `auto` takes the
+    /// reviewer's. Anything else is a load error rather than a silently
+    /// cautious run.
+    merge_mode: Option<MergeMode>,
     loops: Vec<RawLoop>,
     contracts: Vec<RawContract>,
     skill: Option<String>,
@@ -468,6 +478,7 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
             .iter()
             .map(|stage| stage.trim().to_string())
             .collect(),
+        merge_mode: raw.merge_mode.unwrap_or_default(),
         loops: raw
             .loops
             .into_iter()
@@ -2182,6 +2193,30 @@ impl WorkflowStore {
                      not a rewrite of this one)"
                 ));
             }
+            // The last word is the person's when the workflow says so (issue
+            // #298): a `confirm` template refuses the move into its terminal
+            // stage until a verdict the person recorded is unspent for the
+            // stage it leaves. The reviewer certified the proposal; saying the
+            // task is finished is the person's call, and the engine keeps it.
+            if template.is_finished(stage) && template.merge_mode == MergeMode::Confirm {
+                let Some(verdict) = run.unspent_person_verdict(&run.stage).cloned() else {
+                    return Err(format!(
+                        "the {} workflow is `confirm`: it moves into `{}` on the person's word \
+                         and this run has none for stage `{}` — the reviewer's verdict certifies \
+                         the work, not the finish. Ask the person to decide, and record their \
+                         verdict with `RecordWorkflowVerdict` (an app caller records it as \
+                         `judge: \"person\"`) before advancing",
+                        template.id, stage, run.stage
+                    ));
+                };
+                if !verdict.verdict.allows_a_move() {
+                    return Err(format!(
+                        "the person's verdict on stage `{}` escalated ({}): {} — the run does \
+                         not move into `{}` until they say it may",
+                        run.stage, verdict.id, verdict.reason, stage
+                    ));
+                }
+            }
             let from = run.stage.clone();
             if let Some(edge) = edge {
                 let count = run.loop_count(edge);
@@ -2575,11 +2610,160 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
-        let run = step(&store, &run, "done", Some("review-merge"), now);
+        // `development` is `confirm` (ADR 0058, issue #298): the last move is
+        // the person's word, and the ledger refuses it until one is recorded.
+        let run = at_the_merge_proposal(&store, now);
+        let refused = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("confirm"), "{refused}");
+        assert_eq!(store.get(&run.id).unwrap().stage, "merge-proposal");
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "I merged it",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let run = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
         assert!(template_of(&run).is_finished(&run.stage));
         let refused = store.advance(&run.id, "implement", None, None, now).unwrap_err();
         assert!(refused.contains("does not move again"), "{refused}");
+    }
+
+    /// Ask for, and get, a pass from the run's reviewer thread: the identity a
+    /// judged stage actually moves on.
+    fn reviewed(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
+        if !template_of(run).is_judged(&run.stage) {
+            return run.clone();
+        }
+        if run.thread(REVIEWER_ROLE).is_none() {
+            store
+                .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+                .expect("a review is allowed");
+        }
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "checked every frozen criterion",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap()
+    }
+
+    /// Walk the bundled workflow to `merge-proposal` with the reviewer's
+    /// verdicts only: the state the last move is asked for from.
+    fn at_the_merge_proposal(store: &WorkflowStore, now: DateTime<Utc>) -> WorkflowRun {
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = hand_over(store, &run, now);
+        let run = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        let run = reviewed(store, &run, now);
+        let run = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap();
+        let run = hand_over(store, &run, now);
+        reviewed(store, &run, now)
+    }
+
+    #[test]
+    fn a_confirm_workflow_waits_for_the_person_and_takes_their_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = at_the_merge_proposal(&store, now);
+        assert_eq!(run.stage, "merge-proposal");
+        // The reviewer passed the proposal; no person has spoken.
+        let refused = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("confirm"), "{refused}");
+        assert!(refused.contains("person"), "{refused}");
+        assert_eq!(store.get(&run.id).unwrap().stage, "merge-proposal");
+        // A person who says "not yet" keeps it there too, and their verdict is
+        // the one the next move reads.
+        let escalated = store
+            .record_verdict(
+                &run.id,
+                Verdict::Escalate,
+                "I have not looked at the numbers",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            escalated.unspent_person_verdict("merge-proposal").map(|v| v.verdict),
+            Some(Verdict::Escalate)
+        );
+        let refused = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("escalated"), "{refused}");
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "I merged it",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let done = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert_eq!(done.loop_count("merge-done"), 1);
+    }
+
+    #[test]
+    fn an_auto_workflow_finishes_on_the_reviewers_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut template = development_template();
+        template.merge_mode = MergeMode::Auto;
+        let mut new = new_run("chat:t1", "t1");
+        new.template = Some(template);
+        let run = store.start(new, now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        let run = reviewed(&store, &run, now);
+        let run = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap();
+        let run = hand_over(&store, &run, now);
+        let run = reviewed(&store, &run, now);
+        // No person verdict: the reviewer's is what `auto` declared enough.
+        let done = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
     }
 
     #[test]
@@ -2792,6 +2976,13 @@ skill: procedure.md
             library.get("Arena").map(|entry| entry.template.id.as_str()),
             Some("arena")
         );
+        // A file that says nothing about the merge mode is `confirm` (ADR
+        // 0058): the cautious reading is what an unspecified template means.
+        assert_eq!(entry.template.merge_mode, MergeMode::Confirm);
+        assert_eq!(
+            entry.template.view()["mergeMode"],
+            serde_json::json!("confirm")
+        );
         assert_eq!(library.ids(), ["development", "arena"]);
         // A caller naming something else is told what this bot offers.
         let refused = library.unknown("shipping");
@@ -2803,6 +2994,42 @@ skill: procedure.md
             TemplateLibrary::for_bot_home(empty.path()).ids(),
             ["development"]
         );
+    }
+
+    /// The merge mode is the template's, spelled in its YAML (ADR 0058, issue
+    /// #298): `auto` finishes on the reviewer's verdict, an omitted field is
+    /// `confirm`, and an unknown word is a load error rather than a template
+    /// that silently means something else.
+    #[test]
+    fn a_bot_home_template_declares_who_says_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let file = |name: &str, merge: &str| {
+            std::fs::write(
+                workflows.join(name),
+                format!(
+                    "title: T\nentry: draft\nterminal: shipped\nmergeMode: {merge}\n\
+                     stages: [draft, shipped]\n"
+                ),
+            )
+            .unwrap();
+        };
+        file("by-reviewer.yaml", "auto");
+        file("by-person.yaml", "confirm");
+        file("by-nobody.yaml", "sometimes");
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert_eq!(
+            library.get("by-reviewer").unwrap().template.merge_mode,
+            MergeMode::Auto
+        );
+        assert_eq!(
+            library.get("by-person").unwrap().template.merge_mode,
+            MergeMode::Confirm
+        );
+        let rejected = library.rejection("by-nobody").expect("the unknown mode");
+        assert!(rejected.error.contains("mergeMode") || rejected.error.contains("variant"),
+            "{}", rejected.error);
     }
 
     /// A file that does not load is kept with its reason and never offered: the

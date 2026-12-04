@@ -187,18 +187,30 @@ was verified (commands and their result), what remains uncertain, and the links
 Do not merge anything yourself, and do not describe the proposal as already
 agreed. `merge-proposal` is judged too: `workflow_review` (the same reviewer
 thread, so it remembers the round it already read), wait for the verdict, and on
-`advance` move to `done` with `edge: "merge-done"`. On `loopBack`, the proposal
+`advance` the reviewer has passed the proposal — the run still does not move on
+its own: §6 is the person's word. On `loopBack`, the proposal
 is not ready — fix what the reviewer names (a `fix` round through `review`, with
 `fix-report` and its own review) or, when the person's decision is what is
 missing, `escalate` is the honest verdict and the walk stops there.
 
-## 6. `done`
+## 6. `done` — on the person's word
 
-`advance` to `done` with `edge: "merge-done"` once the judge has passed the
-proposal *and* the person has merged or told you the work is finished. `done` is
-terminal: the engine refuses any further advance, and the run stays as the record
-of how the task went — every artifact it handed over and every verdict it was
-given.
+The `development` workflow is `mergeMode: confirm`, and the engine keeps that
+sentence: `advance` to `done` with `edge: "merge-done"` is **refused** until a
+verdict the person recorded is on the run for `merge-proposal`. The reviewer's
+`advance` certifies the proposal; it does not say the task is finished. So ask
+the person to decide — that they merged it, or that the work is done — and the
+verdict is recorded from the app (`RecordWorkflowVerdict`, which records it as
+`judge: "person"`); your own note, or a second reviewer verdict, is not that
+word, and waiting for it is not a step you can skip. Then `advance` to `done`
+with `edge: "merge-done"`. A template that says `mergeMode: auto` finishes on
+the reviewer's verdict alone — read the mode from `workflow_skill` rather than
+assuming this one, and never move to `done` in either mode without what the mode
+names being on the run.
+
+`done` is terminal: the engine refuses any further advance, and the run stays as
+the record of how the task went — every artifact it handed over, every verdict
+it was given, and the person's word that ended it.
 
 ## Rules the engine enforces (so you do not have to)
 
@@ -225,6 +237,11 @@ given.
   `escalate` verdict stops the walk instead of allowing it. An `escalate` is a
   question to the person: their own verdict answers it, supersedes it, and is
   what the next move is made on.
+- The move into the terminal stage is the person's word when the template is
+  `mergeMode: confirm` (the default): the refusal names the stage it wants a
+  person verdict for, and an `escalate` from the person keeps the run where it
+  is. A `mergeMode: auto` template finishes on the reviewer's verdict, as every
+  run did before the mode was declared.
 - A verdict may carry `scores` — one row per acceptance criterion, each with the
   `criterion`, a `pass` or a 0-100 `score`, and a `note` — and a child report may
   carry a `status` (`pass`/`issues`/`blocked`) and `findings`. They are the

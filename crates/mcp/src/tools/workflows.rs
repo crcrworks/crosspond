@@ -69,7 +69,10 @@ const STILL_REVIEWING_NOTE: &str = "The reviewer's thread is still working — i
 const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
      (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \
      says `loopBack` — and its reason is what the next round fixes. `escalate` moves nothing: say what \
-     needs the person's decision and ask.";
+     needs the person's decision and ask. When the run's template is `mergeMode: confirm` (the \
+     default), the move into the terminal stage also waits for a verdict the person recorded \
+     (`RecordWorkflowVerdict`, `judge: \"person\"`): the reviewer's pass certifies the work, it is not \
+     the finish.";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]

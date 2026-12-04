@@ -1268,7 +1268,23 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
         json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
     )
     .await;
-    let done = call(&tools, "advance", json!({ "stage": "done", "edge": "merge-done" })).await;
+    // The bundled workflow is `confirm` (ADR 0058, issue #298): the reviewer
+    // passing the proposal certifies it, and the last move is the person's.
+    let refused = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "merge-done" }),
+    )
+    .await;
+    assert!(refused.contains("person"), "{refused}");
+    assert!(refused.contains("merge-proposal"), "{refused}");
+    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
+    let done = call(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "merge-done" }),
+    )
+    .await;
     assert_eq!(done["run"]["stage"], "done");
     assert_eq!(done["run"]["finished"], true, "{done}");
 }
@@ -1385,9 +1401,76 @@ async fn a_bot_written_judged_stage_is_reviewed_without_naming_the_reviewer_role
         json!({ "verdict": "advance", "reason": "the audit found nothing" }),
     )
     .await;
+    // A YAML that says nothing about the merge mode is `confirm` (ADR 0058):
+    // the reviewer's verdict is not the person's, and the person records theirs
+    // through the app's connection.
+    let refused = refused(&tools, "advance", json!({ "stage": "done" })).await;
+    assert!(refused.contains("confirm"), "{refused}");
+    assert_eq!(
+        rig.rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
+            .await
+            .expect("workflowState")["run"]["stage"],
+        "bench",
+        "a refused last move leaves the run where it was"
+    );
+    rig_verdict(&rig, &run_id, "advance", "ship it").await;
     let done = call(&tools, "advance", json!({ "stage": "done" })).await;
     assert_eq!(done["run"]["stage"], "done");
     assert_eq!(done["run"]["finished"], true, "{done}");
+}
+
+/// A method whose last stage is a formality says so in its own YAML (ADR 0058,
+/// issue #298): `mergeMode: auto` finishes on the reviewer's verdict where
+/// `confirm` refuses without the person's.
+const QUICK_YAML: &str = "\
+title: Quick
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages:
+  - draft
+  - shipped
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+  - stage: shipped
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_workflow_finishes_without_a_person_verdict() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "quick", QUICK_YAML, "# Quick\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "quick", "criteria": ["the draft is in"] }),
+    )
+    .await;
+    assert_eq!(
+        started["run"]["template"]["mergeMode"], "auto",
+        "the mode a caller reads back: {started}"
+    );
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    let finished = call(&tools, "advance", json!({ "stage": "shipped" })).await;
+    assert_eq!(finished["run"]["stage"], "shipped");
+    assert_eq!(finished["run"]["finished"], true, "{finished}");
+    let state = rig
+        .rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
+        .await
+        .expect("workflowState");
+    assert!(
+        state["run"]["verdicts"].as_array().is_some_and(Vec::is_empty),
+        "a person's verdict was not needed: {state}"
+    );
 }
 
 /// A stage that needs several independent contexts (issue #89): the engine
