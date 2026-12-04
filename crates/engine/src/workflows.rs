@@ -32,9 +32,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, REVIEWER_ROLE, Verdict, WorkflowArtifact,
-    WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowRun, WorkflowScore,
-    WorkflowStep, WorkflowThread, WorkflowVerdict,
+    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishStep, REVIEWER_ROLE, Verdict,
+    WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication,
+    WorkflowRun, WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 
 /// How many stage transitions one run's history keeps (the audit trail a
@@ -48,6 +48,11 @@ const KEEP_FINISHED: usize = 500;
 /// Verdicts one run keeps. A verdict is spent by the move it allowed, so older
 /// ones are the audit trail rather than state anything reads.
 const KEEP_VERDICTS: usize = 100;
+
+/// Forge writes one run keeps (issue #292). Publication happens once per stage
+/// visit -- `review-fix x3` posts three reviews -- so this is a cap on the
+/// trace, not on the state a move reads.
+const KEEP_PUBLICATIONS: usize = 100;
 
 /// Scored criteria one verdict keeps, and findings one child outcome keeps
 /// (issue #144). A rubric has a handful of criteria; the cap is so a
@@ -150,6 +155,12 @@ pub fn development_template() -> WorkflowTemplate {
                 // Independent attempts at the same change, joined before it is
                 // handed over as one report.
                 fanout: true,
+                // The work has to exist where the reviewer's forge can see it
+                // before it is reviewed (issue #292): the engine pushes the
+                // branch and opens the pull request as this stage's gate, so
+                // the move into review happens on a published branch rather
+                // than on a local one.
+                publishes: vec![PublishStep::PullRequest],
             },
             StageContract {
                 stage: "review".to_string(),
@@ -159,6 +170,10 @@ pub fn development_template() -> WorkflowTemplate {
                 // Independent reviewers: the strongest use of the primitive,
                 // since none of them wrote what they read.
                 fanout: true,
+                // The reviewer's word lands on the pull request, not only in
+                // this ledger (issue #292): the judgment the stage's move
+                // consumes is posted as a review of that pull request.
+                publishes: vec![PublishStep::Review],
             },
             StageContract {
                 stage: "fix".to_string(),
@@ -167,6 +182,7 @@ pub fn development_template() -> WorkflowTemplate {
                 judged: false,
                 // One child per finding, when the findings are independent.
                 fanout: true,
+                publishes: Vec::new(),
             },
             StageContract {
                 stage: "merge-proposal".to_string(),
@@ -175,6 +191,9 @@ pub fn development_template() -> WorkflowTemplate {
                 judged: true,
                 // The proposal is one person's decision document, not a fan-out.
                 fanout: false,
+                // The proposal's certification is posted too, so the person's
+                // forge shows why the work is ready to merge.
+                publishes: vec![PublishStep::Review],
             },
             StageContract {
                 stage: "done".to_string(),
@@ -182,6 +201,7 @@ pub fn development_template() -> WorkflowTemplate {
                 produces: Vec::new(),
                 judged: false,
                 fanout: false,
+                publishes: Vec::new(),
             },
         ],
     }
@@ -295,6 +315,11 @@ struct RawContract {
     produces: Vec<String>,
     judged: bool,
     fanout: bool,
+    /// The forge steps the engine takes when this stage is left (issue #292),
+    /// spelled as the ledger names them (`publish-pr`, `post-review`). A step
+    /// this engine does not know is a load error rather than a stage that
+    /// silently publishes nothing.
+    publishes: Vec<String>,
 }
 
 impl TemplateLibrary {
@@ -487,26 +512,47 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
                 limit: looped.limit,
             })
             .collect(),
-        contracts: raw
-            .contracts
-            .into_iter()
-            .map(|contract| StageContract {
-                stage: contract.stage.trim().to_string(),
-                role: contract
-                    .role
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|role| !role.is_empty())
-                    .map(str::to_string),
-                produces: contract
-                    .produces
-                    .iter()
-                    .map(|name| name.trim().to_string())
-                    .collect(),
-                judged: contract.judged,
-                fanout: contract.fanout,
-            })
-            .collect(),
+        contracts: {
+            let mut contracts: Vec<StageContract> = Vec::with_capacity(raw.contracts.len());
+            for contract in raw.contracts {
+                // A step this engine does not take is a load error rather than
+                // a stage that silently publishes nothing (issue #292).
+                let mut publishes: Vec<PublishStep> = Vec::new();
+                for step in &contract.publishes {
+                    let named = PublishStep::named(step).ok_or_else(|| {
+                        format!(
+                            "`publishes: {step}` on stage `{}` is not a step this engine takes: \
+                             it publishes {}",
+                            contract.stage.trim(),
+                            PublishStep::all()
+                                .iter()
+                                .map(|step| step.as_str())
+                                .collect::<Vec<&str>>()
+                                .join(", ")
+                        )
+                    })?;
+                    publishes.push(named);
+                }
+                contracts.push(StageContract {
+                    stage: contract.stage.trim().to_string(),
+                    role: contract
+                        .role
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|role| !role.is_empty())
+                        .map(str::to_string),
+                    produces: contract
+                        .produces
+                        .iter()
+                        .map(|name| name.trim().to_string())
+                        .collect(),
+                    judged: contract.judged,
+                    fanout: contract.fanout,
+                    publishes,
+                });
+            }
+            contracts
+        },
     };
     validate_template(&template)?;
     // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
@@ -650,6 +696,18 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                     contract.stage
                 ));
             }
+        }
+        // A published step has to be one the run can take there (issue #292):
+        // `post-review` writes the stage's verdict to the forge, so a stage
+        // that declares no judgment has nothing to post and the run would
+        // only find that out at the gate.
+        if contract.publishes.contains(&PublishStep::Review) && !contract.judged {
+            return Err(format!(
+                "`{id}` publishes `post-review` on `{}`, which declares no judgment: a review \
+                 carries the verdict the stage is judged on — declare `judged: true` there, or \
+                 publish nothing",
+                contract.stage
+            ));
         }
     }
     Ok(())
@@ -999,6 +1057,9 @@ impl WorkflowStore {
                 verdicts: Vec::new(),
                 threads,
                 fanouts: Vec::new(),
+                // Nothing has been published yet: the forge steps run at the
+                // gate of the stage that declares them (issue #292).
+                publications: Vec::new(),
                 created_at: now,
                 updated_at: now,
             };
@@ -2059,31 +2120,12 @@ impl WorkflowStore {
 
     /// Record a stage transition: the run moves to `to`, the edge it crossed
     /// (when it named one) is counted up, and the step joins the history.
-    pub fn advance(
-        &self,
-        id: &str,
-        to: &str,
-        edge: Option<&str>,
-        note: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Result<WorkflowRun, String> {
-        let to = to.trim().to_string();
-        if to.is_empty() {
-            return Err("advance needs the stage to move to".into());
-        }
-        let edge = edge
-            .map(str::trim)
-            .filter(|edge| !edge.is_empty())
-            .map(str::to_string);
-        let note = clean_note(note.map(str::to_string));
-        // The validation and the move happen under the ledger's one lock: two
-        // callers that both read `review` cannot both be told their move landed.
-        self.update(move |state| {
-            let run = state
-                .runs
-                .iter_mut()
-                .find(|run| run.id == id)
-                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+    /// The checks `advance` makes before it writes anything, on their own: the
+    /// engine publishes a stage's declared forge steps **before** the move
+    /// (issue #292), so it has to know that move would be accepted first, and
+    /// a caller reads the same refusals either way.
+    fn check_move(run: &WorkflowRun, to: &str, edge: Option<String>) -> Result<PlannedMove, String> {
+            let id = run.id.as_str();
             let template = template_of(run);
             let Some(stage) = template.stage_name(&to) else {
                 return Err(format!(
@@ -2253,23 +2295,105 @@ impl WorkflowStore {
                     ));
                 }
             }
-            let from = run.stage.clone();
-            if let Some(edge) = edge {
-                let count = run.loop_count(edge);
-                run.loops.insert(edge.to_string(), count.saturating_add(1));
-            }
-            run.stage = stage.to_string();
-            run.history.push(WorkflowStep {
-                from: Some(from),
+            Ok(PlannedMove {
+                from: run.stage.clone(),
                 to: stage.to_string(),
                 edge: edge.map(str::to_string),
-                note,
                 verdict: verdict_id,
-                at: now,
-            });
-            if run.history.len() > KEEP_STEPS {
-                let excess = run.history.len() - KEEP_STEPS;
-                run.history.drain(..excess);
+            })
+    }
+
+    /// Record a stage transition: the run moves to `to`, the edge it crossed
+    /// (when it named one) is counted up, and the step joins the history.
+    pub fn advance(
+        &self,
+        id: &str,
+        to: &str,
+        edge: Option<&str>,
+        note: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let to = to.trim().to_string();
+        if to.is_empty() {
+            return Err("advance needs the stage to move to".into());
+        }
+        let edge = clean_edge(edge);
+        let note = clean_note(note.map(str::to_string));
+        // The validation and the move happen under the ledger's one lock: two
+        // callers that both read `review` cannot both be told their move landed.
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let plan = Self::check_move(run, &to, edge)?;
+            apply_move(run, plan, note, now);
+            Ok(run.clone())
+        })
+    }
+
+    /// The run as it stands, once `advance` to `to` would be accepted: what the
+    /// engine reads before it publishes a stage's forge steps, so a move that
+    /// will be refused does not write to the forge first (issue #292).
+    ///
+    /// Read-only, and the answer is only ever a hint: `advance` validates again
+    /// under the lock, and it is that answer which decides whether the run
+    /// moved.
+    pub fn preview_advance(
+        &self,
+        id: &str,
+        to: &str,
+        edge: Option<&str>,
+    ) -> Result<WorkflowRun, String> {
+        let to = to.trim();
+        if to.is_empty() {
+            return Err("advance needs the stage to move to".into());
+        }
+        let run = self
+            .get(id)
+            .ok_or_else(|| format!("no such workflow run: {id}"))?;
+        Self::check_move(&run, to, clean_edge(edge))?;
+        Ok(run)
+    }
+
+    /// Write down one declared forge step's outcome for a stage visit (issue
+    /// #292): the report the move was gated on.
+    ///
+    /// A step the forge took is recorded at most once per stage visit — a
+    /// retried move reads the URL back rather than opening a second pull
+    /// request — and a refusal is recorded too, because the run is still where
+    /// it was and the ledger has to say why.
+    pub fn record_publication(
+        &self,
+        id: &str,
+        row: WorkflowPublication,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let mut row = row;
+        row.detail = row.detail.trim().chars().take(500).collect();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            if row.published
+                && let Some(existing) = run.publication(&row.stage, row.visit, row.step)
+            {
+                return Err(format!(
+                    "`{}` was already published for `{}` visit {} ({})",
+                    row.step.as_str(),
+                    row.stage,
+                    row.visit,
+                    existing.url.as_deref().unwrap_or("no url")
+                ));
+            }
+            run.publications.push(row);
+            if run.publications.len() > KEEP_PUBLICATIONS {
+                let excess = run.publications.len() - KEEP_PUBLICATIONS;
+                run.publications.drain(..excess);
             }
             run.updated_at = now;
             Ok(run.clone())
@@ -2360,6 +2484,51 @@ fn clean_note(note: Option<String>) -> Option<String> {
     note.map(|note| note.trim().to_string())
         .filter(|note| !note.is_empty())
         .map(|note| note.chars().take(2_000).collect())
+}
+
+/// The loop edge a caller named, trimmed and owned: `None` when it named none.
+fn clean_edge(edge: Option<&str>) -> Option<String> {
+    edge.map(str::trim)
+        .filter(|edge| !edge.is_empty())
+        .map(str::to_string)
+}
+
+/// A move `advance` would accept: what the checks settled, before anything is
+/// written (issue #292 — the engine publishes on this plan, then moves).
+struct PlannedMove {
+    from: String,
+    to: String,
+    edge: Option<String>,
+    /// The judgment the move consumes, when the stage it leaves is judged.
+    verdict: Option<String>,
+}
+
+/// Apply a checked move: the crossing is counted, the run stands in the new
+/// stage, and the step joins the history.
+fn apply_move(
+    run: &mut WorkflowRun,
+    plan: PlannedMove,
+    note: Option<String>,
+    now: DateTime<Utc>,
+) {
+    if let Some(edge) = &plan.edge {
+        let count = run.loop_count(edge);
+        run.loops.insert(edge.clone(), count.saturating_add(1));
+    }
+    run.stage = plan.to.clone();
+    run.history.push(WorkflowStep {
+        from: Some(plan.from),
+        to: plan.to,
+        edge: plan.edge,
+        note,
+        verdict: plan.verdict,
+        at: now,
+    });
+    if run.history.len() > KEEP_STEPS {
+        let excess = run.history.len() - KEEP_STEPS;
+        run.history.drain(..excess);
+    }
+    run.updated_at = now;
 }
 
 /// The first unfinished row a predicate matches, read straight from a state
@@ -3223,6 +3392,7 @@ skill: procedure.md
                 produces: vec!["report".into()],
                 judged: false,
                 fanout: false,
+                publishes: Vec::new(),
             }))
             .contains("`shipping`")
         );
@@ -3233,6 +3403,7 @@ skill: procedure.md
                 produces: vec!["duplicate".into()],
                 judged: false,
                 fanout: false,
+                publishes: Vec::new(),
             }))
             .contains("two contracts")
         );
