@@ -84,14 +84,19 @@ const POSITION_NOTE: &str = "Your task's position: `stage`, `history` (what move
 /// found out from its own tool list that no run existed. The position is the
 /// question such a chat asks first, so it is offered there and answered with
 /// the way to one — a bot's task, its conversation and the thread it starts —
-/// rather than a silence or a run that chat could never move.
+/// rather than a silence or a run that chat could never move. The ordering is
+/// said out loud because the dogfood's model read this answer, understood it,
+/// and then did the work anyway before reporting it: "tell the person" is
+/// something a turn can only do by ending.
 const ELSEWHERE_NOTE: &str = "No workflow run is walked here. A run belongs to a bot's task: the \
      bot's own conversation opens one with `start_task`, and the thread that task starts walks it \
      (`advance` records a stage, `workflow_artifact` hands over the stage's deliverable, \
      `workflow_review` opens the review). This chat is neither a bot's conversation nor a thread it \
      started — a plain chat, or a shared collaboration thread, holds no task — so there is no \
-     position to read here and none can be started from it. Say this to the person and let their bot \
-     start the task; do not do the stages as if a run recorded them.";
+     position to read here and none can be started from it. Say this to the person and end your turn \
+     before doing the work a workflow would record: they can have their bot start the task. If they \
+     later ask for the change in this chat anyway, it is plain work here — nothing records it, so \
+     never report a stage, an artifact or a verdict as if a run existed.";
 
 const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
      (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \

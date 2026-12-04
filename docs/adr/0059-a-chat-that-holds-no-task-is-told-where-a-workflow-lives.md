@@ -41,9 +41,13 @@ suspect a missing workflow does not. The silence itself was the bug.
    that chat is told is not "start one" — it can start nothing — but the way to
    one: a run belongs to a bot's task, the bot's own conversation opens it with
    `start_task`, and the thread that task starts walks it (`advance`,
-   `workflow_artifact`, `workflow_review`). And it says what to do instead: tell
-   the person and let their bot start the task, rather than doing the stages as
-   if a run recorded them.
+   `workflow_artifact`, `workflow_review`). It says what to do instead in so
+   many words: say this to the person and end your turn before doing the work a
+   workflow would record. The first live probe of this answer showed why the
+   order has to be said: the model read it, agreed, and then did the work and
+   reported it in the same turn. And if the person later wants the change in
+   that chat anyway, it is plain work there — nothing records it, so no stage,
+   artifact or verdict may be reported as if a run existed.
 
 3. **`action: start` is refused there by the same words.** A run started from a
    chat that is handed no tool to move it would be a position nothing can
