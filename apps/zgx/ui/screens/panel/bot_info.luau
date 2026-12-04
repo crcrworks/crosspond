@@ -1679,15 +1679,6 @@ function M.Pane(props: Props): Node
 					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
 				}
 			end),
-			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
-				local n = if bot then #link_of(bot.id) else 0
-				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return BotProjects { bot = bot.id }
-			end),
 			-- One Model section (issue #106): the model this bot's own
 			-- conversation runs, and which subbot fills each of its roles — each
 			-- row a label and its value, with nothing said about how a model is
@@ -1721,6 +1712,15 @@ function M.Pane(props: Props): Node
 					rule(),
 					RoleAssignments { bot = bot.id, chat = props.chat },
 				}
+			end),
+			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
+				local n = if bot then #link_of(bot.id) else 0
+				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return BotProjects { bot = bot.id }
 			end),
 			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
 				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })

@@ -13,7 +13,9 @@ local LIST = "#palette-list"
 
 local function open(): any
 	local app = mount("bot_pane_fixture.luau")
-	app:resize(460, 900)
+	-- Tall enough for the whole settings stack: Projects follows Model
+	-- (issue #319), and a short window clips its rows off the fold.
+	app:resize(460, 1500)
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
@@ -24,6 +26,12 @@ local function choose(app: any, label: string)
 	expect(app:wait(`{LIST} >> role:option "{label}"`, { timeout_ms = 2000 })).to_be(true)
 	app:click(`{LIST} >> role:option "{label}"`)
 	app:frames(20)
+end
+
+-- A node's box from the tree the test host dumps, as bot_tree's.
+local function box(app: any, target: string): { x: number, y: number, w: number, h: number }
+	local x, y, w, h = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),([%-%d.]+) ([%d.]+)x([%d.]+)")
+	return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
 end
 
 test("a bot's Projects section names the projects linked to it, and counts them", function()
@@ -108,5 +116,15 @@ test("a project renamed in the app's list reads by its new name in the bot's pan
 	expect(app:has('#panel-bot-info-project-p1 >> ~"/Users/ada/garden"')).to_be(true)
 	expect(app:has('#panel-bot-info-project-p1 >> ~"pond"')).to_be(false)
 	expect(app:has("#panel-bot-info-project-p1")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the settings read Model above Projects (issue #319)", function()
+	local app = open()
+	-- The model is the setting a hand reaches for; the projects a bot works in
+	-- are situational, so they follow it.
+	local model = box(app, "#panel-bot-info-group-model")
+	local projects = box(app, "#panel-bot-info-group-projects")
+	expect(model.y < projects.y).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
