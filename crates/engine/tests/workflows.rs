@@ -1268,7 +1268,40 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
         json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
     )
     .await;
-    let done = call(&tools, "advance", json!({ "stage": "done", "edge": "merge-done" })).await;
+    // The bundled workflow is `confirm` (ADR 0058, issue #298): the reviewer
+    // passing the proposal certifies it, and the last move is the person's.
+    let nobody_spoke = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "merge-done" }),
+    )
+    .await;
+    assert!(nobody_spoke.contains("person"), "{nobody_spoke}");
+    assert!(nobody_spoke.contains("merge-proposal"), "{nobody_spoke}");
+    // The person's `loopBack` is a request for another round, not consent to
+    // finish (issue #312 review): it is refused by name and the run stays put.
+    rig_verdict(&rig, &run_id, "loopBack", "not yet: rework the numbers").await;
+    let still_refused = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "merge-done" }),
+    )
+    .await;
+    assert!(still_refused.contains("loopBack"), "{still_refused}");
+    assert_eq!(
+        rig.rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
+            .await
+            .expect("workflowState")["run"]["stage"],
+        "merge-proposal",
+        "a refused last move leaves the run where it was"
+    );
+    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
+    let done = call(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "merge-done" }),
+    )
+    .await;
     assert_eq!(done["run"]["stage"], "done");
     assert_eq!(done["run"]["finished"], true, "{done}");
 }
@@ -1385,9 +1418,76 @@ async fn a_bot_written_judged_stage_is_reviewed_without_naming_the_reviewer_role
         json!({ "verdict": "advance", "reason": "the audit found nothing" }),
     )
     .await;
+    // A YAML that says nothing about the merge mode is `confirm` (ADR 0058):
+    // the reviewer's verdict is not the person's, and the person records theirs
+    // through the app's connection.
+    let refused = refused(&tools, "advance", json!({ "stage": "done" })).await;
+    assert!(refused.contains("confirm"), "{refused}");
+    assert_eq!(
+        rig.rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
+            .await
+            .expect("workflowState")["run"]["stage"],
+        "bench",
+        "a refused last move leaves the run where it was"
+    );
+    rig_verdict(&rig, &run_id, "advance", "ship it").await;
     let done = call(&tools, "advance", json!({ "stage": "done" })).await;
     assert_eq!(done["run"]["stage"], "done");
     assert_eq!(done["run"]["finished"], true, "{done}");
+}
+
+/// A method whose last stage is a formality says so in its own YAML (ADR 0058,
+/// issue #298): `mergeMode: auto` finishes on the reviewer's verdict where
+/// `confirm` refuses without the person's.
+const QUICK_YAML: &str = "\
+title: Quick
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages:
+  - draft
+  - shipped
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+  - stage: shipped
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_workflow_finishes_without_a_person_verdict() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "quick", QUICK_YAML, "# Quick\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "quick", "criteria": ["the draft is in"] }),
+    )
+    .await;
+    assert_eq!(
+        started["run"]["template"]["mergeMode"], "auto",
+        "the mode a caller reads back: {started}"
+    );
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    let finished = call(&tools, "advance", json!({ "stage": "shipped" })).await;
+    assert_eq!(finished["run"]["stage"], "shipped");
+    assert_eq!(finished["run"]["finished"], true, "{finished}");
+    let state = rig
+        .rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
+        .await
+        .expect("workflowState");
+    assert!(
+        state["run"]["verdicts"].as_array().is_some_and(Vec::is_empty),
+        "a person's verdict was not needed: {state}"
+    );
 }
 
 /// A stage that needs several independent contexts (issue #89): the engine
@@ -1967,7 +2067,12 @@ async fn a_bot_written_yaml_workflow_runs_end_to_end() {
     let state = call(&tools, "workflow_state", json!({})).await;
     assert!(state["run"]["unspentVerdict"].is_object(), "{state}");
 
-    // The same verdict carries the run to the terminal stage the YAML names.
+    // A `loopBack` is a request for a round the file forbids, not the word that
+    // ships the work (issue #312 review): the terminal move wants the person's
+    // `advance`, and then the run reaches the stage the YAML names.
+    let refusal = refused(&tools, "advance", json!({ "stage": "shipped" })).await;
+    assert!(refusal.contains("loopBack"), "{refusal}");
+    rig_verdict(&rig, &run_id, "advance", "the arena settled it; ship it").await;
     let shipped = call(&tools, "advance", json!({ "stage": "shipped" })).await;
     assert_eq!(shipped["run"]["stage"], "shipped");
     assert_eq!(shipped["run"]["finished"], true);

@@ -5,6 +5,9 @@
 - Issue: #145
 - Builds on: 0021 (lightweight workflows), 0023 (a capped loop), 0025 (output
   contracts and a separated judgment), 0028 (one stage, several executions)
+- Amended by: [0058](0058-a-workflow-says-who-says-done.md) — a workflow's YAML
+  also declares `mergeMode` (`confirm` | `auto`), who says the last word (issue
+  #298).
 
 ## Context
 

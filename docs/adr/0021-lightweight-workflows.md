@@ -11,6 +11,10 @@
   a template declares the roles a stage needs; `implement` and `review` run in
   separate subbot threads, and the judgment arrives as the reviewer's verdict
   (issue #240).
+- Amended by: [0058](0058-a-workflow-says-who-says-done.md) — a template
+  declares whether the last move waits for the person (`confirm`, the default)
+  or the reviewer's verdict is enough (`auto`), and `advance` keeps it (issue
+  #298).
 
 ## Context
 

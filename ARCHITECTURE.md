@@ -889,12 +889,14 @@ move.
   ledger as it was.
 - **The template is data, and a bot can write its own.** The types are
   `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, StageContract}`:
-  `id, title, entry, terminal, stages, loops, contracts`, where a loop is
-  `edge, limit?` and a contract is `stage, role?, produces, judged, fanout`
-  (`role` is ADR 0046 §5's role — never a subbot — and absent when a workflow
-  names none). The
-  bundled `development` is built in code (`crates/engine/src/workflows.rs`) and
-  is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
+  `id, title, entry, terminal, stages, mergeMode, loops, contracts`, where a
+  loop is `edge, limit?` and a contract is `stage, role?, produces, judged,
+  fanout` (`role` is ADR 0046 §5's role — never a subbot — and absent when a
+  workflow names none). `mergeMode` is who says done (ADR 0058, issue #298):
+  `confirm` (the default) refuses the move into the terminal stage until the
+  person's own verdict is on the run, `auto` takes the reviewer's verdict on the
+  last judged stage. The bundled `development` is built in code
+  (`crates/engine/src/workflows.rs`) and is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
   terminal `done`, with the five counted edges — `implement-review`,
   `review-fix` (capped at 3, and `advance` refuses the fourth crossing — ADR
   0023), `fix-review`, `review-merge`, `merge-done`. A bot's own templates are
@@ -969,6 +971,16 @@ move.
   purpose label. `escalate` leaves the run
   where it is and waits for the person, who records their own verdict through
   the app's connection with `judge: "person"`.
+- **Who says done is the template's, and `confirm` is the default.** A
+  `mergeMode: confirm` workflow (the bundled `development` — ADR 0058, issue
+  #298) refuses the move into its terminal stage until a verdict the person
+  recorded — one with no thread, so no agent chat wrote it — is unspent for the
+  stage being left; the reviewer's verdict certifies the proposal and is not the
+  finish, only the person's `advance` allows the move (their `loopBack` asks for
+  another round and their `escalate` keeps the run where it is). A
+  `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
+  every run did before the field existed. `template.mergeMode` is read back with
+  the rest of the template, so a caller sees which word it still owes.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the
@@ -978,6 +990,7 @@ move.
   does not count (an edge is resolved to the workflow's spelling first, so a
   typo is refused and `Review-Fix` cannot invent a second key no limit watches),
   a move whose stage is owed a deliverable, a judged stage with no unspent
+  verdict, the move into a `confirm` terminal stage with no unspent person
   verdict, and a crossing of a capped edge past its limit (`review-fix` stops at
   three, so
   the cap the skill states is one the ledger keeps rather than advice a restart

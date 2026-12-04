@@ -63,6 +63,37 @@ pub struct StageContract {
     pub fanout: bool,
 }
 
+/// How a run makes its last move (issue #298): whether the person's own word is
+/// what ends the task, or the reviewer's verdict on the last judged stage is.
+///
+/// The procedure says `done` needs the person, and this is the part of that
+/// sentence the engine can keep: the template declares which contract a run
+/// walks, so the guard is data like every other shape `advance` checks rather
+/// than a rule the skill hopes the bot remembers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MergeMode {
+    /// The move into the terminal stage waits for a verdict the person
+    /// recorded: a reviewer certifies the work, it does not say the work is
+    /// finished. This is the default, so a template that says nothing says the
+    /// cautious thing.
+    #[default]
+    Confirm,
+    /// The reviewer's verdict on the last judged stage is the merge word too: a
+    /// run walks to the terminal stage on it, as every run did before the mode
+    /// was declared.
+    Auto,
+}
+
+impl MergeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MergeMode::Confirm => "confirm",
+            MergeMode::Auto => "auto",
+        }
+    }
+}
+
 /// One edge of the walk the machine counts. `limit` is the skill's documented
 /// cap for a loop (`review-fix` ×3), and it is a guard rather than a note:
 /// `advance` refuses a crossing that would pass it (ADR 0023). An edge crossed
@@ -99,6 +130,13 @@ pub struct WorkflowTemplate {
     pub terminal: String,
     /// Every stage name the workflow knows.
     pub stages: Vec<String>,
+    /// Who says the last word (issue #298): a `confirm` workflow refuses the
+    /// move into its terminal stage until the person's own verdict is
+    /// recorded, and an `auto` one takes the reviewer's. Defaults to
+    /// `confirm`, which is what a template written before the field existed
+    /// means.
+    #[serde(default)]
+    pub merge_mode: MergeMode,
     /// The edges the machine counts, with the skill's documented limit.
     pub loops: Vec<WorkflowLoop>,
     /// What each stage hands over and whether its completion is judged.
@@ -215,6 +253,9 @@ impl WorkflowTemplate {
             "title": self.title,
             "entry": self.entry,
             "terminal": self.terminal,
+            // Who says done (issue #298): read back rather than inferred from
+            // a refusal, so a caller knows whether it still owes a person.
+            "mergeMode": self.merge_mode.as_str(),
             "stages": self.stages,
             "loops": self.loops.iter().map(|looped| serde_json::json!({
                 "edge": looped.edge,
@@ -406,6 +447,16 @@ pub struct WorkflowVerdict {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subbot: Option<String>,
     pub at: DateTime<Utc>,
+}
+
+impl WorkflowVerdict {
+    /// Whether the person recorded this verdict rather than an agent chat
+    /// (issue #298). It is the structural half, not the `judge` label: an
+    /// agent's verdict always names the chat it was written from, and the app
+    /// records the person's with no thread at all.
+    pub fn is_person(&self) -> bool {
+        self.thread.is_none()
+    }
 }
 
 /// One thread a run works in, by role (ADR 0046 §7, issue #240): the thread the
@@ -852,17 +903,37 @@ impl WorkflowRun {
     /// has to be able to move the run. The superseded verdicts stay in
     /// `verdicts`, where they are still the record of what was judged.
     pub fn unspent_verdict(&self, stage: &str) -> Option<&WorkflowVerdict> {
-        let spent: Vec<&str> = self
-            .history
-            .iter()
-            .filter_map(|step| step.verdict.as_deref())
-            .collect();
+        let spent = self.spent_verdicts();
         let newest = self
             .verdicts
             .iter()
             .rev()
             .find(|verdict| verdict.stage == stage)?;
         (!spent.contains(&newest.id.as_str())).then_some(newest)
+    }
+
+    /// The person's own verdict for `stage`, while no move has spent it (issue
+    /// #298): what a `confirm` workflow's last move waits for. Newest first, so
+    /// a later `escalate` is the word that stands.
+    pub fn unspent_person_verdict(&self, stage: &str) -> Option<&WorkflowVerdict> {
+        let spent = self.spent_verdicts();
+        self.verdicts
+            .iter()
+            .rev()
+            .find(|verdict| {
+                verdict.stage == stage
+                    && verdict.is_person()
+                    && !spent.contains(&verdict.id.as_str())
+            })
+    }
+
+    /// The verdicts a step already consumed: a judgment is spent by the move it
+    /// allowed, so the next visit needs a fresh one.
+    fn spent_verdicts(&self) -> Vec<&str> {
+        self.history
+            .iter()
+            .filter_map(|step| step.verdict.as_deref())
+            .collect()
     }
 
     /// The thread filling `role`, when the run has one.
@@ -976,6 +1047,75 @@ mod tests {
     #[test]
     fn a_task_the_caller_did_not_name_is_its_chat() {
         assert_eq!(WorkflowRun::task_of("c1"), "chat:c1");
+    }
+
+    #[test]
+    fn a_template_that_says_nothing_waits_for_the_person() {
+        // Issue #298: `confirm` is the default, so an older row and a YAML
+        // without the field both mean the last move is the person's.
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "development",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "done"],
+        }))
+        .unwrap();
+        assert_eq!(template.merge_mode, MergeMode::Confirm);
+        assert_eq!(template.view()["mergeMode"], "confirm");
+        let auto: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "quick",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "done"],
+            "mergeMode": "auto",
+        }))
+        .unwrap();
+        assert_eq!(auto.merge_mode, MergeMode::Auto);
+    }
+
+    #[test]
+    fn only_a_verdict_no_agent_chat_wrote_is_the_persons() {
+        let mut row = row();
+        let now = row.created_at;
+        row.verdicts.push(WorkflowVerdict {
+            id: "verdict-reviewer".into(),
+            stage: "merge-proposal".into(),
+            verdict: Verdict::Advance,
+            reason: "the proposal matches what was reviewed".into(),
+            inputs: Vec::new(),
+            scores: Vec::new(),
+            judge: "reviewer".into(),
+            thread: Some("review-chat".into()),
+            subbot: Some("ada:reviewer".into()),
+            at: now,
+        });
+        assert!(row.unspent_person_verdict("merge-proposal").is_none());
+        row.verdicts.push(WorkflowVerdict {
+            id: "verdict-person".into(),
+            stage: "merge-proposal".into(),
+            verdict: Verdict::Advance,
+            reason: "I merged it".into(),
+            inputs: Vec::new(),
+            scores: Vec::new(),
+            judge: "person".into(),
+            thread: None,
+            subbot: None,
+            at: now,
+        });
+        assert_eq!(
+            row.unspent_person_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            Some("verdict-person")
+        );
+        // Spent by the move it allowed, like any other verdict.
+        row.history.push(WorkflowStep {
+            from: Some("merge-proposal".into()),
+            to: "done".into(),
+            edge: Some("merge-done".into()),
+            note: None,
+            verdict: Some("verdict-person".into()),
+            at: now,
+        });
+        assert!(row.unspent_person_verdict("merge-proposal").is_none());
     }
 
     #[test]
