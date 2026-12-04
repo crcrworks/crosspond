@@ -1030,7 +1030,8 @@ move.
   did not load — ADR 0030), `workflow_artifact`, `workflow_review` and
   `workflow_fanout`
   are offered where a bot works — its own conversation and the threads it
-  started, marked on the session by `ZERON_BOT_WORKSPACE`. That marker is not
+  started, marked on the session by `ZERON_BOT_WORKSPACE`, with the one
+  exception below. That marker is not
   the bot's identity: `ZERON_BOT_ID` still belongs to the conversation alone, so
   a thread gets the task's workflow and none of the bot's authority
   (`create_thread`, `message_bot`, ADR 0006/0008). A review thread is the
@@ -1042,6 +1043,17 @@ move.
   position, or another task's; the app's own connection can name a run and reads
   `ListWorkflowRuns`: the current stage per task, with loop counts and whether it
   finished — a sidepane's read, not a stream.
+- **The exception is the question, not the walk** (ADR 0059, issue #299).
+  `workflow_state` is offered in *every* chat Crosspond launched: a chat that
+  holds no task (a plain chat, a collaboration thread) reads it and is answered
+  with the way to a run — a bot's task, `start_task` in its conversation, the
+  thread that task starts — instead of a silence that made the #296 dogfood's
+  plain chat do the work before noticing no run existed. `action: start` there is
+  refused in the same words rather than opening a position no offered tool can
+  move, and the refusal is the MCP layer's, from the marker it already holds: the
+  engine does not re-derive "a bot works here" (issue #282). Everything else in
+  the group above — the procedure, the templates, the writes — stays where a run
+  can be walked, and `describe_tool` still says where each appears (ADR 0054).
 
 #### One stage, several contexts: fan-out and its join (ADR 0028)
 
