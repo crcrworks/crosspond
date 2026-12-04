@@ -1355,8 +1355,11 @@ struct StartCollaborationArgs {
     brief: String,
     members: Vec<CollaborationMemberArg>,
     /// `input` (the default) or `passthrough` (issue #303): what the outcome
-    /// is for, declared at open time because only the opener knows.
-    #[serde(default)]
+    /// is for, declared at open time because only the opener knows. The schema
+    /// declares it `outcomeMode` and the prose uses that spelling, so both it
+    /// and the struct's own name are read: a declaration silently dropped here
+    /// would give the host the relay turn the mode exists to remove.
+    #[serde(default, alias = "outcomeMode")]
     outcome_mode: Option<String>,
 }
 
@@ -3885,6 +3888,61 @@ mod tests {
         );
     }
 
+    /// The declaration reaches the engine under the name the schema declares
+    /// (issue #303): a host that follows its own tool declaration must not have
+    /// the mode silently dropped, or it gets the relay turn it asked to avoid.
+    #[tokio::test]
+    async fn opening_a_collaboration_carries_the_outcome_mode_it_was_given() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+    async fn open(
+        tools: &Tools,
+        world: &Arc<World>,
+        extra: Option<(&str, serde_json::Value)>,
+    ) -> (Value, Vec<Value>) {
+        let mut args = json!({ "title": "check the invoices", "members": [{ "bot": "bo" }] });
+        if let Some((key, value)) = extra {
+            args[key] = value;
+        }
+        let reply = tools.call(START_COLLABORATION, args).await.expect("opened");
+        let sent: Vec<Value> = world
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == methods::START_COLLABORATION)
+            .map(|(_, params)| params.clone())
+            .collect();
+        (reply, sent)
+    }
+
+    let (reply, sent) = open(&tools, &world, Some(("outcomeMode", json!("passthrough")))).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["outcomeMode"], json!("passthrough"), "{}", sent[0]);
+    assert_eq!(reply["outcomeMode"], json!("passthrough"), "{reply}");
+
+    // The struct's own spelling works too: one name is enough, but not the
+    // only one a caller may have read.
+    let (snake, sent) = open(&tools, &world, Some(("outcome_mode", json!("input")))).await;
+    assert_eq!(sent[1]["outcomeMode"], json!("input"), "{}", sent[1]);
+    assert_eq!(snake["outcomeMode"], json!("input"), "{snake}");
+
+    // Left out, the declaration is not sent at all: the engine's default is
+    // `input`, and the tool does not invent one.
+    let (default, sent) = open(&tools, &world, None).await;
+    assert_eq!(sent[2].get("outcomeMode"), None, "{}", sent[2]);
+    assert_eq!(default["outcomeMode"], json!("input"), "{default}");
+    }
+
     /// Two devices with distinct catalogs and repeated project paths, plus
     /// two chats with a two-message transcript. Writes are recorded for assertions.
     #[derive(Default)]
@@ -4518,6 +4576,27 @@ mod tests {
                         "createdAt": "2026-12-01T07:00:00Z",
                         "updatedAt": "2026-12-01T08:00:00Z",
                     } }))
+                }
+                methods::START_COLLABORATION => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "collaboration-1",
+                        "chatId": "collab-chat",
+                        "collaboration": {
+                            "id": "collaboration-1",
+                            "title": params["title"],
+                            "chatId": "collab-chat",
+                            // The engine echoes the stored mode (issue #303).
+                            "outcomeMode": match params["outcomeMode"].as_str() {
+                                Some(mode) => json!(mode),
+                                None => json!("input"),
+                            },
+                        },
+                        "invited": [],
+                    }))
                 }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })

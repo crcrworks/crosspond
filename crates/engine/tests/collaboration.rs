@@ -1036,6 +1036,36 @@ async fn a_passthrough_close_is_the_answer_and_runs_no_host_turn() {
     let ada_chat = rig.bot("ada", "Ada").await;
     let _bo_chat = rig.bot("bo", "Bo").await;
 
+    // An unknown mode is refused rather than defaulted: a silent fall back to
+    // `input` would give the host the relay turn it meant to remove, and a
+    // silent `passthrough` would lose a turn it asked for.
+    let refused = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "which mode is this?",
+                "members": [{ "bot": "bo" }],
+                "outcomeMode": "relay",
+            }),
+        )
+        .await
+        .expect_err("an unknown outcome mode is not a mode");
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("`outcomeMode` is `input` or `passthrough`"),
+        "{refused}"
+    );
+    assert_eq!(
+        rig.rpc(methods::LIST_COLLABORATIONS, json!({}))
+            .await
+            .expect("the host lists its threads")["collaborations"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "a refused open leaves no thread behind"
+    );
+
     let started = rig
         .as_agent(
             &ada_chat,

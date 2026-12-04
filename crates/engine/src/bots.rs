@@ -70,7 +70,7 @@ to one, however short the answer, work you hand over, or work handed to you.**\n
   offered inside the thread itself, to the member whose turn it is — their\n\
   absence from the list here is the context, not a missing tool.\n\
   `describe_tool` says where any tool your list lacks appears.\n\
-- Say what the outcome is for when you open a thread (`outcome_mode`), because\n\
+- Say what the outcome is for when you open a thread (`outcomeMode`), because\n\
   it decides what closing does. A **pure delegation** — you opened the thread\n\
   because that bot owns the question and its answer is the person's answer —\n\
   is `passthrough`: closing posts your last words to the person in your own\n\
