@@ -29,18 +29,18 @@ local function first_named(draft: string, handle: string): number?
 	end
 	local at = 1
 	while true do
-		local start = string.find(draft, "[^%s]+", at)
+		local start, stop = string.find(draft, "[^%s]+", at)
 		if not start then
 			return nil
 		end
-		local word = string.gsub(string.match(draft, "[^%s]+", start), "^[%(%[{\"']+", "")
+		local word = string.gsub(string.sub(draft, start, stop), "^[%(%[{\"']+", "")
 		-- (A `.` or `:` right after the name is the sentence's, not the
 		-- handle's: `@pond: what do you think?` names Pond.)
 		local typed = string.gsub(string.match(word, "^@([%w%._:%-]+)") or "", "[%.:]+$", "")
 		if typed ~= "" and string.gsub(string.lower(typed), "[-_]", "") == flat then
 			return start
 		end
-		at = start + 1
+		at = stop + 1
 	end
 end
 
