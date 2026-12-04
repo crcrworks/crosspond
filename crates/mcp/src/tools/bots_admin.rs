@@ -143,6 +143,10 @@ pub(super) struct SetBotRoleArgs {
     /// The bot whose workflow roles these are: its id or exact name.
     bot: String,
     role: String,
+    /// The workflow the binding answers for, by template id (`development`, or a
+    /// YAML the bot wrote). Omitted writes the bot-wide fallback for the role,
+    /// which every template without a binding of its own runs.
+    template: Option<String>,
     /// The subbot that fills it, by id or unique name. Omitted clears it.
     subbot: Option<String>,
 }
@@ -539,6 +543,9 @@ impl Tools {
 
     /// `set_bot_role`: which subbot fills one of a bot's workflow roles (ADR
     /// 0046 §5). Naming none clears the binding, which is the bot's `worker`.
+    /// `template` scopes the binding to one workflow (issue #310): two templates
+    /// may each name a `reviewer` and mean two identities, and a binding without
+    /// a template is the bot-wide fallback for that role name.
     pub(super) async fn set_bot_role(&self, args: SetBotRoleArgs) -> anyhow::Result<Value> {
         let bot = self.resolve_bot_id(&args.bot).await?;
         let role = args.role.trim();
@@ -560,6 +567,14 @@ impl Tools {
             _ => None,
         };
         let mut params = json!({ "botId": bot, "role": role });
+        if let Some(template) = args
+            .template
+            .as_deref()
+            .map(str::trim)
+            .filter(|template| !template.is_empty())
+        {
+            params["template"] = json!(template);
+        }
         if let Some(subbot) = subbot {
             params["subbot"] = json!(subbot);
         }
@@ -567,8 +582,9 @@ impl Tools {
         Ok(json!({
             "bot": { "id": saved["id"], "name": saved["name"] },
             "roles": saved["roles"],
-            "note": "Bound. The bot's workflow threads that fill this role run that subbot; \
-                     naming none is the bot's own worker.",
+            "note": "Bound. The bot's workflow threads that fill this role run that subbot — in \
+                     the template you named, or in every template when you named none; naming no \
+                     subbot clears that level, which is the bot's own worker.",
         }))
     }
 

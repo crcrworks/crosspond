@@ -18,8 +18,8 @@ test("a bot's Model section shows its model and its roles, and no thread models"
 	expect(app:has("#panel-bot-info-group-model-body")).to_be(true)
 	-- The model the bot's own conversation runs, as the catalog names it.
 	expect(app:has('#panel-bot-info-model >> ~"Opus 4.5"')).to_be(true)
-	-- The roles, which decide who acts.
-	expect(app:has("#panel-bot-info-role-implementer")).to_be(true)
+	-- The roles, which decide who acts — one row per role per workflow.
+	expect(app:has("#panel-bot-info-role-development-implementer")).to_be(true)
 	-- No thread-default row, no purpose labels: a thread's model is its
 	-- subbot's configuration, not a setting of the bot's.
 	expect(app:has("#panel-bot-info-thread-default")).to_be(false)

@@ -3589,6 +3589,12 @@ fn a_bots_role_bindings_travel_with_its_row() {
     let binding = |role: &str, subbot_id: &str| zeron_proto::RoleBinding {
         role: role.into(),
         subbot_id: subbot_id.into(),
+        template: None,
+    };
+    let in_template = |template: &str, role: &str, subbot_id: &str| zeron_proto::RoleBinding {
+        role: role.into(),
+        subbot_id: subbot_id.into(),
+        template: Some(template.into()),
     };
     assert!(
         viewer
@@ -3599,9 +3605,32 @@ fn a_bots_role_bindings_travel_with_its_row() {
     let read = host.bot("ada").unwrap().unwrap();
     assert_eq!(read.roles, vec![binding("reviewer", "ada-reviewer")]);
     // What a run asks: the role as a template spells it, whatever the case.
-    assert_eq!(read.role_subbot("reviewer"), Some("ada-reviewer"));
-    assert_eq!(read.role_subbot(" Reviewer "), Some("ada-reviewer"));
-    assert_eq!(read.role_subbot("implementer"), None);
+    assert_eq!(read.role_subbot(None, "reviewer"), Some("ada-reviewer"));
+    assert_eq!(read.role_subbot(None, " Reviewer "), Some("ada-reviewer"));
+    assert_eq!(read.role_subbot(Some("development"), "reviewer"), Some("ada-reviewer"));
+    assert_eq!(read.role_subbot(None, "implementer"), None);
+
+    // A template's own binding travels too, and answers for that template alone
+    // (issue #310): the same role may be two subbots in two workflows, and the
+    // bot-wide binding stays the fallback for a template that has none.
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(
+        host.set_bot_roles(
+            "ada",
+            &[
+                binding("reviewer", "ada-reviewer"),
+                in_template("music", "reviewer", "ada-critic"),
+            ]
+        )
+        .unwrap()
+    );
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    let read = viewer.bot("ada").unwrap().unwrap();
+    assert_eq!(read.role_subbot(Some("music"), "reviewer"), Some("ada-critic"));
+    assert_eq!(read.role_subbot(Some("Music"), "Reviewer"), Some("ada-critic"));
+    assert_eq!(read.role_subbot(Some("development"), "reviewer"), Some("ada-reviewer"));
+    assert_eq!(read.role_subbot(None, "reviewer"), Some("ada-reviewer"));
+    assert_eq!(read.role_subbot(Some("music"), "implementer"), None);
 
     // Written whole: a second role replaces the list rather than adding to a
     // peer's, and an upsert with none clears them (the row is re-asserted).
@@ -3628,6 +3657,39 @@ fn a_bound_role_is_one_short_word() {
     let long = "r".repeat(zeron_proto::MAX_ROLE_BYTES + 1);
     assert!(zeron_proto::RoleBinding::clean_role(&long).is_err());
     assert!(zeron_proto::RoleBinding::clean_role("implementer").is_ok());
+}
+
+/// A binding's template is a file stem, or nothing at all: empty is the
+/// bot-wide fallback (never a template called `""`), and one longer than a role
+/// name is refused by name (issue #310).
+#[test]
+fn a_bound_template_is_a_file_stem_or_the_fallback() {
+    use zeron_proto::RoleBinding;
+    assert_eq!(RoleBinding::clean_template(None).unwrap(), None);
+    assert_eq!(RoleBinding::clean_template(Some("   ")).unwrap(), None);
+    assert_eq!(
+        RoleBinding::clean_template(Some(" music ")).unwrap(),
+        Some("music".into())
+    );
+    let long = "t".repeat(zeron_proto::MAX_ROLE_BYTES + 1);
+    assert!(RoleBinding::clean_template(Some(&long)).is_err());
+    // One binding answers for one level: a template's own and the fallback are
+    // different answers to the same role name.
+    let in_music = RoleBinding {
+        role: "reviewer".into(),
+        subbot_id: "critic".into(),
+        template: Some("music".into()),
+    };
+    assert!(in_music.answers(Some("Music"), " Reviewer "));
+    assert!(!in_music.answers(None, "reviewer"), "the fallback is another level");
+    assert!(!in_music.answers(Some("development"), "reviewer"));
+    let fallback = RoleBinding {
+        role: "reviewer".into(),
+        subbot_id: "critic".into(),
+        template: None,
+    };
+    assert!(fallback.answers(None, "reviewer"));
+    assert!(!fallback.answers(Some("music"), "reviewer"));
 }
 
 #[test]

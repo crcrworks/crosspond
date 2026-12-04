@@ -3937,8 +3937,12 @@
       "running_no_loose": "No thread outside a task.",
       "roles": {
         "title": "角色",
-        "note": "每个角色的工作在对应子机器人自己的线程里运行。没有指定子机器人的角色，由这个机器人自己的 worker 运行。",
+        "note": "每个 workflow 的角色由为该 workflow 指定的子机器人运行。workflow 自己没有指定时，用对所有 workflow 生效的选择；哪里都没有指定的角色，由这个机器人自己的 worker 运行。",
         "worker": "Worker—机器人本身",
+        "unbound": "这里没有指定",
+        "every_workflow": "所有 workflow",
+        "inherited": "所有 workflow：{subbot}",
+        "bundled": "内置",
         "from": "来自 {templates}",
         "orphan": "现在没有哪个 workflow 声明它",
         "failed": "这个角色没有改成"

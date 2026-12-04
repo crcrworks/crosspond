@@ -3907,8 +3907,12 @@
       "running_no_loose": "No thread outside a task.",
       "roles": {
         "title": "Roles",
-        "note": "Each role's work runs in that subbot's own thread. A role with nothing assigned runs this bot's worker.",
+        "note": "Each workflow's roles run in the subbot bound for that workflow. A workflow with no binding of its own runs the bot-wide choice, and a role bound nowhere runs this bot's worker.",
         "worker": "Worker — the bot itself",
+        "unbound": "Not bound here",
+        "every_workflow": "Every workflow",
+        "inherited": "Every workflow: {subbot}",
+        "bundled": "bundled",
         "from": "from {templates}",
         "orphan": "No workflow names it now",
         "failed": "That role wasn't set"

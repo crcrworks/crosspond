@@ -153,17 +153,27 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
     Ok(subbot)
 }
 
-/// The subbot a bot's workflow role runs as (ADR 0046 §5, issue #241): the
-/// binding its row carries for `role`, resolved the way a named subbot is —
-/// refused by name when the bound row is gone, another bot's, retired, or
-/// misconfigured, never quietly swapped for the worker.
+/// The subbot a bot's workflow role runs as (ADR 0046 §5, issues #241 and
+/// #310): the binding its row carries for `role` — the template's own first,
+/// then the bot-wide fallback for the role name — resolved the way a named
+/// subbot is: refused by name when the bound row is gone, another bot's,
+/// retired, or misconfigured, never quietly swapped for the worker.
 ///
-/// `None` when the role is unassigned: the caller runs the bot's `worker`, which
+/// `template` is the workflow the role is run for (`development`, or a template
+/// the bot wrote): a binding naming it answers for that template alone, and one
+/// naming none is the fallback every template without its own runs.
+///
+/// `None` when neither is assigned: the caller runs the bot's `worker`, which
 /// is precisely what every role did before bindings existed. So a bot with no
 /// bindings behaves as it did, and the fallback is the person's default rather
 /// than a guess.
-pub fn role(rows: &[Subbot], bot: &Bot, role: &str) -> Result<Option<Subbot>, EngineError> {
-    let Some(bound) = bot.role_subbot(role) else {
+pub fn role(
+    rows: &[Subbot],
+    bot: &Bot,
+    template: Option<&str>,
+    role: &str,
+) -> Result<Option<Subbot>, EngineError> {
+    let Some(bound) = bot.role_subbot(template, role) else {
         return Ok(None);
     };
     resolve(rows, bot, Some(bound)).map(Some).map_err(|error| match error {
@@ -406,9 +416,11 @@ mod tests {
         assert!(resolved.read_only);
     }
 
-    /// A bot's role bindings (ADR 0046 §5, issue #241): the bound subbot when
-    /// there is one, the worker — `None` here, meaning "the caller's default" —
-    /// when there is not, and a refusal by name when the bound one cannot run.
+    /// A bot's role bindings (ADR 0046 §5, issues #241 and #310): the bound
+    /// subbot when there is one, the worker — `None` here, meaning "the caller's
+    /// default" — when there is not, and a refusal by name when the bound one
+    /// cannot run. A binding is per workflow: the template's own answer first,
+    /// then the bot-wide fallback for the role name.
     #[test]
     fn a_role_resolves_to_its_binding_or_to_the_worker() {
         let mut bot = bot();
@@ -419,28 +431,54 @@ mod tests {
         ];
         // Unassigned: no binding, so the caller runs the worker — what every
         // role did before bindings existed.
-        assert!(role(&rows, &bot, "implementer").unwrap().is_none());
+        assert!(role(&rows, &bot, Some("development"), "implementer").unwrap().is_none());
         bot.roles = vec![
             zeron_proto::RoleBinding {
                 role: "implementer".into(),
                 subbot_id: "mine".into(),
+                template: None,
             },
             // By the reserved name, and by the id it spells: both are the worker,
             // so the fallback and the binding say the same thing.
             zeron_proto::RoleBinding {
                 role: "reviewer".into(),
                 subbot_id: "worker".into(),
+                template: None,
             },
         ];
-        assert_eq!(role(&rows, &bot, "implementer").unwrap().unwrap().id, "mine");
+        assert_eq!(
+            role(&rows, &bot, Some("development"), "implementer").unwrap().unwrap().id,
+            "mine"
+        );
         // The role name is matched as a person types it.
-        assert_eq!(role(&rows, &bot, " Implementer ").unwrap().unwrap().id, "mine");
-        assert!(role(&rows, &bot, "reviewer").unwrap().unwrap().is_worker());
+        assert_eq!(
+            role(&rows, &bot, Some("development"), " Implementer ").unwrap().unwrap().id,
+            "mine"
+        );
+        assert!(role(&rows, &bot, Some("development"), "reviewer").unwrap().unwrap().is_worker());
+        // A template's own binding answers for that template, and only it: the
+        // other template keeps the bot-wide fallback.
+        bot.roles.push(zeron_proto::RoleBinding {
+            role: "implementer".into(),
+            subbot_id: "shared".into(),
+            template: Some("music".into()),
+        });
+        assert_eq!(
+            role(&rows, &bot, Some("music"), "implementer").unwrap().unwrap().id,
+            "shared"
+        );
+        assert_eq!(
+            role(&rows, &bot, Some("development"), "implementer").unwrap().unwrap().id,
+            "mine",
+            "the fallback still answers for the template with no binding of its own"
+        );
         // A binding to a subbot this bot cannot run is refused, and says which
         // role the refusal is about.
         // Rebound to another bot's own subbot: refused, not run by the worker.
         bot.roles[1].subbot_id = "theirs".into();
-        let error = role(&rows, &bot, "reviewer").unwrap_err().to_string();
+        let error = role(&rows, &bot, Some("development"), "reviewer")
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("`reviewer`") && error.contains("bob"),
             "{error}"
