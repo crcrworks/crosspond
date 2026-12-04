@@ -690,6 +690,11 @@ pub fn template_of(run: &WorkflowRun) -> WorkflowTemplate {
 pub struct NewRun {
     pub task_id: String,
     pub chat_id: Option<String>,
+    /// The checkout the run works in (issue #297): what the starting turn
+    /// carried, recorded on the run so its threads and a revived turn land
+    /// there rather than in the chat row's folder. `None` keeps the old read
+    /// of the chat row.
+    pub cwd: Option<String>,
     pub workflow: String,
     /// The template the caller resolved for this bot (`TemplateLibrary`), when
     /// it resolved one: it is frozen into the run as it stood at birth (issue
@@ -788,6 +793,22 @@ impl WorkflowStore {
     /// The run a chat is walking, by the same rule.
     pub fn of_chat(&self, chat_id: &str) -> Option<WorkflowRun> {
         self.latest(|run| run.chat_id.as_deref() == Some(chat_id), true)
+    }
+
+    /// The run `chat_id` belongs to, as the chat that walks it or as one of its
+    /// threads (the reviewer's, issue #297): a thread of a run works where the
+    /// run works, and a turn revived there asks the same question.
+    pub fn for_thread(&self, chat_id: &str) -> Option<WorkflowRun> {
+        self.latest(
+            |run| {
+                run.chat_id.as_deref() == Some(chat_id)
+                    || run
+                        .threads
+                        .iter()
+                        .any(|thread| thread.chat_id == chat_id)
+            },
+            true,
+        )
     }
 
     fn latest(&self, matches: impl Fn(&WorkflowRun) -> bool, unfinished_first: bool) -> Option<WorkflowRun> {
@@ -901,6 +922,12 @@ impl WorkflowStore {
         }
         let criteria = clean_criteria(&new.criteria);
         let note = clean_note(new.note);
+        let cwd = new
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(str::to_string);
         let chat_id = new.chat_id;
         self.update(move |state| {
             // One task is one position, and one chat is one position: the run a
@@ -942,6 +969,7 @@ impl WorkflowStore {
                 id: format!("workflow-{}", crate::new_id()),
                 task_id: task_id.to_string(),
                 chat_id,
+                cwd,
                 workflow: template.id.clone(),
                 template: Some(template.clone()),
                 stage: template.entry.clone(),
@@ -2315,6 +2343,7 @@ mod tests {
         NewRun {
             task_id: task.into(),
             chat_id: Some(chat.into()),
+            cwd: None,
             workflow: "development".into(),
             template: None,
             criteria: vec!["tests pass".into(), "the issue's list is covered".into()],

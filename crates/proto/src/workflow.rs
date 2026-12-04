@@ -732,6 +732,16 @@ pub struct WorkflowRun {
     /// The harness session walking the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
+    /// The checkout the run works in (issue #297): the working directory the
+    /// turn that started it carried, kept durably rather than read back from
+    /// the chat row — a bot's conversation row is its home, and the work is
+    /// rarely there. The run's threads run here (the reviewer's, and every
+    /// fan-out child that names no checkout of its own), and a turn revived
+    /// after a restart lands here too. `None` for a row written before this
+    /// field and for a run whose caller had no working folder: those read the
+    /// chat row, as they always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// The workflow's id (`development`, or a template the bot wrote).
     pub workflow: String,
     /// The template as it stood when the run started (issue #145): the stages,
@@ -926,6 +936,7 @@ mod tests {
             id: "workflow-1".into(),
             task_id: "chat:ada-thread".into(),
             chat_id: Some("ada-thread".into()),
+            cwd: None,
             workflow: "development".into(),
             stage: "implement".into(),
             criteria: vec!["tests pass".into()],
