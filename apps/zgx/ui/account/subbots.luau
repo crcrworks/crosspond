@@ -14,21 +14,14 @@
 --   subbots.of_bot(bot)          the rows `bot` may run: its own, then the
 --                                shared ones — the `worker` is not among them,
 --                                since every bot already has it
---   subbots.roles(bot)           the workflow roles `bot`'s templates name
---                                (`implementer`, `reviewer`, …), then any role
---                                its row binds but no template declares — so a
---                                binding whose template went away can be undone
---   subbots.sections(bot)        those roles grouped by workflow template
---                                (`{ id, title, bundled, roles }`, #310): one
---                                section per template the bot carries, bundled
---                                `development` first
+--   subbots.sections(bot)        the roles `bot`'s workflow templates name,
+--                                grouped by template (`{ id, title, bundled,
+--                                roles }`, #310): one section per template the
+--                                bot carries, bundled `development` first
 --   subbots.bound(bot, role, template?)  the subbot bound at one level: that
 --                                template's own binding, or (no template) the
 --                                bot-wide fallback; nil when that level is
 --                                unassigned, so the level above answers
---   subbots.effective(bot, role, template)  what a run of that template's role
---                                would use: its own binding, else the bot-wide
---                                fallback, else nil (the bot's `worker`)
 --   subbots.bindings(bot)        the bot's rows as it keeps them, each with
 --                                the template it answers for (nil: every one)
 --   subbots.roles_request(bot, chat)  the templates' answer, as one call (a
@@ -270,20 +263,6 @@ function M.bound(bot: string?, role: string, template: string?): string?
 			end
 			return nil
 		end
-	end
-	return nil
-end
-
--- What a run of `template`'s `role` would use: the template's own binding, else
--- the bot-wide fallback, else nil — the bot's `worker`, which is what every role
--- did before bindings existed (ADR 0046 §5's resolution order, issue #310).
-function M.effective(bot: string?, role: string, template: string?): string?
-	local own = M.bound(bot, role, template)
-	if own ~= nil then
-		return own
-	end
-	if template ~= nil then
-		return M.bound(bot, role, nil)
 	end
 	return nil
 end

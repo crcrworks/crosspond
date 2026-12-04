@@ -439,8 +439,8 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "properties": {
                     "bot": { "type": "string", "description": "The bot whose role this is: its id or exact name." },
                     "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
-                    "template": { "type": "string", "description": "The workflow it answers for, by template id (`development`, or a YAML the bot wrote). Omit for the bot-wide fallback every template without its own binding runs." },
-                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear this level, which is the bot's own worker." }
+                    "template": { "type": "string", "description": "The workflow it answers for, by template id (`development`, or a YAML the bot wrote). Omit for the bot-wide fallback every template without its own binding runs. A binding to a workflow this bot does not offer is refused by name; clearing one whose workflow went away is not." },
+                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear this level, so the level above answers — the bot-wide binding, then the bot's own worker." }
                 },
                 "required": ["bot", "role"]
             }),
@@ -1335,9 +1335,10 @@ Bind one of a bot's workflow roles to a subbot: the bot's row records it, so its
 that fill that role run that subbot. `template` scopes it to one workflow — two templates may each \
 name a `reviewer` and mean different subbots — and without one it is the bot-wide fallback that a \
 template with no binding of its own runs. The role is the one-word name the template uses; naming no \
-subbot clears that level, which is the bot's own worker. This is the step that makes \"a bot that \
-develops\" actually work — a template whose implementer or reviewer role has no subbot falls back to \
-the worker.";
+subbot clears that level, so the level above answers — the bot-wide binding, then the bot's own \
+worker — and a leftover binding whose workflow was renamed or dropped can still be removed that \
+way. This is the step that makes \"a bot that develops\" actually work — a template whose \
+implementer or reviewer role has no subbot falls back to the worker.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \

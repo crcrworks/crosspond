@@ -496,17 +496,22 @@ subbot?}` writes one level and leaves the other; naming no subbot clears that
 level rather than the role everywhere. A template this bot's library does not
 offer is refused by name — the same "refused by name, never silently replaced"
 rule decision 5 gives a retired subbot — because a binding against a workflow
-nobody runs is a write that never answers. Rows written before this amendment
+nobody runs is a write that never answers. A *clear* is not a write and is not
+held to it: it names the level the row already holds, so a binding whose workflow
+was renamed or dropped stays removable, which is the only reason the leftover row
+is kept. Rows written before this amendment
 have no template, which reads as the fallback: an upgraded workspace keeps
 running what it ran.
 
 **The surface groups by template, and never hardcodes one.** `bots.roles` answers
-`{roles, sections}`: `roles` stays the per-role fold with the templates that name
-it (the 2026-12-04 amendment), and `sections` is one entry per template the bot's
-library offers — the bundled `development` first, then its own `workflows/*.yaml`
-— each `{id, title, bundled, roles}`. The pane renders a section per entry, so a
-YAML added tomorrow is a section with no code change, and a role a person wrote
-into a template is assignable without the pane knowing its name. Two sections are
+`sections`: one entry per template the bot's library offers — the bundled
+`development` first, then its own `workflows/*.yaml` — each `{id, title,
+bundled, roles}`. The pane renders a section per entry, so a YAML added tomorrow
+is a section with no code change, and a role a person wrote into a template is
+assignable without the pane knowing its name. The flat per-role fold the
+2026-12-04 amendment added beside it (every template that names a role) goes with
+the change: the pane reads sections now, nothing else read the fold, and two
+answers to one question are two answers that can disagree. Two sections are
 the pane's own, not a template's: **Every workflow**, the bot-wide fallback,
 offered for every role the templates name (a level nobody can reach would be a
 fallback that cannot be set), and the leftover bindings a workflow no longer

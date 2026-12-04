@@ -542,10 +542,12 @@ impl Tools {
     }
 
     /// `set_bot_role`: which subbot fills one of a bot's workflow roles (ADR
-    /// 0046 §5). Naming none clears the binding, which is the bot's `worker`.
-    /// `template` scopes the binding to one workflow (issue #310): two templates
-    /// may each name a `reviewer` and mean two identities, and a binding without
-    /// a template is the bot-wide fallback for that role name.
+    /// 0046 §5). Naming none clears that level, so the level above answers — the
+    /// bot-wide binding, then the bot's `worker`. `template` scopes the binding to
+    /// one workflow (issue #310): two templates may each name a `reviewer` and
+    /// mean two identities, and a binding without a template is the bot-wide
+    /// fallback for that role name. A clear is allowed for a template this bot no
+    /// longer offers, so a leftover binding can always be removed.
     pub(super) async fn set_bot_role(&self, args: SetBotRoleArgs) -> anyhow::Result<Value> {
         let bot = self.resolve_bot_id(&args.bot).await?;
         let role = args.role.trim();
@@ -583,8 +585,9 @@ impl Tools {
             "bot": { "id": saved["id"], "name": saved["name"] },
             "roles": saved["roles"],
             "note": "Bound. The bot's workflow threads that fill this role run that subbot — in \
-                     the template you named, or in every template when you named none; naming no \
-                     subbot clears that level, which is the bot's own worker.",
+                     the template you named, or in every template when you named none. Naming no \
+                     subbot clears that level, so the level above answers: the bot-wide binding, \
+                     then the bot's own worker.",
         }))
     }
 

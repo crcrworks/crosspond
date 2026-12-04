@@ -503,13 +503,15 @@ subbots, so `template` names the workflow a binding answers for and a binding
 naming none is the bot-wide fallback. Resolution is `(template, role)` →
 `(role)` → the bot's `worker`, so a template with no binding of its own still
 runs what the bot said for the role name. A pick writes the whole list
-(`SetBotRole {botId, template?, role, subbot?}`); the template is refused by name
-when this bot's library does not offer it — a binding against a workflow nobody
-runs would be a write that never answers — a subbot name is resolved the way a
-spawn resolves one (id, unique id prefix, or name) and refused by name when this
-bot may not run it, and naming nobody (or the bot's own `worker`) clears that
-level, since an unbound level already falls back to the next and two spellings of
-that would be one too many. A binding whose subbot has since retired or been made
+(`SetBotRole {botId, template?, role, subbot?}`); a *write* naming a template
+this bot's library does not offer is refused by name — a binding against a
+workflow nobody runs would be a write that never answers — while a *clear* is
+not, because the level a row already holds has to stay removable after its
+workflow was renamed or dropped, which is what the leftover row is for. A subbot
+name is resolved the way a spawn resolves one (id, unique id prefix, or name) and
+refused by name when this bot may not run it, and naming nobody (or the bot's own
+`worker`) clears that level, since an unbound level already falls back to the next
+and two spellings of that would be one too many. A binding whose subbot has since retired or been made
 unrunnable stays listed so it can be cleared, and the run refuses it by name,
 saying which role, which subbot and what it lacks, rather than falling back to
 the worker behind the person's back.
@@ -527,9 +529,12 @@ template's name: a YAML added tomorrow is a section, and a role written into one
 is assignable without the pane knowing it. A template's row that binds nothing of
 its own says which level answers (`Every workflow: <subbot>`), because a picker
 reading `Worker` while the workflow runs somebody else would be a second,
-different answer. The templates are read once per pane (`ListWorkflowTemplates`)
-and handed to the rows as sections (`{id, title, bundled, roles}`) beside the
-role → template ids the orphan line uses, never a fact each row asks for.
+different answer. Clearing a leftover row is the one write a template does not
+have to still offer. The templates are read once per pane (`ListWorkflowTemplates`)
+and handed to the rows as sections (`bots.roles` answers `{sections}`, one
+`{id, title, bundled, roles}` per template) — one answer to *which roles, where*,
+never a fact each row asks for, and no per-role fold beside it that could
+disagree.
 
 **The pane edits its model and its roles** (issue #106, ADR 0028; its rows say
 values, ADR 0034). Its Model group is one section in two parts: **Bot**, the

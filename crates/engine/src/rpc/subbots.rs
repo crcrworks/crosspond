@@ -592,12 +592,14 @@ impl EngineRpc {
     /// than two. `template` names the workflow the binding answers for — the
     /// template's id as the bot offers it — and omitting it writes the bot-wide
     /// fallback for the role name, which every template without a binding of its
-    /// own runs. A template this bot does not offer is refused by name rather
-    /// than written as a binding that could never match. `subbot` names the one
-    /// that fills it — by id, id prefix or name, refused by name when this bot
-    /// may not run it; naming nothing (or the bot's own `worker`) clears the
-    /// binding at that level, because an unassigned role already falls back to
-    /// the next level and two spellings of that would be one too many.
+    /// own runs. A *write* naming a template this bot does not offer is refused
+    /// by name rather than written as a binding that could never match; a clear
+    /// is not, because the level a row already holds has to stay removable after
+    /// its workflow was renamed or dropped. `subbot` names the one that fills it
+    /// — by id, id prefix or name, refused by name when this bot may not run it;
+    /// naming nothing (or the bot's own `worker`) clears the binding at that
+    /// level, because an unassigned role already falls back to the next level and
+    /// two spellings of that would be one too many.
     pub(super) fn set_bot_role(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -617,18 +619,7 @@ impl EngineRpc {
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
         let role = zeron_proto::RoleBinding::clean_role(&p.role).map_err(RpcError::BadParams)?;
-        let template = zeron_proto::RoleBinding::clean_template(p.template.as_deref())
-            .map_err(RpcError::BadParams)?;
-        // A template this bot does not carry is refused by name: a binding
-        // against a workflow nobody offers would be a write that never answers.
-        if let Some(template) = template.as_deref() {
-            let library = crate::workflows::TemplateLibrary::for_bot_home(
-                &self.bot_store().home(&bot.id),
-            );
-            if library.get(template).is_none() {
-                return Err(RpcError::BadParams(library.unknown(template)));
-            }
-        }
+        let template = zeron_proto::RoleBinding::clean_template(p.template.as_deref());
         let named = p
             .subbot
             .as_deref()
@@ -641,6 +632,21 @@ impl EngineRpc {
         // The worker is the fallback, not a binding of its own: naming it is the
         // person saying "nobody in particular", which is the unassigned row.
         let subbot = subbot.filter(|subbot| !subbot.is_worker());
+        // A write against a workflow nobody offers would be a binding that never
+        // answers, so it is refused by name. A clear names no template it has to
+        // offer: the level is the row's own, and it has to stay removable after
+        // its workflow was renamed, dropped, or stopped parsing — otherwise the
+        // pane would show a row it cannot undo (issue #310's review).
+        if subbot.is_some() {
+            if let Some(template) = template.as_deref() {
+                let library = crate::workflows::TemplateLibrary::for_bot_home(
+                    &self.bot_store().home(&bot.id),
+                );
+                if library.get(template).is_none() {
+                    return Err(RpcError::BadParams(library.unknown(template)));
+                }
+            }
+        }
         let mut roles: Vec<zeron_proto::RoleBinding> = bot
             .roles
             .iter()

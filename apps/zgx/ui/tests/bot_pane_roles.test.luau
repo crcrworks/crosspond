@@ -122,3 +122,28 @@ test("a binding cleared elsewhere follows, and clearing one falls back a level",
 	expect(app:has('#panel-bot-info-role-music-reviewer >> ~"Ada\'s reviewer"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+test("a binding whose workflow went away is shown, and clearing it names that level", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click("#panel-bot-info-gear")
+	app:frames(30)
+	app:scroll("#panel-bot-info-body", 2000)
+	app:frames(20)
+	-- Ada's row still binds a role of a YAML it no longer carries (`arena`): the
+	-- pane keeps the row so it can be cleared, and says where it came from.
+	expect(app:has('#panel-bot-info-group-model-body >> ~"No workflow names it now"')).to_be(true)
+	expect(app:has("#panel-bot-info-role-arena-composer")).to_be(true)
+	expect(app:has('#panel-bot-info-role-arena-composer >> ~"from arena"')).to_be(true)
+	-- Clearing it writes that level — an empty subbot, still naming the template —
+	-- which the engine answers even though no workflow called `arena` is offered
+	-- any more (issue #310's review).
+	app:click("#panel-bot-info-role-arena-composer")
+	app:frames(20)
+	app:click('#panel-bot-info-role-arena-composer >> role:menuitem ~"Not bound here"')
+	app:frames(20)
+	expect(app:state("test_bot_pane_calls")).to_contain("role:arena:composer:")
+	expect(app:has("#panel-bot-info-role-arena-composer")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

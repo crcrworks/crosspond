@@ -1526,6 +1526,95 @@ async fn a_binding_is_per_workflow_so_one_role_may_mean_two_subbots() {
     rig.core.shutdown().await;
 }
 
+/// A binding whose workflow went away stays removable: the pane keeps a leftover
+/// row so a person can clear it, so a clear may name a template the bot no
+/// longer offers — while a *write* naming one is still refused by name, because
+/// a binding against a workflow nobody runs would never answer (issue #310's
+/// review).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binding_whose_workflow_went_away_can_still_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-critic",
+        "name": "critic",
+        "scope": "own",
+        "ownerBotId": "ada",
+    }))
+    .await
+    .expect("createSubbot");
+    let workflows = rig.home_of("ada").join("workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    let studio = workflows.join("studio.yaml");
+    std::fs::write(
+        &studio,
+        "title: Studio\nentry: critique\nterminal: shipped\nstages:\n  - critique\n  - \
+         shipped\nloops:\n  - edge: critique-shipped\ncontracts:\n  - stage: critique\n    role: \
+         reviewer\n  - stage: shipped\n",
+    )
+    .unwrap();
+    let bound = rig
+        .rpc(
+            methods::SET_BOT_ROLE,
+            json!({
+                "botId": "ada",
+                "template": "studio",
+                "role": "reviewer",
+                "subbot": "critic",
+            }),
+        )
+        .await
+        .expect("bind reviewer in studio");
+    assert_eq!(bound["roles"].as_array().map(Vec::len), Some(1), "{bound}");
+
+    // The workflow goes away — renamed, dropped, or no longer parsing: whichever
+    // it was, the row is still Ada's, and the pane still offers to clear it.
+    std::fs::remove_file(&studio).unwrap();
+
+    // A write naming it is refused by name, as before: nothing may be pointed at
+    // a workflow this bot no longer runs.
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_ROLE,
+            json!({
+                "botId": "ada",
+                "template": "studio",
+                "role": "reviewer",
+                "subbot": "critic",
+            }),
+        )
+        .await
+        .expect_err("a workflow this bot no longer carries");
+    assert!(refused.contains("studio"), "{refused}");
+
+    // Clearing it is not a write: it names the level the row already has, so it
+    // answers even though no template called `studio` is offered any more.
+    let cleared = rig
+        .rpc(
+            methods::SET_BOT_ROLE,
+            json!({ "botId": "ada", "template": "studio", "role": "reviewer" }),
+        )
+        .await
+        .expect("clear a binding whose workflow went away");
+    assert!(
+        cleared.get("roles").is_none_or(|roles| roles.as_array().is_some_and(Vec::is_empty)),
+        "the leftover row is gone: {cleared}"
+    );
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert!(bot.roles.is_empty(), "{:?}", bot.roles);
+
+    // Clearing a level that holds nothing is the answer it already gave: a no-op
+    // rather than a refusal, so a pane's second click lands quietly.
+    rig.rpc(
+        methods::SET_BOT_ROLE,
+        json!({ "botId": "ada", "template": "studio", "role": "reviewer" }),
+    )
+    .await
+    .expect("clearing an empty level is a no-op");
+    rig.core.shutdown().await;
+}
+
 /// A subbot handed its own model comes back to its bot's: `inheritParent: true`
 /// is a configuration the RPC applies like any other, and the next thread runs
 /// the bot's binding (issue #306's configure_subbot, `inheritModel`).

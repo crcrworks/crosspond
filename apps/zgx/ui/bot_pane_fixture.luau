@@ -101,11 +101,6 @@ local HOME = "/Users/ada"
 -- action settles with nil, and this answer is the data.)
 subbots.roles_request = function(): any
 	return answer({
-		roles = {
-			{ role = "implementer", templates = { "development" } },
-			{ role = "reviewer", templates = { "development", "music" } },
-			{ role = "composer", templates = { "music" } },
-		},
 		sections = {
 			{ id = "development", title = "Development", bundled = true, roles = { "implementer", "reviewer" } },
 			{ id = "music", title = "Music", bundled = false, roles = { "composer", "reviewer" } },
@@ -195,7 +190,7 @@ sessions.now:set(({
 	state = "ready",
 	here = "mac",
 	bots = {
-		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" }, { role = "reviewer", subbotId = "s11", template = "music" } }, projects = { { spaceId = "p1", role = "where it keeps its notes", linkedAt = "2026-01-02T03:04:05Z" } } },
+		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" }, { role = "reviewer", subbotId = "s11", template = "music" }, { role = "composer", subbotId = "s11", template = "arena" } }, projects = { { spaceId = "p1", role = "where it keeps its notes", linkedAt = "2026-01-02T03:04:05Z" } } },
 	},
 	devices = { { id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true } },
 	projects = {

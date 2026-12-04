@@ -84,20 +84,15 @@ impl RoleBinding {
 
     /// The template a binding answers for, as the row keeps it: trimmed, and
     /// `None` when nothing was named — the bot-wide fallback, never a template
-    /// called `""`. The id is the template file's stem (`development`), so it is
-    /// one short word like a role; an empty or over-long one is refused by name
-    /// rather than written as a binding that can never match.
-    pub fn clean_template(template: Option<&str>) -> Result<Option<String>, String> {
-        let Some(template) = template.map(str::trim).filter(|template| !template.is_empty()) else {
-            return Ok(None);
-        };
-        if template.len() > MAX_ROLE_BYTES {
-            return Err(format!(
-                "`{template}` is longer than a workflow id may be ({MAX_ROLE_BYTES} bytes): a \
-                 template is named by its file stem, one short word"
-            ));
-        }
-        Ok(Some(template.to_string()))
+    /// called `""`. The id is the template file's stem (`development`), and the
+    /// *library* is what decides one exists, so this only shapes the row: an
+    /// empty name is the fallback, and any other is kept as the person typed it
+    /// (a stem longer than a role name is still a workflow the bot carries).
+    pub fn clean_template(template: Option<&str>) -> Option<String> {
+        template
+            .map(str::trim)
+            .filter(|template| !template.is_empty())
+            .map(str::to_string)
     }
 
     /// Whether this binding answers for `template` (a template id) and `role`:

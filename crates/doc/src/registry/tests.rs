@@ -3660,19 +3660,24 @@ fn a_bound_role_is_one_short_word() {
 }
 
 /// A binding's template is a file stem, or nothing at all: empty is the
-/// bot-wide fallback (never a template called `""`), and one longer than a role
-/// name is refused by name (issue #310).
+/// bot-wide fallback (never a template called `""`), and what else exists is the
+/// library's answer, not this shape's — a stem longer than a role name is still
+/// a workflow the bot carries, so it is kept rather than refused (issue #310).
 #[test]
 fn a_bound_template_is_a_file_stem_or_the_fallback() {
     use zeron_proto::RoleBinding;
-    assert_eq!(RoleBinding::clean_template(None).unwrap(), None);
-    assert_eq!(RoleBinding::clean_template(Some("   ")).unwrap(), None);
+    assert_eq!(RoleBinding::clean_template(None), None);
+    assert_eq!(RoleBinding::clean_template(Some("   ")), None);
     assert_eq!(
-        RoleBinding::clean_template(Some(" music ")).unwrap(),
+        RoleBinding::clean_template(Some(" music ")),
         Some("music".into())
     );
     let long = "t".repeat(zeron_proto::MAX_ROLE_BYTES + 1);
-    assert!(RoleBinding::clean_template(Some(&long)).is_err());
+    assert_eq!(
+        RoleBinding::clean_template(Some(&long)),
+        Some(long.clone()),
+        "the library decides which templates exist, not a role's length"
+    );
     // One binding answers for one level: a template's own and the fallback are
     // different answers to the same role name.
     let in_music = RoleBinding {

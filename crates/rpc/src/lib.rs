@@ -277,10 +277,13 @@ pub mod methods {
     /// `reviewer` and mean different subbots, and a binding without a template is
     /// the bot-wide fallback for that role name, which a template with no binding
     /// of its own runs — resolution is `(template, role)` → `(role)` → the
-    /// worker. A template this bot does not offer is refused by name. `subbot` is
-    /// resolved as a run resolves one (id, id prefix or name) and refused by name
-    /// when this bot may not run it, rather than quietly leaving the role
-    /// unassigned; naming nothing, or the bot's own `worker`, clears that level.
+    /// worker. A *write* naming a template this bot does not offer is refused by
+    /// name, while a clear is not: the level a row already holds has to stay
+    /// removable after its workflow was renamed or dropped, which is what the
+    /// leftover row is for. `subbot` is resolved as a run resolves one (id, id
+    /// prefix or name) and refused by name when this bot may not run it, rather
+    /// than quietly leaving the role unassigned; naming nothing, or the bot's own
+    /// `worker`, clears that level.
     /// The same gate as the subbot surface: the person's app, or the settings
     /// bot's own conversation.
     pub const SET_BOT_ROLE: &str = "SetBotRole";
