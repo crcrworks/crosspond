@@ -544,11 +544,14 @@ pub mod methods {
     /// counts the named loop edge up, monotonically. The bot decides where to
     /// go; the engine only remembers it went there.
     ///
-    /// The stage being left may also declare forge steps (`publishes`, ADR 0059,
+    /// The stage being left may also declare forge steps (`publishes`, ADR 0060,
     /// issue #292): the engine runs them here — after the move's own checks and
     /// before the move lands — and records each result in the run's
     /// `publications`, so a refused forge write refuses the move and a retried
-    /// one adopts what is already there instead of writing twice.
+    /// one adopts what is already there instead of writing twice. A run with
+    /// nowhere to publish to is the one refusal the template can forgive: the
+    /// step's `on_unavailable` (`skip` when omitted) decides between recording
+    /// the omission and refusing the move.
     pub const ADVANCE_WORKFLOW: &str = "AdvanceWorkflow";
     /// `SetWorkflowCriteria {run? | task?, criteria}` → the run: freeze the
     /// acceptance criteria. Accepted once (a run started without them), then

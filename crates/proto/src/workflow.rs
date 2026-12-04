@@ -65,7 +65,7 @@ pub struct StageContract {
     /// declared here rather than remembered by the skill, so publication is
     /// part of the workflow's contract and not a habit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub publishes: Vec<PublishStep>,
+    pub publishes: Vec<PublishDeclaration>,
 }
 
 /// One thing the engine does at a forge when a stage is left (issue #292).
@@ -109,6 +109,116 @@ impl PublishStep {
     /// Every step, for a refusal that lists them.
     pub fn all() -> &'static [PublishStep] {
         &[PublishStep::PullRequest, PublishStep::Review]
+    }
+}
+
+/// One declared forge step and what the gate does when the run has nowhere to
+/// publish to (issue #292, ADR 0060).
+///
+/// A run without a checkout is a legitimate run — an investigation, a piece of
+/// work that never becomes a pull request — so the template says what happens
+/// rather than the engine being silently strict. `skip` (the default) records
+/// the omission and lets the stage move; `fail` refuses the move.
+///
+/// A template spells a step either as its name alone (`publishes:
+/// [publish-pr]`, which means `skip`) or as a mapping that names the policy:
+/// `publishes: [{step: publish-pr, on_unavailable: fail}]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublishDeclaration {
+    /// The declared step.
+    pub step: PublishStep,
+    /// What the gate does when the run cannot reach a forge.
+    #[serde(
+        rename = "on_unavailable",
+        alias = "onUnavailable",
+        skip_serializing_if = "PublishAvailability::is_skip"
+    )]
+    pub on_unavailable: PublishAvailability,
+}
+
+impl PublishDeclaration {
+    /// A step that is skipped when the run has nowhere to publish to: what a
+    /// bare name in a template means.
+    pub fn skip(step: PublishStep) -> Self {
+        Self {
+            step,
+            on_unavailable: PublishAvailability::Skip,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PublishDeclaration {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        /// A step written as its name, or as a mapping naming the policy.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Name(PublishStep),
+            Declared {
+                step: PublishStep,
+                #[serde(
+                    default,
+                    rename = "on_unavailable",
+                    alias = "onUnavailable"
+                )]
+                on_unavailable: PublishAvailability,
+            },
+        }
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Name(step) => PublishDeclaration::skip(step),
+            Written::Declared { step, on_unavailable } => PublishDeclaration {
+                step,
+                on_unavailable,
+            },
+        })
+    }
+}
+
+/// What a declared forge step does when the run has nowhere to publish to
+/// (issue #292, ADR 0060): skip the step and record it, or fail the gate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublishAvailability {
+    /// Record the omission in the ledger and let the stage move: the default,
+    /// because a run without a repository is a legitimate run.
+    #[default]
+    #[serde(rename = "skip")]
+    Skip,
+    /// Refuse the move: the template says the stage is not done until the
+    /// forge has its copy.
+    #[serde(rename = "fail")]
+    Fail,
+}
+
+impl PublishAvailability {
+    /// The policy as a template spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PublishAvailability::Skip => "skip",
+            PublishAvailability::Fail => "fail",
+        }
+    }
+
+    /// The policy a caller named, when it is one the engine knows.
+    pub fn named(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "skip" => Some(PublishAvailability::Skip),
+            "fail" => Some(PublishAvailability::Fail),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the default policy (kept out of a serialized row that
+    /// says nothing the reader does not already know).
+    pub fn is_skip(&self) -> bool {
+        matches!(self, PublishAvailability::Skip)
+    }
+
+    /// Every policy, for a refusal that lists them.
+    pub fn all() -> &'static [PublishAvailability] {
+        &[PublishAvailability::Skip, PublishAvailability::Fail]
     }
 }
 
@@ -277,7 +387,7 @@ impl WorkflowTemplate {
 
     /// The forge steps this stage declares, in the order it declares them
     /// (issue #292). Empty for a stage that publishes nothing.
-    pub fn publishes(&self, stage: &str) -> &[PublishStep] {
+    pub fn publishes(&self, stage: &str) -> &[PublishDeclaration] {
         self.contract(stage)
             .map(|contract| contract.publishes.as_slice())
             .unwrap_or(&[])
@@ -330,8 +440,11 @@ impl WorkflowTemplate {
                     // What the engine does at the forge when this stage is left
                     // (issue #292): the same list it executes.
                     "publishes": contract.publishes.iter()
-                        .map(|step| step.as_str())
-                        .collect::<Vec<&str>>(),
+                        .map(|declared| serde_json::json!({
+                            "step": declared.step.as_str(),
+                            "onUnavailable": declared.on_unavailable.as_str(),
+                        }))
+                        .collect::<Vec<serde_json::Value>>(),
                 });
                 // The role is shown only where one is named: a workflow that
                 // names none is walked by the run's own chat, as before.
@@ -924,8 +1037,14 @@ pub struct WorkflowPublication {
     /// round's review is its own rather than an edit of the first.
     pub visit: u32,
     /// Whether the forge took it. A step that did not is recorded with its
-    /// reason, and the move it gated was refused.
+    /// reason; the move it gated was refused, unless the step was skipped.
     pub published: bool,
+    /// Whether the gate skipped the step because the run had nowhere to
+    /// publish to (issue #292, ADR 0060): a run without a checkout, or with
+    /// one that is not a GitHub repository. The stage still moved — this row is
+    /// how the ledger says the forge write did not happen and why.
+    #[serde(default)]
+    pub skipped: bool,
     /// What the forge answered, when it took it: the pull request's or the
     /// review's URL. `None` for a refusal.
     #[serde(default, skip_serializing_if = "Option::is_none")]

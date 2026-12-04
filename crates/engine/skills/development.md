@@ -146,7 +146,11 @@ not report the URL as if you had: the ledger row is the fact, and it reads back
 in `workflow_state` → `publications`. A publish the forge refuses refuses the
 move — read the reason, fix what it names (a branch, a remote, an
 `gh auth login`) and advance again; the retry adopts what is already there
-rather than opening a second pull request.
+rather than opening a second pull request. A run that has nowhere to publish to
+(a task started with no folder, a folder that is not a repository) is not
+refused: the step is skipped, the ledger row says `skipped` with the reason, and
+the stage moves — a template that wants the hard gate writes
+`on_unavailable: fail` on that step.
 
 ## 3. `review` — open the reviewer's thread, do not give the verdict
 
@@ -346,6 +350,10 @@ to that pull request as a `COMMENT` review). Each result is a
 `publications` row — step, stage, visit, whether it landed, the URL, the chat
 whose move ran it, and the verdict it carried. A step already published for
 this stage visit is not run again: a retried move reuses the URL.
+- A step can say what to do when there is nowhere to publish to
+(`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
+`skipped: true` in the ledger and the stage moves, `fail` refuses the move
+like any other failed step.
 - One run per task, and one run per chat. Another chat asking about it is
   refused; the app can read every task's stage.
 - A thread gets a task's workflow, not the bot's authority: `create_thread` and

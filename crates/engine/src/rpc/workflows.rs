@@ -25,9 +25,9 @@ use std::path::PathBuf;
 use chrono::Utc;
 use serde_json::json;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, PublishStep, REVIEWER_ROLE, Verdict, WorkflowChild,
-    WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore, WorkflowTemplate,
-    WorkflowThread,
+    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishStep, REVIEWER_ROLE, Verdict,
+    WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore,
+    WorkflowTemplate, WorkflowThread,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -1432,37 +1432,51 @@ impl EngineRpc {
     /// the forge answered, the chat whose move ran it and the verdict it
     /// carried — and a step the forge refuses is recorded too, then refuses the
     /// move, so the run cannot walk past a gate that did not happen.
+    ///
+    /// A run with no checkout, or one that is not a GitHub repository, has
+    /// nowhere to publish to. What happens then is the template's word
+    /// (`on_unavailable`, ADR 0060): `skip` (the default) records the omission
+    /// and lets the stage move, `fail` refuses it like any other failed step.
     async fn publish_stage(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
     ) -> Result<(), RpcError> {
         let template = crate::workflows::template_of(run);
-        let steps = template.publishes(&run.stage).to_vec();
-        if steps.is_empty() {
+        let declarations = template.publishes(&run.stage).to_vec();
+        if declarations.is_empty() {
             return Ok(());
         }
         let visit = run.visit_of(&run.stage);
         let by = super::bot_threads::calling_chat();
-        for step in steps {
+        // The run as this gate currently sees it: a step that published has to
+        // be visible to the next one (a stage that declares `publish-pr` and
+        // `post-review` writes the review to the pull request the step before
+        // it opened), so each recorded row replaces the snapshot.
+        let mut current = run.clone();
+        for declared in declarations {
+            let step = declared.step;
             // A step already published at this stage visit is what a retried
             // move reads back rather than writing to the forge twice.
-            if run.publication(&run.stage, visit, step).is_some() {
+            if current.publication(&current.stage, visit, step).is_some() {
                 continue;
             }
-            let verdict = run.unspent_verdict(&run.stage).map(|verdict| verdict.id.clone());
-            let outcome = match self.publish_request(run, &template, step, visit) {
+            let verdict = current
+                .unspent_verdict(&current.stage)
+                .map(|verdict| verdict.id.clone());
+            let outcome = match self.publish_request(&current, &template, step, visit) {
                 Ok(request) => self.forge.publish(request).await,
-                Err(error) => Err(error),
+                Err(failure) => Err(failure),
             };
             let now = Utc::now();
             let (row, failure) = match outcome {
                 Ok(receipt) => (
                     WorkflowPublication {
                         step,
-                        stage: run.stage.clone(),
+                        stage: current.stage.clone(),
                         visit,
                         published: true,
+                        skipped: false,
                         url: Some(receipt.url),
                         detail: receipt.detail,
                         by: by.clone(),
@@ -1471,33 +1485,60 @@ impl EngineRpc {
                     },
                     None,
                 ),
-                Err(error) => (
-                    WorkflowPublication {
-                        step,
-                        stage: run.stage.clone(),
-                        visit,
-                        published: false,
-                        url: None,
-                        detail: error.clone(),
-                        by: by.clone(),
-                        verdict,
-                        at: now,
-                    },
-                    Some(error),
-                ),
+                Err(crate::workflow_publish::PublishFailure::Unavailable(reason))
+                    if declared.on_unavailable == PublishAvailability::Skip =>
+                {
+                    // No forge to write to and the template says that is not a
+                    // reason to stop: the move happens, and this row is how the
+                    // ledger says the write did not (ADR 0060).
+                    (
+                        WorkflowPublication {
+                            step,
+                            stage: current.stage.clone(),
+                            visit,
+                            published: false,
+                            skipped: true,
+                            url: None,
+                            detail: format!("skipped/no-repo: {reason}"),
+                            by: by.clone(),
+                            verdict,
+                            at: now,
+                        },
+                        None,
+                    )
+                }
+                Err(error) => {
+                    let error = error.to_string();
+                    (
+                        WorkflowPublication {
+                            step,
+                            stage: current.stage.clone(),
+                            visit,
+                            published: false,
+                            skipped: false,
+                            url: None,
+                            detail: error.clone(),
+                            by: by.clone(),
+                            verdict,
+                            at: now,
+                        },
+                        Some(error),
+                    )
+                }
             };
-            store
-                .record_publication(&run.id, row, now)
+            let recorded = store
+                .record_publication(&current.id, row, now)
                 .map_err(RpcError::Failed)?;
+            current = recorded;
             if let Some(error) = failure {
-                tracing::warn!(run = %run.id, stage = %run.stage, step = step.as_str(),
+                tracing::warn!(run = %current.id, stage = %current.stage, step = step.as_str(),
                     %error, "a workflow's forge step was refused; the run stays where it is");
                 return Err(RpcError::Failed(format!(
                     "`{}` on stage `{}` was not published: {error} — the run stays in `{}`, and \
                      the ledger records the attempt",
                     step.as_str(),
-                    run.stage,
-                    run.stage
+                    current.stage,
+                    current.stage
                 )));
             }
         }
@@ -1513,7 +1554,7 @@ impl EngineRpc {
         template: &WorkflowTemplate,
         step: PublishStep,
         visit: u32,
-    ) -> Result<PublishRequest, String> {
+    ) -> Result<PublishRequest, crate::workflow_publish::PublishFailure> {
         let cwd = run
             .cwd
             .as_deref()
@@ -1538,20 +1579,24 @@ impl EngineRpc {
             }
             PublishStep::Review => {
                 let Some(verdict) = run.unspent_verdict(&run.stage) else {
-                    return Err(format!(
+                    return Err(crate::workflow_publish::PublishFailure::Failed(format!(
                         "stage `{}` declares `post-review` and this run has no unspent verdict \
                          for it: the review posts the judgment the move consumes, so the \
                          reviewer thread (or the person) has to record one first",
                         run.stage
-                    ));
+                    )));
                 };
+                // No pull request to write to is "nowhere to publish", not a
+                // forge failure: a run that skipped its `publish-pr` (no
+                // repository) reaches here, and the template's policy decides
+                // whether that stops the stage (ADR 0060).
                 let Some(pull_request) = run.published_pull_request() else {
-                    return Err(
+                    return Err(crate::workflow_publish::PublishFailure::Unavailable(
                         "this run has no published pull request, so there is nothing to post a \
                          review to: the stage that opens one declares `publish-pr` and runs it \
                          before this gate"
                             .into(),
-                    );
+                    ));
                 };
                 let body =
                     crate::workflow_publish::review_text(run, template, &run.stage, visit, verdict);
@@ -1725,13 +1770,17 @@ impl EngineRpc {
             "produces": produces,
             "judged": template.is_judged(&run.stage),
             // Issue #292: what the engine writes to the forge when this stage
-            // is left, so a reader sees the gate rather than meeting it in a
-            // refusal.
+            // is left, and what the gate does when there is nowhere to publish
+            // to (ADR 0060) — so a reader sees the gate rather than meeting it
+            // in a refusal.
             "publishes": template
                 .publishes(&run.stage)
                 .iter()
-                .map(|step| step.as_str())
-                .collect::<Vec<&str>>(),
+                .map(|declared| json!({
+                    "step": declared.step.as_str(),
+                    "onUnavailable": declared.on_unavailable.as_str(),
+                }))
+                .collect::<Vec<serde_json::Value>>(),
         });
         // A workflow that names no role has no key to show: only the bundled
         // template names roles, and a YAML one stays exactly as its author

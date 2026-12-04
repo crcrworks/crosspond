@@ -4887,7 +4887,8 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
         let forge = forge::GitHubForge::with_runner(runner.clone());
         let request = forge_request(zeron_proto::workflow::PublishStep::PullRequest);
         let error = forge.publish(request).await.expect_err("no checkout");
-        assert!(error.contains("names no checkout"), "{error}");
+        assert!(error.is_unavailable(), "{error}");
+        assert!(error.reason().contains("names no checkout"), "{error}");
         assert!(runner.requests().is_empty());
     }
 
@@ -4900,7 +4901,11 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
         let mut request = forge_request(zeron_proto::workflow::PublishStep::Review);
         request.pull_request = None;
         let error = forge.publish(request).await.expect_err("no pull request");
-        assert!(error.contains("no published pull request"), "{error}");
+        assert!(error.is_unavailable(), "{error}");
+        assert!(
+            error.reason().contains("no published pull request"),
+            "{error}"
+        );
         assert!(runner.requests().is_empty());
     }
 }

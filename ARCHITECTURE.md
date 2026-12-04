@@ -946,7 +946,7 @@ move.
   loop is `edge, limit?` and a contract is `stage, role?, produces, judged,
   fanout, publishes` (`role` is ADR 0046 §5's role — never a subbot — and absent
   when a workflow names none; `publishes` is the forge steps the engine takes at
-  that stage's gate — ADR 0059, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
+  that stage's gate — ADR 0060, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
   `confirm` (the default) refuses the move into the terminal stage until the
   person's own verdict is on the run, `auto` takes the reviewer's verdict on the
   last judged stage. The bundled `development` is built in code
@@ -1029,7 +1029,7 @@ move.
   where it is and waits for the person, who records their own verdict through
   the app's connection with `judge: "person"`.
 - **A stage declares its forge steps, and the engine runs them at the gate.**
-  `publishes` (ADR 0059, issue #292) lists `publish-pr` (push the branch, open or
+  `publishes` (ADR 0060, issue #292) lists `publish-pr` (push the branch, open or
   adopt its pull request) and `post-review` (post the stage's unspent verdict to
   that pull request as a `COMMENT` review); the bundled `development` declares
   the first on `implement` and the second on `review` and `merge-proposal`, and a
@@ -1038,11 +1038,17 @@ move.
   this reason: it checks the move (`preview_advance`, the same `check_move`
   `advance` runs), publishes the leaving stage's steps, then moves — so a move
   that will be refused writes nothing to a forge, and a step the forge refuses
-  refuses the move. Each result is a `WorkflowPublication` row (`step, stage,
-  visit, published, url?, detail, by?, verdict?, at`) in `run.publications`, and
-  a successful `(stage, visit, step)` is read back rather than run again, so a
-  retried move adopts the pull request already there instead of opening a second
-  one. The forge itself is a seam: `ForgePublisher` in
+  refuses the move. A run with nowhere to publish to — no checkout, a checkout
+  that is not a Git repository, a remote that names no GitHub repository, no pull
+  request to review — is the one refusal the template can forgive: each
+  declaration carries `on_unavailable: skip|fail`, `skip` when it is omitted, and
+  `skip` records the omission and lets the stage move (a repo-less run is a
+  legitimate run, ADR 0060). Each result is a `WorkflowPublication` row (`step,
+  stage, visit, published, skipped, url?, detail, by?, verdict?, at`) in
+  `run.publications`, and a successful `(stage, visit, step)` is read back rather
+  than run again, so a retried move adopts the pull request already there instead
+  of opening a second one (a skipped row is provenance, not a cache: nothing was
+  written, so the next attempt tries again). The forge itself is a seam: `ForgePublisher` in
   `crates/engine/src/workflow_publish.rs`, `GitHubForge` in
   `crates/engine/src/source_control_forge.rs` through the same `gh`/`ProcessRunner`
   path the rest of source control uses, and `EngineRpc::with_forge` /

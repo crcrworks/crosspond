@@ -1,8 +1,9 @@
-# ADR 0059: A workflow declares its forge steps, and the engine runs them at the gate
+# ADR 0060: A workflow declares its forge steps, and the engine runs them at the gate
 
-- Status: Accepted (implemented: `PublishStep` on `StageContract`, the bundled
-  `development` contracts, `WorkflowPublication` rows, `GitHubForge` behind
-  `ForgePublisher`, `advance` publishing before it moves)
+- Status: Accepted (implemented: `PublishDeclaration` on `StageContract`, the
+  bundled `development` contracts, `WorkflowPublication` rows with their
+  `skipped` flag, `GitHubForge` behind `ForgePublisher`, `advance` publishing
+  before it moves)
 - Date: 2026-12-07
 - Issue: [#292](https://github.com/crcrworks/crosspond/issues/292)
 - Amends: [0021](0021-lightweight-workflows.md) §2/§4 (the template's contracts,
@@ -34,14 +35,26 @@ how that is built.
 ## Decision
 
 1. **A stage contract declares its forge steps.** `StageContract.publishes:
-   Vec<PublishStep>` with two steps, spelled in YAML as they are in the ledger:
+   Vec<PublishDeclaration>`, one entry per step, with two steps, spelled in YAML
+   as they are in the ledger:
    - `publish-pr` — push the run's branch and open (or adopt) its pull request;
    - `post-review` — post the stage's unspent verdict to that pull request as a
      review.
 
-   An unknown step is a **load error** for a bot's YAML, and `post-review` on a
-   stage that declares no judgment is refused when the file loads: a template
-   that publishes nothing at a gate is a template that says so.
+   The step name alone is the whole declaration (`publishes: [publish-pr]`); the
+   long form adds the policy of §5:
+
+   ```yaml
+   contracts:
+     - stage: implement
+       publishes:
+         - step: publish-pr
+           on_unavailable: fail   # or `skip`, which is the default
+   ```
+
+   An unknown step or an unknown policy is a **load error** for a bot's YAML, and
+   `post-review` on a stage that declares no judgment is refused when the file
+   loads: a template that publishes nothing at a gate is a template that says so.
 
 2. **The bundled `development` declares them where the gates are**:
    `implement` publishes `publish-pr` (the work is visible before it is
@@ -62,7 +75,46 @@ how that is built.
    by `(stage, visit, step)` before it runs again, so a retried move adopts the
    pull request/ review already there instead of writing twice.
 
-5. **The reviewer's route is structural.** The verdict that `post-review` posts
+5. **A run with nowhere to publish to is a legitimate run, and the template says
+   what to do about it.** Not every workflow run has a forge: an investigation,
+   a non-code production, a task started with no working folder. Each declaration
+   carries `on_unavailable`, and it is **data, not an engine default**:
+   - `skip` (omitted means `skip`) — the step is not attempted; the ledger gets a
+     row with `published: false, skipped: true` and a `skipped/no-repo: …`
+     detail, and the stage moves;
+   - `fail` — the refusal is a refusal: the run stays where it is and the ledger
+     records the attempt, exactly as it does for a forge that answered with an
+     error.
+
+   "Unavailable" is the narrow classification — no checkout, a checkout that is
+   not a Git repository, a remote that names no GitHub repository, no pull
+   request to post a review to. A forge that was reachable and refused is a
+   failure under either policy.
+
+   *Why `skip` is the default.* Three reasons, in the order they weighed:
+   1. **A thin machine carries no implicit strictness.** The engine's job is to
+      keep the ledger and run what the template says (ADR 0021). Deciding on the
+      bot's behalf that every run must be publishable would be the engine
+      imposing a workflow policy the template never asked for; the template is
+      where policy goes.
+   2. **A skip loses nothing.** The work is still in the checkout and the audit
+      is still in the ledger — the row says the write did not happen and why. The
+      ledger is the original and GitHub is a projection of it (issue #295,
+      ADR 0021 §2): a projection that is missing is a line to draw later, not a
+      fact destroyed.
+   3. **`fail` would make repo-less runs unable to complete.** The bundled
+      `development` publishes at `implement`; a template that has to be
+      edited to run an investigation breaks the #248 line of flow (a bot starts
+      a workflow to think, not to ship). A gate that refuses work that never
+      had a repository is a gate that forbids the wrong runs.
+
+   We deliberately did **not** adopt the third option on the table — refusing
+   such a run at start. A run without a repository is legitimate, and refusing it
+   at start would move the same implicit strictness earlier, where the person has
+   no ledger row to read. A bot that *does* want the hard gate writes
+   `on_unavailable: fail` on the step, and gets it.
+
+6. **The reviewer's route is structural.** The verdict that `post-review` posts
    is the unspent verdict on the judged stage — the ledger row the move is about
    to consume — not a string the implementer passes. The reviewer thread remains
    the only context that can write it (ADR 0046 §8, ADR 0021 §5), and its access
@@ -70,7 +122,7 @@ how that is built.
    run's own record. No new tool grants an agent forge credentials, and the
    reviewer is not given one.
 
-6. **The forge is a seam.** `ForgePublisher` (`crates/engine/src/workflow_publish.rs`)
+7. **The forge is a seam.** `ForgePublisher` (`crates/engine/src/workflow_publish.rs`)
    is the engine's whole forge surface for this feature; `GitHubForge`
    (`crates/engine/src/source_control_forge.rs`) implements it through the
    existing `ProcessRunner`/`gh` seam, and `EngineRpc::with_forge` /
@@ -79,13 +131,17 @@ how that is built.
 
 ## Consequences
 
-- A run on the bundled workflow now needs `gh` (authenticated, with a GitHub
-  remote) to leave `implement`. That is the contract the dogfooding program
-  wants, and it is visible: the refusal names `publish-pr`, the stage and the
-  forge's reason, and the ledger keeps the row. A bot that works somewhere else
-  writes its own template without the step.
+- A run on the bundled workflow publishes to GitHub when it can: `gh`
+  (authenticated, with a GitHub remote) opens the pull request on the way out of
+  `implement` and the reviewers' verdicts land on it. When it cannot — no
+  checkout, no GitHub remote — the default `skip` records the omission and the
+  run still finishes, so no existing task changes behaviour. A template that
+  means "no pull request, no result" writes `on_unavailable: fail`, and then the
+  refusal names `publish-pr`, the stage and the reason.
 - A repair or a re-run of a stage visit does not open a second pull request: the
-  publication row is the idempotence key. A forge write that fails ambiguously is
+  publication row is the idempotence key. A row that was *skipped* is not one —
+  nothing was written, so the step is attempted again if the run later does have
+  a forge. A forge write that fails ambiguously is
   **not** retried by the engine (the same rule as `GitHubCli::post_comment`: never
   retry a write after an ambiguous failure); the retry is the caller's next
   `advance`, which is a deliberate, recorded act.

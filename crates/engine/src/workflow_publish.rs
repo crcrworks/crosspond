@@ -56,6 +56,53 @@ pub struct PublishReceipt {
     pub detail: String,
 }
 
+/// Why a declared step did not produce a receipt.
+///
+/// The two are not the same question. **Unavailable** means the run has nowhere
+/// to publish to — no checkout, a checkout that is not a Git repository, a
+/// remote that names no GitHub repository, or no pull request to review — which
+/// a template may accept (`on_unavailable: skip`, the default: ADR 0060). **Failed**
+/// means the forge was reachable and refused, which no policy forgives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublishFailure {
+    /// There is no forge to write to for this run.
+    Unavailable(String),
+    /// The forge was asked and refused, or the call broke.
+    Failed(String),
+}
+
+impl PublishFailure {
+    /// Whether this is "nowhere to publish to" rather than a refusal.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, PublishFailure::Unavailable(_))
+    }
+
+    /// The reason, without the classification.
+    pub fn reason(&self) -> &str {
+        match self {
+            PublishFailure::Unavailable(reason) | PublishFailure::Failed(reason) => reason,
+        }
+    }
+}
+
+impl std::fmt::Display for PublishFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.reason())
+    }
+}
+
+impl From<String> for PublishFailure {
+    fn from(reason: String) -> Self {
+        PublishFailure::Failed(reason)
+    }
+}
+
+impl From<&str> for PublishFailure {
+    fn from(reason: &str) -> Self {
+        PublishFailure::Failed(reason.to_string())
+    }
+}
+
 /// The seam a workflow's declared forge steps go through.
 ///
 /// One method, because a step is a write and the engine does not retry it: a
@@ -63,7 +110,10 @@ pub struct PublishReceipt {
 /// same rule `GitHubCli::post_comment` keeps for the rest of source control.
 #[async_trait]
 pub trait ForgePublisher: Send + Sync {
-    async fn publish(&self, request: PublishRequest) -> Result<PublishReceipt, String>;
+    async fn publish(
+        &self,
+        request: PublishRequest,
+    ) -> Result<PublishReceipt, PublishFailure>;
 }
 
 /// The pull request a stage's `publish-pr` opens: its title and body.

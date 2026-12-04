@@ -32,7 +32,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishStep, REVIEWER_ROLE, Verdict,
+    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishAvailability, PublishDeclaration,
+    PublishStep, REVIEWER_ROLE, Verdict,
     WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication,
     WorkflowRun, WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
@@ -160,7 +161,7 @@ pub fn development_template() -> WorkflowTemplate {
                 // branch and opens the pull request as this stage's gate, so
                 // the move into review happens on a published branch rather
                 // than on a local one.
-                publishes: vec![PublishStep::PullRequest],
+                publishes: vec![PublishDeclaration::skip(PublishStep::PullRequest)],
             },
             StageContract {
                 stage: "review".to_string(),
@@ -173,7 +174,7 @@ pub fn development_template() -> WorkflowTemplate {
                 // The reviewer's word lands on the pull request, not only in
                 // this ledger (issue #292): the judgment the stage's move
                 // consumes is posted as a review of that pull request.
-                publishes: vec![PublishStep::Review],
+                publishes: vec![PublishDeclaration::skip(PublishStep::Review)],
             },
             StageContract {
                 stage: "fix".to_string(),
@@ -193,7 +194,7 @@ pub fn development_template() -> WorkflowTemplate {
                 fanout: false,
                 // The proposal's certification is posted too, so the person's
                 // forge shows why the work is ready to merge.
-                publishes: vec![PublishStep::Review],
+                publishes: vec![PublishDeclaration::skip(PublishStep::Review)],
             },
             StageContract {
                 stage: "done".to_string(),
@@ -319,7 +320,37 @@ struct RawContract {
     /// spelled as the ledger names them (`publish-pr`, `post-review`). A step
     /// this engine does not know is a load error rather than a stage that
     /// silently publishes nothing.
-    publishes: Vec<String>,
+    #[serde(default)]
+    publishes: Vec<RawPublish>,
+}
+
+/// One `publishes:` entry as a bot wrote it: the step's name, or the step with
+/// what the gate does when the run has nowhere to publish to (issue #292).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawPublish {
+    Name(String),
+    Declared {
+        step: String,
+        #[serde(default, rename = "on_unavailable", alias = "onUnavailable")]
+        on_unavailable: Option<String>,
+    },
+}
+
+impl RawPublish {
+    fn step(&self) -> &str {
+        match self {
+            RawPublish::Name(step) => step,
+            RawPublish::Declared { step, .. } => step,
+        }
+    }
+
+    fn on_unavailable(&self) -> Option<&str> {
+        match self {
+            RawPublish::Name(_) => None,
+            RawPublish::Declared { on_unavailable, .. } => on_unavailable.as_deref(),
+        }
+    }
 }
 
 impl TemplateLibrary {
@@ -515,10 +546,12 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
         contracts: {
             let mut contracts: Vec<StageContract> = Vec::with_capacity(raw.contracts.len());
             for contract in raw.contracts {
-                // A step this engine does not take is a load error rather than
-                // a stage that silently publishes nothing (issue #292).
-                let mut publishes: Vec<PublishStep> = Vec::new();
-                for step in &contract.publishes {
+                // A step this engine does not take, or a policy it does not
+                // know, is a load error rather than a stage that silently
+                // publishes nothing (issue #292).
+                let mut publishes: Vec<PublishDeclaration> = Vec::new();
+                for written in &contract.publishes {
+                    let step = written.step();
                     let named = PublishStep::named(step).ok_or_else(|| {
                         format!(
                             "`publishes: {step}` on stage `{}` is not a step this engine takes: \
@@ -531,7 +564,28 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
                                 .join(", ")
                         )
                     })?;
-                    publishes.push(named);
+                    // Omitting the policy means `skip` (ADR 0060): a run with
+                    // no checkout is a legitimate run, so the template's
+                    // silence is not the engine's strictness.
+                    let on_unavailable = match written.on_unavailable() {
+                        None => PublishAvailability::Skip,
+                        Some(policy) => PublishAvailability::named(policy).ok_or_else(|| {
+                            format!(
+                                "`on_unavailable: {policy}` on stage `{}` is not a policy this \
+                                 engine keeps: it keeps {}",
+                                contract.stage.trim(),
+                                PublishAvailability::all()
+                                    .iter()
+                                    .map(|policy| policy.as_str())
+                                    .collect::<Vec<&str>>()
+                                    .join(", ")
+                            )
+                        })?,
+                    };
+                    publishes.push(PublishDeclaration {
+                        step: named,
+                        on_unavailable,
+                    });
                 }
                 contracts.push(StageContract {
                     stage: contract.stage.trim().to_string(),
@@ -701,7 +755,12 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
         // `post-review` writes the stage's verdict to the forge, so a stage
         // that declares no judgment has nothing to post and the run would
         // only find that out at the gate.
-        if contract.publishes.contains(&PublishStep::Review) && !contract.judged {
+        if contract
+            .publishes
+            .iter()
+            .any(|declared| declared.step == PublishStep::Review)
+            && !contract.judged
+        {
             return Err(format!(
                 "`{id}` publishes `post-review` on `{}`, which declares no judgment: a review \
                  carries the verdict the stage is judged on — declare `judged: true` there, or \
@@ -2118,189 +2177,187 @@ impl WorkflowStore {
             .unwrap_or_else(|| PathBuf::from("workflow-artifacts"))
     }
 
-    /// Record a stage transition: the run moves to `to`, the edge it crossed
-    /// (when it named one) is counted up, and the step joins the history.
     /// The checks `advance` makes before it writes anything, on their own: the
     /// engine publishes a stage's declared forge steps **before** the move
     /// (issue #292), so it has to know that move would be accepted first, and
     /// a caller reads the same refusals either way.
     fn check_move(run: &WorkflowRun, to: &str, edge: Option<String>) -> Result<PlannedMove, String> {
-            let id = run.id.as_str();
-            let template = template_of(run);
-            let Some(stage) = template.stage_name(&to) else {
-                return Err(format!(
-                    "`{to}` is not a stage of the {} workflow: use {}",
-                    template.id,
-                    template.stages.join(", ")
-                ));
-            };
-            if template.is_finished(&run.stage) {
-                return Err(format!(
-                    "workflow run {id} is in `{}`, which ends it: a finished run does not move \
-                     again",
-                    run.stage
-                ));
-            }
-            if stage.eq_ignore_ascii_case(&run.stage) {
-                return Err(format!(
-                    "workflow run {id} is already in `{}`: advance names the stage it moves to",
-                    run.stage
-                ));
-            }
-            // Output contracts (issue #87): a stage hands over what it declared,
-            // and the store refuses the move while one is missing — naming it —
-            // so the next stage and the judge read a deliverable, not a summary.
-            let declared = template.produces(&run.stage);
-            let missing: Vec<&str> = declared
+        let id = run.id.as_str();
+        let template = template_of(run);
+        let Some(stage) = template.stage_name(&to) else {
+            return Err(format!(
+                "`{to}` is not a stage of the {} workflow: use {}",
+                template.id,
+                template.stages.join(", ")
+            ));
+        };
+        if template.is_finished(&run.stage) {
+            return Err(format!(
+                "workflow run {id} is in `{}`, which ends it: a finished run does not move \
+                 again",
+                run.stage
+            ));
+        }
+        if stage.eq_ignore_ascii_case(&run.stage) {
+            return Err(format!(
+                "workflow run {id} is already in `{}`: advance names the stage it moves to",
+                run.stage
+            ));
+        }
+        // Output contracts (issue #87): a stage hands over what it declared,
+        // and the store refuses the move while one is missing — naming it —
+        // so the next stage and the judge read a deliverable, not a summary.
+        let declared = template.produces(&run.stage);
+        let missing: Vec<&str> = declared
+            .iter()
+            .map(String::as_str)
+            .filter(|name| run.owed_artifact(&run.stage, name).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "stage `{}` has not handed over {}: record {} (`workflow_artifact`, the \
+                 stage's declared deliverable) before advancing — the next stage reads it \
+                 from the ledger, so a missing one is a refusal rather than a gap",
+                run.stage,
+                missing.join(", "),
+                if missing.len() == 1 { "it" } else { "them" }
+            ));
+        }
+        // Cross-chat execution (issue #89): a stage that fanned out moves
+        // only once its children are joined, and the refusal names the ones
+        // whose outcome the join is still waiting for.
+        if let Some(fanout) = run.live_fanout() {
+            let running: Vec<&str> = fanout
+                .running()
                 .iter()
-                .map(String::as_str)
-                .filter(|name| run.owed_artifact(&run.stage, name).is_none())
+                .map(|child| child.label.as_str())
                 .collect();
-            if !missing.is_empty() {
-                return Err(format!(
-                    "stage `{}` has not handed over {}: record {} (`workflow_artifact`, the \
-                     stage's declared deliverable) before advancing — the next stage reads it \
-                     from the ledger, so a missing one is a refusal rather than a gap",
-                    run.stage,
-                    missing.join(", "),
-                    if missing.len() == 1 { "it" } else { "them" }
-                ));
-            }
-            // Cross-chat execution (issue #89): a stage that fanned out moves
-            // only once its children are joined, and the refusal names the ones
-            // whose outcome the join is still waiting for.
-            if let Some(fanout) = run.live_fanout() {
-                let running: Vec<&str> = fanout
-                    .running()
-                    .iter()
-                    .map(|child| child.label.as_str())
-                    .collect();
-                let failed: Vec<&str> = fanout
-                    .failed()
-                    .iter()
-                    .map(|child| child.label.as_str())
-                    .collect();
-                return Err(format!(
-                    "stage `{}` has an unjoined fan-out ({} with {} children): the join is what \
-                     this stage moves on, and it is {}{}{} — join it with `workflow_fanout` \
-                     action `join`, abandon it with its reason, or record the outcome of a child \
-                     that will not report (`workflow_fanout` action `record`)",
-                    run.stage,
-                    fanout.id,
-                    fanout.children.len(),
-                    if running.is_empty() {
-                        "waiting for no child to report".to_string()
-                    } else {
-                        format!("waiting on {}", running.join(", "))
-                    },
-                    if failed.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", and {} did not succeed", failed.join(", "))
-                    },
-                    if fanout.satisfied() {
-                        ": every child it needed has reported"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-            // Separated judgment (issue #87): a stage that declares one moves
-            // only on a verdict recorded for it by a context that is not this
-            // run's chat. An `escalate` verdict is a durable wait, not a move.
-            let mut verdict_id = None;
-            if template.is_judged(&run.stage) {
-                let Some(verdict) = run.unspent_verdict(&run.stage).cloned() else {
-                    return Err(format!(
-                        "stage `{}` needs a judgment verdict before it can move and has none: \
-                         the context that did the work cannot judge it — start the reviewer \
-                         thread with `workflow_review` and let it record `workflow_verdict`",
-                        run.stage
-                    ));
-                };
-                if !verdict.verdict.allows_a_move() {
-                    return Err(format!(
-                        "the judgment of stage `{}` escalated ({}): {} — this waits for the \
-                         person, and the run does not move on an escalated verdict",
-                        run.stage,
-                        verdict.id,
-                        verdict.reason
-                    ));
+            let failed: Vec<&str> = fanout
+                .failed()
+                .iter()
+                .map(|child| child.label.as_str())
+                .collect();
+            return Err(format!(
+                "stage `{}` has an unjoined fan-out ({} with {} children): the join is what \
+                 this stage moves on, and it is {}{}{} — join it with `workflow_fanout` \
+                 action `join`, abandon it with its reason, or record the outcome of a child \
+                 that will not report (`workflow_fanout` action `record`)",
+                run.stage,
+                fanout.id,
+                fanout.children.len(),
+                if running.is_empty() {
+                    "waiting for no child to report".to_string()
+                } else {
+                    format!("waiting on {}", running.join(", "))
+                },
+                if failed.is_empty() {
+                    String::new()
+                } else {
+                    format!(", and {} did not succeed", failed.join(", "))
+                },
+                if fanout.satisfied() {
+                    ": every child it needed has reported"
+                } else {
+                    ""
                 }
-                verdict_id = Some(verdict.id);
-            }
-            // The edge is resolved to the workflow's own spelling before
-            // anything reads or writes it (ADR 0023): a caller's `Review-Fix`
-            // is the same edge as `review-fix`, so it must pass validation,
-            // read the count the limit watches, and be stored under that same
-            // key — otherwise a differently-cased edge would invent a key no
-            // limit watches, which is exactly what `knows_edge` refuses.
-            let edge = match edge.as_deref() {
-                Some(named) => Some(template.edge_name(named).ok_or_else(|| {
-                    format!(
-                        "`{named}` is not an edge the {} workflow counts: use {}",
-                        template.id,
-                        template.edges().join(", ")
-                    )
-                })?),
-                None => None,
+            ));
+        }
+        // Separated judgment (issue #87): a stage that declares one moves
+        // only on a verdict recorded for it by a context that is not this
+        // run's chat. An `escalate` verdict is a durable wait, not a move.
+        let mut verdict_id = None;
+        if template.is_judged(&run.stage) {
+            let Some(verdict) = run.unspent_verdict(&run.stage).cloned() else {
+                return Err(format!(
+                    "stage `{}` needs a judgment verdict before it can move and has none: \
+                     the context that did the work cannot judge it — start the reviewer \
+                     thread with `workflow_review` and let it record `workflow_verdict`",
+                    run.stage
+                ));
             };
-            // A cap the workflow declares is a guard, not a note (ADR 0023):
-            // the crossing after the limit is refused here, before anything is
-            // counted or moved, so `review-fix ×3` is the most a run records
-            // however many turns and restarts it takes.
-            if let Some(edge) = edge
-                && let Some(limit) = template.loop_limit(edge)
-                && run.loop_count(edge) >= limit
-            {
-                let count = run.loop_count(edge);
+            if !verdict.verdict.allows_a_move() {
                 return Err(format!(
-                    "`{edge}` may be crossed at most {limit} times and this run has crossed \
-                     it {count}: the loop is exhausted — read the procedure \
-                     (`workflow_skill`) for what to do instead of another round (propose \
-                     what is there, or stop and ask the person; another round is a new task, \
-                     not a rewrite of this one)"
+                    "the judgment of stage `{}` escalated ({}): {} — this waits for the \
+                     person, and the run does not move on an escalated verdict",
+                    run.stage,
+                    verdict.id,
+                    verdict.reason
                 ));
             }
-            // The last word is the person's when the workflow says so (issue
-            // #298): a `confirm` template refuses the move into its terminal
-            // stage until a verdict the person recorded is unspent for the
-            // stage it leaves. The reviewer certified the proposal; saying the
-            // task is finished is the person's call, and the engine keeps it.
-            if template.is_finished(stage) && template.merge_mode == MergeMode::Confirm {
-                let Some(verdict) = run.unspent_person_verdict(&run.stage).cloned() else {
-                    return Err(format!(
-                        "the {} workflow is `confirm`: it moves into `{}` on the person's word \
-                         and this run has none for stage `{}` — the reviewer's verdict certifies \
-                         the work, not the finish. Ask the person to decide, and have their \
-                         verdict recorded (`RecordWorkflowVerdict` from the app records it as \
-                         `judge: \"person\"`) before advancing",
-                        template.id, stage, run.stage
-                    ));
-                };
-                // Only `advance` is the person's word that the work is done
-                // (issue #312 review): `loopBack` asks for another round and
-                // `escalate` is a question, so neither may carry the run into
-                // its terminal stage.
-                if verdict.verdict != Verdict::Advance {
-                    return Err(format!(
-                        "the person's verdict on stage `{}` is `{}` ({}): {} — the run moves \
-                         into `{}` only on their `advance`; a `loopBack` asks for another round \
-                         (fix, then review again) and an `escalate` keeps the run where it is",
-                        run.stage,
-                        verdict.verdict.as_str(),
-                        verdict.id,
-                        verdict.reason,
-                        stage
-                    ));
-                }
+            verdict_id = Some(verdict.id);
+        }
+        // The edge is resolved to the workflow's own spelling before
+        // anything reads or writes it (ADR 0023): a caller's `Review-Fix`
+        // is the same edge as `review-fix`, so it must pass validation,
+        // read the count the limit watches, and be stored under that same
+        // key — otherwise a differently-cased edge would invent a key no
+        // limit watches, which is exactly what `knows_edge` refuses.
+        let edge = match edge.as_deref() {
+            Some(named) => Some(template.edge_name(named).ok_or_else(|| {
+                format!(
+                    "`{named}` is not an edge the {} workflow counts: use {}",
+                    template.id,
+                    template.edges().join(", ")
+                )
+            })?),
+            None => None,
+        };
+        // A cap the workflow declares is a guard, not a note (ADR 0023):
+        // the crossing after the limit is refused here, before anything is
+        // counted or moved, so `review-fix ×3` is the most a run records
+        // however many turns and restarts it takes.
+        if let Some(edge) = edge
+            && let Some(limit) = template.loop_limit(edge)
+            && run.loop_count(edge) >= limit
+        {
+            let count = run.loop_count(edge);
+            return Err(format!(
+                "`{edge}` may be crossed at most {limit} times and this run has crossed \
+                 it {count}: the loop is exhausted — read the procedure \
+                 (`workflow_skill`) for what to do instead of another round (propose \
+                 what is there, or stop and ask the person; another round is a new task, \
+                 not a rewrite of this one)"
+            ));
+        }
+        // The last word is the person's when the workflow says so (issue
+        // #298): a `confirm` template refuses the move into its terminal
+        // stage until a verdict the person recorded is unspent for the
+        // stage it leaves. The reviewer certified the proposal; saying the
+        // task is finished is the person's call, and the engine keeps it.
+        if template.is_finished(stage) && template.merge_mode == MergeMode::Confirm {
+            let Some(verdict) = run.unspent_person_verdict(&run.stage).cloned() else {
+                return Err(format!(
+                    "the {} workflow is `confirm`: it moves into `{}` on the person's word \
+                     and this run has none for stage `{}` — the reviewer's verdict certifies \
+                     the work, not the finish. Ask the person to decide, and have their \
+                     verdict recorded (`RecordWorkflowVerdict` from the app records it as \
+                     `judge: \"person\"`) before advancing",
+                    template.id, stage, run.stage
+                ));
+            };
+            // Only `advance` is the person's word that the work is done
+            // (issue #312 review): `loopBack` asks for another round and
+            // `escalate` is a question, so neither may carry the run into
+            // its terminal stage.
+            if verdict.verdict != Verdict::Advance {
+                return Err(format!(
+                    "the person's verdict on stage `{}` is `{}` ({}): {} — the run moves \
+                     into `{}` only on their `advance`; a `loopBack` asks for another round \
+                     (fix, then review again) and an `escalate` keeps the run where it is",
+                    run.stage,
+                    verdict.verdict.as_str(),
+                    verdict.id,
+                    verdict.reason,
+                    stage
+                ));
             }
-            Ok(PlannedMove {
-                from: run.stage.clone(),
-                to: stage.to_string(),
-                edge: edge.map(str::to_string),
-                verdict: verdict_id,
-            })
+        }
+        Ok(PlannedMove {
+            from: run.stage.clone(),
+            to: stage.to_string(),
+            edge: edge.map(str::to_string),
+            verdict: verdict_id,
+        })
     }
 
     /// Record a stage transition: the run moves to `to`, the edge it crossed
@@ -3306,23 +3363,63 @@ skill: procedure.md
             "judged-nowhere.yaml",
             concat!("  - stage: draft\n", "    publishes: [post-review]\n"),
         );
+        file(
+            "strict.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    publishes:\n",
+                "      - step: publish-pr\n",
+                "        on_unavailable: fail\n",
+            ),
+        );
+        file(
+            "policy-typo.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    publishes:\n",
+                "      - step: publish-pr\n",
+                "        on_unavailable: sometimes\n",
+            ),
+        );
         let library = TemplateLibrary::for_bot_home(dir.path());
         let publishing = library
             .get("publishing")
             .unwrap_or_else(|| panic!("the declared steps: {:?}", library.rejected()));
+        // A name alone is the step with the default policy: `skip`, because a
+        // run with no checkout is a legitimate run (ADR 0060).
         assert_eq!(
             publishing.template.publishes("draft"),
-            [PublishStep::PullRequest]
+            [PublishDeclaration::skip(PublishStep::PullRequest)]
         );
         assert_eq!(
             publishing.template.publishes("review"),
-            [PublishStep::Review]
+            [PublishDeclaration::skip(PublishStep::Review)]
         );
         assert!(publishing.template.publishes("shipped").is_empty());
         assert_eq!(
             publishing.template.view()["contracts"][0]["publishes"],
-            serde_json::json!(["publish-pr"])
+            serde_json::json!([{ "step": "publish-pr", "onUnavailable": "skip" }])
         );
+        // The policy is declared per step (ADR 0060), and a template that says
+        // nothing means `skip`: a run with no checkout is a legitimate run.
+        let strict = library.get("strict").expect("the declared policy");
+        assert_eq!(
+            strict.template.publishes("draft"),
+            [PublishDeclaration {
+                step: PublishStep::PullRequest,
+                on_unavailable: PublishAvailability::Fail,
+            }]
+        );
+        assert_eq!(
+            strict.template.view()["contracts"][0]["publishes"],
+            serde_json::json!([{ "step": "publish-pr", "onUnavailable": "fail" }])
+        );
+        let policy = library
+            .rejection("policy-typo")
+            .expect("the unknown policy");
+        assert!(policy.error.contains("sometimes"), "{}", policy.error);
+        assert!(policy.error.contains("skip"), "{}", policy.error);
+        assert!(policy.error.contains("fail"), "{}", policy.error);
         let typo = library.rejection("typo").expect("the unknown step");
         assert!(typo.error.contains("push-to-forge"), "{}", typo.error);
         assert!(typo.error.contains("publish-pr"), "{}", typo.error);
