@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 use zeron_proto::ChildKind;
-use zeron_proto::collaboration::{Member, MemberStatus};
+use zeron_proto::collaboration::{Member, MemberStatus, OutcomeMode};
 use zeron_rpc::RpcError;
 
 use super::{EngineRpc, RpcReply, bots::display_name};
@@ -69,15 +69,20 @@ impl EngineRpc {
         Ok(row)
     }
 
-    /// `StartCollaboration {title, brief?, members, fromChatId?}` → `{id,
-    /// chatId, collaboration, invited}`: a host bot opens a shared thread and
-    /// invites other bots into it.
+    /// `StartCollaboration {title, brief?, members, outcomeMode?, fromChatId?}`
+    /// → `{id, chatId, collaboration, invited}`: a host bot opens a shared
+    /// thread and invites other bots into it.
     ///
     /// Called from the host's own conversation, like `create_thread`: the new
     /// chat is that conversation's child, on its device and in its project, so
     /// the person's thread list shows where it came from. Each invited member
     /// gets one `[invitation from …]` turn in the shared chat; registering
     /// takes the turn, declining says so.
+    ///
+    /// `outcomeMode` is the host's declaration of what the outcome is for
+    /// (issue #303): `input` (the default) wakes the host to integrate it, and
+    /// `passthrough` makes the close itself the person-facing answer. Only the
+    /// opener can know which, so it is declared here and never changed later.
     pub(super) fn start_collaboration(
         &self,
         params: Value,
@@ -91,6 +96,9 @@ impl EngineRpc {
             /// `(bot?, botId?, name?)` — resolved like `message_bot` names a
             /// bot, so a model may name one by id or by the name it read.
             members: Vec<MemberArg>,
+            /// `input` | `passthrough` (issue #303); absent means `input`.
+            #[serde(default)]
+            outcome_mode: Option<String>,
             #[serde(default)]
             from_chat_id: Option<String>,
         }
@@ -114,6 +122,17 @@ impl EngineRpc {
                 "a collaboration needs at least one member to invite".into(),
             ));
         }
+        // Issue #303: the outcome's role is the host's own declaration, read
+        // here, once. An unknown mode is refused rather than read as the
+        // default, which would silently give the host a turn it did not want.
+        let outcome_mode = match p.outcome_mode.as_deref().map(str::trim) {
+            None | Some("") => OutcomeMode::Input,
+            Some(mode) => OutcomeMode::parse(mode).ok_or_else(|| {
+                RpcError::BadParams(format!(
+                    "`outcomeMode` is `input` or `passthrough`, not {mode:?}"
+                ))
+            })?,
+        };
         let host_chat_id = self.collaboration_caller(p.from_chat_id.as_deref())?;
         let host_chat = self
             .workspace
@@ -212,6 +231,7 @@ impl EngineRpc {
                 title: title.clone(),
                 brief: p.brief.clone(),
                 invited: invited.clone(),
+                outcome_mode,
             },
         );
         store.name_host(&id, &display_name(&host));

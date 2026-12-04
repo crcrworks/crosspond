@@ -75,6 +75,11 @@ pub struct Collaboration {
     /// one closing, one report.
     #[serde(default)]
     pub host_told: bool,
+    /// What the thread's outcome is *for*, declared by the host when it opened
+    /// the thread (issue #303): material it integrates, or the person-facing
+    /// answer itself. Only the opener knows which one it is.
+    #[serde(default)]
+    pub outcome_mode: OutcomeMode,
     /// The thread's last turn ended without handing on: the person stopped it
     /// or the engine settled a turn that went silent (issue #269). It says
     /// which and why, so a thread whose turn died stops reading as running
@@ -86,6 +91,43 @@ pub struct Collaboration {
 
 fn default_budget() -> u32 {
     DEFAULT_TURN_BUDGET
+}
+
+/// What a collaboration's outcome is for its host (issue #303). Declared by the
+/// host at open time: a guest at close time cannot know what the host meant the
+/// work for, and the person reads the outcome either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutcomeMode {
+    /// The outcome is material for the host's continuing work: it wakes, reads
+    /// it, and tells the person in its own words. The behaviour every thread
+    /// had before the mode existed, and the default.
+    #[default]
+    Input,
+    /// The outcome *is* the person-facing answer — a pure delegation, where
+    /// the host opened the thread because another bot owns the question. On
+    /// close the engine puts the outcome into the host's own conversation as
+    /// the host's closing words, attributed to the thread; no host model turn
+    /// runs, so the person is not told the same thing twice.
+    Passthrough,
+}
+
+impl OutcomeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutcomeMode::Input => "input",
+            OutcomeMode::Passthrough => "passthrough",
+        }
+    }
+
+    /// Read a mode a model named, in the spelling the tool teaches.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "input" => Some(OutcomeMode::Input),
+            "passthrough" => Some(OutcomeMode::Passthrough),
+            _ => None,
+        }
+    }
 }
 
 /// How a collaboration's last turn ended without a hand-off.
@@ -249,9 +291,7 @@ pub fn prompt(collaboration: &Collaboration, bot_id: &str) -> String {
          - The person can read and write here. A message they send without naming \
          anyone is for the host.\n\
          - Closing the thread is the host's: say how it ended here first, then call \
-         `collaboration_close` with the reason. Closing wakes your own conversation \
-         with the thread's last words and how it ended, so the report to the person \
-         happens where they are reading — they do not watch this thread.\n\
+         `collaboration_close` with the reason. {closing}\n\
          - After {budget} bot turns in a row without the person, the thread pauses and \
          the host is told: do not try to keep it going.\n\n\
          Work with another bot starts here, not in its own conversation: a \
@@ -267,6 +307,19 @@ pub fn prompt(collaboration: &Collaboration, bot_id: &str) -> String {
         yours = if is_host { " (you)" } else { "" },
         others = others,
         budget = collaboration.turn_budget,
+        closing = match collaboration.outcome_mode {
+            OutcomeMode::Input => {
+                "Closing wakes your own conversation with the thread's last words and how it \
+                 ended, so the report to the person happens where they are reading — they do \
+                 not watch this thread."
+            }
+            OutcomeMode::Passthrough => {
+                "This thread's outcome is the person-facing answer: closing publishes your last \
+                 words to them in your own conversation as they are, and no further turn of \
+                 yours runs there. Say what it settled here, and stop — do not plan a second \
+                 telling."
+            }
+        },
     )
 }
 
@@ -319,6 +372,7 @@ mod tests {
             closed_by: None,
             close_reason: String::new(),
             host_told: false,
+            outcome_mode: OutcomeMode::Input,
             last_turn_failure: None,
         }
     }
@@ -415,5 +469,43 @@ mod tests {
         let read: Collaboration = serde_json::from_value(older).unwrap();
         assert_eq!(read.turn_budget, DEFAULT_TURN_BUDGET);
         assert_eq!(read, thread);
+    }
+
+    /// Issue #303: the outcome's role is the host's declaration, so a row from
+    /// before the mode existed reads as `input` — the behaviour it was written
+    /// under — and a mode the caller names is read in the tool's spelling.
+    #[test]
+    fn an_outcome_mode_defaults_to_input_and_round_trips_by_name() {
+        let mut thread = thread();
+        let mut older = serde_json::to_value(&thread).unwrap();
+        older.as_object_mut().unwrap().remove("outcomeMode");
+        let read: Collaboration = serde_json::from_value(older).unwrap();
+        assert_eq!(read.outcome_mode, OutcomeMode::Input);
+        thread.outcome_mode = OutcomeMode::Passthrough;
+        let json = serde_json::to_value(&thread).unwrap();
+        assert_eq!(json["outcomeMode"], "passthrough");
+        assert_eq!(
+            serde_json::from_value::<Collaboration>(json).unwrap().outcome_mode,
+            OutcomeMode::Passthrough
+        );
+        assert_eq!(OutcomeMode::parse(" Passthrough "), Some(OutcomeMode::Passthrough));
+        assert_eq!(OutcomeMode::parse("input"), Some(OutcomeMode::Input));
+        assert_eq!(OutcomeMode::parse("relay"), None);
+        assert_eq!(OutcomeMode::default(), OutcomeMode::Input);
+    }
+
+    /// The closing rule tells the host what its own close does: with a
+    /// passthrough outcome there is no report to write afterwards (issue #303),
+    /// and an input one still wakes the host conversation.
+    #[test]
+    fn a_prompt_says_what_closing_does_in_this_thread() {
+        let input = prompt(&thread(), "ada");
+        assert!(input.contains("Closing wakes your own conversation"), "{input}");
+        let mut passthrough = thread();
+        passthrough.outcome_mode = OutcomeMode::Passthrough;
+        let text = prompt(&passthrough, "ada");
+        assert!(text.contains("This thread's outcome is the person-facing answer"), "{text}");
+        assert!(text.contains("no further turn of"), "{text}");
+        assert!(!text.contains("Closing wakes your own conversation"), "{text}");
     }
 }
