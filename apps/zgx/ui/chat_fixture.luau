@@ -810,6 +810,21 @@ do
 			store.messages:push { id = "wake2", role = "assistant", text = "The parser audit came back clean. The release notes run failed, so I'm writing those here while the benchmark finishes.", model = "Opus", answers = "wake1" }
 		end,
 	}
+	-- A notice the engine writes between turns (issue #293: every row is
+	-- answerable, and a notice's quote comes from its own fields, never the
+	-- empty text it carries).
+	ui.command {
+		id = "notice_ran",
+		title = "s2 has a notice in its transcript",
+		run = function()
+			store.messages:push {
+				id = "notice1",
+				role = "notice",
+				text = "",
+				notice = { kind = "result", about = "The parser audit" },
+			}
+		end,
+	}
 	local published = ui.shared("chat.subagents", {} :: { any })
 	ui.command {
 		id = "subagents_running",
@@ -2012,6 +2027,37 @@ local GROUPED = {
 }
 META.s5 = { title = "Grouped tools", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
 TRANSCRIPTS.s5 = GROUPED
+-- A settled reply whose work is folded with it (issue #293: every line of a
+-- reply is answerable — the group's rows as much as the reply around them).
+TRANSCRIPTS.r1 = {
+	{ id = "t0", role = "user", text = "Look into the failing test", at = "Sep 8, 1:40 PM", copy = "Look into the failing test" },
+	{
+		id = "t1",
+		role = "assistant",
+		model = "Opus",
+		at = "Sep 8, 1:41 PM",
+		text = "The second check fails. Reading the code next.",
+		copy = "The second check fails. Reading the code next.",
+		blocks = {
+			{ id = "g:t1", kind = "tools", summary = "Ran 2 commands · read 1 file", tools = {
+				tool_of("t1a", "exec", "Ran", "cargo test"),
+				tool_of("t1b", "exec", "Ran", "git status"),
+				tool_of("t1c", "read", "Read", "chat.rs"),
+			} },
+			{ id = "g:th", kind = "tools", summary = "Thought process", tools = {
+				{
+					id = "t1d",
+					kind = "thought",
+					verb = "Thought process",
+					call = "The second check fails before the fixture is set up, so it is the fixture's order, not the check.",
+					prose = true,
+				},
+			} },
+			{ id = "t2", kind = "text", text = "The second check fails. Reading the code next." },
+		},
+	},
+}
+META.r1 = { title = "Settled tools", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
 -- Settled replies and a move to another agent, as the shipping app's
 -- reply-footer fixture has them: each message's time and Copy under it on
 -- hover, the switch seam over the prompt that moved the chat.
@@ -3024,7 +3070,7 @@ ui.command {
 		require("@app/screens/chat/shared").mention_chat("s1")
 	end,
 }
-for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "z1", "z2" } do
+for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "r1", "z1", "z2" } do
 	ui.command {
 		id = `go_{id}`,
 		title = `Open {id}`,

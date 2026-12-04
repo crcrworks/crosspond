@@ -149,6 +149,14 @@ local function words(m: Message): string
 	return locale.s("ds.transcript.notice.other")
 end
 
+-- What the row says it is, in one line, from its newest event's own fields
+-- (`ds/transcript` reads it for the excerpt a reply to a notice carries,
+-- issue #293).
+function M.summary(m: Message): string
+	local list = events(m)
+	return words(list[#list])
+end
+
 -- The glyph that says which machine event it is, in the row's own ink.
 local function glyph(m: Message): string
 	local kind = (m.notice or {}).kind
@@ -224,7 +232,7 @@ local function detail(m: Message, named: boolean): Node?
 	}
 end
 
-return ui.component(function(props: { m: Message }): Node
+local Row = ui.component(function(props: { m: Message }): Node
 	local m = props.m
 	local function all(): { Message }
 		return events(m)
@@ -348,3 +356,12 @@ return ui.component(function(props: { m: Message }): Node
 		}),
 	}
 end)
+-- The row and, beside it, the line it says for the excerpt a reply to it
+-- carries (issue #293): typed as what it is, a table called as a function.
+type Backstage = typeof(M) & ((props: { m: Message }) -> Node)
+local Backstage: Backstage = setmetatable(M, {
+	__call = function(_, props: { m: Message }): Node
+		return Row(props)
+	end,
+}) :: any -- (the checker doesn't see a `__call` table as a function)
+return Backstage

@@ -239,6 +239,9 @@ return ui.column {
 		return T.Transcript {
 			messages = messages,
 			measure = 760,
+			-- (Answerable as a real chat's transcript is: every settled row
+			-- offers its Reply in its lane. Issue #293.)
+			on_reply = function() end,
 			speaker = function(): T.Speaker?
 				return { kind = "bot", id = "Ada", name = "Ada", handle = "ada" }
 			end,

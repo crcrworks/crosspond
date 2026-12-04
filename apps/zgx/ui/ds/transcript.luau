@@ -455,6 +455,65 @@ local function flash(id: string)
 	end)
 end
 
+-- The way to answer a row (issue #64), in its lane and on the seam a chat
+-- moved agents at (issue #293): a quiet Reply, the word and tooltip the lane's
+-- Copy is beside, calling `on_reply` when it's clicked.
+local function reply_button(on_reply: () -> (), class: string?): Node
+	return ui.button {
+		label = locale.t("ds.transcript.reply"),
+		tooltip = locale.s("ds.reply_ref.answer_hint"),
+		class = class,
+		h = 24,
+		px = ui.raw(6, "a word's inside air, as the strip's Copy is 24 square"),
+		p = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.md",
+		bg = "#00000000",
+		color = "$text.secondary",
+		hover = { bg = "$zeron.secondary.bg" },
+		active = { bg = "$zeron.secondary.hover" },
+		focus = control.ring,
+		cursor = "pointer",
+		on_click = on_reply,
+		ui.text {
+			locale.t("ds.transcript.reply"),
+			text_size = "$font.size.sm",
+			color = "$text.secondary",
+		},
+	}
+end
+
+-- The machinery's own rows are one line each and draw no lane (a notice, a
+-- wake: their Reply is not worth the lane's reserved air on a row that says one
+-- thing), so theirs stands at the row's end instead, over the space the line
+-- leaves — the time and the toggle stand inside the row's own width, and the
+-- row runs the message's whole measure. Under the pointer only, and it never
+-- moves the line it answers. Issue #293.
+local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ())?): Node
+	if on_reply == nil then
+		return row
+	end
+	return ui.column {
+		w_full = true,
+		relative = true,
+		row,
+		ui.div {
+			absolute = true,
+			right = 0,
+			top = 0,
+			h = 20,
+			items = "center",
+			ui.presence(function(): string?
+				return if hovered() then "shown" else nil
+			end, function(): Node
+				local said = on_reply
+				return reply_button(said, "message-reply-action")
+			end, { enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 120 } }),
+		},
+	}
+end
+
 local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_reply: (() -> ())?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
@@ -494,7 +553,7 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 			-- with or without its time: a time missing, as on a platform
 			-- that couldn't read one, mustn't take Copy with it.)
 			local now = row:get()
-			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
+			return if hovered() and (now.at or now.copy or on_reply ~= nil) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
 				class = "message-actions",
@@ -514,33 +573,11 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 					function(): boolean
 						return on_reply ~= nil and not row:get().streaming
 					end,
-					ui.button {
-						label = locale.t("ds.transcript.reply"),
-						tooltip = locale.s("ds.reply_ref.answer_hint"),
-						class = "message-reply-action",
-						h = 24,
-						px = ui.raw(6, "a word's inside air, as the strip's Copy is 24 square"),
-						p = 0,
-						items = "center",
-						justify = "center",
-						rounded = "$radius.md",
-						bg = "#00000000",
-						color = "$text.secondary",
-						hover = { bg = "$zeron.secondary.bg" },
-						active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring,
-						cursor = "pointer",
-						on_click = function()
-							if on_reply then
-								on_reply()
-							end
-						end,
-						ui.text {
-							locale.t("ds.transcript.reply"),
-							text_size = "$font.size.sm",
-							color = "$text.secondary",
-						},
-					}
+					reply_button(function()
+						if on_reply then
+							on_reply()
+						end
+					end, "message-reply-action")
 				),
 				ui.show(
 					function(): boolean
@@ -589,12 +626,43 @@ local function switch_side(name: string?, mark: Mark.Name?): Node
 	}
 end
 
-local function seam(m: Message): Node
+-- A card's own lane, as a reply's is (issue #64): an overlay at the card's foot,
+-- pulled up under its words, so the card keeps the rhythm of the cards around it
+-- and its Reply costs the row no height. Issue #293.
+local function lane(m: Message, state: State<Message>, hovered: () -> boolean, on_reply: (() -> ())?): Node
+	return ui.overlay {
+		w_full = true,
+		h = LANE,
+		mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
+		strip(m, state, hovered, on_reply),
+	}
+end
+
+-- A chat moved agents (a seam over the prompt that moved it): the two
+-- harnesses' marks and names, at the row's end. Answerable as any row is
+-- (issue #293): its Reply stands at the row's free left end, under the
+-- pointer, over space the caption never takes, so nothing shifts as it comes.
+local function seam(m: Message, hovered: (() -> boolean)?, on_reply: (() -> ())?): Node
 	return ui.row {
 		role = "group",
 		label = locale.t("ds.transcript.switched", { from = m.from or "?", to = m.to or "?" }),
 		w_full = true,
+		relative = true,
 		justify = "end",
+		if on_reply
+			then ui.div {
+				absolute = true,
+				left = 0,
+				top = 0,
+				bottom = 0,
+				items = "center",
+				ui.presence(function(): string?
+					return if hovered and hovered() then "shown" else nil
+				end, function(): Node
+					return reply_button(on_reply, "message-reply-action")
+				end, { enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 120 } }),
+			}
+			else nil,
 		ui.row {
 			gap = ui.raw(6, "Crosspond's caption gap"),
 			items = "center",
@@ -947,6 +1015,11 @@ type View = {
 	-- What stands at the reply's foot, inside its own box: the threads its turn
 	-- handed out (issue #256).
 	footer: Node?,
+	-- The row answered from its own lane (issue #64), and from a tool's or a
+	-- thought's line inside it (issue #293: the entry that line stands in,
+	-- quoted as the line that was answered).
+	on_reply: ((t: ReplyRef.Target) -> ())?,
+	answered: ((t: Activity.Tool) -> ())?,
 }
 
 -- A reply's thought being written, for its row (ds/activity's `thought`): the
@@ -1084,6 +1157,8 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
+				-- (A tool or a thought answered from its own line, issue #293.)
+				on_reply = if view then view.answered else nil,
 				-- (A long group builds only what's near the view, as a long
 				-- reply does.)
 				window = if view
@@ -1524,6 +1599,8 @@ local function reply(
 				key = m.id,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
+				-- (A tool or a thought answered from its own line, issue #293.)
+				on_reply = if view then view.answered else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
 					return now().tools or {}
@@ -2853,27 +2930,61 @@ local function Transcript(props: Props): Node
 				role = "assistant"
 				local s = if props.speaker then props.speaker() else nil
 				name = if s then s.name else nil
-			elseif m.role == "notice" then
+			elseif not mine then
+				-- The machinery's own rows — a notice, a wake, an automation's
+				-- card, the seam a chat moved agents at — answer as the
+				-- system, as a notice always has (issue #293).
 				role = "system"
+			end
+			-- What it says, for the quote: the row's own words; the machinery's
+			-- read off its own fields (a notice's or a wake's text is empty),
+			-- the seam's sentence, an automation's name.
+			local said: string
+			if m.role == "notice" or m.role == "wake" then
+				said = Backstage.summary(m)
+			elseif m.role == "switch" then
+				said = locale.s("ds.transcript.switched", { from = m.from or "?", to = m.to or "?" })
+			else
+				said = state:peek().copy or m.text or ""
 			end
 			return {
 				id = m.id,
 				role = role,
 				name = name,
-				excerpt = Quote.excerpt(state:peek().copy or m.text or "", 96),
+				excerpt = Quote.excerpt(said, 96),
 				createdAt = state:peek().ms,
 			}
 		end
-		-- Whether this row is something to answer at all: a person's, or a
-		-- bot's speech — never the machinery between turns.
+		-- Whether this row is something to answer at all (issue #293): every
+		-- entry is, the machinery's own rows as much as the words around them
+		-- — only one still being written is not.
 		local function answerable(): boolean
-			return props.on_reply ~= nil and (mine or m.role == "assistant" or m.role == "bot") and not state:peek().streaming
+			return props.on_reply ~= nil and not state:peek().streaming
 		end
 		local function choose_reply()
 			local say = props.on_reply
 			if say then
 				say(target())
 			end
+		end
+		-- A tool or a thought inside the reply, answered from its own line
+		-- (issue #293): the entry it stands in is the reference — the one the
+		-- strip finds and the engine reads — and the excerpt is what the line
+		-- says it did, never its call's input dumped whole.
+		local function choose_block(t: Activity.Tool)
+			local say = props.on_reply
+			if not say then
+				return
+			end
+			-- (A thought's words are markdown: the quote says what they say, not
+			-- their markers; a tool's line already reads as the app draws it.)
+			local said = if t.kind == "thought"
+				then (string.gsub(t.call or t.verb or "", "[*#`_>]+", " "))
+				elseif t.target ~= nil and t.target ~= "" then `{t.verb} {t.target}`
+				else (t.verb or "")
+			local ref = target()
+			ref.excerpt = Quote.excerpt((string.gsub(said, "%s+", " ")), 96)
+			say(ref)
 		end
 		-- Back to what a reply answers: the entry scrolled into the view and
 		-- marked a moment, so the eye finds it among the rows. One not laid
@@ -3027,6 +3138,10 @@ local function Transcript(props: Props): Node
 				}
 			end
 		end
+		-- (Each row is answerable with the same Reply in its lane: a bot's
+		-- card, the machinery's own rows, the seam a chat moved agents at.
+		-- Issue #293.)
+		local answer = if answerable() then choose_reply else nil
 		return ui.row {
 			ref = outer,
 			on_wheel = wheeled,
@@ -3074,29 +3189,41 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				max_w = measure,
 				min_w = 0,
-				-- Anywhere on a message shows its lane (Crosspond's entry hover).
-				on_hover = if m.role == "switch"
-					then nil
-					else function(inside: boolean)
-						if inside then
-							set_hover(m.id)
-						elseif hover:peek() == m.id then
-							set_hover("")
-						end
-					end,
-				if m.role == "switch" then seam(m)
-					elseif m.role == "bot" then BotMessage { m = m }
+				-- Anywhere on a message shows its lane (Crosspond's entry hover),
+				-- the seam's too: its Reply stands in the row itself, and the row
+				-- is an entry to answer as any is (issue #293).
+				on_hover = function(inside: boolean)
+					if inside then
+						set_hover(m.id)
+					elseif hover:peek() == m.id then
+						set_hover("")
+					end
+				end,
+				if m.role == "switch" then seam(m, hovered, answer)
+					elseif m.role == "bot" then BotMessage {
+						m = m,
+						-- (Its foot, as a reply's card has one: the lane holding
+						-- its time, its Reply and its Copy. Issue #293.)
+						footer = function(): Node
+							return lane(m, state, hovered, answer)
+						end,
+					}
 					-- (The machinery that woke it: backstage coordination, a compact
 					-- row the reader opens for the rest — never the person's words
 					-- and never the bot speaking. Issue #57.)
-					elseif m.role == "notice" then Backstage { m = m }
-					elseif m.role == "automation" then AutomationCard { m = m }
-					elseif m.role == "wake" then ui.column {
+					elseif m.role == "notice" then mechanical(Backstage { m = m }, hovered, answer)
+					elseif m.role == "automation" then AutomationCard {
+						m = m,
+						footer = function(): Node
+							return lane(m, state, hovered, answer)
+						end,
+					}
+					elseif m.role == "wake" then mechanical(ui.column {
 						w_full = true,
 						Backstage { m = m },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
-					}
+					}, hovered, answer)
 					-- Mail from another bot (issue #112): the sender speaking, in
 					-- their own card — never the person's bubble, and not a
 					-- backstage row to open. The header names them (issue #55);
@@ -3157,7 +3284,7 @@ local function Transcript(props: Props): Node
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, footer = chips }, true)
+							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, answered = if answerable() then choose_block else nil, footer = chips }, true)
 						end,
 						},
 					}
@@ -3165,7 +3292,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, footer = chips }),
+						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, answered = if answerable() then choose_block else nil, footer = chips }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it

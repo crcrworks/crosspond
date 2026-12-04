@@ -145,3 +145,50 @@ neither was introduced by it):
    (model, effort, options, auto-approve, worktree): only the send's own held
    request carries a target, so a queued prompt that answers nothing carries
    none.
+
+## Amendment (issue #293): every entry is answerable, and a line quotes its line
+
+The lane was drawn on a person's words and a bot's speech, so answering a
+thought, a tool the reply ran, a notice, a wake, an automation's card, or the
+seam a chat moved agents at meant re-stating it in the person's own words —
+which is exactly what the id-and-excerpt split exists to avoid. The affordance
+is now on every row, and every line inside a reply:
+
+1. **The gate is the stream, not the role.** `answerable()` withholds Reply
+   only from a row still being written (`streaming`): a message mid-answer has
+   no settled text to excerpt, and the engine's entry is not finished either.
+   Every other row — the machinery's notice, wake and automation card, the
+   switch seam, a bot's card — offers it, and so does the foot of a reply that
+   holds work in it.
+
+2. **A row without words quotes its own fields.** A notice's and a wake's
+   `text` is empty (what it says lives in `notice`), so the excerpt is the row's
+   own line — `Backstage.summary`, the newest event's words (`ds/backstage`);
+   the seam's is its sentence (the same string the row draws); an automation's
+   is its name. The role stays `system` for all of them, which the harness
+   already reads as "a system notice".
+
+3. **A thought or a tool answers as the entry it stands in.** The reference is
+   the reply entry's id (decision 1 stands: the id is the reference), because a
+   block has no entry of its own — the engine's `[reply]` block names the
+   message, and the strip scrolls to it. The excerpt is the line the reader
+   answered: a thought's own words (its markdown markers collapsed — the quote
+   is prose, not a rendering), a tool's verb and target (`Ran cargo test`), never
+   the call's input dumped. Only the excerpt differs; nothing about the wire
+   changes.
+
+4. **Where the affordance stands.** A message's Reply stays in its lane under
+   the row, and a card that drew no lane of its own — a bot's message posted
+   into the chat (`ds/bot_message`), an automation's card — now draws one at its
+   foot, inside the card's own boundary (`SpeakerCard`'s and `AutomationCard`'s
+   `footer`): a card's box carries its lane, as a reply's card already did, so
+   the cards keep their rhythm (issue #81) and the row grows by its own foot,
+   not by air between rows. A line inside a reply (a tool, a thought) shows the
+   same word at its own line's end, under the pointer only, over the fill so it
+   hides nothing it can't reveal; the seam's stands at the row's free left end,
+   over space the caption never takes. The machinery's one-line rows (a notice,
+   a wake) draw no lane — their Reply is not worth a lane's reserved air on a
+   row that says one thing — so theirs stands at the row's end, over the space
+   the line leaves (its time and its toggle sit inside the row's own width).
+   None of them reflows the row: a row that moves under the pointer would move
+   the pointer off it.

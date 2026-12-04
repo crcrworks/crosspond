@@ -1,0 +1,108 @@
+-- Every entry can be answered (issue #293): not only a person's words and a
+-- bot's replies, but a thought process's own lines, the tools they ran, and
+-- the machinery's rows around them — a notice, a wake, the seam a chat moved
+-- agents at. Each answers with the same affordance (Reply in its lane, or in
+-- its own line for a tool or a thought) and quotes itself as the app draws
+-- it: a tool says what it ran, a thought says its words, a notice says what
+-- it says — never an empty text, never a call's input dumped.
+--
+-- On ui/chat_fixture.luau: r1 (a settled reply with its work), s2 (Short
+-- chat, and its backstage rows), s6 (Switched agents).
+
+local function open(chat: string): any
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	app:command(`go_{chat}`)
+	app:frames(30)
+	return app
+end
+
+test("a tool call offers Reply, quoted as the line it ran", function()
+	local app = open("r1")
+	-- (Its work opens to its rows, as a reader opens it.)
+	app:click('role:button ~"Ran 2 commands"')
+	app:frames(30)
+	-- (The reply is settled, and the lane it offers says so.)
+	expect(app:has(".message-reply-action")).to_be(true)
+	expect(app:has(".activity-reply-action")).to_be(false)
+	app:hover('role:button ~"Ran cargo test"')
+	app:frames(10)
+	expect(app:count(".activity-reply-action")).to_be(1)
+	app:click(".activity-reply-action")
+	app:frames(20)
+	-- Pinned over the draft: the agent, and the line's own words.
+	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
+	expect(app:has('.composer-reply >> ~"“Ran cargo test”"')).to_be(true)
+	-- Sent, it answers the entry the tool stands in (t1), quoted as the line.
+	app:type('role:textbox "Message"', "That one failed?")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("reply:t1|assistant|-|Ran cargo test")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a thought's line offers Reply, quoted as its words", function()
+	local app = open("s6")
+	app:click('role:button ~"Thought process"')
+	app:frames(30)
+	expect(app:error()).to_be(nil)
+	expect(app:has('~"Reading the frame"')).to_be(true)
+	expect(app:has(".activity-reply-action")).to_be(false)
+	app:hover('~"Reading the frame"')
+	app:frames(10)
+	expect(app:count(".activity-reply-action")).to_be(1)
+	app:click(".activity-reply-action")
+	app:frames(20)
+	-- The words as prose: its markers are not quoted, nor the whole thought.
+	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
+	expect(app:has('.composer-reply >> ~"“Reading the frame Layout runs twice a frame."')).to_be(true)
+	expect(app:has('.composer-reply >> ~"**"')).to_be(false)
+	app:type('role:textbox "Message"', "Why layout twice?")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("reply:f1|assistant|-|Reading the frame")
+	expect(app:error()).to_be(nil)
+end)
+
+test("the seam a chat moved agents at offers Reply, quoted as its sentence", function()
+	local app = open("s6")
+	app:hover('~"Switched from Claude Code to Codex"')
+	app:frames(10)
+	expect(app:has(".message-reply-action")).to_be(true)
+	app:click(".message-reply-action")
+	app:frames(20)
+	-- The machinery's row reads as a notice, and says its own sentence (its
+	-- text is empty: the quote comes from its fields).
+	expect(app:has('.composer-reply >> ~"Replying to a notice"')).to_be(true)
+	expect(app:has('.composer-reply >> ~"“Switched from Claude Code to Codex”"')).to_be(true)
+	app:type('role:textbox "Message"', "Pick it up there.")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("reply:switch:1|system|-|Switched from Claude Code to Codex")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a notice and a wake offer Reply, quoted from their own fields", function()
+	local app = open("s2")
+	app:command("notice_ran")
+	app:frames(30)
+	app:hover('~"The parser audit finished"')
+	app:frames(10)
+	expect(app:has(".message-reply-action")).to_be(true)
+	app:click(".message-reply-action")
+	app:frames(20)
+	expect(app:has('.composer-reply >> ~"Replying to a notice"')).to_be(true)
+	expect(app:has('.composer-reply >> ~"“The parser audit finished”"')).to_be(true)
+	-- Called off, then the wake: the threads that came back, as its words.
+	app:click('.composer-reply >> role:button "Cancel the reply"')
+	app:frames(20)
+	app:command("delegated_woke")
+	app:frames(30)
+	app:hover('~"3 threads came back"')
+	app:frames(10)
+	expect(app:has(".message-reply-action")).to_be(true)
+	app:click(".message-reply-action")
+	app:frames(20)
+	expect(app:has('.composer-reply >> ~"“3 threads came back”"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
