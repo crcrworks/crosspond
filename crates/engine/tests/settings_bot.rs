@@ -1026,3 +1026,164 @@ async fn the_settings_bot_attaches_a_shared_skill_per_bot_and_nobody_else_may() 
 
     rig.core.shutdown().await;
 }
+
+/// A new bot can be given a folder that is no project yet: making the bot
+/// registers it in the same breath, with the settings conversation as its
+/// provenance, and links the bot to it (ADR 0057, issue #304).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_bot_can_be_given_a_folder_that_is_no_project_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let pond = dir.path().join("pond");
+    std::fs::create_dir_all(&pond).unwrap();
+    let pond = pond.to_string_lossy().into_owned();
+
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock", "projects": [pond] }),
+        )
+        .await
+        .expect("newBot with a folder to work in");
+    let ada = rig
+        .core
+        .workspace
+        .bot(made["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ada.projects.len(), 1, "{ada:#?}");
+    let space = rig
+        .core
+        .workspace
+        .space(&ada.projects[0].space_id)
+        .unwrap()
+        .expect("the folder is a project now");
+    assert_eq!(space.path, pond);
+    assert_eq!(space.device_id, rig.core.device_id);
+    assert_eq!(space.created_by_chat_id.as_deref(), Some(settings_chat.as_str()));
+    // It is in the person's list without a restart, under the folder's name.
+    let listed = rig.core.workspace.read_spaces().unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|row| row.id == space.id && row.display_name() == "pond"),
+        "{listed:#?}"
+    );
+
+    // Naming the path again links the project that is already there.
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Bea", "harness": "mock", "projects": [pond] }),
+        )
+        .await
+        .expect("newBot for a folder that is a project now");
+    let bea = rig
+        .core
+        .workspace
+        .bot(made["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(bea.projects[0].space_id, space.id);
+
+    // A path that is no folder either is refused, and makes no bot.
+    let before = rig.core.workspace.read_bots().unwrap().len();
+    let refused = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Rover", "harness": "mock",
+                "projects": [dir.path().join("nowhere").to_string_lossy()] }),
+        )
+        .await
+        .expect_err("no such folder");
+    assert!(refused.contains("no such project"), "{refused}");
+    assert_eq!(rig.core.workspace.read_bots().unwrap().len(), before);
+
+    rig.core.shutdown().await;
+}
+
+/// Registering a project from a bot's own conversation links that one project
+/// to it; a plain chat registers without a link, and removing a project stays
+/// the person's (ADR 0057, issue #304).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_that_registers_a_project_is_linked_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot");
+    let ada_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let pond = dir.path().join("pond");
+    std::fs::create_dir_all(&pond).unwrap();
+    rig.as_agent(
+        &ada_chat,
+        methods::MUTATE,
+        json!({ "op": "createSpace", "spaceId": "space-pond",
+            "deviceId": rig.core.device_id, "path": pond.to_string_lossy(), "gitDetected": false }),
+    )
+    .await
+    .expect("add_project from the bot's own conversation");
+
+    let space = rig.core.workspace.space("space-pond").unwrap().unwrap();
+    assert_eq!(space.created_by_chat_id.as_deref(), Some(ada_chat.as_str()));
+    let ada = rig
+        .core
+        .workspace
+        .bot(made["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ada.projects.len(), 1, "{ada:#?}");
+    assert_eq!(ada.projects[0].space_id, "space-pond");
+
+    // A plain chat has no bot row to link, and still registers.
+    let notes = dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "createChat", "chatId": "plain", "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" } }),
+    )
+    .await
+    .expect("createChat");
+    rig.as_agent(
+        "plain",
+        methods::MUTATE,
+        json!({ "op": "createSpace", "spaceId": "space-notes",
+            "deviceId": rig.core.device_id, "path": notes.to_string_lossy() }),
+    )
+    .await
+    .expect("add_project from a plain chat");
+    let notes = rig.core.workspace.space("space-notes").unwrap().unwrap();
+    assert_eq!(notes.created_by_chat_id.as_deref(), Some("plain"));
+    let ada = rig
+        .core
+        .workspace
+        .bot(made["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ada.projects.len(), 1, "only the project it registered: {ada:#?}");
+
+    // Removing a project is the person's, not the agent's.
+    let refused = rig
+        .as_agent(
+            &ada_chat,
+            methods::MUTATE,
+            json!({ "op": "deleteSpace", "spaceId": "space-pond" }),
+        )
+        .await
+        .expect_err("deleteSpace is the person's");
+    assert!(refused.contains("deleteSpace"), "{refused}");
+    assert!(rig.core.workspace.space("space-pond").unwrap().is_some());
+
+    rig.core.shutdown().await;
+}

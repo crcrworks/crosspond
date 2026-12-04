@@ -666,6 +666,97 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+    /// An agent registers a folder on this device as a project, and the row
+    /// records the calling chat — not the caller's word for it (ADR 0057,
+    /// issue #304). Everything that would reach further is refused by name:
+    /// a Cloud project, another device's folder, a path that is no folder, a
+    /// project id already used, and a folder that is already a project;
+    /// deleting the project stays the person's.
+    #[tokio::test]
+    async fn an_agent_registers_a_folder_but_not_the_rest_of_a_project() {
+        let (temp, core) = core().await;
+        chat(&core, "careful", "Careful", "workspace-write", "supervised").await;
+        let rpc = core.rpc_service();
+        for name in ["pond", "lab"] {
+            std::fs::create_dir_all(temp.path().join(name)).unwrap();
+        }
+        let path = |name: &str| temp.path().join(name).to_string_lossy().into_owned();
+        let register = |id: &str, folder: &str| {
+            json!({"op":"createSpace", "spaceId":id, "deviceId":core.device_id,
+                "path":folder, "gitDetected":false})
+        };
+
+        with_caller(
+            agent("careful"),
+            rpc.handle(methods::MUTATE, register("space-pond", &path("pond"))),
+        )
+        .await
+        .expect("an agent registers a folder on this device");
+        let pond = core.workspace.space("space-pond").unwrap().unwrap();
+        assert_eq!(pond.path, path("pond"));
+        assert_eq!(pond.created_by_chat_id.as_deref(), Some("careful"));
+
+        // Provenance is the engine's: a caller naming another chat is
+        // recorded as the chat it runs in.
+        with_caller(
+            agent("careful"),
+            rpc.handle(
+                methods::MUTATE,
+                json!({"op":"createSpace", "spaceId":"space-lab", "deviceId":core.device_id,
+                    "path":path("lab"), "createdByChatId":"someone-else"}),
+            ),
+        )
+        .await
+        .expect("an agent registers a second folder");
+        let lab = core.workspace.space("space-lab").unwrap().unwrap();
+        assert_eq!(lab.created_by_chat_id.as_deref(), Some("careful"));
+
+        let refused = |params: Value| {
+            let rpc = core.rpc_service();
+            async move {
+                with_caller(agent("careful"), rpc.handle(methods::MUTATE, params))
+                    .await
+                    .err()
+                    .expect("refused")
+                    .to_string()
+            }
+        };
+        // The same folder under a fresh id, a taken id, a path that is no
+        // folder, and a relative one.
+        let error = refused(register("space-again", &path("pond"))).await;
+        assert!(error.contains("already the project"), "{error}");
+        let error = refused(register("space-pond", &path("lab"))).await;
+        assert!(error.contains("is taken"), "{error}");
+        let error = refused(register("space-none", &path("none"))).await;
+        assert!(error.contains("No folder at"), "{error}");
+        let error = refused(register("space-rel", "relative/pond")).await;
+        assert!(error.contains("not an absolute path"), "{error}");
+        // A Cloud project, and a folder on a device that is not this engine's.
+        let error = refused(json!({"op":"createSpace", "spaceId":"space-cloud",
+            "deviceId":"cloud:me", "path":"~/pond", "githubRepo":"zeron/pond"}))
+        .await;
+        assert!(error.contains("GitHub"), "{error}");
+        let error = refused(json!({"op":"createSpace", "spaceId":"space-far",
+            "deviceId":"laptop-1", "path":"/Users/them/pond"}))
+        .await;
+        assert!(error.contains("registered on the device"), "{error}");
+        // Nothing to attribute the row to.
+        let error = with_caller(
+            Caller::Agent { chat: None },
+            rpc.handle(methods::MUTATE, register("space-anon", &path("lab"))),
+        )
+        .await
+        .err()
+        .expect("refused")
+        .to_string();
+        assert!(error.contains("which chat added it"), "{error}");
+        // A project is not the agent's to remove.
+        let error = refused(json!({"op":"deleteSpace", "spaceId":"space-pond"})).await;
+        assert!(error.contains("can't deleteSpace"), "{error}");
+        let _ = lab;
+        core.sessions.shutdown().await;
+    }
+
     /// A run an agent starts runs as the chat is set, not as the request says.
     #[tokio::test]
     async fn an_agents_run_runs_as_the_chat_is_set() {
