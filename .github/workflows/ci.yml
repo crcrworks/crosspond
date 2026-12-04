@@ -206,6 +206,7 @@ jobs:
     uses: ./.github/workflows/zgx-tests.yml
     with:
       pass-key: ${{ fromJSON(needs.plan.outputs.keys).zgx || '' }}
+      base-sha: ${{ needs.plan.outputs.base-sha }}
 
   result:
     name: CI result
