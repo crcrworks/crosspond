@@ -142,10 +142,7 @@ pub fn output_value(text: &str, max: usize) -> Option<Value> {
 }
 
 fn cut(line: &str) -> String {
-    match line.char_indices().nth(LINE_MAX_CHARS) {
-        Some((at, _)) => format!("{}…", &line[..at]),
-        None => line.to_owned(),
-    }
+    crate::cut::ellipsis(line, LINE_MAX_CHARS)
 }
 
 #[derive(Debug, Clone, PartialEq)]

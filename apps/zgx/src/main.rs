@@ -40,6 +40,7 @@ mod cloud;
 mod dev;
 mod dictation;
 mod completion;
+mod cut;
 mod desktop_blur;
 mod engine;
 mod engine_update;

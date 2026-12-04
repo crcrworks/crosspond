@@ -1015,13 +1015,7 @@ impl AxTraversal {
         };
         let remaining = MAX_AX_BYTES.saturating_sub(self.output.len());
         if line.len() > remaining {
-            let end = line
-                .char_indices()
-                .take_while(|(index, _)| *index <= remaining)
-                .map(|(index, _)| index)
-                .last()
-                .unwrap_or(0);
-            self.output.push_str(&line[..end]);
+            self.output.push_str(crate::cut::bytes(&line, remaining));
             self.truncated = true;
             return;
         }
@@ -1099,16 +1093,7 @@ unsafe fn ax_scalar_string(
 
 fn compact(value: &str) -> String {
     let compact = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.chars().count() <= MAX_AX_VALUE_CHARS {
-        compact
-    } else {
-        let end = compact
-            .char_indices()
-            .nth(MAX_AX_VALUE_CHARS)
-            .map(|(index, _)| index)
-            .unwrap_or(compact.len());
-        format!("{}…", &compact[..end])
-    }
+    crate::cut::ellipsis(&compact, MAX_AX_VALUE_CHARS)
 }
 
 unsafe fn nsstring(value: *mut Object) -> Option<String> {

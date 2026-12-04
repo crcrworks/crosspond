@@ -7262,10 +7262,7 @@ fn call_text(part: &Json) -> Option<String> {
     let mut lines: Vec<String> = text
         .lines()
         .take(CALL_MAX_LINES)
-        .map(|l| match l.char_indices().nth(CALL_LINE_MAX_CHARS) {
-            Some((cut, _)) => format!("{}…", &l[..cut]),
-            None => l.to_owned(),
-        })
+        .map(|l| crate::cut::ellipsis(l, CALL_LINE_MAX_CHARS))
         .collect();
     let more = text.lines().count().saturating_sub(CALL_MAX_LINES);
     if more > 0 {

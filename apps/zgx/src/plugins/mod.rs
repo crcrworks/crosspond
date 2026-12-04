@@ -480,13 +480,7 @@ pub(crate) fn comment(asked: &Value, shown: &str) -> Option<Value> {
         return None;
     }
     let mut out = value_json(asked);
-    let cut = |text: &str, bytes: usize| -> String {
-        let mut end = text.len().min(bytes);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text[..end].to_string()
-    };
+    let cut = |text: &str, bytes: usize| -> String { crate::cut::bytes(text, bytes).to_string() };
     if let Some(snippet) = out["snippet"].as_str() {
         let lines: Vec<&str> = snippet.split('\n').take(COMMENT_LINES).collect();
         out["snippet"] = json!(cut(&lines.join("\n"), COMMENT_BYTES));
