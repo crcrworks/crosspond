@@ -224,7 +224,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     // delegation adaptation, so the declaration it would have dropped is the
     // one measured — and describing that adapted schema, not the default one.
     declarations::adapt(&mut tools, origin.harness, delegation);
-    tools
+    let mut tools: Vec<ToolDef> = tools
         .into_iter()
         .filter(|tool| match tool.name {
             // The waits under a mail a bot sent are that bot's business: its
@@ -290,7 +290,13 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             }
             _ => true,
         })
-        .collect()
+        .collect();
+    // The harness sheds declarations until the whole surface fits its budget
+    // (issue #282), largest first — so the surface is fitted the same way, in
+    // words rather than tools, once the filter has decided which tools this
+    // run is offered: a tool filtered out costs the surface nothing.
+    declarations::fit_surface(&mut tools, origin.harness);
+    tools
 }
 
 /// The tool surface on demand (issue #271).

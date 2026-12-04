@@ -3682,6 +3682,23 @@ impl Inner {
         lock(&self.doc_host).clone()
     }
 
+/// Which chat is a bot's own conversation (issue #282): decided from the chat
+/// row, with the bot row asked only what a row from before `botChatKind` cannot
+/// say — which chat is the bot's main one. A thread the bot started carries the
+/// same `botId` and is not one of its conversations.
+fn own_conversation_bot(
+    bot_id: &str,
+    chat_id: &str,
+    kind: Option<zeron_proto::BotChatKind>,
+    main_conversation: Option<&str>,
+) -> Option<String> {
+    match kind {
+        Some(zeron_proto::BotChatKind::Chat) => Some(bot_id.to_owned()),
+        Some(zeron_proto::BotChatKind::Thread) => None,
+        None => (main_conversation == Some(chat_id)).then(|| bot_id.to_owned()),
+    }
+}
+
     /// The bot whose own conversation `chat_id` is, when it is one: the
     /// identity behind `message_bot` and `create_thread`, given to the run's
     /// MCP server. Read from the chat's own `botId` and then the bot's row, so
@@ -3708,6 +3725,48 @@ impl Inner {
         let chat = workspace.chat(chat_id).ok().flatten()?;
         let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
         (!bot.is_archived()).then_some(bot)
+    }
+
+    /// The bot id the chat *row* carries, when the chat belongs to a bot that
+    /// still exists — the chat row's own answer, with the bot row consulted for
+    /// its archived state only.
+    ///
+    /// Issue #282: a run that already had a bot's tools was handed two that
+    /// were not there, mid-session, while the identity-agnostic tools kept
+    /// working — the surface a run is offered is `own`-gated, and `own` came
+    /// from resolving the bot row through the workspace. A chat row names its
+    /// bot; a bot row the doc has not caught up on (or a bot whose row is read
+    /// through a workspace that has just been swapped) must not be able to take
+    /// the tools away from a run that is already speaking.
+    fn bot_id_of_chat(&self, chat_id: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot_id = chat.bot_id.clone()?;
+        let archived = workspace
+            .bot(&bot_id)
+            .ok()
+            .flatten()
+            .is_some_and(|bot| bot.is_archived());
+        (!archived).then_some(bot_id)
+    }
+
+    /// The bot whose own conversation `chat_id` is, decided from the chat row
+    /// first (issue #282): the row carries the bot's id and the kind of chat,
+    /// which is what "a bot's own conversation" is. Only a row old enough to
+    /// predate `botChatKind` needs the bot row to say which chat is its main
+    /// one, and only a row that is not the bot's main conversation can be a
+    /// thread the bot started — which holds a voice, not the bot's own
+    /// authority.
+    fn bot_id_of_own_conversation(&self, chat_id: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let bot_id = self.bot_id_of_chat(chat_id)?;
+        let main = workspace
+            .bot(&bot_id)
+            .ok()
+            .flatten()
+            .and_then(|bot| bot.conversation_chat_id);
+        Self::own_conversation_bot(&bot_id, chat_id, chat.bot_chat_kind, main.as_deref())
     }
 
     /// The run whose reviewer thread `chat_id` is, when it is one (ADR 0046
@@ -3853,17 +3912,36 @@ impl Inner {
         // review context: offered the run's read side and the verdict, and none
         // of the tools that move or write.
         let review = self.workflow_reviewed_by(chat_id);
+        let conversation_bot = self.bot_of_conversation(chat_id).map(|bot| bot.id);
+        let own_conversation = self.bot_id_of_own_conversation(chat_id);
+        if conversation_bot.is_none()
+            && let Some(bot_id) = own_conversation.as_deref()
+        {
+            // Issue #282: the chat says it is this bot's conversation, but the
+            // workspace did not resolve the bot just now. Dropping the identity
+            // would shrink the run's tool surface mid-session (the `own`-gated
+            // tools — `create_thread`, `update_task` — vanish, the rest stay),
+            // so the row's answer stands and the disagreement is recorded.
+            tracing::warn!(
+                chat_id,
+                bot_id,
+                "chat is the bot's own conversation but the workspace did not resolve the bot; \
+                 keeping the run's bot identity"
+            );
+        }
         zeron_mcp::Origin {
             chat_id: Some(chat_id.to_owned()),
             device_id: Some(self.device_id.clone()),
             side_chats_only,
             waits_on_background: waits,
             delegation: self.delegation(chat_id),
-            bot_id: speaker.or_else(|| self.bot_of_conversation(chat_id).map(|bot| bot.id)),
+            bot_id: speaker
+                .or(conversation_bot)
+                .or(own_conversation),
             collaboration: collaboration.as_ref().map(|row| row.id.clone()),
             bot_workspace: collaboration.is_none()
                 && review.is_none()
-                && self.bot_of_chat(chat_id).is_some(),
+                && self.bot_id_of_chat(chat_id).is_some(),
             workflow_review: review,
             workflow_child: self.workflow_child_of(chat_id),
             harness: Some(harness),
@@ -7878,6 +7956,22 @@ async fn drive_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #282: the chat row alone says whose conversation it is, so a bot
+    /// row the doc has not caught up on cannot take a bot's own tools away
+    /// mid-run — and a thread the bot started still holds no such authority.
+    #[test]
+    fn a_chat_row_alone_says_whose_conversation_it_is() {
+        use zeron_proto::BotChatKind;
+        let own = |kind, main: Option<&str>| {
+            super::Inner::own_conversation_bot("ada", "chat-1", kind, main)
+        };
+        assert_eq!(own(Some(BotChatKind::Chat), None).as_deref(), Some("ada"));
+        assert_eq!(own(Some(BotChatKind::Thread), Some("chat-1")), None);
+        // A row from before `botChatKind`: only the bot's main conversation.
+        assert_eq!(own(None, Some("chat-1")).as_deref(), Some("ada"));
+        assert_eq!(own(None, None), None);
+    }
 
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
         Session {

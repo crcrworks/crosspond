@@ -58,22 +58,43 @@ use crate::zeron::Delegation;
 /// ones: the name, the description, and the serialized input schema, the same
 /// measure the evidence above uses.
 ///
-/// 1536 sits 22% (439 bytes) under the *smallest* declaration Antigravity was
-/// seen to drop in the live run of issue #174 (`create_theme`, 1975 bytes) —
-/// not at, or just under, the largest one it was seen to keep (2340 in the
-/// issue #107 evidence, which its own budget of 2048 was measured against).
-/// That run shows the earlier reading was measured against the wrong end:
-/// declarations of 2014 bytes (`automation`) and 1975 (`create_theme`) went
-/// missing with `create_bot` (2038), so the harness's real limit is at most
-/// 1975 and quite possibly lower. What it measures — bytes, characters,
-/// tokens, schema complexity — is still unknown, so the margin has to absorb a
-/// measure that is not bytes at all: 1536 is 22% under the smallest size known
-/// to be dropped, and 34% under the size once known to be kept. It is a budget
-/// we can defend, not a guess at the harness's limit, and the tests in this
-/// module hold every declaration Antigravity is offered to it, in every shape a
-/// run is handed — a plain chat, a bot's conversation, and the settings bot's,
-/// where `create_bot` lives.
+/// The limit has moved as the surface grew, which is why this budget is read
+/// from the newest record rather than the oldest: issue #107 lost the
+/// declarations over 2783 bytes, issue #174 lost the ones over 1975, and the
+/// live run of issue #282 lost exactly four — `request_mcp_change` (1532),
+/// `create_theme` (1531), `show_visual` (1519) and `update_theme` (1515) —
+/// while keeping `automation` at 1512. Read as characters the same four are
+/// 1487/1486/1470/1472 with `automation` at 1465 kept, so the harness's line
+/// sits between 1465 and 1470 characters, or 1512 and 1515 bytes; what it
+/// measures is still unknown.
+///
+/// What issue #282 also showed is that the *sum* is what the harness holds to:
+/// those four went because they were the largest, and 71 declarations of
+/// 54,803 bytes were kept — see [`DROPPED_SURFACE_BUDGET`], which is the guard
+/// that now keeps the whole surface under the harness's line. This budget stays
+/// where the #174 evidence put it, deciding which declarations get the compact
+/// text first; the surface budget decides how many.
 pub(super) const DROPPED_DECLARATION_BUDGET: usize = 1536;
+
+/// The most bytes the *whole* surface may take on a harness that sheds
+/// declarations (issue #282).
+///
+/// Antigravity does not stop at one declaration: the live run of issue #282 was
+/// handed 75 declarations totalling 60,900 bytes and the model's function table
+/// held 71 of them, totalling 54,803 — the four largest gone, no tool's schema
+/// distorted. The same reading explains the two earlier losses: issue #107 shed
+/// eight declarations (35,423 bytes) and issue #174 five (10,092), each time the
+/// largest ones, each time just enough to fit. So the harness holds a budget for
+/// the surface, and dropping the largest declarations is how it gets under it;
+/// the per-declaration budget above only decides which declarations go first.
+///
+/// 52,528 is the bot conversation's surface with every property description
+/// taken — the smallest this server can make it while still offering all 75
+/// tools — and sits 2,275 bytes (4%) under the 54,803 the harness was seen to
+/// keep, so a measure that is not bytes is still given room. Shapes with more
+/// tools (the settings bot's) may need more than words can save: [`fit_surface`]
+/// then says so in the log rather than letting the harness shed in silence.
+pub(super) const DROPPED_SURFACE_BUDGET: usize = 52_528;
 
 /// Does this harness drop a tool declaration it finds too large (issue #107)?
 ///
@@ -123,6 +144,61 @@ pub(super) fn adapt(
             strip_descriptions(&mut compacted.input_schema);
         }
         *tool = compacted;
+    }
+}
+
+/// The bytes the whole surface costs its reader: every declaration as the
+/// harness receives it, summed.
+pub(super) fn surface_bytes(tools: &[ToolDef]) -> usize {
+    tools.iter().map(declaration_bytes).sum()
+}
+
+/// Bring the whole surface under [`DROPPED_SURFACE_BUDGET`], the way the
+/// harness would: from the largest declaration down, taking the words of each
+/// one — never the tool, never a field, never a type or a choice — until the
+/// total fits.
+///
+/// The harness sheds whole declarations, silently and largest first (issue
+/// #282). Taking their prose instead keeps every tool in the model's hands: a
+/// declaration whose description went is still a declaration the model can
+/// call, with every field it may pass, while a declaration the harness shed
+/// cannot be called at all. The tool's own description stays, so the words
+/// that say what the tool is for and what its fields are called survive; what
+/// goes is the per-property prose, from the largest ones first — the same
+/// order the harness uses, so the tools it would have taken keep their place.
+///
+/// A surface that is still over after every description is gone (a shape with
+/// more tools than the bot conversation) is left as small as words can make
+/// it, and the log says so: from there the harness is the one deciding, and a
+/// maintainer should hear about it rather than find out from a bot that lost a
+/// tool.
+pub(super) fn fit_surface(tools: &mut [ToolDef], harness: Option<HarnessId>) {
+    if !drops_oversized_declarations(harness) {
+        return;
+    }
+    let mut total = surface_bytes(tools);
+    if total <= DROPPED_SURFACE_BUDGET {
+        return;
+    }
+    let mut largest: Vec<usize> = (0..tools.len()).collect();
+    largest.sort_by_key(|index| std::cmp::Reverse(declaration_bytes(&tools[*index])));
+    for index in largest {
+        if total <= DROPPED_SURFACE_BUDGET {
+            break;
+        }
+        let before = declaration_bytes(&tools[index]);
+        strip_descriptions(&mut tools[index].input_schema);
+        let after = declaration_bytes(&tools[index]);
+        total = total - before + after;
+    }
+    if total > DROPPED_SURFACE_BUDGET {
+        tracing::warn!(
+            declarations = tools.len(),
+            bytes = total,
+            budget = DROPPED_SURFACE_BUDGET,
+            "tool surface is over the budget the harness sheds to; every property description is \
+             already gone"
+        );
     }
 }
 
@@ -884,6 +960,13 @@ mod tests {
             let mut full = compacted.clone();
             full.harness = None;
             for (before, after) in offered(&full).iter().zip(offered(&compacted).iter()) {
+                // Fitting the whole surface to the budget (issue #282, below)
+                // may take every property description of the largest
+                // declarations; where prose is left, compaction still has to
+                // keep every field it described.
+                if !has_property_prose(&after.input_schema) {
+                    continue;
+                }
                 let mut described = Vec::new();
                 described_properties(
                     &before.input_schema,
@@ -900,6 +983,105 @@ mod tests {
         assert!(
             lost.is_empty(),
             "compaction took the words for these fields: {lost:?}"
+        );
+    }
+
+    /// Whether any property of this schema still carries prose.
+    fn has_property_prose(schema: &Value) -> bool {
+        let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+            return false;
+        };
+        properties.values().any(|property| match property {
+            Value::Object(map) => map.contains_key("description") || has_property_prose(property),
+            Value::Array(items) => items.iter().any(has_property_prose),
+            _ => false,
+        })
+    }
+
+    /// Fitting the surface takes words, never a tool: every declaration the
+    /// harness would have been handed is still handed over, with every
+    /// property, type, choice, default and `required` it had, and with the
+    /// tool's own description — which says what the tool is for and what its
+    /// fields are called — still in place.
+    #[test]
+    fn fitting_the_surface_takes_words_and_nothing_else() {
+        for (shape, compacted) in origins() {
+            let mut full = compacted.clone();
+            full.harness = None;
+            let full = offered(&full);
+            let fitted = offered(&compacted);
+            let names = |tools: &[ToolDef]| {
+                let mut names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
+                names.sort_unstable();
+                names
+            };
+            assert_eq!(
+                names(&full),
+                names(&fitted),
+                "{shape}: fitting the surface changed the tool set"
+            );
+            for (before, after) in full.iter().zip(fitted.iter()) {
+                let mut before_schema = before.input_schema.clone();
+                let mut after_schema = after.input_schema.clone();
+                strip_descriptions(&mut before_schema);
+                strip_descriptions(&mut after_schema);
+                assert_eq!(
+                    before_schema, after_schema,
+                    "{}: fitting changed more than descriptions ({shape})",
+                    before.name
+                );
+                assert!(
+                    !after.description.is_empty(),
+                    "{}: fitting left no description ({shape})",
+                    before.name
+                );
+            }
+        }
+    }
+
+    /// The guard for issue #282: the harness sheds whole declarations, largest
+    /// first, until the *sum* fits its budget — 75 declarations of 60,900
+    /// bytes were handed to it in the live run and the model's function table
+    /// kept 71 of them, totalling 54,803. So the surface has to fit here first.
+    ///
+    /// A shape whose surface is over the budget with every description gone
+    /// has given all the words it can: from there the harness decides, so the
+    /// shape is named below instead of shrinking a bot's tools in silence.
+    /// Trimming those declarations is the work the list records.
+    #[test]
+    fn the_surface_antigravity_is_offered_fits_the_surface_budget() {
+        let mut over: Vec<&str> = Vec::new();
+        for (shape, origin) in origins() {
+            let tools = offered(&origin);
+            let total = surface_bytes(&tools);
+            if total <= DROPPED_SURFACE_BUDGET {
+                continue;
+            }
+            let mut floor = tools.clone();
+            for tool in floor.iter_mut() {
+                strip_descriptions(&mut tool.input_schema);
+            }
+            assert_eq!(
+                total,
+                surface_bytes(&floor),
+                "{shape}: {total} bytes, {DROPPED_SURFACE_BUDGET} allowed, but fitting stopped at \
+                 {} with every description already gone",
+                surface_bytes(&floor)
+            );
+            over.push(shape);
+        }
+        let known = [
+            "settings bot conversation",
+            "settings bot as a delegating parent",
+            "review",
+            "child",
+            "delegating parent",
+            "delegated child",
+        ];
+        assert_eq!(
+            over, known,
+            "these shapes cannot be brought under the {DROPPED_SURFACE_BUDGET}-byte surface budget \
+             with words alone; trim their declarations rather than letting Antigravity shed them"
         );
     }
 
@@ -1045,7 +1227,11 @@ mod tests {
     #[test]
     fn tools_that_fit_are_untouched() {
         let full = offered(&bot_origin(None));
-        let compact = offered(&bot_origin(Some(HarnessId::Antigravity)));
+        // `adapt` alone, not `offered`: fitting the *sum* of the surface to the
+        // harness's budget is a second pass (issue #282) that may still take a
+        // fitting tool's property descriptions, which this test is not about.
+        let mut compact = full.clone();
+        adapt(&mut compact, Some(HarnessId::Antigravity), Delegation::Off);
         for (before, after) in full.iter().zip(compact.iter()) {
             if declaration_bytes(before) <= DROPPED_DECLARATION_BUDGET {
                 assert_eq!(before.description, after.description, "{}", before.name);
@@ -1054,3 +1240,4 @@ mod tests {
         }
     }
 }
+
