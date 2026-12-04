@@ -1,5 +1,5 @@
 -- Settings → Subbots alone, the host played by the test
--- (tests/subbots_settings.rs): two bots as the sessions store has them, this
+-- (tests/subbots_settings.rs): three bots as the sessions store has them, this
 -- device's model catalog, and the account's subbots — a shared one every bot
 -- may run, one of Umi's own with a model of its own, and one retired. No
 -- `worker` stands among them (issue #316): a bot's worker is that bot's own
@@ -25,6 +25,9 @@ sessions.now:set(({
 	bots = {
 		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5" } },
 		{ id = "Umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "z2", backend = { harness = "pi" } },
+		-- (A bot with no subbot of its own: the account's list leaves it out
+		-- rather than naming a worker for it — issue #316.)
+		{ id = "Cy", name = "Cy", handle = "cy", device = "mac", here = true, conversation = "z3", backend = { harness = "claude-code" } },
 	},
 	devices = {
 		{ id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true },
@@ -33,6 +36,7 @@ sessions.now:set(({
 	chats = {
 		{ id = "z1", title = "Ada's conversation", device = "mac", updated = at, created = at - 600, status = "waiting", bot = "Ada" },
 		{ id = "z2", title = "Umi's conversation", device = "mac", updated = at, created = at - 600, status = "waiting", bot = "Umi" },
+		{ id = "z3", title = "Cy's conversation", device = "mac", updated = at, created = at - 600, status = "waiting", bot = "Cy" },
 	},
 	children = {},
 	archived = {},
