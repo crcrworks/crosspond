@@ -66,6 +66,33 @@ const STILL_REVIEWING_NOTE: &str = "The reviewer's thread is still working — i
      `unspentVerdict` is the answer, and `reviewRunning` says whether a review of this stage is \
      still out.";
 
+/// What a chat that walks a task is told when it has no run yet.
+const START_ONE_NOTE: &str = "This task has no workflow run. If you are following a procedure for this \
+     task, start one (`workflow_state` action `start`) with the task's acceptance criteria — the \
+     engine freezes them, and from then on it remembers the stage and the loop counts for you.";
+
+/// What a chat that walks a run is told once the engine has one for it.
+const POSITION_NOTE: &str = "Your task's position: `stage`, `history` (what moved it), `loopsView` \
+     (each loop edge against the workflow's documented limit), `criteria` (frozen — read them before \
+     judging done) and `nextStages` (the stages this workflow declares). Read the procedure with \
+     `workflow_skill` and record every move with `advance`.";
+
+/// Where a workflow lives, said to a chat that holds none (issue #299).
+///
+/// A plain chat used to be offered none of these tools at all, so an agent told
+/// to walk a procedure had nothing to ask: it did the work, committed it, and
+/// found out from its own tool list that no run existed. The position is the
+/// question such a chat asks first, so it is offered there and answered with
+/// the way to one — a bot's task, its conversation and the thread it starts —
+/// rather than a silence or a run that chat could never move.
+const ELSEWHERE_NOTE: &str = "No workflow run is walked here. A run belongs to a bot's task: the \
+     bot's own conversation opens one with `start_task`, and the thread that task starts walks it \
+     (`advance` records a stage, `workflow_artifact` hands over the stage's deliverable, \
+     `workflow_review` opens the review). This chat is neither a bot's conversation nor a thread it \
+     started — a plain chat, or a shared collaboration thread, holds no task — so there is no \
+     position to read here and none can be started from it. Say this to the person and let their bot \
+     start the task; do not do the stages as if a run recorded them.";
+
 const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
      (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \
      says `loopBack` — and its reason is what the next round fixes. `escalate` moves nothing: say what \
@@ -241,26 +268,34 @@ pub(super) struct WorkflowVerdictArgs {
 }
 
 impl Tools {
-    pub(super) async fn workflow_state(&self, args: WorkflowStateArgs) -> anyhow::Result<Value> {
-        let action = args
-            .action
-            .as_deref()
-            .map(str::trim)
-            .filter(|action| !action.is_empty())
-            .unwrap_or("get")
-            .to_ascii_lowercase();
-        match action.as_str() {
-            "get" | "read" | "state" => self.read_workflow_state().await,
-            "start" | "begin" | "open" => self
-                .start_workflow(
-                    args.workflow,
-                    args.criteria,
-                    args.task,
-                    args.note,
-                )
-                .await,
-            other => anyhow::bail!("unknown action `{other}`: use `get` or `start`"),
-        }
+    /// Boxed for the same reason `workflow_templates` is: `Tools::call` is the
+    /// widest frame in this crate, and a handler built inline inside it puts
+    /// its future's whole size on that frame before `Box::pin` can move it to
+    /// the heap. This one grew when a chat with no task was offered it (issue
+    /// #299), and a workflow walk — which calls it at every stage — ran the
+    /// test's 2 MB thread out of stack.
+    pub(super) fn workflow_state(
+        &self,
+        args: WorkflowStateArgs,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<Value>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let action = args
+                .action
+                .as_deref()
+                .map(str::trim)
+                .filter(|action| !action.is_empty())
+                .unwrap_or("get")
+                .to_ascii_lowercase();
+            match action.as_str() {
+                "get" | "read" | "state" => self.read_workflow_state().await,
+                "start" | "begin" | "open" => {
+                    self.start_workflow(args.workflow, args.criteria, args.task, args.note)
+                        .await
+                }
+                other => anyhow::bail!("unknown action `{other}`: use `get` or `start`"),
+            }
+        })
     }
 
     async fn read_workflow_state(&self) -> anyhow::Result<Value> {
@@ -271,12 +306,24 @@ impl Tools {
         let run = reply.get("run").cloned().unwrap_or(Value::Null);
         Ok(json!({
             "run": run,
-            "note": if run.is_null() {
-                "This task has no workflow run. If you are following a procedure for this task, start one (`workflow_state` action `start`) with the task's acceptance criteria — the engine freezes them, and from then on it remembers the stage and the loop counts for you."
-            } else {
-                "Your task's position: `stage`, `history` (what moved it), `loopsView` (each loop edge against the workflow's documented limit), `criteria` (frozen — read them before judging done) and `nextStages` (the stages this workflow declares). Read the procedure with `workflow_skill` and record every move with `advance`."
-            },
+            "note": self.workflow_note(!run.is_null()),
         }))
+    }
+
+    /// The note under `run`: what this chat is to do with the answer.
+    ///
+    /// A chat that walks a task starts one when there is none, and reads its
+    /// position once there is. Any other chat is told where a workflow lives
+    /// (issue #299): it is offered the read side of the tool for exactly that
+    /// answer, and saying "start one" there would be a run it cannot move.
+    fn workflow_note(&self, has_run: bool) -> &'static str {
+        if has_run {
+            POSITION_NOTE
+        } else if self.zeron.origin().bot_workspace {
+            START_ONE_NOTE
+        } else {
+            ELSEWHERE_NOTE
+        }
     }
 
     async fn start_workflow(
@@ -286,6 +333,19 @@ impl Tools {
         task: Option<String>,
         note: Option<String>,
     ) -> anyhow::Result<Value> {
+        // A run is walked by the chat that starts it, and only where a bot's
+        // work happens is the surface to walk it offered (ADR 0020/0021). A
+        // plain chat that started one would hold a position it is handed no
+        // tool to move, so it is told where a workflow lives instead (issue
+        // #299). The review thread and the fan-out child keep the engine's own
+        // refusal, which names the run they read.
+        let origin = self.zeron.origin();
+        anyhow::ensure!(
+            origin.bot_workspace
+                || origin.workflow_review.is_some()
+                || origin.workflow_child.is_some(),
+            ELSEWHERE_NOTE
+        );
         let reply = self
             .zeron
             .call(

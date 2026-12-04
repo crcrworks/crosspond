@@ -365,6 +365,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `id` stays, so while it is worn the window restyles at once. Built-in and template \
              themes are read-only: copy one with `create_theme`."
         }
+        super::WORKFLOW_STATE => {
+            "Where this task stands in its workflow: the stage, its history, loop counts and the \
+             frozen criteria. `action` `get` (default) reads it; `start` opens a run — `workflow` \
+             (default `development`), the person's `criteria`, a `task` name (default this chat) and \
+             a `note`. A chat that holds no task is answered with where one is walked — a bot's \
+             task, its conversation's `start_task`, the thread it starts — and `start` there is \
+             refused."
+        }
         super::WORKFLOW_FANOUT => {
             "Fan this stage out into independent children, then join them. `action` is `start`, \
              `join`, `record` or `abandon`. `start` with two or more `children` (`label`, `brief` \

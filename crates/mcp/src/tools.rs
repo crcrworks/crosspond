@@ -153,7 +153,7 @@ const COMMITMENTS_DESCRIPTION: &str = "What you owe: open obligations from the e
 /// The thin machine layer under a skill-driven procedure (issue #46, ADR 0021):
 /// behaviour is the skill's, position is the engine's. The description says the
 /// division so a bot never treats the stage as something it remembers.
-const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, how many times each loop edge was crossed, and the acceptance criteria frozen when the run started — so a restart reads it back instead of you reconstructing it. `action: get` answers with the stage, the run's history, `loopsView` (each loop edge against the workflow's documented limit) and the frozen criteria. `action: start` opens a run at the workflow's entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (at most three rounds) → merge-proposal → done). Start once per task: a task already running is refused by name. Read the procedure itself with `workflow_skill` and record every move with `advance` — the stage is never something you merely remember.";
+const WORKFLOW_STATE_DESCRIPTION: &str = "Where this task stands in its workflow. The engine keeps the position — the stage, how many times each loop edge was crossed, and the acceptance criteria frozen when the run started — so a restart reads it back instead of you reconstructing it. `action: get` answers with the stage, the run's history, `loopsView` (each loop edge against the workflow's documented limit) and the frozen criteria. `action: start` opens a run at the workflow's entry stage with the criteria you pass frozen with it (`development`: implement → review → fix loop (at most three rounds) → merge-proposal → done). Start once per task: a task already running is refused by name. Read the procedure itself with `workflow_skill` and record every move with `advance` — the stage is never something you merely remember. A chat that holds no task (a plain chat, a collaboration thread) is offered this too: it answers with where a workflow is walked — a run belongs to a bot's task, the bot's conversation opens it with `start_task`, and the thread that task starts walks it — so ask before doing work a workflow would record, and `action: start` there is refused rather than opening a run nothing can move.";
 
 const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. The machine counts loop traversals (name the edge, e.g. `review-fix`, so a fix round is never reset by a restart) and validates the write: the stage must be one the workflow declares, the run must not be finished, and it must not already be there. It does not judge the move — the skill does, so advance only when that stage is really done. `note` is one line for the run's history: what you did, or what the review found.";
 
@@ -274,7 +274,15 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // A fan-out child reads the run it works for and reports its own
             // outcome; it is refused the writes, the fan-out and the verdict
             // (issue #89), so several children cannot move one stage.
-            WORKFLOW_STATE | WORKFLOW_SKILL | WORKFLOW_TEMPLATES => {
+            // The read side a chat with no task can still use is the question
+            // "where do I stand" — offered in every chat so it is answered
+            // rather than missing (issue #299): a chat that is not where work
+            // happens reads it, and is told where a workflow is walked instead
+            // of finding out after the work that no run recorded it. The
+            // procedure and the templates are for choosing and walking one, so
+            // they stay where one can be walked.
+            WORKFLOW_STATE => in_chat || bot_workspace || workflow_review || workflow_child,
+            WORKFLOW_SKILL | WORKFLOW_TEMPLATES => {
                 bot_workspace || workflow_review || workflow_child
             }
             WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
@@ -345,7 +353,8 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WAIT_ON_BACKGROUND => IN_WAITING_CHAT,
         WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
         | WORKFLOW_FANOUT => IN_BOT_WORKSPACE,
-        WORKFLOW_STATE | WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
+        WORKFLOW_STATE => IN_ANY_CHAT,
+        WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         WORKFLOW_VERDICT => IN_REVIEW_THREAD,
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
@@ -360,6 +369,7 @@ const IN_BOT_OR_COLLABORATION: &str = "in a bot's own conversation, and in a col
 const IN_LAUNCHED_CHAT: &str = "in a chat Crosspond launched (this server speaks for no chat to show into)";
 const IN_WAITING_CHAT: &str = "in a chat whose runtime brings its agent back after background work ends";
 const IN_BOT_WORKSPACE: &str = "in a bot's own conversation or a thread of its task (a plain chat holds no task)";
+const IN_ANY_CHAT: &str = "in any chat Crosspond launched — one that holds no task reads it to be told where a workflow is walked; only a hand-started server speaks for no chat";
 const IN_BOT_WORKSPACE_OR_REVIEW: &str = "where a task's run is read: a bot's own conversation, its task's thread, the task's review thread, or a fan-out child";
 const IN_REVIEW_THREAD: &str = "in the task's review thread, which `workflow_review` opens (the thread that did the work cannot record a verdict)";
 const IN_FANOUT_CHILD: &str = "in a fan-out child chat, which reports to the parent whose `workflow_fanout` started it";
@@ -2078,7 +2088,7 @@ impl Tools {
             AUTOMATION_RUNS => Box::pin(self.automation_runs(parse(args)?)).await,
             COMMITMENT => Box::pin(self.commitment(parse::<CommitmentArgs>(args)?)).await,
             COMMITMENTS => Box::pin(self.list_commitments(parse::<CommitmentListArgs>(args)?)).await,
-            WORKFLOW_STATE => Box::pin(self.workflow_state(parse::<WorkflowStateArgs>(args)?)).await,
+            WORKFLOW_STATE => self.workflow_state(parse::<WorkflowStateArgs>(args)?).await,
             WORKFLOW_ADVANCE => {
                 Box::pin(self.advance_workflow(parse::<WorkflowAdvanceArgs>(args)?)).await
             }
@@ -5198,6 +5208,69 @@ mod tests {
         );
     }
 
+    /// A chat that holds no task is told where a workflow lives instead of the
+    /// question being absent (issue #299). The #296 dogfood's plain chat did the
+    /// work and committed it before it noticed from its own tool list that no
+    /// run existed: the position is offered there so the answer is "a bot's
+    /// task, its conversation and the thread it starts", and starting one from
+    /// a chat that could never move it is refused by the same words rather than
+    /// opening a run nothing can advance.
+    #[tokio::test]
+    async fn a_chat_that_holds_no_task_is_told_where_a_workflow_lives() {
+        let world = Arc::new(World::default());
+        let plain = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-plain".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let nowhere = plain.call(WORKFLOW_STATE, json!({})).await.expect("state");
+        assert!(nowhere["run"].is_null(), "{nowhere}");
+        let note = nowhere["note"].as_str().unwrap_or_default();
+        assert!(note.contains("start_task"), "{nowhere}");
+        assert!(note.contains("bot's task"), "{nowhere}");
+        assert!(
+            !note.contains("start one"),
+            "a chat that cannot start a run is not told to start one: {nowhere}"
+        );
+
+        let refused = plain
+            .call(
+                WORKFLOW_STATE,
+                json!({ "action": "start", "criteria": ["tests pass"] }),
+            )
+            .await
+            .expect_err("a chat that holds no task starts no run");
+        assert!(refused.contains("start_task"), "{refused}");
+        assert!(
+            !world
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, _)| method == methods::START_WORKFLOW),
+            "the refusal never reached the engine's ledger"
+        );
+
+        // A chat that walks a task keeps the answer it had: no run is start one.
+        let walking = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+        let none = walking.call(WORKFLOW_STATE, json!({})).await.expect("state");
+        assert!(
+            none["note"].as_str().unwrap_or_default().contains("start one"),
+            "{none}"
+        );
+    }
+
     /// A task's workflow position: the three write tools and the skill reach
     /// the engine methods, a bot's conversation and a thread it started are
     /// offered them (the thread without the bot's authority), a plain chat is
@@ -5213,13 +5286,28 @@ mod tests {
                 ..Default::default()
             },
         );
+        // A plain chat holds no task, but the question is answered instead of
+        // the tool being absent (issue #299): it is offered the position so it
+        // can say where a workflow is walked, and nothing that would record a
+        // stage it has no surface to move. The answer itself is
+        // `a_chat_that_holds_no_task_is_told_where_a_workflow_lives`.
         assert!(
-            !plain
-                .list()
-                .iter()
-                .any(|def| def.name == WORKFLOW_STATE),
-            "a workflow position belongs to the chat walking the task"
+            plain.has(WORKFLOW_STATE),
+            "a chat with no task is still told where a workflow lives"
         );
+        for name in [
+            WORKFLOW_ADVANCE,
+            WORKFLOW_CRITERIA,
+            WORKFLOW_ARTIFACT,
+            WORKFLOW_REVIEW,
+            WORKFLOW_SKILL,
+            WORKFLOW_TEMPLATES,
+        ] {
+            assert!(
+                !plain.has(name),
+                "a plain chat holds no task, so it is offered no {name}"
+            );
+        }
         // The bot's conversation.
         let tools = agent_tools(
             world.clone(),
@@ -6847,6 +6935,7 @@ mod tests {
             IN_COLLABORATION,
             IN_BOT_OR_COLLABORATION,
             IN_LAUNCHED_CHAT,
+            IN_ANY_CHAT,
             IN_WAITING_CHAT,
             IN_BOT_WORKSPACE,
             IN_BOT_WORKSPACE_OR_REVIEW,

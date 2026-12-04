@@ -189,7 +189,8 @@ BIN=target/debug/zeron
 
 `ZERON_HARNESS` picks the declaration form (devin keeps the full text; a
 harness known to drop oversized declarations gets the compact one), and the
-rest put the server in a context — drop them for a plain chat's surface.
+rest put the server in a context — drop them for a plain chat's surface (which
+keeps `workflow_state`, and only that, of the workflow tools — ADR 0059).
 `ZERON_IPC_PORT=1` is a port nothing serves, so the answer is the static tool
 set rather than whatever the engine's plugins add, and it needs no daemon.
 Inside a run, `describe_tool` answers the same question, one tool at a time.
@@ -219,6 +220,18 @@ is askable, and a filtered name is named:
 - `initialize`'s instructions and the bot prompts say the same: the tools
   listed here are the whole surface for this context, and a tool their text
   names but the list lacks appears in another one.
+
+One workflow tool is not filtered: a chat that holds no task — a plain chat, a
+collaboration thread — is offered `workflow_state`, and its answer says where a
+workflow is walked instead of being silent (a run belongs to a bot's task, the
+bot's conversation opens it with `start_task`, and the thread that task starts
+walks it). `action: start` there is refused in the same words, so a chat that is
+handed no tool to move a run opens none: an empty position is worse than a
+question. The refusal sits in this layer, which holds the marker, rather than in
+the engine, which would have to re-derive "a bot works here" (issue #282). The
+rest of the group — `advance`, `workflow_criteria`, `workflow_artifact`,
+`workflow_review`, `workflow_skill`, `workflow_templates` — stays where a run can
+be walked. See [ADR 0059](adr/0059-a-chat-that-holds-no-task-is-told-where-a-workflow-lives.md).
 
 The rules live in `tools::appears_rule`, beside the filter in `tools::offered`,
 and `every_filtered_tool_says_where_it_appears` fails when one is filtered

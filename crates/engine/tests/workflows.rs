@@ -2997,3 +2997,76 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
         "the reviewer's turn stands where the run worked, not in its subbot home"
     );
 }
+
+/// Issue #299: a chat that is not a bot conversation used to be offered no
+/// workflow tool at all. In the #296 dogfood the plain chat did the work and
+/// committed it, and only then discovered from its own tool list that no run
+/// existed to record it. The position is offered there now, and answers with
+/// where a workflow lives; starting one from a chat that could never move it is
+/// refused by the same words rather than opening a run nothing can advance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_chat_is_told_where_a_workflow_lives_and_starts_none() {
+    let rig = Rig::new();
+    let chat = "chat-plain".to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": chat,
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    // A plain chat: the person's own, no bot row behind it — so nothing stamps
+    // `ZERON_BOT_WORKSPACE` on its session, which is what left it without a
+    // single workflow tool.
+    let tools = Tools::new(Arc::new(Crosspond::with_client(
+        zeron_rpc::memory_client(zeron_rpc::agent_service(rig.core.rpc_service(), chat.clone())),
+        Origin {
+            chat_id: Some(chat.clone()),
+            device_id: Some(rig.core.device_id.clone()),
+            ..Default::default()
+        },
+    )));
+    assert!(
+        tools.has("workflow_state"),
+        "a chat that holds no task is still offered the question"
+    );
+    for name in [
+        "advance",
+        "workflow_criteria",
+        "workflow_artifact",
+        "workflow_review",
+        "workflow_skill",
+        "workflow_templates",
+    ] {
+        assert!(
+            !tools.has(name),
+            "a plain chat walks no run, so it is offered no {name}"
+        );
+    }
+
+    let nowhere = call(&tools, "workflow_state", json!({})).await;
+    assert!(nowhere["run"].is_null(), "{nowhere}");
+    let note = nowhere["note"].as_str().unwrap_or_default();
+    assert!(note.contains("start_task"), "{nowhere}");
+    assert!(note.contains("bot's task"), "{nowhere}");
+    assert!(
+        !note.contains("start one"),
+        "a chat that can start nothing is not told to start one: {nowhere}"
+    );
+
+    let refusal = refused(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["tests pass"] }),
+    )
+    .await;
+    assert!(refusal.contains("start_task"), "{refusal}");
+    assert!(
+        rig.store().of_chat(&chat).is_none(),
+        "a refused start opened a run nothing in this chat could move"
+    );
+}

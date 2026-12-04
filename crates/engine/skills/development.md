@@ -36,6 +36,13 @@ a thread, the thread is the task: start the run here, and every move below is
 recorded here. A bot's own conversation walks a run only for the work it does
 itself — not for a thread's task.
 
+A chat that holds no task — a plain chat, a shared collaboration thread — walks
+no run, and `workflow_state` there says so instead of being silent: it answers
+where one is walked (a bot's task, opened with `start_task` in its own
+conversation, walked by the thread that task starts). Say that to the person and
+let their bot start the task; do not do the stages here as if a run recorded
+them, and do not `start` one — that chat is handed no tool to move it.
+
 ## 1. Start, and freeze what "done" means
 
 1. `workflow_skill` (`development`) if you have not read this file in this task.
