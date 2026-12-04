@@ -4,8 +4,19 @@
 //! - A chat it creates never runs with more access than its own: the new
 //!   chat's sandbox and access mode are capped at the creating chat's,
 //!   silently (Crosspond's MCP tool says so in its reply). Cloud children too.
-//! - Of `Mutate`, only what its tools do: create, rename and archive chats.
-//!   Never `setChatConfig` (raising a chat's access) or deleting.
+//! - Of `Mutate`, only what its tools do: create, rename and archive chats,
+//!   and register a project (§ below). Never `setChatConfig` (raising a
+//!   chat's access) or deleting.
+//! - Registering a project (`createSpace`) is the one row an agent may add
+//!   (ADR 0057, issue #304). It is additive, reversible and attributed: the
+//!   folder must already exist as a directory on this engine's own device
+//!   and must not be a project yet, no Cloud project is made this way, and
+//!   the row records the chat that added it (`createdByChatId`, stamped
+//!   here). The bot whose own conversation did it gets that one project
+//!   linked, so a setup the person asked for can finish without a click;
+//!   every other link, a project's removal, and a chat's config stay the
+//!   person's, because those change what exists or what an agent may reach
+//!   rather than adding one visible folder.
 //! - A run it starts in a chat runs as that chat is set (its harness,
 //!   sandbox, access, plan mode and folder), never as the request says.
 //! - Approving a question another chat asks (an approval to run a command,
@@ -51,6 +62,17 @@ fn label(chat: Option<&Chat>, id: &str) -> String {
     }
 }
 
+/// A folder path as projects are compared by it: trailing separators name the
+/// same folder, while a root (`/`, `C:\`) keeps its own separator.
+pub(super) fn folder_key(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        path
+    } else {
+        trimmed
+    }
+}
+
 fn refused(message: impl Into<String>) -> RpcError {
     RpcError::Failed(message.into())
 }
@@ -73,6 +95,74 @@ impl EngineRpc {
             label: label(chat, chat_id),
             ceiling,
         }
+    }
+
+    /// `Mutate {op: createSpace}` from an agent (ADR 0057, issue #304): the
+    /// folder is checked against this engine's own filesystem, the row's
+    /// provenance is stamped here, and the call is otherwise left as the
+    /// person's
+    /// ([`Self::agent_gate`]'s next layer writes it).
+    ///
+    /// Refused by name: no calling chat (nothing to attribute the row to), a
+    /// Cloud project (the person's: it reaches GitHub), a device that is not
+    /// this engine (the folder lives on the device that holds it, so the check
+    /// is real here and nowhere else), an empty or relative path, a path that
+    /// is not an existing directory, a project id already taken, and a folder
+    /// that is already a project.
+    fn agent_registers_project(&self, params: &mut Value, chat: &str) -> Result<(), RpcError> {
+        let device = params["deviceId"].as_str().unwrap_or_default().trim().to_owned();
+        let path = params["path"].as_str().unwrap_or_default().trim().to_owned();
+        let space_id = params["spaceId"].as_str().unwrap_or_default().trim().to_owned();
+        if params.get("githubRepo").is_some_and(|repo| !repo.is_null()) {
+            return Err(refused(
+                "A Cloud project clones a GitHub repository, and that stays the person's: register a folder on this device instead",
+            ));
+        }
+        if device != self.workspace.device_id() {
+            return Err(refused(format!(
+                "A project is registered on the device that holds its folder: this engine is {}, not {}. Ask that device's Crosspond, or the person",
+                self.workspace.device_id(),
+                if device.is_empty() { "none named" } else { device.as_str() }
+            )));
+        }
+        if space_id.is_empty() {
+            return Err(refused(
+                "A registered project needs an id: mint one (a UUID), or the person's list cannot name the row",
+            ));
+        }
+        if path.is_empty() {
+            return Err(refused("A project names a folder: pass the absolute path of an existing directory"));
+        }
+        let folder = std::path::Path::new(&path);
+        if !folder.is_absolute() {
+            return Err(refused(format!(
+                "{path} is not an absolute path: a project names an existing directory on this device",
+            )));
+        }
+        if !folder.is_dir() {
+            return Err(refused(format!(
+                "No folder at {path}: a project names an existing directory on this device",
+            )));
+        }
+        let spaces = self.workspace.read_spaces().unwrap_or_default();
+        if spaces.iter().any(|space| space.id == space_id) {
+            return Err(refused(format!(
+                "The project id {space_id} is taken: mint a fresh one for a new project",
+            )));
+        }
+        if let Some(existing) = spaces.iter().find(|space| {
+            space.device_id == device && folder_key(&space.path) == folder_key(&path)
+        }) {
+            return Err(refused(format!(
+                "{path} is already the project {} ({}): use it, or link the bot to it instead of registering it again",
+                existing.display_name(),
+                existing.id
+            )));
+        }
+        // Provenance is the engine's, not the caller's: whatever the params
+        // said, the row records the chat this call runs in.
+        params["createdByChatId"] = json!(chat);
+        Ok(())
     }
 
     /// `params` as an agent may send them for `method`, or why not. Every
@@ -194,8 +284,17 @@ impl EngineRpc {
                     Ok(params)
                 }
                 "renameChat" | "setChatArchived" | "markChatSeen" => Ok(params),
+                "createSpace" => {
+                    let Some(chat) = chat.as_deref() else {
+                        return Err(refused(
+                            "Only an agent running in a Crosspond chat registers a project: the row records which chat added it",
+                        ));
+                    };
+                    self.agent_registers_project(&mut params, chat)?;
+                    Ok(params)
+                }
                 op => Err(refused(format!(
-                    "An agent can't {op}: only create, rename or archive chats (the person changes the rest in Crosspond)"
+                    "An agent can't {op}: only create, rename or archive chats, or register a project (the person changes the rest in Crosspond)"
                 ))),
             },
             methods::QUEUE_MESSAGE => {

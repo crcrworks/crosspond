@@ -149,6 +149,12 @@ pub struct Space {
     /// by a repository's copies like `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<SpaceIcon>,
+    /// The chat whose agent registered this project (ADR 0057, issue #304):
+    /// provenance the engine stamps, never the caller. Absent when the person
+    /// added it in Crosspond. It names the chat, so the person can read who
+    /// added the project beside it; it grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_chat_id: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
