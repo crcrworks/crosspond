@@ -2998,6 +2998,211 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     );
 }
 
+/// Issue #317: a repository URL is intake, not a conversation. The bot clones it
+/// into its home, registers the project and starts the task naming it — and the
+/// thread the task starts gets the worktree, while the clone stays a clean
+/// source. The run was written before the host cut that worktree, so it named
+/// the clone; its reviewer then read the clone rather than the work. The drain
+/// stamps the worktree on the run now, and a second task on the same project
+/// reuses the clone and cuts a worktree of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // A clone in the bot's home, where the intake procedure (development skill
+    // §0) leaves it, and a project registered for that folder.
+    let clone = rig.home("ada").join("repos").join("pond");
+    std::fs::create_dir_all(&clone).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(clone.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let clone_path = clone.to_string_lossy().into_owned();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "space-pond",
+            "deviceId": rig.core.device_id,
+            "path": clone_path.clone(),
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "name": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    // Worktrees under the rig, so the test touches no `~/.zeron`.
+    let worktrees = rig.root.join("worktrees");
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "add a greeting",
+            "brief": "add GREETING.md and commit it",
+            "workflow": "development",
+            "criteria": ["GREETING.md is in the thread's checkout"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let thread_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("a thread chat")
+        .to_string();
+
+    // The thread's first turn: the host cuts the worktree before it runs.
+    // (`create_worktree` answers with the canonical path, so the rows carry
+    // `/private/var/…` under a macOS tempdir while `rig.root` keeps `/var/…`:
+    // compare canonical paths, not the strings we wrote.)
+    rig.wait_for("the implementer runs in a worktree", |rig| {
+        rig.cwds()
+            .iter()
+            .any(|(prompt, cwd)| prompt.contains("add GREETING.md") && cwd.contains("worktrees/pond/"))
+    })
+    .await;
+    let row = rig
+        .core
+        .workspace
+        .chat(&thread_chat)
+        .unwrap()
+        .expect("the thread chat exists");
+    let worktree = row.cwd.clone().expect("the thread has a folder");
+    assert_ne!(worktree, clone_path, "the thread does not work in the clone");
+    assert!(
+        std::fs::canonicalize(&worktree)
+            .unwrap()
+            .starts_with(std::fs::canonicalize(&worktrees).unwrap()),
+        "{worktree}"
+    );
+    assert!(
+        row.branch
+            .as_deref()
+            .is_some_and(|branch| branch.starts_with("zeron/")),
+        "the thread's branch is its own: {:?}",
+        row.branch
+    );
+    // The run follows the worktree: that is where its reviewer will read.
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().cwd.as_deref(),
+        Some(worktree.as_str())
+    );
+
+    // The clone is a source: the work did not touch its tree or its branch.
+    assert_eq!(git(&["status", "--porcelain"]), "", "the clone stays clean");
+    assert_eq!(git(&["branch", "--show-current"]), "main");
+
+    // The reviewer reads the checkout the work happened in, not the clone.
+    let thread_tools = rig.tools_as(&thread_chat, None);
+    call(
+        &thread_tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "GREETING.md, added" }),
+    )
+    .await;
+    call(
+        &thread_tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    let begun = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("startWorkflowReview");
+    let review_chat = begun["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review_row = rig
+        .core
+        .workspace
+        .chat(&review_chat)
+        .unwrap()
+        .expect("the review chat exists");
+    assert_eq!(
+        review_row.cwd.as_deref(),
+        Some(worktree.as_str()),
+        "the reviewer reads the task's worktree, not the clone it was cut from"
+    );
+    rig.wait_for("the reviewer's brief was dispatched", |rig| {
+        rig.cwds().iter().any(|(prompt, cwd)| {
+            prompt.contains("GREETING.md is in the thread's checkout") && cwd == &worktree
+        })
+    })
+    .await;
+
+    // A second task on the same project reuses the clone and cuts its own
+    // worktree; no second clone appears.
+    let second = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "add a farewell",
+            "brief": "add GOODBYE.md and commit it",
+            "workflow": "development",
+            "criteria": ["GOODBYE.md is in the thread's checkout"],
+            "project": "pond",
+        }),
+    )
+    .await;
+    let second_chat = second["thread"]["childChatId"]
+        .as_str()
+        .expect("a thread chat")
+        .to_string();
+    rig.wait_for("the second thread runs", |rig| {
+        rig.cwds()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("add GOODBYE.md"))
+    })
+    .await;
+    let second_row = rig
+        .core
+        .workspace
+        .chat(&second_chat)
+        .unwrap()
+        .expect("the second thread's chat exists");
+    let second_tree = second_row.cwd.clone().expect("a folder");
+    assert_ne!(second_tree, worktree, "each task gets its own worktree");
+    assert_eq!(
+        std::fs::read_dir(rig.home("ada").join("repos"))
+            .unwrap()
+            .count(),
+        1,
+        "the second task reused the clone instead of cloning again"
+    );
+}
+
 /// Issue #299: a chat that is not a bot conversation used to be offered no
 /// workflow tool at all. In the #296 dogfood the plain chat did the work and
 /// committed it, and only then discovered from its own tool list that no run

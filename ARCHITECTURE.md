@@ -723,7 +723,8 @@ change-request machinery apply unchanged. The list is written whole
 not an agent one, because a link widens where a bot's threads run. It has one
 exception (ADR 0057): a bot's own conversation that registers a project
 (`createSpace`, `add_project`) is linked to that project in the same call, and
-only that one. A project is
+only that one; `add_project` waits for its own row to read back before it
+answers, so the id it just made is usable at once (issue #317). A project is
 named by id, a unique id prefix or its exact name, and what cannot work is
 refused by name: an unknown or archived bot, no such project, one that fits
 several; linking again updates the role in place.
@@ -732,7 +733,12 @@ several; linking again updates the role in place.
 child chat is created with that project's `spaceId` and folder, so it runs in
 the checkout rather than in the home; with no project it inherits everything its
 parent works in (the parent's `spaceId` and cwd — the home, for a bot's
-conversation), as it always did. A project the bot is not linked to — or
+conversation), as it always did. That is the engine half of intake; the half a
+bot does is a procedure, not a mechanism (ADR 0060): a repository URL is cloned
+once into `<bot home>/repos/<name>`, registered with `add_project` (which links
+it to the registering conversation, ADR 0057) and then named on the spawn, so
+the thread's drain cuts its worktree and the primary checkout stays a source.
+The bundled `development` skill's §0 is where a bot reads it. A project the bot is not linked to — or
 one whose row is gone — is refused by name with a pointer to `LinkBotProject`,
 never silently replaced by the home, and a project whose folder is on another
 device than the thread's placement is refused: a thread's checkout is on the
@@ -916,6 +922,11 @@ move.
   `cwd` is where the run works (ADR 0057, issue #297): the working directory the
   turn that started it carried, recorded rather than read back from the chat
   row — a bot's conversation row is its home, and the work is rarely there.
+  A task started from that conversation is the other write order: `StartTask`
+  records the project's primary folder because the thread's worktree does not
+  exist yet, and the host stamps the run with the worktree when it cuts and
+  stamps the chat row at the thread's first drain — or `start_task` takes the
+  row's path once, if the drain got there first (ADR 0060, issue #317).
   The run's threads run in it (the reviewer's, and every fan-out child that
   names no checkout of its own) and a turn revived after a restart lands in it.
   `template` is the copy the run froze at birth (ADR 0030): every later write

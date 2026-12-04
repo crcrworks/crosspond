@@ -7657,6 +7657,18 @@ impl DocHost {
                         if let Err(err) = ws.set_chat_branch(chat_id, &wt.branch) {
                             tracing::warn!(chat = %chat_id, error = %err, "worktree branch stamp failed");
                         }
+                        // A task's run is written at `start_task` time, when the
+                        // thread still stood in the project's primary folder;
+                        // this drain just cut the worktree it works in. The run
+                        // takes the new path too, so its reviewer, its fan-out
+                        // children and a revived turn land where the work is
+                        // (ADR 0060, issue #317).
+                        if let Some(store) = self.workflows()
+                            && let Some(run) = store.of_chat(chat_id)
+                            && let Err(err) = store.set_cwd(&run.id, &wt.path, chrono::Utc::now())
+                        {
+                            tracing::warn!(chat = %chat_id, run = %run.id, error = %err, "workflow run cwd stamp failed");
+                        }
                     }
                 }
                 if let Some(spec) = worktree_spec.as_ref()
