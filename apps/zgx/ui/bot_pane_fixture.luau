@@ -265,6 +265,26 @@ ui.command {
 	end,
 }
 
+-- A project renamed (or moved) in the app's own list — Settings → Devices →
+-- Projects edits the same row the pane reads (issue #305): a link row names the
+-- project as the list holds it now, not as it read when the row was built.
+ui.command {
+	id = "test.bot_pane_rename_project",
+	title = "Rename a project",
+	run = function()
+		local rows = {}
+		for _, p in sessions.now:get().projects do
+			local row = table.clone(p)
+			if row.id == "p1" then
+				row.name = "garden"
+				row.path = "/Users/ada/garden"
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "projects" }, rows)
+	end,
+}
+
 -- Ada bound to a model that declares options of its own (issue #97): the
 -- pane's Model section holds a model and its reasoning, so the model's own
 -- options are not offered there.

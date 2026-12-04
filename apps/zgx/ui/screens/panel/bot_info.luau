@@ -746,7 +746,13 @@ local BotProjects = ui.component(function(props: { bot: string }): Node
 		sessions.unlink_bot_project(props.bot, space):after(function() end, failed(locale.s("panel.bot_info.projects.unlink_failed")))
 	end
 	local rows = ui.each(links, function(l: sessions.BotProject): Node
-		local words = project_words(project_of(l.spaceId), l.spaceId)
+		-- The row is the link; its name and folder are the project's own, read as
+		-- the app's list holds them now, so a project renamed or moved in
+		-- Settings → Devices → Projects reads here as it is (a copy taken when
+		-- the row was built would keep the old one).
+		local function words(): { name: string, where: string }
+			return project_words(project_of(l.spaceId), l.spaceId)
+		end
 		return ui.row {
 			id = `panel-bot-info-project-{l.spaceId}`,
 			w_full = true,
@@ -758,13 +764,31 @@ local BotProjects = ui.component(function(props: { bot: string }): Node
 				grow = 1,
 				min_w = 0,
 				gap = "$zeron.space.hair",
-				ui.text { words.name, w_full = true, truncate = true, text_size = "$font.size.sm", color = "$text.primary" },
-				ui.text { words.where, w_full = true, truncate = true, text_size = SUB, color = "$text.tertiary" },
+				ui.text {
+					function(): string
+						return words().name
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = "$font.size.sm",
+					color = "$text.primary",
+				},
+				ui.text {
+					function(): string
+						return words().where
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
 			},
 			IconButton {
 				id = `panel-bot-info-project-unlink-{l.spaceId}`,
 				icon = "close",
-				label = locale.s("panel.bot_info.projects.unlink", { name = words.name }),
+				label = function(): string
+					return locale.s("panel.bot_info.projects.unlink", { name = words().name })
+				end,
 				size = "sm",
 				tone = "quiet",
 				on_click = function()

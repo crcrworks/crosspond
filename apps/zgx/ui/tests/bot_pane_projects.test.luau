@@ -96,3 +96,17 @@ test("New project adds a folder and links it to the bot in one pass", function()
 	expect(app:has('#panel-bot-info-project-made1 >> ~"ada"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("a project renamed in the app's list reads by its new name in the bot's pane", function()
+	local app = open()
+	expect(app:has('#panel-bot-info-project-p1 >> ~"pond"')).to_be(true)
+	app:command("test.bot_pane_rename_project")
+	app:frames(20)
+	-- The row is the link; the name and folder are the project's, read as the
+	-- list holds them (one fact, not a copy taken when the row was built).
+	expect(app:has('#panel-bot-info-project-p1 >> ~"garden"')).to_be(true)
+	expect(app:has('#panel-bot-info-project-p1 >> ~"/Users/ada/garden"')).to_be(true)
+	expect(app:has('#panel-bot-info-project-p1 >> ~"pond"')).to_be(false)
+	expect(app:has("#panel-bot-info-project-p1")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
