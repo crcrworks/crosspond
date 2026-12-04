@@ -186,9 +186,9 @@ was verified (commands and their result), what remains uncertain, and the links
 
 Do not merge anything yourself, and do not describe the proposal as already
 agreed. `merge-proposal` is judged too: `workflow_review` (the same reviewer
-thread, so it remembers the round it already read), wait for the verdict, and on
-`advance` the reviewer has passed the proposal — the run still does not move on
-its own: §6 is the person's word. On `loopBack`, the proposal
+thread, so it remembers the round it already read), wait for the verdict. On
+`advance` the reviewer has passed the proposal, but the run still does not move
+on its own: §6 is the person's word. On `loopBack`, the proposal
 is not ready — fix what the reviewer names (a `fix` round through `review`, with
 `fix-report` and its own review) or, when the person's decision is what is
 missing, `escalate` is the honest verdict and the walk stops there.

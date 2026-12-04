@@ -866,15 +866,13 @@ move.
 - **The template is data, and a bot can write its own.** The types are
   `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, StageContract}`:
   `id, title, entry, terminal, stages, mergeMode, loops, contracts`, where a
-  loop is
-  `edge, limit?` and a contract is `stage, role?, produces, judged, fanout`
-  (`role` is ADR 0046 §5's role — never a subbot — and absent when a workflow
-  names none). `mergeMode` is who says done (ADR 0058, issue #298): `confirm`
-  (the default) refuses the move into the terminal stage until the person's own
-  verdict is on the run, `auto` takes the reviewer's verdict on the last judged
-  stage. The
-  bundled `development` is built in code (`crates/engine/src/workflows.rs`) and
-  is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
+  loop is `edge, limit?` and a contract is `stage, role?, produces, judged,
+  fanout` (`role` is ADR 0046 §5's role — never a subbot — and absent when a
+  workflow names none). `mergeMode` is who says done (ADR 0058, issue #298):
+  `confirm` (the default) refuses the move into the terminal stage until the
+  person's own verdict is on the run, `auto` takes the reviewer's verdict on the
+  last judged stage. The bundled `development` is built in code
+  (`crates/engine/src/workflows.rs`) and is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
   terminal `done`, with the five counted edges — `implement-review`,
   `review-fix` (capped at 3, and `advance` refuses the fourth crossing — ADR
   0023), `fix-review`, `review-merge`, `merge-done`. A bot's own templates are

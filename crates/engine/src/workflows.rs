@@ -3028,8 +3028,11 @@ skill: procedure.md
             MergeMode::Confirm
         );
         let rejected = library.rejection("by-nobody").expect("the unknown mode");
-        assert!(rejected.error.contains("mergeMode") || rejected.error.contains("variant"),
-            "{}", rejected.error);
+        assert!(
+            rejected.error.contains("mergeMode") || rejected.error.contains("variant"),
+            "{}",
+            rejected.error
+        );
     }
 
     /// A file that does not load is kept with its reason and never offered: the
