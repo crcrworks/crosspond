@@ -724,7 +724,8 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
         }
         if step.on == TransitionOn::Deliverables && template.is_judged(&step.from) {
             return Err(format!(
-                "`{id}` declares a `deliverables` transition out of `{}`, which is judged: a                  judged stage's evidence opens its review, and the verdict is what moves it",
+                "`{id}` declares a `deliverables` transition out of `{}`, which is judged: a \
+                 judged stage's evidence opens its review, and the verdict is what moves it",
                 step.from
             ));
         }
