@@ -600,6 +600,21 @@ local RoleRow = ui.component(function(props: { bot: string, role: string }): Nod
 				end)
 			end,
 		},
+		-- Where the role comes from (issue #307): the workflow templates that name
+		-- it — the bundled `development` for a bot with no YAML of its own, its
+		-- own templates beside it — or, for a binding left over, none at all.
+		ui.text({
+			function(): string
+				local templates = subbots.templates_of(props.bot, props.role)
+				if #templates == 0 then
+					return locale.s("panel.bot_info.roles.orphan")
+				end
+				return locale.s("panel.bot_info.roles.from", { templates = table.concat(templates, ", ") })
+			end,
+			w_full = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		}),
 	}
 end)
 

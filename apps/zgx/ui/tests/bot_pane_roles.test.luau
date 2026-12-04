@@ -10,7 +10,8 @@
 -- On ui/bot_pane_fixture.luau (Ada's conversation, a shared `implementer` its
 -- row binds, one of Ada's own it may bind instead, and a command that leaves no
 -- role bound). No templates are read here: the roles are the bundled
--- `development` ones, `implementer` and `reviewer`.
+-- `development` ones, `implementer` and `reviewer`, and each row says so — a
+-- role's row names the workflow that asks for it (issue #307).
 
 test("a bot's Roles section names each role and the subbot that fills it", function()
 	local app = mount("bot_pane_fixture.luau")
@@ -24,10 +25,14 @@ test("a bot's Roles section names each role and the subbot that fills it", funct
 	expect(app:has('#panel-bot-info-role-implementer >> ~"shared implementer"')).to_be(true)
 	-- Unbound: the fallback, by the bot's own word for it.
 	expect(app:has('#panel-bot-info-role-reviewer >> ~"Worker"')).to_be(true)
-	-- The section says what a role decides, and is read apart from the purpose
-	-- labels under it while those last (issue #243).
+	-- Where each role comes from: a bot with no YAML of its own carries the
+	-- bundled `development` template, and its rows say so.
+	expect(app:has('#panel-bot-info-role-implementer >> ~"from development"')).to_be(true)
+	expect(app:has('#panel-bot-info-role-reviewer >> ~"from development"')).to_be(true)
+	-- The section says what a role decides (the purpose labels that once stood
+	-- under it are gone, issue #243).
 	expect(app:has('#panel-bot-info-group-model-body >> ~"Each role"')).to_be(true)
-	expect(app:has('#panel-bot-info-group-model-body >> ~"Purpose labels name a model"')).to_be(true)
+	expect(app:has('#panel-bot-info-group-model-body >> ~"Purpose labels name a model"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 

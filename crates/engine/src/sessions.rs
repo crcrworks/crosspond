@@ -9131,6 +9131,7 @@ mod tests {
                 title: "Fix the pond".into(),
                 brief: String::new(),
                 invited: vec![],
+                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
             },
         );
         store.set_speaker(&thread.id, "ada");
@@ -9200,6 +9201,7 @@ mod tests {
                 title: "Fix the pond".into(),
                 brief: String::new(),
                 invited: vec![],
+                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
             },
         );
         store.set_speaker(&thread.id, "ada");
@@ -9253,6 +9255,7 @@ mod tests {
                 title: "Fix the pond".into(),
                 brief: String::new(),
                 invited: vec![],
+                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
             },
         );
         store.set_speaker(&thread.id, "ada");
@@ -9320,6 +9323,7 @@ mod tests {
                 title: "Fix the pond".into(),
                 brief: String::new(),
                 invited: vec![],
+                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
             },
         );
         store.set_speaker(&thread.id, "ada");
@@ -9392,6 +9396,7 @@ mod tests {
                 title: "Fix the pond".into(),
                 brief: String::new(),
                 invited: vec![],
+                outcome_mode: zeron_proto::collaboration::OutcomeMode::Input,
             },
         );
         store.set_speaker(&thread.id, "ada");

@@ -48,7 +48,7 @@ pub use automation::{
     MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,
 };
 pub use bot_turn::{TurnLabel, label_discipline, quote_labels};
-pub use collaboration::{Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET};
+pub use collaboration::{Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET, OutcomeMode};
 pub use cloud::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,

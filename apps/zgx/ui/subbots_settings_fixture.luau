@@ -1,7 +1,8 @@
 -- Settings → Subbots alone, the host played by the test
 -- (tests/subbots_settings.rs): two bots as the sessions store has them, this
--- device's model catalog, and the account's subbots — a shared one every bot
--- may run, one of Umi's own with a model of its own, and one retired.
+-- device's model catalog, and the account's subbots — each bot's `worker` (the
+-- default, unremovable), a shared one every bot may run, one of Umi's own with
+-- a model of its own, and one retired.
 --
 -- The rows the page reads are seeded, so nothing is asked for at start: the
 -- test sees the page as it stands, then what a click writes (the host's stubs
@@ -53,10 +54,22 @@ chat_store.catalog:set(({
 	},
 }) :: any)
 
--- The account's subbots: a shared implementer every bot may run, one of Umi's
--- own that follows a model of its own, and a retired draft (kept as
--- reference, starting no run).
+-- The account's subbots: each bot's `worker` first (the default, unremovable),
+-- a shared implementer every bot may run, one of Umi's own that follows a model
+-- of its own, and a retired draft (kept as reference, starting no run).
 subbots.seed(({
+	{
+		id = "Ada:worker",
+		name = "worker",
+		scope = "own",
+		owner = "Ada",
+		device = "mac",
+		model = { inherit = true },
+		memory = "inherit",
+		readOnly = false,
+		done = false,
+		worker = true,
+	},
 	{
 		id = "s1",
 		name = "implementer",
