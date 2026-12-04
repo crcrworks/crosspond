@@ -139,6 +139,15 @@ in one line what you did. The move is refused while `implementation-report` is
 missing, so this is not a formality: the next stage reads the artifact, and so
 does the judge.
 
+**The engine publishes for you.** `implement` declares `publish-pr`, so the same
+`advance` pushes the branch, opens (or adopts) the pull request and records its
+URL in the run before the stage moves. You do not run `gh pr create` and you do
+not report the URL as if you had: the ledger row is the fact, and it reads back
+in `workflow_state` → `publications`. A publish the forge refuses refuses the
+move — read the reason, fix what it names (a branch, a remote, an
+`gh auth login`) and advance again; the retry adopts what is already there
+rather than opening a second pull request.
+
 ## 3. `review` — open the reviewer's thread, do not give the verdict
 
 `review` declares no deliverable of its own and is judged. Your part is to ask
@@ -168,10 +177,15 @@ for the review and to act on it:
   sentence.
 - On `advance`: `advance` to `merge-proposal` with `edge: "review-merge"` and a
   `note` that carries the reviewer's reason in one line. The verdict is spent by
-  that move.
+  that move — and, because `review` declares `post-review`, the engine posts
+  that same verdict to the pull request as a review before the move lands,
+  naming the reviewer thread it came from. You do not paste the verdict into
+  the pull request yourself; the ledger row and the forge review are one fact.
 - On `loopBack`: `advance` to `fix` with `edge: "review-fix"` and a `note` that
   lists the findings as concrete, checkable items — the reviewer's reason and
-  its scored criteria are what the next round is for. A criterion that scored
+  its scored criteria are what the next round is for. The finding also lands on
+  the pull request as a review, so the person's forge shows why another round
+  is happening. A criterion that scored
   below full is a finding even when the reason is one line.
 - On `escalate`: the review could not be made here, or the person has to
   decide. Do not move the run and do not guess: say what needs deciding and ask.
@@ -324,6 +338,14 @@ it was given, and the person's word that ended it.
   cap, so three rounds is the most a run records however long it takes.
 - Frozen criteria are read-only; the refusal is the reminder that the goal was
   agreed before the work started, not after it.
+- A stage that declares `publishes` runs those forge steps when it is left, in
+the order the template lists them, and a step the forge refuses refuses the
+move (`publish-pr`: the branch is pushed and the pull request opened, or adopted
+when one is already there; `post-review`: the stage's unspent verdict is posted
+to that pull request as a `COMMENT` review). Each result is a
+`publications` row — step, stage, visit, whether it landed, the URL, the chat
+whose move ran it, and the verdict it carried. A step already published for
+this stage visit is not run again: a retried move reuses the URL.
 - One run per task, and one run per chat. Another chat asking about it is
   refused; the app can read every task's stage.
 - A thread gets a task's workflow, not the bot's authority: `create_thread` and

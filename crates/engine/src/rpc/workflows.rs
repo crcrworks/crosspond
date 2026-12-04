@@ -20,13 +20,18 @@
 //! the stage it is already in, and a second write of frozen criteria are refused
 //! by name. Reading is free.
 
+use std::path::PathBuf;
+
 use chrono::Utc;
 use serde_json::json;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, REVIEWER_ROLE, Verdict, WorkflowChild, WorkflowFanOut,
-    WorkflowRun, WorkflowScore, WorkflowThread,
+    ChildOutcome, ChildStatus, JoinRule, PublishStep, REVIEWER_ROLE, Verdict, WorkflowChild,
+    WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore, WorkflowTemplate,
+    WorkflowThread,
 };
 use zeron_rpc::{RpcError, RpcReply};
+
+use crate::workflow_publish::PublishRequest;
 
 use crate::workflows::{self, NewChildSlot, NewRun, TemplateLibrary, WorkflowStore};
 
@@ -159,7 +164,15 @@ impl EngineRpc {
     }
 
     /// `AdvanceWorkflow {run? | task?, stage, edge?, note?}` → the run.
-    pub(super) fn advance_workflow(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    ///
+    /// The stage it leaves may declare forge steps (issue #292): they run here,
+    /// before the move, and a step the forge refuses refuses the move — so a
+    /// run is in `review` only when its pull request exists, and its reviewer's
+    /// verdict is on that pull request before the run walks past it.
+    pub(super) async fn advance_workflow(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -176,6 +189,13 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         let store = self.workflow_store()?;
         let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+        // What the move would do, before anything is written to a forge: a move
+        // that will be refused must not leave a pull request behind. `advance`
+        // checks again under the lock and that answer is what moves the run.
+        let planned = store
+            .preview_advance(&run.id, &p.stage, p.edge.as_deref())
+            .map_err(RpcError::Failed)?;
+        Box::pin(self.publish_stage(&store, &planned)).await?;
         let advanced = store
             .advance(&run.id, &p.stage, p.edge.as_deref(), p.note.as_deref(), Utc::now())
             .map_err(RpcError::Failed)?;
@@ -1403,6 +1423,158 @@ impl EngineRpc {
             })
     }
 
+    /// Run the forge steps the stage the run is in declares, before the move
+    /// they gate (issue #292).
+    ///
+    /// The steps are the template's, so which writes happen at which gate is
+    /// data: `publish-pr` where the work becomes visible, `post-review` where a
+    /// judgment is recorded. Each one is recorded in the ledger with the URL
+    /// the forge answered, the chat whose move ran it and the verdict it
+    /// carried — and a step the forge refuses is recorded too, then refuses the
+    /// move, so the run cannot walk past a gate that did not happen.
+    async fn publish_stage(
+        &self,
+        store: &WorkflowStore,
+        run: &WorkflowRun,
+    ) -> Result<(), RpcError> {
+        let template = crate::workflows::template_of(run);
+        let steps = template.publishes(&run.stage).to_vec();
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let visit = run.visit_of(&run.stage);
+        let by = super::bot_threads::calling_chat();
+        for step in steps {
+            // A step already published at this stage visit is what a retried
+            // move reads back rather than writing to the forge twice.
+            if run.publication(&run.stage, visit, step).is_some() {
+                continue;
+            }
+            let verdict = run.unspent_verdict(&run.stage).map(|verdict| verdict.id.clone());
+            let outcome = match self.publish_request(run, &template, step, visit) {
+                Ok(request) => self.forge.publish(request).await,
+                Err(error) => Err(error),
+            };
+            let now = Utc::now();
+            let (row, failure) = match outcome {
+                Ok(receipt) => (
+                    WorkflowPublication {
+                        step,
+                        stage: run.stage.clone(),
+                        visit,
+                        published: true,
+                        url: Some(receipt.url),
+                        detail: receipt.detail,
+                        by: by.clone(),
+                        verdict,
+                        at: now,
+                    },
+                    None,
+                ),
+                Err(error) => (
+                    WorkflowPublication {
+                        step,
+                        stage: run.stage.clone(),
+                        visit,
+                        published: false,
+                        url: None,
+                        detail: error.clone(),
+                        by: by.clone(),
+                        verdict,
+                        at: now,
+                    },
+                    Some(error),
+                ),
+            };
+            store
+                .record_publication(&run.id, row, now)
+                .map_err(RpcError::Failed)?;
+            if let Some(error) = failure {
+                tracing::warn!(run = %run.id, stage = %run.stage, step = step.as_str(),
+                    %error, "a workflow's forge step was refused; the run stays where it is");
+                return Err(RpcError::Failed(format!(
+                    "`{}` on stage `{}` was not published: {error} — the run stays in `{}`, and \
+                     the ledger records the attempt",
+                    step.as_str(),
+                    run.stage,
+                    run.stage
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// What one declared step asks the forge to write, composed from the run's
+    /// own ledger record: the frozen criteria and the deliverables for a pull
+    /// request, the reviewer's verdict for a review.
+    fn publish_request(
+        &self,
+        run: &WorkflowRun,
+        template: &WorkflowTemplate,
+        step: PublishStep,
+        visit: u32,
+    ) -> Result<PublishRequest, String> {
+        let cwd = run
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(PathBuf::from);
+        match step {
+            PublishStep::PullRequest => {
+                let (title, body) =
+                    crate::workflow_publish::pull_request_text(run, template, &run.stage);
+                Ok(PublishRequest {
+                    step,
+                    cwd,
+                    run_id: run.id.clone(),
+                    workflow: run.workflow.clone(),
+                    stage: run.stage.clone(),
+                    visit,
+                    title,
+                    body,
+                    pull_request: None,
+                })
+            }
+            PublishStep::Review => {
+                let Some(verdict) = run.unspent_verdict(&run.stage) else {
+                    return Err(format!(
+                        "stage `{}` declares `post-review` and this run has no unspent verdict \
+                         for it: the review posts the judgment the move consumes, so the \
+                         reviewer thread (or the person) has to record one first",
+                        run.stage
+                    ));
+                };
+                let Some(pull_request) = run.published_pull_request() else {
+                    return Err(
+                        "this run has no published pull request, so there is nothing to post a \
+                         review to: the stage that opens one declares `publish-pr` and runs it \
+                         before this gate"
+                            .into(),
+                    );
+                };
+                let body =
+                    crate::workflow_publish::review_text(run, template, &run.stage, visit, verdict);
+                Ok(PublishRequest {
+                    step,
+                    cwd,
+                    run_id: run.id.clone(),
+                    workflow: run.workflow.clone(),
+                    stage: run.stage.clone(),
+                    visit,
+                    title: format!(
+                        "{}: `{}` on `{}`",
+                        template.title,
+                        verdict.verdict.as_str(),
+                        run.stage
+                    ),
+                    body,
+                    pull_request: pull_request.url.clone(),
+                })
+            }
+        }
+    }
+
     fn workflow_store(&self) -> Result<WorkflowStore, RpcError> {
         self.doc_host
             .workflows()
@@ -1552,6 +1724,14 @@ impl EngineRpc {
             "stage": run.stage,
             "produces": produces,
             "judged": template.is_judged(&run.stage),
+            // Issue #292: what the engine writes to the forge when this stage
+            // is left, so a reader sees the gate rather than meeting it in a
+            // refusal.
+            "publishes": template
+                .publishes(&run.stage)
+                .iter()
+                .map(|step| step.as_str())
+                .collect::<Vec<&str>>(),
         });
         // A workflow that names no role has no key to show: only the bundled
         // template names roles, and a YAML one stays exactly as its author

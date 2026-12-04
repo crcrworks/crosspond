@@ -1066,21 +1066,6 @@ impl WorkflowRun {
         })
     }
 
-    /// The verdict a `post-review` carries: the newest unspent judgment of
-    /// `stage` that came from a context other than the person.
-    ///
-    /// The person's own verdict is a different word (it is what a `confirm`
-    /// workflow's last move waits for, ADR 0058), so publishing it as the
-    /// reviewer's review would put the wrong author's name on it.
-    pub fn reviewer_verdict(&self, stage: &str) -> Option<&WorkflowVerdict> {
-        let spent = self.spent_verdicts();
-        self.verdicts.iter().rev().find(|verdict| {
-            verdict.stage == stage
-                && !verdict.is_person()
-                && !spent.contains(&verdict.id.as_str())
-        })
-    }
-
     /// The thread filling `role`, when the run has one.
     pub fn thread(&self, role: &str) -> Option<&WorkflowThread> {
         self.threads

@@ -21,12 +21,78 @@ use tempfile::TempDir;
 
 use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
-use zeron_engine::{EngineCore, HarnessRegistry};
+use zeron_engine::workflow_publish::{PublishFailure, PublishReceipt, PublishRequest};
+use zeron_engine::{EngineCore, ForgePublisher, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
-use zeron_proto::workflow::ChildOutcome;
+use zeron_proto::workflow::{ChildOutcome, PublishStep};
 use zeron_proto::{AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 use zeron_rpc::methods;
+
+/// The forge the tests script (issue #292): it records what the engine asked
+/// it to write and answers with a URL, so a whole run can be walked to `done`
+/// without a network — and a test can refuse the next write to check that the
+/// move it gated is refused instead.
+#[derive(Default)]
+struct RecordingForge {
+    published: Mutex<Vec<PublishRequest>>,
+    /// Reasons the next writes fail with, newest last (a queue: `pop` from the
+    /// back is the next one).
+    failures: Mutex<Vec<String>>,
+    /// Reasons the next writes find nowhere to publish to (ADR 0061), in the
+    /// same order: the gate's `on_unavailable` decides what that means.
+    unavailable: Mutex<Vec<String>>,
+    counter: Mutex<u32>,
+}
+
+impl RecordingForge {
+    fn requests(&self) -> Vec<PublishRequest> {
+        self.published.lock().unwrap().clone()
+    }
+
+    /// Refuse the next forge write with `reason`.
+    fn refuse_next(&self, reason: &str) {
+        self.failures.lock().unwrap().push(reason.to_string());
+    }
+
+    /// Make the next forge write find nowhere to publish to, as a run with no
+    /// checkout does.
+    fn unavailable_next(&self, reason: &str) {
+        self.unavailable.lock().unwrap().push(reason.to_string());
+    }
+}
+
+#[async_trait]
+impl ForgePublisher for RecordingForge {
+    async fn publish(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure> {
+        self.published.lock().unwrap().push(request.clone());
+        if let Some(reason) = self.unavailable.lock().unwrap().pop() {
+            return Err(PublishFailure::Unavailable(reason));
+        }
+        if let Some(reason) = self.failures.lock().unwrap().pop() {
+            return Err(PublishFailure::Failed(reason));
+        }
+        let mut counter = self.counter.lock().unwrap();
+        *counter += 1;
+        let n = *counter;
+        // One pull request per branch, however many gates publish to it: the
+        // second `publish-pr` (a fix round) adopts it, exactly as `GitHubForge`
+        // does (ADR 0061 §2).
+        let url = match request.step {
+            zeron_proto::workflow::PublishStep::PullRequest => {
+                "https://github.com/acme/zeron/pull/1".to_string()
+            }
+            zeron_proto::workflow::PublishStep::Review => format!(
+                "{}/#pullrequestreview-{n}",
+                request.pull_request.clone().unwrap_or_default()
+            ),
+        };
+        Ok(PublishReceipt {
+            detail: format!("scripted {}", request.step.as_str()),
+            url,
+        })
+    }
+}
 
 /// Records every prompt with the MCP environment its run was given, and answers
 /// `done: <first line of the prompt>`. The environment is what decides which
@@ -125,6 +191,8 @@ struct Rig {
     runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>,
     /// Every prompt with the working directory it ran in (issue #297).
     cwds: Arc<Mutex<Vec<(String, String)>>>,
+    /// The forge every publish step in this rig writes to (issue #292).
+    forge: Arc<RecordingForge>,
     /// Kept alive for a rig that made its own directory; `None` for one on a
     /// directory the test owns (the same profile booted twice).
     _dir: Option<TempDir>,
@@ -172,11 +240,14 @@ impl Rig {
                 retry: Duration::from_millis(20),
             });
         }
+        let forge = Arc::new(RecordingForge::default());
+        core.set_forge(forge.clone());
         Self {
             core,
             root: path.to_path_buf(),
             runs,
             cwds,
+            forge,
             _dir: None,
         }
     }
@@ -1879,8 +1950,29 @@ contracts:
 const ARENA_SKILL: &str = "# Arena\n\nDraft (`draft`), argue it out (`duel`), have it judged (`judge`), \
      and ship the winner (`shipped`). Two duels, no more: if the judges still disagree, ask the person.\n";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_written_yaml_workflow_runs_end_to_end() {
+#[test]
+fn a_bot_written_yaml_workflow_runs_end_to_end() {
+    // The walk is one long future (two fan-out children, five moves, the
+    // judgment), and a debug build keeps every local in its state machine: on
+    // the default 2 MiB test-thread stack the poll aborts inside the fan-out
+    // (SIGABRT, no failing assertion). Same thread sizing as the bundled walk.
+    std::thread::Builder::new()
+        .name("arena-walk".into())
+        .stack_size(32 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(an_arena_walks_the_yaml_workflow());
+        })
+        .expect("thread")
+        .join()
+        .expect("the walk");
+}
+
+async fn an_arena_walks_the_yaml_workflow() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
@@ -1915,7 +2007,15 @@ async fn a_bot_written_yaml_workflow_runs_end_to_end() {
     assert_eq!(duel_loop["limit"], 2);
     assert_eq!(
         arena["contracts"][0],
-        json!({ "stage": "draft", "produces": ["draft-report"], "judged": false, "fanout": false })
+        json!({
+            "stage": "draft",
+            "produces": ["draft-report"],
+            "judged": false,
+            "fanout": false,
+            // Nothing is published at this gate: a template that declares no
+            // forge step says so, rather than leaving the reader to infer it.
+            "publishes": [],
+        })
     );
     assert!(
         templates
@@ -2996,6 +3096,319 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
         brief.1, work,
         "the reviewer's turn stands where the run worked, not in its subbot home"
     );
+}
+
+/// A stage's declared forge steps run at its gate (issue #292): the pull
+/// request before the work is reviewed, the reviewer's verdict on that pull
+/// request before the run walks past it — and a forge that refuses refuses the
+/// move rather than let the run pretend the gate happened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stage_publishes_its_declared_forge_steps_at_its_gate() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the gate holds", "the verdict lands"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the gate and its tests",
+            "content": "advance publishes before it moves.",
+        }),
+    )
+    .await;
+
+    // A forge that refuses: the move is refused with the forge's own reason,
+    // the run stays in `implement`, and the ledger records the attempt.
+    rig.forge.refuse_next("the forge is unreachable");
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    assert!(refusal.contains("`publish-pr` on stage `implement` was not published"), "{refusal}");
+    assert!(refusal.contains("unreachable"), "{refusal}");
+    let run = rig.store().resolve(&run_id).expect("the run");
+    assert_eq!(run.stage, "implement", "a refused gate does not move the run");
+    assert_eq!(run.publications.len(), 1);
+    assert_eq!(
+        (run.publications[0].step, run.publications[0].published),
+        (PublishStep::PullRequest, false)
+    );
+    assert!(run.publications[0].detail.contains("unreachable"));
+
+    // The retry publishes, and the move happens.
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review");
+    let rows = moved["run"]["publications"].as_array().expect("the trace");
+    assert_eq!(rows.len(), 2, "the refusal and the publication: {moved}");
+    let published = rows.last().expect("the row");
+    assert_eq!(published["step"], "publish-pr");
+    assert_eq!(published["stage"], "implement");
+    assert_eq!(published["published"], true);
+    assert_eq!(published["url"], "https://github.com/acme/zeron/pull/1");
+    assert_eq!(published["by"], chat, "whose move ran the step");
+    let request = rig.forge.requests().pop().expect("the pull request");
+    assert_eq!(request.step, PublishStep::PullRequest);
+    assert_eq!(request.stage, "implement");
+    // The body is the run's own record, not a summary of it.
+    assert!(request.body.contains("the gate holds"), "{}", request.body);
+    assert!(request.body.contains("`implementation-report`"), "{}", request.body);
+
+    // `review` declares `post-review`: the verdict the move consumes is posted
+    // to the pull request `publish-pr` opened, with the context it came from.
+    rig_verdict(&rig, &run_id, "loopBack", "the guard is not tested").await;
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "fix", "edge": "review-fix" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "fix");
+    let request = rig.forge.requests().pop().expect("the review");
+    assert_eq!(request.step, PublishStep::Review);
+    assert_eq!(request.stage, "review");
+    assert_eq!(
+        request.pull_request.as_deref(),
+        Some("https://github.com/acme/zeron/pull/1"),
+        "the review goes to the pull request the run published"
+    );
+    assert!(request.body.contains("`loopBack`"), "{}", request.body);
+    assert!(request.body.contains("the guard is not tested"), "{}", request.body);
+    let run = rig.store().resolve(&run_id).expect("the run");
+    let review = run.publications.last().expect("the review row");
+    assert_eq!((review.step, review.published), (PublishStep::Review, true));
+    assert!(
+        review
+            .url
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("https://github.com/acme/zeron/pull/1"),
+        "{review:?}"
+    );
+    assert_eq!(
+        review.verdict.as_deref(),
+        run.history.last().and_then(|step| step.verdict.as_deref()),
+        "the row names the verdict the move consumed"
+    );
+
+    // The gate is where the stage's own contract still binds: `fix` owes its
+    // report before the run goes back to review, and nothing was posted for a
+    // move that was refused.
+    let before = rig.forge.requests().len();
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "fix-review" }),
+    )
+    .await;
+    assert!(refusal.contains("fix-report"), "{refusal}");
+    assert_eq!(
+        rig.forge.requests().len(),
+        before,
+        "a move refused before the gate writes nothing to the forge"
+    );
+
+    // A fix round's commits reach the pull request (ADR 0061 §2): `fix` declares
+    // `publish-pr` too, so leaving it pushes the branch and adopts the pull
+    // request the first gate opened — the same URL, not a second one. Without
+    // this the second review and the merge proposal certify a tree the forge
+    // does not hold.
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "fix-report",
+            "summary": "the guard has a test",
+            "content": "added the test the first review asked for.",
+        }),
+    )
+    .await;
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "fix-review" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review");
+    let request = rig.forge.requests().pop().expect("the fix's push");
+    assert_eq!(request.step, PublishStep::PullRequest);
+    assert_eq!(request.stage, "fix", "the gate of the stage being left");
+    let run = rig.store().resolve(&run_id).expect("the run");
+    let published: Vec<&str> = run
+        .publications
+        .iter()
+        .filter(|row| row.step == PublishStep::PullRequest && row.published)
+        .filter_map(|row| row.url.as_deref())
+        .collect();
+    assert_eq!(
+        published,
+        ["https://github.com/acme/zeron/pull/1"; 2],
+        "one pull request, published at both gates: {run:?}"
+    );
+    assert_eq!(
+        run.publications
+            .iter()
+            .filter(|row| row.step == PublishStep::PullRequest && row.published)
+            .map(|row| row.stage.as_str())
+            .collect::<Vec<&str>>(),
+        ["implement", "fix"]
+    );
+
+    // The second review lands on that same pull request, and the run reaches
+    // the stage whose certification the person reads.
+    rig_verdict(&rig, &run_id, "advance", "the guard is tested now").await;
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "merge-proposal", "edge": "review-merge" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "merge-proposal");
+    let request = rig.forge.requests().pop().expect("the second review");
+    assert_eq!(request.step, PublishStep::Review);
+    assert_eq!(
+        request.pull_request.as_deref(),
+        Some("https://github.com/acme/zeron/pull/1"),
+        "the second verdict lands on the pull request the fix was pushed to"
+    );
+    assert!(request.body.contains("the guard is tested now"), "{}", request.body);
+}
+
+/// A run with nowhere to publish to is a legitimate run (issue #292, ADR 0061):
+/// the gate does not silently retire every non-repository task. `publish-pr`
+/// is skipped, the omission is a ledger row saying so (`skipped/no-repo`), and
+/// the stage still moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_with_no_forge_skips_its_publish_step_and_the_ledger_says_so() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the walk survives", "the omission is recorded"] }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "an investigation with no repository",
+            "content": "nothing to push: this task never becomes a pull request.",
+        }),
+    )
+    .await;
+
+    // The bundled template omits the policy on `implement`, and omitting it
+    // means `skip`: the state view says so before the gate is met.
+    let before = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(before["run"]["contract"]["publishes"][0]["step"], "publish-pr");
+    assert_eq!(
+        before["run"]["contract"]["publishes"][0]["onUnavailable"],
+        "skip",
+        "the bundled template omits the policy, which means skip"
+    );
+
+    rig.forge
+        .unavailable_next("this run names no checkout, so there is nowhere to publish from");
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "review", "edge": "implement-review" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review");
+    let skipped = moved["run"]["publications"]
+        .as_array()
+        .expect("the ledger's forge rows")
+        .last()
+        .expect("the skipped step");
+    assert_eq!(skipped["step"], "publish-pr");
+    assert_eq!(skipped["stage"], "implement");
+    assert_eq!(skipped["published"], false);
+    assert_eq!(skipped["skipped"], true, "the row says it was skipped: {skipped}");
+    assert_eq!(skipped["url"], json!(null));
+    let detail = skipped["detail"].as_str().unwrap_or_default();
+    assert!(detail.starts_with("skipped/no-repo"), "{detail}");
+    assert!(detail.contains("names no checkout"), "{detail}");
+    // The run walked on: nothing was published, so the row is provenance and
+    // not a cache a retry would read back.
+    assert_eq!(moved["run"]["publications"].as_array().map(Vec::len), Some(1));
+}
+
+/// The policy is the template's (issue #292, ADR 0061): `on_unavailable: fail`
+/// says the stage is not done until the forge has its copy, so a run with
+/// nowhere to publish to is refused — and the ledger records the attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_template_that_requires_the_forge_refuses_a_run_with_no_checkout() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template(
+        "ada",
+        "gated",
+        concat!(
+            "title: Gated\n",
+            "entry: draft\n",
+            "terminal: shipped\n",
+            // Nothing judged here: the person's word is not what this test is
+            // about, so the terminal move does not wait for it.
+            "mergeMode: auto\n",
+            "stages: [draft, shipped]\n",
+            "loops:\n",
+            "  - edge: draft-shipped\n",
+            "contracts:\n",
+            "  - stage: draft\n",
+            "    publishes:\n",
+            "      - step: publish-pr\n",
+            "        on_unavailable: fail\n",
+        ),
+        "# Gated\n\nNothing ships without a pull request.\n",
+    );
+    let tools = rig.tools(&chat);
+    call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "gated", "criteria": ["the forge has it"] }),
+    )
+    .await;
+
+    rig.forge
+        .unavailable_next("this run names no checkout, so there is nowhere to publish from");
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "shipped", "edge": "draft-shipped" }),
+    )
+    .await;
+    assert!(
+        refusal.contains("`publish-pr` on stage `draft` was not published"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("names no checkout"), "{refusal}");
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(state["run"]["stage"], "draft", "the refused move did not happen");
+    let row = state["run"]["publications"]
+        .as_array()
+        .expect("the ledger's forge rows")
+        .last()
+        .expect("the refused attempt");
+    assert_eq!(row["published"], false);
+    assert_eq!(row["skipped"], false, "fail is not a skip: {row}");
 }
 
 /// Issue #317: a repository URL is intake, not a conversation. The bot clones it
