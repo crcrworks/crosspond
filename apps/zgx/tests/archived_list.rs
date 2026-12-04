@@ -72,7 +72,7 @@ fn rows(app: &mut TestApp) -> Vec<(String, f32)> {
 fn a_reload_puts_the_page_back_with_the_same_rows_in_the_same_places() {
     let mut app = archived();
     app.host
-        .set_state("shell_settings_scroll", Value::Num(60000.))
+        .set_state("shell_settings_scroll", Value::Num(3000.))
         .unwrap();
     app.frames(10);
     let before = rows(&mut app);
@@ -113,7 +113,9 @@ fn a_rows_wash_runs_edge_to_edge_in_its_card() {
         .set_state("shell_settings_scroll", Value::Num(3000.))
         .unwrap();
     app.frames(10);
-    let (words, _) = rows(&mut app).into_iter().nth(3).expect("rows in view");
+    // (The window builds the rows the page shows, few or many: the last one
+    // stands in the viewport, where the pointer can reach it.)
+    let (words, _) = rows(&mut app).into_iter().last().expect("rows in view");
     let target = format!("#settings-page >> role:group \"{words}\"");
     let row = app.find(&target).expect("the row");
     let bounds = app.ui.scene.borrow().bounds(row);

@@ -20,20 +20,30 @@ fn the_sidebar_edge_shows_the_resize_cursor_and_a_row_the_hand() {
     app.ui.scene.borrow_mut().resize(1200., 800.);
     app.frames(60);
     let edge = app.find("shell-sidebar").expect("the sidebar");
+    // A row: the hand, as a button. (Taken at the point the row itself stands
+    // at, whatever the sidebar's rows have moved to.)
+    let at = app
+        .find("#shell-sidebar >> role:button \"Fix the build\"")
+        .expect("a sidebar row");
     let scene = app.ui.scene.borrow();
     let b = scene.visible_bounds(edge).expect("the sidebar shows");
+    let row_box = scene.visible_bounds(at).expect("the row shows");
     // Its edge: its last few points, down its whole height.
     for y in [b.y + 120., b.y + b.height / 2., b.y + b.height - 120.] {
         assert_eq!(app.ui.input.cursor_at(&scene, b.x + b.width - 3., y), Some(Cursor::ColResize), "at its edge, y {y}");
     }
-    // A row: the hand, as a button.
     let row = scene
-        .hit_test_all(100., 290.)
+        .hit_test_all(row_box.x + row_box.width / 2., row_box.y + row_box.height / 2.)
         .into_iter()
         .find_map(|id| scene.cursor_for(id))
         .expect("a sidebar row under the pointer");
     assert_eq!(row, Cursor::Pointer);
-    assert_eq!(app.ui.input.cursor_at(&scene, 100., 290.), Some(Cursor::Pointer));
+    assert_eq!(
+        app.ui
+            .input
+            .cursor_at(&scene, row_box.x + row_box.width / 2., row_box.y + row_box.height / 2.),
+        Some(Cursor::Pointer)
+    );
 }
 
 /// Every resize handle Crosspond v3 has shows its cursor under the pointer, a

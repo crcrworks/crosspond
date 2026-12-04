@@ -1140,14 +1140,18 @@ end
 -- child chats the task holds (a thread the read has not brought yet is the
 -- task's still, just without a row to draw).
 local function threads_of(t: TasksStore.Task): { BotThreadsStore.Thread }
+	local wanted: { [string]: boolean } = {}
+	for _, row in t.threads do
+		wanted[row.chat] = true
+	end
+	-- (The store keeps them creation-ascending: reversed, the thread made last
+	-- leads, as the Running card's own list does — a task's rows are read the
+	-- way its bot's are, not in the order they joined the task.)
 	local rows = BotThreadsStore.of(t.chat)
 	local out: { BotThreadsStore.Thread } = {}
-	for i = #t.threads, 1, -1 do
-		for _, r in rows do
-			if r.chat == t.threads[i].chat then
-				table.insert(out, r)
-				break
-			end
+	for i = #rows, 1, -1 do
+		if wanted[rows[i].chat] then
+			table.insert(out, rows[i])
 		end
 	end
 	return out

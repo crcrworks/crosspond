@@ -311,12 +311,15 @@ fn the_pane_groups_its_parts_into_cards() {
         archive.y >= automations.y + automations.height,
         "the archive runs into the automations card: {automations:?} / {archive:?}"
     );
-    // What each holds is inside it: the threads' rows in the running card,
-    // a quiet line in the empty automations card.
+    // What each holds is inside it: a task's threads under its task, in the
+    // tasks card (the fixture's open threads do a task's work, so they are
+    // that task's rows, not loose ones in Running — issue #117), and a quiet
+    // line in the empty automations card.
+    let tasks = app.bounds("#panel-bot-info-tasks-card");
     let thread = app.bounds("#bot-info-thread-bt1");
     assert!(
-        thread.y >= running.y && thread.y + thread.height <= running.y + running.height + 1.,
-        "a thread's row stands outside the running card: {thread:?} in {running:?}"
+        thread.y >= tasks.y && thread.y + thread.height <= tasks.y + tasks.height + 1.,
+        "a task's thread stands outside the tasks card: {thread:?} in {tasks:?}"
     );
     let quiet = app.bounds("#panel-bot-info-automations-empty");
     assert!(
