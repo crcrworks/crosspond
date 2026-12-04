@@ -37,6 +37,7 @@ use zeron_proto::workflow::{
     WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 
+
 /// How many stage transitions one run's history keeps (the audit trail a
 /// sidepane shows; older ones fall off the front).
 const KEEP_STEPS: usize = 100;
@@ -81,7 +82,10 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// A stage's contract, a counted loop edge and the template itself are
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
-pub use zeron_proto::workflow::{MergeMode, StageContract, WorkflowLoop, WorkflowTemplate};
+pub use zeron_proto::workflow::{
+    MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop, WorkflowTemplate,
+    WorkflowTransition,
+};
 
 /// The bundled `development` procedure, as data: the bot reads it with the
 /// `workflow_skill` tool (or straight from this crate).
@@ -132,6 +136,51 @@ pub fn development_template() -> WorkflowTemplate {
             WorkflowLoop {
                 edge: "merge-done".to_string(),
                 limit: None,
+            },
+        ],
+        // Where the engine walks the run itself (issue #301): the template
+        // declares each transition, and the engine takes it when its trigger
+        // happens, so the happy path costs the run's chat no turn. `deliverables`
+        // is the handover (`implement` and `fix` hand over, then move), `advance`
+        // and `loopBack` are the judgment's two answers. A move a declared
+        // transition cannot make — a capped loop, a `confirm` merge without the
+        // person's verdict — is the exception the run's chat is woken about.
+        transitions: vec![
+            WorkflowTransition {
+                from: "implement".to_string(),
+                on: TransitionOn::Deliverables,
+                to: "review".to_string(),
+                edge: Some("implement-review".to_string()),
+            },
+            WorkflowTransition {
+                from: "review".to_string(),
+                on: TransitionOn::Advance,
+                to: "merge-proposal".to_string(),
+                edge: Some("review-merge".to_string()),
+            },
+            WorkflowTransition {
+                from: "review".to_string(),
+                on: TransitionOn::LoopBack,
+                to: "fix".to_string(),
+                edge: Some("review-fix".to_string()),
+            },
+            WorkflowTransition {
+                from: "fix".to_string(),
+                on: TransitionOn::Deliverables,
+                to: "review".to_string(),
+                edge: Some("fix-review".to_string()),
+            },
+            WorkflowTransition {
+                from: "merge-proposal".to_string(),
+                on: TransitionOn::Advance,
+                to: "done".to_string(),
+                edge: Some("merge-done".to_string()),
+            },
+            WorkflowTransition {
+                from: "merge-proposal".to_string(),
+                on: TransitionOn::LoopBack,
+                to: "fix".to_string(),
+                edge: Some("review-fix".to_string()),
             },
         ],
         // The deliverables are the handover between stages; the judgements are
@@ -271,6 +320,7 @@ struct RawTemplate {
     merge_mode: Option<MergeMode>,
     loops: Vec<RawLoop>,
     contracts: Vec<RawContract>,
+    transitions: Vec<RawTransition>,
     skill: Option<String>,
 }
 
@@ -282,6 +332,18 @@ struct RawTemplate {
 struct RawLoop {
     edge: String,
     limit: Option<u32>,
+}
+
+/// One declared transition as the file spells it (issue #301), strict for the
+/// same reason: a misspelled trigger in a person's template has to be a load
+/// error, not a step the engine silently never takes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct RawTransition {
+    from: String,
+    on: String,
+    to: String,
+    edge: Option<String>,
 }
 
 /// One stage contract as the file spells it, for the same reason.
@@ -507,6 +569,32 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
                 fanout: contract.fanout,
             })
             .collect(),
+        transitions: raw
+            .transitions
+            .into_iter()
+            .enumerate()
+            .map(|(index, step)| {
+                let on = TransitionOn::parse(&step.on).ok_or_else(|| {
+                    format!(
+                        "`{id}` declares transition {} with `on: {}`: use `deliverables` (the \
+                         stage's deliverables are in), `advance` or `loopBack` (the verdict)",
+                        index + 1,
+                        step.on.trim()
+                    )
+                })?;
+                Ok(WorkflowTransition {
+                    from: step.from.trim().to_string(),
+                    on,
+                    to: step.to.trim().to_string(),
+                    edge: step
+                        .edge
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|edge| !edge.is_empty())
+                        .map(str::to_string),
+                })
+            })
+            .collect::<Result<Vec<WorkflowTransition>, String>>()?,
     };
     validate_template(&template)?;
     // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
@@ -610,6 +698,48 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                  stages are {}",
                 looped.edge,
                 template.stages.join(", ")
+            ));
+        }
+    }
+    // Transitions the engine takes itself (issue #301): every one has to name
+    // stages the template declares and an edge it counts, and a stage may
+    // declare one transition per trigger — two would be a machine with two next
+    // steps and no rule to pick one, which is a graph this layer does not walk.
+    for (index, step) in template.transitions.iter().enumerate() {
+        if !template.knows(&step.from) {
+            return Err(format!(
+                "`{id}` declares a transition from `{}` and does not declare that stage: its \
+                 stages are {}",
+                step.from,
+                template.stages.join(", ")
+            ));
+        }
+        if !template.knows(&step.to) {
+            return Err(format!(
+                "`{id}` declares a transition to `{}` and does not declare that stage: its \
+                 stages are {}",
+                step.to,
+                template.stages.join(", ")
+            ));
+        }
+        if template.transitions[..index]
+            .iter()
+            .any(|other| other.on == step.on && other.from.eq_ignore_ascii_case(&step.from))
+        {
+            return Err(format!(
+                "`{id}` declares two `{}` transitions out of `{}`: a trigger has one next stage",
+                step.on.as_str(),
+                step.from
+            ));
+        }
+        if let Some(edge) = step.edge.as_deref()
+            && !template.knows_edge(edge)
+        {
+            return Err(format!(
+                "`{id}` names `{edge}` on a transition out of `{}`, which is not an edge it \
+                 counts: its edges are {}",
+                step.from,
+                template.edges().join(", ")
             ));
         }
     }
@@ -999,6 +1129,7 @@ impl WorkflowStore {
                 verdicts: Vec::new(),
                 threads,
                 fanouts: Vec::new(),
+                attention: None,
                 created_at: now,
                 updated_at: now,
             };
@@ -1306,8 +1437,8 @@ impl WorkflowStore {
                 if run.chat_id.as_deref() == Some(thread) {
                     return Err(format!(
                         "the context that did this work cannot judge it: run {} is walked by \
-                         chat {thread} — the judgment has to come from its reviewer thread \
-                         (`workflow_review` starts one)",
+                         chat {thread} — the judgment has to come from its reviewer thread, \
+                         which the engine opens when the stage's deliverables are in",
                         run.id
                     ));
                 }
@@ -1319,9 +1450,10 @@ impl WorkflowStore {
                 let role = REVIEWER_ROLE;
                 let Some(reviewer) = run.thread(role) else {
                     return Err(format!(
-                        "run {} has no `{role}` thread recorded: start the reviewer thread with \
-                         `workflow_review` — a verdict counts only from the thread the run says \
-                         reviews it, and a stage does not move on a claim",
+                        "run {} has no `{role}` thread recorded: it is opened for a judged \
+                         stage once the stage's deliverables are in — a verdict counts only from \
+                         the thread the run says reviews it, and a stage does not move on a \
+                         claim",
                         run.id
                     ));
                 };
@@ -1410,7 +1542,7 @@ impl WorkflowStore {
     /// name when the stage declares no judgment, when the chat is the run's own
     /// work thread, and when a different reviewer thread is already recorded.
     /// (A missing deliverable or an unspent verdict is refused before this is
-    /// called, by `workflow_review`.)
+    /// called, by the engine's own review opening.)
     pub fn begin_review(
         &self,
         id: &str,
@@ -2057,6 +2189,36 @@ impl WorkflowStore {
             .unwrap_or_else(|| PathBuf::from("workflow-artifacts"))
     }
 
+    /// Write down that the run's own chat was woken about an exception (issue
+    /// #301): the row is durable, so a restart does not say the same thing
+    /// twice and a reader can see the run is waiting on somebody rather than
+    /// stalled. The refusal is kept in its own words.
+    pub fn note_attention(
+        &self,
+        id: &str,
+        stage: &str,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let stage = stage.trim().to_string();
+        let reason: String = reason.trim().chars().take(2_000).collect();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            run.attention = Some(WorkflowAttention {
+                stage,
+                reason,
+                at: now,
+            });
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
     /// Record a stage transition: the run moves to `to`, the edge it crossed
     /// (when it named one) is counted up, and the step joins the history.
     pub fn advance(
@@ -2171,8 +2333,9 @@ impl WorkflowStore {
                 let Some(verdict) = run.unspent_verdict(&run.stage).cloned() else {
                     return Err(format!(
                         "stage `{}` needs a judgment verdict before it can move and has none: \
-                         the context that did the work cannot judge it — start the reviewer \
-                         thread with `workflow_review` and let it record `workflow_verdict`",
+                         the context that did the work cannot judge it — the engine opens the \
+                         reviewer thread when the stage's deliverables are in, and that thread \
+                         records `workflow_verdict`",
                         run.stage
                     ));
                 };
@@ -2259,6 +2422,10 @@ impl WorkflowStore {
                 run.loops.insert(edge.to_string(), count.saturating_add(1));
             }
             run.stage = stage.to_string();
+            // The exception the parent was woken about belonged to the stage the
+            // run just left: a move is the answer, so a later visit raises its
+            // own (issue #301).
+            run.attention = None;
             run.history.push(WorkflowStep {
                 from: Some(from),
                 to: stage.to_string(),
@@ -2567,7 +2734,7 @@ mod tests {
             .advance(&run.id, "fix", Some("review-fix"), None, now)
             .unwrap_err();
         assert!(refused.contains("needs a judgment verdict"), "{refused}");
-        assert!(refused.contains("workflow_review"), "{refused}");
+        assert!(refused.contains("reviewer thread"), "{refused}");
         let unchanged = store.get(&run.id).unwrap();
         assert_eq!(unchanged.stage, "review");
         assert_eq!(unchanged.loop_count("review-fix"), 3);
@@ -2968,8 +3135,13 @@ mod tests {
         // that satisfy them, so the markdown and the ledger cannot drift apart
         // without a test saying so.
         assert!(skill.contains("workflow_artifact"));
-        assert!(skill.contains("workflow_review"));
         assert!(skill.contains("workflow_verdict"));
+        // Issue #301: the procedure no longer asks the bot to open the review —
+        // the engine does, when the stage's deliverables are in.
+        assert!(
+            !skill.contains("`workflow_review`"),
+            "the procedure still tells the bot to open the review itself"
+        );
         for contract in &template.contracts {
             assert!(
                 skill.contains(contract.stage.as_str()),
@@ -3062,6 +3234,61 @@ skill: procedure.md
     /// `confirm`, and an unknown word is a load error rather than a template
     /// that silently means something else.
     #[test]
+    /// Issue #301: a template the bot wrote declares the same transitions the
+    /// bundled one does, and a misspelled trigger is a load error naming the
+    /// valid ones rather than a step the engine silently never takes.
+    #[test]
+    fn a_bot_home_template_declares_its_transitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let file = |name: &str, on: &str| {
+            std::fs::write(
+                workflows.join(name),
+                format!(
+                    "title: T\nentry: draft\nterminal: shipped\n\
+                     stages: [draft, audit, shipped]\n\
+                     contracts:\n  - stage: draft\n    produces: [draft-report]\n\
+                     loops:\n  - edge: draft-audit\n\
+                     transitions:\n\
+                     \x20 - from: draft\n    on: {on}\n    to: audit\n    edge: draft-audit\n"
+                ),
+            )
+            .unwrap();
+        };
+        file("carried.yaml", "deliverables");
+        file("mangled.yaml", "whenever");
+        file("unknown-edge.yaml", "deliverables");
+        std::fs::write(
+            workflows.join("unknown-edge.yaml"),
+            "title: T\nentry: draft\nterminal: shipped\n\
+             stages: [draft, audit, shipped]\n\
+             loops:\n  - edge: draft-audit\n\
+             transitions:\n  - from: draft\n    on: deliverables\n    to: audit\n    edge: draft-shipped\n",
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let template = &library.get("carried").expect("it loads").template;
+        let step = template
+            .transition("draft", TransitionOn::Deliverables)
+            .expect("the declared step");
+        assert_eq!(step.to, "audit");
+        assert_eq!(step.edge.as_deref(), Some("draft-audit"));
+        // The same declaration is what `nextStages` reads: an entry stage with a
+        // declared step no longer offers every other stage.
+        assert_eq!(template.next_stages("draft"), vec!["audit".to_string()]);
+        let rejected = library.rejection("mangled").expect("the unknown trigger");
+        assert!(rejected.error.contains("whenever"), "{}", rejected.error);
+        assert!(rejected.error.contains("deliverables"), "{}", rejected.error);
+        assert!(rejected.error.contains("advance"), "{}", rejected.error);
+        let rejected = library.rejection("unknown-edge").expect("the uncounted edge");
+        assert!(
+            rejected.error.contains("draft-shipped"),
+            "{}",
+            rejected.error
+        );
+    }
+
     fn a_bot_home_template_declares_who_says_done() {
         let dir = tempfile::tempdir().unwrap();
         let workflows = dir.path().join(WORKFLOWS_DIR);
@@ -3240,6 +3467,46 @@ skill: procedure.md
             refused(|t| t.contracts[0].produces = vec![String::new()])
                 .contains("unnamed deliverable")
         );
+        // Declared transitions (issue #301): the engine takes them without a
+        // bot to notice a typo, so a step that names a stage or an edge that does
+        // not exist is refused when the template loads rather than when it is
+        // walked.
+        assert!(
+            refused(|t| t.transitions.push(WorkflowTransition {
+                from: "nowhere".into(),
+                on: TransitionOn::Advance,
+                to: "done".into(),
+                edge: None,
+            }))
+            .contains("`nowhere`")
+        );
+        assert!(
+            refused(|t| t.transitions.push(WorkflowTransition {
+                from: "review".into(),
+                on: TransitionOn::Advance,
+                to: "later".into(),
+                edge: None,
+            }))
+            .contains("`later`")
+        );
+        assert!(
+            refused(|t| t.transitions.push(WorkflowTransition {
+                from: "merge-proposal".into(),
+                on: TransitionOn::Advance,
+                to: "done".into(),
+                edge: None,
+            }))
+            .contains("two `advance` transitions")
+        );
+        assert!(
+            refused(|t| t.transitions.push(WorkflowTransition {
+                from: "review".into(),
+                on: TransitionOn::Deliverables,
+                to: "fix".into(),
+                edge: Some("review-nowhere".into()),
+            }))
+            .contains("review-nowhere")
+        );
         // The bundled template passes the same rules it imposes on a file — an
         // edge's halves may be the skill's short word (`review-merge` is
         // `review` → `merge-proposal`), so enforcing "the endpoints exist" does
@@ -3258,6 +3525,53 @@ skill: procedure.md
             "{:?}",
             validate_template(&template)
         );
+    }
+
+    /// Issue #301: the step the engine could not take is the run's, not the
+    /// caller's — it is written down, survives a restart, and is cleared by the
+    /// move that finally happens.
+    #[test]
+    fn a_refused_step_is_recorded_on_the_run_until_it_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let mut run = step(&store, &run, "review", Some("implement-review"), now);
+        assert!(run.attention.is_none(), "a fresh stage has nothing waiting");
+        // The engine's step is refused (the stage is judged and has no verdict),
+        // and the reason is kept with the stage it happened in.
+        let reason = "the loop `review-fix` is exhausted after 3 rounds";
+        let noted = store.note_attention(&run.id, &run.stage, reason, now).unwrap();
+        let attention = noted.attention_at("review").expect("the attention is recorded");
+        assert_eq!(attention.reason, reason);
+        assert_eq!(attention.stage, "review");
+        // It is a row in `workflows.json`, not a wake: reading the ledger again
+        // in a new process finds it.
+        let reopened = WorkflowStore::open(dir.path());
+        assert_eq!(
+            reopened
+                .get(&run.id)
+                .unwrap()
+                .attention_at("review")
+                .map(|row| row.reason.clone()),
+            Some(reason.to_string())
+        );
+        // Someone retries with an over-long reason: it is trimmed to the size a
+        // row may hold rather than written whole.
+        let long = "x".repeat(4_000);
+        let noted = store.note_attention(&run.id, "review", &format!("  {long}  "), now).unwrap();
+        let attention = noted.attention_at("review").expect("recorded");
+        assert_eq!(attention.reason.len(), 2_000);
+        assert!(!attention.reason.starts_with(' '), "the reason is trimmed");
+        // The move the engine finally takes clears it: the exception described
+        // the stage the run has left.
+        run = step(&store, &run, "fix", Some("review-fix"), now);
+        assert!(
+            run.attention.is_none(),
+            "a run that moved is not still waiting: {run:?}"
+        );
+        // A page that is not a run is refused by name, not by panic.
+        assert!(store.note_attention("workflow-nope", "review", reason, now).is_err());
     }
 
     #[test]
@@ -3328,7 +3642,7 @@ skill: procedure.md
             .advance(&run.id, "fix", Some("review-fix"), None, now)
             .unwrap_err();
         assert!(refused.contains("needs a judgment verdict"), "{refused}");
-        assert!(refused.contains("workflow_review"), "{refused}");
+        assert!(refused.contains("reviewer thread"), "{refused}");
         // The context that did the work cannot produce it — not by instruction,
         // by identity.
         let refused = store

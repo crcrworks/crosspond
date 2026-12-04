@@ -1036,6 +1036,26 @@ move.
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.
+- **The engine takes the declared transition** (ADR 0060, issue #301). The
+  template declares `transitions: [{from, on, to, edge?}]` with three triggers —
+  `deliverables` (the stage handed over everything its contract produces),
+  `advance` (its judgment passed) and `loopBack` — and the engine executes the
+  one a write fires: `workflow_artifact`, `workflow_verdict` and a fan-out join
+  each record their row and then step the run, so the bot's context holds the
+  work and not the walk. A judged stage whose evidence is complete gets its
+  reviewer thread opened and briefed by the engine, and a transition that lands
+  the run in a stage wakes that run's own chat with it — the stage, the visit,
+  the verdict that sent it there and what it hands over — once, not once per
+  boot. The reply carries `transition: {stage, from, edge, reviewOpened,
+  wokeChat, waiting}`, so a caller reads the position instead of asking again. A
+  step the ledger refuses (a capped loop, the `confirm` merge that waits for the
+  person, an escalated verdict) is recorded as the run's `attention` in
+  `workflows.json` rather than failing the write that made it possible, and
+  `advance` clears it when the run finally moves; an `advance` for a step the
+  engine already took is answered with the run and `alreadyMoved`, as long as it
+  names the edge that was crossed. Transitions are validated at load — declared
+  stages, a counted edge, one next stage per trigger — and a template that
+  declares none is walked by its bot, as every template was before the field.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the

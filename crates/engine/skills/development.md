@@ -1,11 +1,16 @@
 # Development workflow
 
 A procedure for one task of code work: implement, review, fix, propose the merge.
-The **engine keeps your position**; you keep the work. Never hold the stage, the
-fix round or the acceptance criteria in your head over a restart — read them
-back with `workflow_state` and record every move with `advance`. If a call is
-refused, the refusal names the reason: read it and correct the call, do not work
-around it.
+The **engine keeps your position and walks the stages**; you keep the work. The
+template declares each stage's transition, so the engine moves the run when a
+stage's deliverables land, opens the reviewer for a judged stage, and sends you
+back to `fix` on a `loopBack`. You do not narrate the walk: record what the
+stage hands over, and read the position back with `workflow_state` rather than
+holding the stage, the fix round or the acceptance criteria in your head over a
+restart. The engine wakes you only when a step is yours — a loop at its cap, an
+escalated verdict, a decision that belongs to the person — and the wake says
+what the ledger refused. If a call is refused, the refusal names the reason:
+read it and correct the call, do not work around it.
 
 Stages: `implement` → `review` → `fix` (loop) → `merge-proposal` → `done`.
 
@@ -20,11 +25,13 @@ no release is needed to run a new method.
 
 Two stages are **judged**: `review` and `merge-proposal`. Their move needs a
 verdict from a context that did not do the work — the reviewer subbot's thread
-of this task, opened with `workflow_review`, read-only, with the frozen criteria
-and your deliverables in hand. That thread records the verdict with
-`workflow_verdict` and writes nothing else. You cannot judge your own stage: the
-engine refuses a verdict from the chat walking the run, and this chat is not
-offered the verdict tool at all — identity, not an obstacle to work around.
+of this task, read-only, with the frozen criteria and your deliverables in hand.
+The engine opens that thread and briefs it as soon as the judged stage's
+deliverables are recorded, so it is already reading while you stop; you do not
+open it. That thread records the verdict with `workflow_verdict` and writes
+nothing else. You cannot judge your own stage: the engine refuses a verdict from
+the chat walking the run, and this chat is not offered the verdict tool at all —
+identity, not an obstacle to work around.
 
 Each stage declares what it hands over. A stage does not move while one of its
 deliverables is missing: the refusal names the one it is owed, and
@@ -134,27 +141,25 @@ record the deliverable with `workflow_artifact`:
   check is not a report;
 - `summary`: one line.
 
-Then `advance` to `review` with `edge: "implement-review"` and a `note` that says
-in one line what you did. The move is refused while `implementation-report` is
-missing, so this is not a formality: the next stage reads the artifact, and so
-does the judge.
+Recording it is the handover: the engine moves the run to `review` on the
+`implement-review` edge and opens the review. This is not a formality — the next
+stage reads the artifact, and so does the judge.
 
 ## 3. `review` — open the reviewer's thread, do not give the verdict
 
-`review` declares no deliverable of its own and is judged. Your part is to ask
-for the review and to act on it:
+`review` declares no deliverable of its own and is judged. The engine opens the
+reviewer's thread for it and briefs it with the frozen criteria and the
+artifacts above — never your transcript — and the verdict moves the run: an
+`advance` to `merge-proposal`, a `loopBack` to `fix`. Your part is to read what
+came back and do the next stage's work:
 
-- `workflow_review` opens this stage's review thread: the reviewer subbot's own
-  chat of this task, read-only, a child of this one, handed the frozen criteria
-  and the artifacts above as its evidence — never your transcript. It waits for
-  the verdict and returns it — `advance`, `loopBack` or `escalate` — with the
-  reason the reviewer wrote. `subbot` names the reviewer (id, id prefix or
-  name); omitted resolves the role: a subbot named `reviewer`, and this bot's
-  `worker` when it has none. The thread persists across this task's review
-  rounds, so the review that checks your fix is the one that found the problem:
-  the next round, and `merge-proposal`, are briefed into that same thread — ask
-  `workflow_review` again rather than starting another. Its memory is the
-  thread's context for this task, not a subbot memory carried between tasks.
+- The reviewer thread is the reviewer subbot's own chat of this task, read-only,
+  a child of this one. The thread persists across this task's review rounds, so
+  the review that checks your fix is the one that found the problem: the next
+  round, and `merge-proposal`, are briefed into that same thread rather than a
+  new one. Its memory is the thread's context for this task, not a subbot memory
+  carried between tasks. You do not ask for the review and cannot open it twice:
+  the engine has already done it.
 - You cannot give the verdict yourself: this thread is the implementer's, and
   the engine accepts a verdict only from the run's recorded review thread. That
   is identity, not etiquette — do not look for a way around it.
@@ -166,15 +171,15 @@ for the review and to act on it:
   Read the rows back with `workflow_state` → `verdicts`; a `loopBack` whose
   scores name three failing criteria is three concrete items for `fix`, not a
   sentence.
-- On `advance`: `advance` to `merge-proposal` with `edge: "review-merge"` and a
-  `note` that carries the reviewer's reason in one line. The verdict is spent by
-  that move.
-- On `loopBack`: `advance` to `fix` with `edge: "review-fix"` and a `note` that
-  lists the findings as concrete, checkable items — the reviewer's reason and
-  its scored criteria are what the next round is for. A criterion that scored
-  below full is a finding even when the reason is one line.
+- On `advance`: the engine has already moved the run to `merge-proposal`. Read
+  the reviewer's reason and its scores, and write the proposal §5 asks for.
+- On `loopBack`: the engine has already sent the run to `fix`, and the wake it
+  gives you carries the reviewer's reason and scored criteria. Those are the
+  findings for the next round: a criterion that scored below full is a finding
+  even when the reason is one line.
 - On `escalate`: the review could not be made here, or the person has to
-  decide. Do not move the run and do not guess: say what needs deciding and ask.
+  decide. The run does not move and the engine wakes you about it: say what
+  needs deciding and ask. Do not guess and do not move the run.
 
 **At most three fix rounds** (`review-fix` traversals). The engine counts them,
 `workflow_state` reports the count and whether the limit is reached, and a fourth
@@ -238,10 +243,10 @@ the repository asks for, then record the deliverable with `workflow_artifact`:
   real finding, with the evidence for that;
 - `summary`: one line.
 
-Then `advance` back to `review` with `edge: "fix-review"`. The move is refused
-while `fix-report` is missing, and the next judgment reads that report against
-the last one: a round that fixes nothing and says so honestly is better than one
-that reports progress it did not make.
+Recording it is the handover: the engine moves the run back to `review` on the
+`fix-review` edge and briefs the same reviewer for the new round. The next
+judgment reads that report against the last one: a round that fixes nothing and
+says so honestly is better than one that reports progress it did not make.
 
 ## 5. `merge-proposal` — hand over `merge-proposal`, then ask again
 
@@ -254,28 +259,29 @@ was verified (commands and their result), what remains uncertain, and the links
 - `summary`: one line.
 
 Do not merge anything yourself, and do not describe the proposal as already
-agreed. `merge-proposal` is judged too: `workflow_review` (the same reviewer
-thread, so it remembers the round it already read), wait for the verdict. On
-`advance` the reviewer has passed the proposal, but the run still does not move
-on its own: §6 is the person's word. On `loopBack`, the proposal
-is not ready — fix what the reviewer names (a `fix` round through `review`, with
-`fix-report` and its own review) or, when the person's decision is what is
-missing, `escalate` is the honest verdict and the walk stops there.
+agreed. `merge-proposal` is judged too: recording the proposal is what opens its
+review, in the same reviewer thread, so it remembers the round it already read.
+On `advance` the reviewer has passed the proposal, but the run still does not
+move on its own: §6 is the person's word, and the engine waits for it. On
+`loopBack`, the proposal is not ready — the engine sends the run back to `fix`
+for another round through `review`, with `fix-report` and its own review — or,
+when the person's decision is what is missing, `escalate` is the honest verdict
+and the walk stops there.
 
 ## 6. `done` — on the person's word
 
 The `development` workflow is `mergeMode: confirm`, and the engine keeps that
-sentence: `advance` to `done` with `edge: "merge-done"` is **refused** until a
-verdict the person recorded is on the run for `merge-proposal`. The reviewer's
-`advance` certifies the proposal; it does not say the task is finished. So ask
-the person to decide — that they merged it, or that the work is done — and the
-verdict is recorded from the app (`RecordWorkflowVerdict`, which records it as
-`judge: "person"`); your own note, or a second reviewer verdict, is not that
-word, and waiting for it is not a step you can skip. Then `advance` to `done`
-with `edge: "merge-done"`. A template that says `mergeMode: auto` finishes on
-the reviewer's verdict alone — read the mode from `workflow_skill` rather than
-assuming this one, and never move to `done` in either mode without what the mode
-names being on the run.
+sentence: it does not move to `done` until a verdict the person recorded is on
+the run for `merge-proposal`. The reviewer's `advance` certifies the proposal;
+it does not say the task is finished. So ask the person to decide — that they
+merged it, or that the work is done — and the verdict is recorded from the app
+(`RecordWorkflowVerdict`, which records it as `judge: "person"`); your own note,
+or a second reviewer verdict, is not that word, and waiting for it is not a step
+you can skip. When the person's verdict lands the engine takes the `merge-done`
+step itself. A template that says `mergeMode: auto` finishes on the reviewer's
+verdict alone — read the mode from `workflow_skill` rather than assuming this
+one, and never claim the run is done in either mode without what the mode names
+being on the run.
 
 `done` is terminal: the engine refuses any further advance, and the run stays as
 the record of how the task went — every artifact it handed over, every verdict
@@ -284,6 +290,12 @@ it was given, and the person's word that ended it.
 ## Rules the engine enforces (so you do not have to)
 
 - The stage is one the workflow declares; a run in `done` does not move again.
+- The template declares each transition (`deliverables`, `advance`, `loopBack`),
+  and the engine takes the declared step itself. A step the ledger refuses — a
+  fix loop past its cap, a `confirm` merge without the person's verdict — is
+  recorded on the run as an exception (`workflow_state` → `attention`) and the
+  engine wakes this chat about it once. That wake is the sign the step is yours;
+  nothing else needs a move from you.
 - A stage does not move while a deliverable it declares is missing; the refusal
   names the artifact. A name the stage does not declare is refused by name, so a
   deliverable cannot be invented halfway through.
