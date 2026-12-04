@@ -368,9 +368,8 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         super::WORKFLOW_STATE => {
             "Where this task stands in its workflow: the stage, its history, loop counts and the \
              frozen criteria. `action` `get` (default) reads it; `start` opens a run — `workflow` \
-             (default `development`), the person's `criteria`, a `task` name (default this chat) and \
-             a `note`. A chat that holds no task is answered with where one is walked — a bot's \
-             task, its conversation's `start_task`, the thread it starts — and `start` there is \
+             (default `development`), the person's `criteria`, a `task` (default this chat) and a \
+             `note`. A chat that holds no task is told where one is walked, and `start` there is \
              refused."
         }
         super::WORKFLOW_FANOUT => {
