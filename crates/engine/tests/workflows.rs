@@ -35,6 +35,9 @@ use zeron_rpc::methods;
 /// finding on this issue): this harness reads the session's own marker.
 struct Recorder {
     runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>,
+    /// Every prompt with the working directory its request carried (issue
+    /// #297): where a thread actually runs, not only what it was told.
+    cwds: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 #[async_trait]
@@ -95,6 +98,10 @@ impl Harness for Recorder {
             .lock()
             .unwrap()
             .push((request.prompt.clone(), env));
+        self.cwds
+            .lock()
+            .unwrap()
+            .push((request.prompt.clone(), request.cwd.clone()));
         let events = vec![
             Ok(AgentEvent::TextDelta {
                 text: "done: the bot's answer".into(),
@@ -116,6 +123,8 @@ struct Rig {
     /// `<root>/bots/<id>` (issue #145).
     root: std::path::PathBuf,
     runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>,
+    /// Every prompt with the working directory it ran in (issue #297).
+    cwds: Arc<Mutex<Vec<(String, String)>>>,
     /// Kept alive for a rig that made its own directory; `None` for one on a
     /// directory the test owns (the same profile booted twice).
     _dir: Option<TempDir>,
@@ -136,9 +145,11 @@ impl Rig {
     fn at(path: &std::path::Path) -> Self {
         std::fs::create_dir_all(path).ok();
         let runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>> = Arc::default();
+        let cwds: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let registry = HarnessRegistry::new();
         registry.register(Arc::new(Recorder {
             runs: runs.clone(),
+            cwds: cwds.clone(),
         }));
         let core = EngineCore::assemble(path, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
@@ -165,6 +176,7 @@ impl Rig {
             core,
             root: path.to_path_buf(),
             runs,
+            cwds,
             _dir: None,
         }
     }
@@ -267,6 +279,11 @@ impl Rig {
     /// Every run the harness started, with the MCP environment it was given.
     fn runs(&self) -> Vec<(String, BTreeMap<String, String>)> {
         self.runs.lock().unwrap().clone()
+    }
+
+    /// Every run the harness started, with the working directory it ran in.
+    fn cwds(&self) -> Vec<(String, String)> {
+        self.cwds.lock().unwrap().clone()
     }
 
     async fn wait_for(&self, what: &str, mut ready: impl FnMut(&Rig) -> bool) {
@@ -2812,8 +2829,33 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     )
     .await;
 
+    // A real reviewer: a subbot of its own, so its home is a folder of its own
+    // and ADR 0046 would put its turn there — the run's checkout has to outrank
+    // that (issue #297).
+    rig.core
+        .workspace
+        .upsert_subbot(&zeron_proto::Subbot {
+            id: "reviewer".into(),
+            name: "Reviewer".into(),
+            scope: zeron_proto::SubbotScope::Own,
+            owner_bot_id: Some("ada".into()),
+            device_id: rig.core.device_id.clone(),
+            home: None,
+            model: Default::default(),
+            memory: zeron_proto::SubbotMemory::Off,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_only: true,
+            done_at: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+        })
+        .expect("a reviewer subbot");
     let begun = rig
-        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .rpc(
+            methods::START_WORKFLOW_REVIEW,
+            json!({ "run": run_id, "subbot": "reviewer" }),
+        )
         .await
         .expect("startWorkflowReview");
     let review_chat = begun["thread"]["chatId"]
@@ -2831,5 +2873,22 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
         row.cwd.as_deref(),
         Some(work),
         "the reviewer reads the run's checkout, not the work chat's home"
+    );
+    // And it runs there: the brief reaches the harness in the run's checkout,
+    // not in the subbot's home, which is where a subbot's thread would stand.
+    rig.wait_for("the reviewer's brief was dispatched", |rig| {
+        rig.cwds()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("the reviewer can read the change"))
+    })
+    .await;
+    let brief = rig
+        .cwds()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("the reviewer can read the change"))
+        .expect("the reviewer's brief");
+    assert_eq!(
+        brief.1, work,
+        "the reviewer's turn stands where the run worked, not in its subbot home"
     );
 }

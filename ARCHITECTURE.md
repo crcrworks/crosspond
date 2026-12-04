@@ -234,8 +234,10 @@ a non-`worker` subbot runs in its own home with its own instructions (its
 memory (memory writes route by actor — `DocHost::run_bot` is what the prompt,
 the sessions' capability check and `memory_search` read), and its own model
 configuration, so a spawn names no model beside it: a `model` parameter is
-refused by name, pointing at the subbot's own configuration (ADR 0054). A
-subbot's home
+refused by name, pointing at the subbot's own configuration (ADR 0054). A thread
+of a workflow run is the exception: it stands where the run works (ADR 0057), so
+a reviewer reads the checkout the work was done in, while its identity, skills
+and memory are still read from its home by path. A subbot's home
 is made on its own device, and a thread placed elsewhere is refused by name.
 `readOnly` is enforced, not stored: the child chat is born with
 `SandboxLevel::ReadOnly` as its config *and* every dispatch clamps the run
@@ -912,8 +914,9 @@ move.
   verdict given as one line stays valid — and a malformed row (no criterion,
   neither `pass` nor `score`, a score above 100) is refused by name.
   `StartWorkflowReview` opens the thread itself: a child of the chat that did
-  the work, in the run's checkout (`cwd`, ADR 0057), running as the reviewer
-  subbot (a chat row
+  the work, in the run's checkout (`cwd`, ADR 0057 — it outranks the subbot's
+  home at dispatch, so the reviewer's session starts where the work is), running
+  as the reviewer subbot (a chat row
   with the bot's id and the subbot's, read-only sandbox, supervised access, no
   plan), stamped with `ZERON_WORKFLOW_REVIEW=<run id>`. That marker offers the
   session `workflow_state`, `workflow_skill` and `workflow_verdict` and nothing

@@ -1406,6 +1406,17 @@ impl SessionsEngine {
             .get()
             .cloned()
             .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"));
+        // Where a run works, when this chat is one of its threads (issue #297,
+        // ADR 0057): the run's checkout is the work under review, and it
+        // outranks the subbot's home below — which is still where the thread's
+        // identity, skills and memory are read from, by path.
+        let run_cwd = self
+            .inner
+            .doc_host()
+            .and_then(|host| host.workflows())
+            .and_then(|store| store.for_thread(&chat_id))
+            .and_then(|run| run.cwd)
+            .filter(|cwd| !cwd.trim().is_empty());
         // A collaboration thread's run stands in the speaking bot's home (issue
         // #159, ADR 0036): the shared chat's row keeps the host's folder, but
         // the work is the member's, so its file tools read and write its own
@@ -1424,8 +1435,10 @@ impl SessionsEngine {
             // A thread that runs as a subbot more specific than its bot's
             // `worker` stands in the subbot's home (ADR 0046): its file tools
             // read and write its identity, memory and work, not its bot's. The
-            // worker keeps the folder it always had — the bot's own.
-            request.cwd = cwd;
+            // worker keeps the folder it always had — the bot's own. A thread
+            // of a run stands where the run works instead (issue #297): the
+            // reviewer reads the checkout the work was done in, not its home.
+            request.cwd = run_cwd.unwrap_or(cwd);
         }
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
@@ -2888,7 +2901,7 @@ impl SessionsEngine {
         // its own must be revived there, not moved back to the home.
         let run_cwd = host
             .workflows()
-            .and_then(|store| store.of_chat(chat_id))
+            .and_then(|store| store.for_thread(chat_id))
             .and_then(|run| run.cwd)
             .filter(|cwd| !cwd.trim().is_empty());
         let mut request = self

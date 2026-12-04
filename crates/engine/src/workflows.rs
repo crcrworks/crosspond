@@ -795,6 +795,22 @@ impl WorkflowStore {
         self.latest(|run| run.chat_id.as_deref() == Some(chat_id), true)
     }
 
+    /// The run `chat_id` belongs to, as the chat that walks it or as one of its
+    /// threads (the reviewer's, issue #297): a thread of a run works where the
+    /// run works, and a turn revived there asks the same question.
+    pub fn for_thread(&self, chat_id: &str) -> Option<WorkflowRun> {
+        self.latest(
+            |run| {
+                run.chat_id.as_deref() == Some(chat_id)
+                    || run
+                        .threads
+                        .iter()
+                        .any(|thread| thread.chat_id == chat_id)
+            },
+            true,
+        )
+    }
+
     fn latest(&self, matches: impl Fn(&WorkflowRun) -> bool, unfinished_first: bool) -> Option<WorkflowRun> {
         let runs = lock(&self.inner.state);
         let mut candidates: Vec<&WorkflowRun> = runs.runs.iter().filter(|run| matches(run)).collect();

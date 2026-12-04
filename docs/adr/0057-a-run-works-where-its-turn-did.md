@@ -19,10 +19,12 @@ in one session:
 
 - fan-out children of a run that worked in `/tmp/dogfood296/work/toy2` were
   recorded with `cwd: "~/.zeron/bots/dogfood"`;
-- `workflow_review` re-briefed the reviewer subbot thread, which ran in the
+- `workflow_review` re-briefed the reviewer subbot thread, which recorded the
   bot's home for the same run (an earlier run whose chat row said
-  `/tmp/dogfood296/work/toy` did give the reviewer the repo — it was the row,
-  not the run, that decided);
+  `/tmp/dogfood296/work/toy` recorded the repo instead — it was the row, not the
+  run, that decided). Its harness session stood in `data/bots/reviewer` either
+  way (ADR 0046's subbot home), so the reviewer never started in the work under
+  review at all;
 - after `kill -9` mid-`implement`, `auto-resumed interrupted run
   chat=chat-dogfood-3 attempt=1` revived the turn in the bot's home: its first
   command, `cat package.json`, failed with `No such file or directory`, and it
@@ -50,10 +52,18 @@ unless the agent itself remembered.
   (ADR 0031).
 - **A revived turn lands there too.** `revival_request`
   (`crates/engine/src/sessions.rs`) takes the row's configuration but the run's
-  place: when the chat walks a run with a recorded `cwd` and there is no live
-  request, that `cwd` replaces the row's. The live request still wins (a turn
+  place: when the chat is a run's chat or one of its threads and there is no
+  live request, that `cwd` replaces the row's. The live request still wins (a turn
   that is still in memory knows better), and the journal's draft `cwd` remains
   the last resort.
+- **A run's thread stands where the run works, ahead of the subbot's home.**
+  ADR 0046 puts a thread that runs as a subbot in the subbot's home, because its
+  file tools read its identity, memory and work. For a thread of a run the work
+  is the checkout under review, so the run's `cwd` outranks the subbot's home at
+  dispatch (`crates/engine/src/sessions.rs`). Nothing else moves: the thread's
+  identity, instructions, skills and memory are still resolved from its home by
+  path, so a reviewer reads the work where it was done and keeps its own
+  identity.
 - **The ledger is wired before boot recovery.** `WorkflowStore` is opened ahead
   of `recover_stale()` in `EngineCore::assemble`, because that is where the
   revived turn asks the run where it works (`crates/engine/src/lib.rs`).
@@ -69,10 +79,12 @@ lives, and it outlives the process that started it.
 
 ## Consequences
 
-- A reviewer reads the work in the checkout the work happened in, and a fan-out
-  child inherits it without the caller repeating an absolute path.
-- A revived turn resumes where it was working; the bot's own memory is no longer
-  the fallback that keeps it on course.
+- A reviewer reads the work in the checkout the work happened in — its session
+  starts there, not in its home — and a fan-out child inherits it without the
+  caller repeating an absolute path.
+- A revived turn resumes where it was working, whether it is the run's own chat
+  or one of its threads; the bot's own memory is no longer the fallback that
+  keeps it on course.
 - `workflow_state` reports `cwd`, so "where did this run work" is a fact in the
   ledger a person or a test can read after the fact.
 - A row written before this field keeps the old behavior (the chat row), so an
