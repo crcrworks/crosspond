@@ -522,9 +522,14 @@ test("long messages open folded, never at their whole height first; a click ease
 	-- (The last one shown: the one measured below.)
 	local n = app:count('role:button "Expand message"')
 	app:click(`role:button "Expand message"[{n}]`)
+	-- (A frame at a time, as the fold loop reads: the ease is a layout
+	-- animation of 260 ms, so a frame is ~1/16 of it, whatever the machine's
+	-- clock does. A wait bounded by a wall-clock 16 ms sampled whatever
+	-- frames fit in that time, and a slow runner's one frame could be the
+	-- whole ease.)
 	local seen: { number } = {}
-	for _ = 1, 30 do
-		app:wait("#never-shown", { timeout_ms = 16 })
+	for _ = 1, 40 do
+		app:frames(1)
 		local hs = bubbles(app)
 		table.insert(seen, hs[#hs])
 	end
