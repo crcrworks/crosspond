@@ -1289,7 +1289,11 @@ mod tests {
         assert_eq!((id.as_str(), name.as_str()), ("t-copy", "Tidy copy"));
         assert_eq!(new_id(&t, "My Dark  Theme!"), "my-dark-theme");
         assert_eq!(new_id(&t, "T"), "template-t");
-        assert_eq!(new_id(&t, "Crosspond"), "template-zeron");
+        // (The built-in template's id is kept as `zeron` through the rebrand:
+        // it is a storage path. A name of its own gets the prefix; any other
+        // name, Crosspond's included, is its slug.)
+        assert_eq!(new_id(&t, "Zeron"), "template-zeron");
+        assert_eq!(new_id(&t, "Crosspond"), "crosspond");
         assert_eq!(new_id(&t, "  "), "template");
         std::fs::create_dir_all(t.join("airy")).unwrap();
         assert_eq!(new_id(&t, "Airy"), "airy-2");

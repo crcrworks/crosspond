@@ -1316,7 +1316,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end
 			session_renaming:set(nil)
 			local v = string.match(draft:peek(), "^%s*(.-)%s*$") or ""
-			if keep and v ~= "" and v ~= cur().title and props.on_rename then
+			-- (Empty is no name: the chat takes back the name the engine
+			-- generates for it — issue #267.)
+			if keep and v ~= cur().title and props.on_rename then
 				props.on_rename(s.id, v)
 			end
 		end

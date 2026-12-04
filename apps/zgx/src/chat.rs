@@ -5154,6 +5154,10 @@ fn live_row_value(
         ("blocks", Value::List(blocks.into())),
         ("streaming", Value::Bool(true)),
         ("started", Value::Num(started)),
+        // (The whole build's fields too: a row made from its kept one is the
+        // row built whole, so nothing a reply's snapshot reads may be missing.)
+        ("ms", Value::Num(entry["createdAt"].as_f64().unwrap_or(0.))),
+        ("answers", json_value(entry["answers"].clone())),
     ];
     if let Some(model) = model {
         fields.push(("model", Value::from(model)));

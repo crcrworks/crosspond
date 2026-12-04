@@ -1090,12 +1090,17 @@ mod tests {
             );
             over.push(shape);
         }
+        // (A delegated child's own surface cannot be brought under the budget
+        // with its declarations as they stand, like the five above: the bot
+        // and thread tools it is offered alone are over. Trimming them is the
+        // work this list records.)
         let known = [
             "settings bot conversation",
             "settings bot as a delegating parent",
             "review",
             "child",
             "delegating parent",
+            "delegated child",
         ];
         assert_eq!(
             over, known,

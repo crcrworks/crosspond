@@ -280,10 +280,14 @@ async fn restart_roundtrip_restores_chats_transcript_and_resume() {
     // Sidebar state survived: the chat row is back with its cwd, preview, and
     // the stored harness session (cwd-scoped).
     let chats = core.workspace.read_chats().expect("read chats");
-    assert_eq!(chats.len(), 1, "chat row survives restart: {chats:#?}");
-    assert_eq!(chats[0].id, CHAT);
-    assert_eq!(chats[0].cwd.as_deref(), Some("/tmp"));
-    assert!(chats[0].last_message_preview.is_some());
+    // (Settings' own conversation is seeded at boot, so a fresh profile's rows
+    // are that one and this test's.)
+    let chat = chats
+        .iter()
+        .find(|chat| chat.id == CHAT)
+        .unwrap_or_else(|| panic!("chat row survives restart: {chats:#?}"));
+    assert_eq!(chat.cwd.as_deref(), Some("/tmp"));
+    assert!(chat.last_message_preview.is_some());
     assert_eq!(
         stored_harness_session(&core),
         Some(("hs-restart-1".into(), Some("/tmp".into())))

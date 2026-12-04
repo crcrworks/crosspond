@@ -22,6 +22,12 @@ permissions:
 env:
   NEXTEST_PROFILE: ${{ github.event_name == 'schedule' && 'default' || 'ci' }}
   ZERON_STRESS_ROUNDS: ${{ github.event_name == 'schedule' && '100' || '14' }}
+  # A debug build's frames for zeron-mcp's workflow tools need more than
+  # libtest's 2 MiB test-thread stack: `tools::tests::
+  # a_task_walks_its_workflow_through_the_tools` overflowed it and aborted its
+  # whole binary, taking every other test in it along (issue #327). The walk is
+  # not recursive; it passes with this stack, so the suite gets one.
+  RUST_MIN_STACK: 16777216
 
 jobs:
   # The Linux Rust tests: one build, one nextest run (see

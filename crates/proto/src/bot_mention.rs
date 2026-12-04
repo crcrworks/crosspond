@@ -83,6 +83,9 @@ fn matches(typed: &str, handle: &str) -> bool {
             .flat_map(|c| c.to_lowercase())
             .collect()
     };
+    // (A `.` or `:` right after the name is the sentence's, not the handle's:
+    // `@pond: what do you think?` names Pond.)
+    let typed = typed.trim_end_matches(['.', ':']);
     !typed.is_empty() && flatten(typed) == flatten(handle)
 }
 
@@ -391,6 +394,9 @@ mod tests {
         let found = resolve(&mentions_in("@ada_lovelace look"), &bots);
         assert_eq!(found.mentions[0].bot_id, "b1");
         let found = resolve(&mentions_in("@pond look"), &bots);
+        assert_eq!(found.mentions[0].bot_id, "b2");
+        // (A sentence's punctuation after the name is not the handle's.)
+        let found = resolve(&mentions_in("@pond: what do you think?"), &bots);
         assert_eq!(found.mentions[0].bot_id, "b2");
     }
 

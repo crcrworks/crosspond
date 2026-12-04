@@ -269,6 +269,10 @@ local function Composer(): Node
 	-- The choices, bound to the composer, following the session (or a new
 	-- chat's defaults) and changing it.
 	local model = ui.state("chat_model", nil :: string?)
+	-- The agent the chosen model belongs to: kept from when the catalog listed
+	-- it, so a catalog that stops offering the model still falls back within
+	-- that agent's rows rather than another agent's.
+	local model_agent = ui.state("chat_model_agent", nil :: string?)
 	local effort = ui.state("chat_effort", nil :: string?)
 	local fast = ui.state("chat_fast", false)
 	-- The choices made of the model's options (Devin Fusion's lead and
@@ -622,6 +626,20 @@ local function Composer(): Node
 	-- used that its device doesn't offer (once all its agents have said: a
 	-- model still on its way isn't dropped), so a chat isn't made on a
 	-- device for an agent it doesn't have.
+	-- Which agent the chosen model is one of, while the catalog lists it: the
+	-- fallback below has to know after the catalog stops.
+	ui.effect(function()
+		local picked = model:get()
+		if picked == nil then
+			return
+		end
+		for _, m in store.catalog:get().models do
+			if m.value == picked and type(m.harness) == "string" then
+				model_agent:set(m.harness)
+				return
+			end
+		end
+	end)
 	ui.effect(function()
 		local cat = store.catalog:get()
 		if session_id:get() ~= nil then
@@ -641,7 +659,9 @@ local function Composer(): Node
 				return
 			end
 		end
-		local first = default_of(cat.models)
+		-- (The model it gave way to is its own agent's, not another agent's
+		-- first row: `model_agent` remembers which agent it was.)
+		local first = default_of(cat.models, model_agent:peek()) or default_of(cat.models)
 		if first then
 			model:set(first.value)
 			if first.effort then
