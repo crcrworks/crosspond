@@ -623,8 +623,9 @@ job. Make the bot first (`create-bot`), then:
 2. **One subbot per role that needs its own hands.** `implementer` is the
    bot's own `worker` unless the person wants a model or extra skills only for
    implementation. A `reviewer` is worth making: name it plainly, run it on the
-   bot's own model unless there is a reason not to, attach the skills it needs,
-   and set `readOnly: true` — a reviewer that can write is not a reviewer.
+   bot's own model unless there is a reason not to (leave the model out; to hand
+   one back later, `configure_subbot` with `inheritModel`), attach the skills it
+   needs, and set `readOnly: true` — a reviewer that can write is not a reviewer.
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
    only when the person wants one identity across bots, since it then carries one
    memory everywhere.

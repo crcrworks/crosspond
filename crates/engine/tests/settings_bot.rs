@@ -1086,6 +1086,26 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
         .expect("setBotRole");
     assert_eq!(bound["roles"][0]["subbotId"], json!("builder-reviewer"));
 
+    // Retiring is the engine's for this surface too — but no tool exposes it
+    // (issue #306: a done row is the person's decision), so this is the RPC, not
+    // the conversation. The row comes back and old threads still resolve it.
+    let done = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_SUBBOT_DONE,
+            json!({ "subbotId": "builder-reviewer", "done": true }),
+        )
+        .await
+        .expect("setSubbotDone");
+    assert!(done["doneAt"].is_string(), "{done}");
+    rig.as_agent(
+        &settings_chat,
+        methods::SET_SUBBOT_DONE,
+        json!({ "subbotId": "builder-reviewer", "done": false }),
+    )
+    .await
+    .expect("back");
+
     // Builder's own conversation is not the admin surface: refused by name.
     let refused = rig
         .as_agent(

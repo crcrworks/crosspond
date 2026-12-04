@@ -1216,3 +1216,44 @@ async fn a_role_binding_decides_which_subbot_does_the_work() {
     );
     rig.core.shutdown().await;
 }
+
+/// A subbot handed its own model comes back to its bot's: `inheritParent: true`
+/// is a configuration the RPC applies like any other, and the next thread runs
+/// the bot's binding (issue #306's configure_subbot, `inheritModel`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subbot_handed_back_to_its_bots_model_runs_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-reviewer",
+        "name": "reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "model": { "inheritParent": false, "binding": { "harness": "mock", "model": "mock-narrow" } },
+    }))
+    .await
+    .expect("createSubbot");
+    let spawned = rig
+        .spawn(json!({ "botId": "ada", "brief": "review the first fix", "subbot": "reviewer" }))
+        .await
+        .expect("spawn as the reviewer");
+    assert_eq!(spawned["model"], json!("mock-narrow"));
+
+    let inherited = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada-reviewer", "model": { "inheritParent": true } }),
+        )
+        .await
+        .expect("configure back to the bot's model");
+    assert_eq!(inherited["model"]["inheritParent"], json!(true), "{inherited}");
+    assert!(inherited["model"].get("binding").is_none(), "{inherited}");
+
+    let again = rig
+        .spawn(json!({ "botId": "ada", "brief": "review the second fix", "subbot": "reviewer" }))
+        .await
+        .expect("a thread that inherits");
+    assert_eq!(again["model"], json!("mock-1"), "the bot's own model: {again}");
+    rig.core.shutdown().await;
+}

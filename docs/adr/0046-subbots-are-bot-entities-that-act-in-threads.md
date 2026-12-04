@@ -425,3 +425,10 @@ The names are the surface's, not the engine's: the tools resolve a bot or a
 subbot by id or by the name a person used, and mint a fresh subbot id, while
 every refusal — a taken id, another bot's own, the reserved `worker`, a skill
 outside the parent's ceiling — remains the RPC's, in its words.
+
+One field has to be asked for rather than omitted: a model left out of
+`configure_subbot` is the model the subbot keeps, so handing it back to its
+bot's is `inheritModel` (`{ "inheritParent": true }`), not silence. A rename
+follows `create_subbot`'s rule — a name another row answers to is refused with
+that row — and a bot's `worker` is a row once it has been configured, which is
+what the listing says instead of claiming it never appears.

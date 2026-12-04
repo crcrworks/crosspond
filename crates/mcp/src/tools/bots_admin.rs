@@ -128,6 +128,9 @@ pub(super) struct ConfigureSubbotArgs {
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
+    /// Hand it back to the bot's own model: the one thing that cannot be said by
+    /// leaving fields out, since leaving the model out keeps the one it has.
+    inherit_model: Option<bool>,
     memory: Option<String>,
     skills: Option<Vec<String>>,
     mcp_servers: Option<Vec<String>>,
@@ -437,27 +440,7 @@ impl Tools {
     pub(super) async fn create_subbot(&self, args: CreateSubbotArgs) -> anyhow::Result<Value> {
         let name = args.name.trim();
         anyhow::ensure!(!name.is_empty(), "a subbot needs a name");
-        // The engine allows two rows to share a name; a person does not. Names
-        // are how this surface is spoken to, so a second `Reviewer` is refused
-        // here with the row that already answers to it by name.
-        if let Some(taken) = self
-            .list_subbot_rows()
-            .await?
-            .iter()
-            .find(|row| {
-                row["name"]
-                    .as_str()
-                    .is_some_and(|taken| taken.trim().eq_ignore_ascii_case(name))
-            })
-            .cloned()
-        {
-            anyhow::bail!(
-                "a subbot named {} already exists ({}): configure that one, or pick a name that \
-                 says how it differs",
-                taken["name"].as_str().unwrap_or(name),
-                taken["id"].as_str().unwrap_or_default()
-            );
-        }
+        self.refuse_taken_name(name, None).await?;
         let scope = match args.scope.as_deref().map(str::trim) {
             None | Some("") | Some("own") => "own",
             Some("shared") => "shared",
@@ -514,9 +497,18 @@ impl Tools {
         let mut params = json!({ "subbotId": id });
         if let Some(name) = args.name.as_deref().map(str::trim) {
             anyhow::ensure!(!name.is_empty(), "a name cannot be empty: omit it to leave the name alone");
+            // The row being renamed may keep the name it has, case and all.
+            self.refuse_taken_name(name, Some(&id)).await?;
             params["name"] = json!(name);
         }
-        if let Some(model) = subbot_model(args.harness, args.model, args.reasoning)? {
+        if args.inherit_model.unwrap_or(false) {
+            anyhow::ensure!(
+                args.harness.is_none() && args.model.is_none() && args.reasoning.is_none(),
+                "inheritModel and harness/model/reasoning say two things: ask for the bot's own \
+                 model, or name the subbot's own, not both"
+            );
+            params["model"] = json!({ "inheritParent": true });
+        } else if let Some(model) = subbot_model(args.harness, args.model, args.reasoning)? {
             params["model"] = model;
         }
         if let Some(memory) = subbot_memory(args.memory.as_deref())? {
@@ -533,8 +525,8 @@ impl Tools {
         }
         anyhow::ensure!(
             params.as_object().is_some_and(|fields| fields.len() > 1),
-            "nothing to change: name at least one field (name, harness/model/reasoning, memory, \
-             skills, mcpServers or readOnly)"
+            "nothing to change: name at least one field (name, harness/model/reasoning, \
+             inheritModel, memory, skills, mcpServers or readOnly)"
         );
         let saved = self.subbot_call(methods::CONFIGURE_SUBBOT, params).await?;
         Ok(json!({
@@ -590,8 +582,9 @@ impl Tools {
         let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
         Ok(json!({
             "subbots": listed["subbots"],
-            "note": "`worker` is every bot's own identity and never a row here; a retired subbot \
-                     stays listed so old threads still name it.",
+            "note": "A bot's `worker` is its own identity: it appears once it has been configured, \
+                     and the bot's listing puts it first. A retired subbot stays listed so old \
+                     threads still name it.",
         }))
     }
 
@@ -616,6 +609,28 @@ impl Tools {
     async fn list_subbot_rows(&self) -> anyhow::Result<Vec<Value>> {
         let listed = self.subbot_call(methods::LIST_SUBBOTS, json!({})).await?;
         Ok(listed["subbots"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Refuse a name another row already answers to, with the row that does.
+    /// The engine allows two rows to share a name; a person does not, and names
+    /// are how this surface is spoken to. `except` is the row being renamed,
+    /// which may keep the name it has.
+    async fn refuse_taken_name(&self, name: &str, except: Option<&str>) -> anyhow::Result<()> {
+        let rows = self.list_subbot_rows().await?;
+        let Some(taken) = rows.iter().find(|row| {
+            row["id"].as_str() != except
+                && row["name"]
+                    .as_str()
+                    .is_some_and(|taken| taken.trim().eq_ignore_ascii_case(name))
+        }) else {
+            return Ok(());
+        };
+        anyhow::bail!(
+            "a subbot named {} already exists ({}): configure that one, or pick a name that says \
+             how it differs",
+            taken["name"].as_str().unwrap_or(name),
+            taken["id"].as_str().unwrap_or_default()
+        )
     }
 
     /// One subbot-surface call, with the old-engine error in the words a person

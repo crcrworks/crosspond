@@ -419,9 +419,10 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "subbot": { "type": "string", "description": "The subbot to change: its id, its unique name, `<botId>:worker`, or `worker` with `bot` naming whose." },
                     "bot": { "type": "string", "description": "For a bare `worker`: the bot whose worker it is, by id or exact name." },
                     "name": { "type": "string", "description": "A new display name." },
-                    "harness": { "type": "string", "description": "Give it a model of its own: the agent it runs on (see list_models). Omit harness, model and reasoning together to keep the bot's." },
+                    "harness": { "type": "string", "description": "Give it a model of its own: the agent it runs on (see list_models). Omit harness, model and reasoning together to keep the one it has." },
                     "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
+                    "inheritModel": { "type": "boolean", "description": "Hand it back to the bot's model: the bot's binding on every turn. Omit harness, model and reasoning with it." },
                     "memory": { "type": "string", "description": "`inherit`, `own` or `off`." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "The shared skills it holds, whole list; empty detaches all." },
                     "mcpServers": { "type": "array", "items": { "type": "string" }, "description": "The MCP servers it may use, whole list; empty detaches all." },
@@ -1293,7 +1294,8 @@ person before making it, and never make a second subbot to correct the first.";
 
 const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
 Change a subbot: its name, a model of its own (harness, model, effort), its memory policy, its \
-shared skills and MCP servers (whole lists), or readOnly. Only what you name changes; a running \
+shared skills and MCP servers (whole lists), or readOnly. Only what you name changes; `inheritModel` \
+is the one that needs asking for, since a model left out is the model it keeps. A running \
 thread keeps the identity it started with, and the next one runs this. Its skills and servers stay \
 clamped to the bot's at run time. The bot's own `worker` keeps its name and the bot's memory — \
 those are the bot's.";
@@ -1307,7 +1309,8 @@ actually work — a template whose implementer or reviewer role has no subbot fa
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
 readOnly, whether retired), or the ones one bot may use with its `worker` first. A retired subbot \
-stays listed so old threads still resolve; `worker` is every bot's own identity and is not a row.";
+stays listed so old threads still resolve; a bot's `worker` is its own identity, and it appears in \
+the listing once it has been configured.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
@@ -4075,6 +4078,9 @@ mod tests {
                     { "id": "sub-reviewer", "name": "Tester", "scope": "own",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
+                    { "id": "ada:worker", "name": "Worker", "scope": "own",
+                      "ownerBotId": "ada", "skills": [], "readOnly": false,
+                      "mcpServers": [], "doneAt": null },
                 ]})),
                 methods::CREATE_SUBBOT | methods::CONFIGURE_SUBBOT | methods::SET_BOT_ROLE => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
@@ -5577,6 +5583,42 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("nothing to change"), "{error}");
+
+        // A model left out is the model it keeps, so handing it back to the
+        // bot's own is a thing to ask for rather than to omit (issue #306).
+        tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "inheritModel": true }))
+            .await
+            .expect("inherit the bot's model");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::CONFIGURE_SUBBOT)
+                .expect("ConfigureSubbot");
+            assert_eq!(params["model"], json!({ "inheritParent": true }), "{params}");
+        }
+        let error = tools
+            .call(
+                CONFIGURE_SUBBOT,
+                json!({ "subbot": "Tester", "inheritModel": true, "harness": "mock" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("two things"), "{error}");
+
+        // Renaming is the create rule: a name another row answers to is refused
+        // with that row, and its own name (any case) is not a collision.
+        let error = tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "name": "Worker" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        tools
+            .call(CONFIGURE_SUBBOT, json!({ "subbot": "Tester", "name": "tester" }))
+            .await
+            .expect("its own name, in another case");
 
         // Bind a role by the bot's name and the subbot's; naming a bot's
         // `worker` is the unbound role, and another bot's worker is refused
