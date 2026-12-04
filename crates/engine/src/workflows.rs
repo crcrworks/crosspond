@@ -3265,6 +3265,75 @@ skill: procedure.md
         );
     }
 
+    /// A template declares its forge steps by name, and the two ways of getting
+    /// that wrong are load errors: a step the engine does not take, and a
+    /// `post-review` on a stage that never declares a judgment — a review of
+    /// nothing (issue #292).
+    #[test]
+    fn a_bot_home_template_declares_the_forge_steps_it_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let file = |name: &str, contracts: &str| {
+            let header = concat!(
+                "title: T\n",
+                "entry: draft\n",
+                "terminal: shipped\n",
+                "stages: [draft, review, shipped]\n",
+                "contracts:\n",
+            );
+            std::fs::write(workflows.join(name), format!("{header}{contracts}")).unwrap();
+        };
+        file(
+            "publishing.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    produces: [draft-report]\n",
+                "    publishes: [publish-pr]\n",
+                "  - stage: review\n",
+                "    judged: true\n",
+                "    publishes: [post-review]\n",
+            ),
+        );
+        file(
+            "typo.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    publishes: [publish-pr, push-to-forge]\n",
+            ),
+        );
+        file(
+            "judged-nowhere.yaml",
+            concat!("  - stage: draft\n", "    publishes: [post-review]\n"),
+        );
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let publishing = library
+            .get("publishing")
+            .unwrap_or_else(|| panic!("the declared steps: {:?}", library.rejected()));
+        assert_eq!(
+            publishing.template.publishes("draft"),
+            [PublishStep::PullRequest]
+        );
+        assert_eq!(
+            publishing.template.publishes("review"),
+            [PublishStep::Review]
+        );
+        assert!(publishing.template.publishes("shipped").is_empty());
+        assert_eq!(
+            publishing.template.view()["contracts"][0]["publishes"],
+            serde_json::json!(["publish-pr"])
+        );
+        let typo = library.rejection("typo").expect("the unknown step");
+        assert!(typo.error.contains("push-to-forge"), "{}", typo.error);
+        assert!(typo.error.contains("publish-pr"), "{}", typo.error);
+        let judged = library.rejection("judged-nowhere").expect("the review");
+        assert!(
+            judged.error.contains("declares no judgment"),
+            "{}",
+            judged.error
+        );
+    }
+
     /// A file that does not load is kept with its reason and never offered: the
     /// engine does not crash on a bot's file, and the bundled default stays
     /// whatever the file says (issue #145).
