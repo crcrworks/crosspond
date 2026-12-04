@@ -147,16 +147,31 @@ is new. See
 
 #### A declaration the harness will keep
 
-Antigravity also drops a tool declaration it finds too large, silently: a
-Settings bot offered 75 tools had 67 in its function table, and the eight
-missing ones were exactly the largest declarations (issue #107). So a harness
-that does this is handed the compact form of every declaration over a
-conservative budget (`zeron_mcp::offered`, `tools::declarations`): the same
-tools with the same schemas — names, types, enums, defaults, `required` — and
-shorter prose, the property descriptions of a delegating parent's `mode` /
-`wake` included. Every other harness, and a server started by hand, keeps the
-full text. See
-[ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md).
+Antigravity also drops tool declarations it finds too large, silently, and it
+is the *sum* it holds a budget for: a Settings bot offered 75 tools had 67 in
+its function table and the eight missing ones were exactly the largest
+declarations (issue #107); a bot offered 75 declarations of 60,900 bytes had 71
+in its table, totalling 54,803 — again the four largest gone, and the same four
+were the largest by any measure (issue #282). So a harness that does this is
+handed the compact form of every declaration over a conservative budget
+(`zeron_mcp::offered`, `tools::declarations`): the same tools with the same
+schemas — names, types, enums, defaults, `required` — and shorter prose, the
+property descriptions of a delegating parent's `mode` / `wake` included.
+
+Because the harness sheds whole declarations from the largest down until the
+sum fits, the surface is fitted here first, the same way and in the same order
+but with words: from the largest declaration down, property descriptions go
+until the whole surface is under what the harness was seen to keep, so no tool
+is lost. A shape that is still over with every description gone says so in the
+log and is named in the tests — that is declarations to trim, not silence to
+ship. Every other harness, and a server started by hand, keeps the full text.
+See [ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md).
+
+A bot's own tools (`create_thread`, `start_task`, `message_bot`) are gated on
+the run's bot identity, so that identity is read from the chat row rather than
+the bot row: a chat row names its bot, and a bot row the doc has not caught up on
+must not shrink a run's surface mid-session. When the two disagree the run keeps
+the row's answer and the engine logs it (issue #282).
 
 #### Seeing the surface a harness receives
 
