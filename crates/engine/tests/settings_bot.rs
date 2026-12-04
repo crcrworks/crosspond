@@ -273,7 +273,8 @@ async fn a_fresh_profile_is_seeded_with_the_settings_bot() {
             "configure-model",
             "rename-bot",
             "delete-bot",
-            "attach-capabilities"
+            "attach-capabilities",
+            "create-subbot"
         ]
     );
 
