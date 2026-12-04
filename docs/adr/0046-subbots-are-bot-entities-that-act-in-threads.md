@@ -444,7 +444,9 @@ is not this amendment; it changes `SetBotRole`'s data model and needs its own.
 `CreateSubbot`, `ConfigureSubbot` and `SetBotRole` were the app's: a person
 clicked the rows in, and #241's pane was the only place to do it. A bot that
 develops needs a subbot per role, which made "make a bot that develops" an app
-errand in the middle of a conversation. So the surface a conversation already
+errand in the middle of a conversation — and until #304's `add_project` the
+project was an app errand too, so the last click was the folder. So the surface
+a conversation already
 has for bots — the settings bot's own conversation, gated exactly as `CreateBot`
 is (`settings_caller`) — carries the subbot lifecycle now, as `create_subbot`,
 `configure_subbot`, `set_bot_role` and `list_subbots`.

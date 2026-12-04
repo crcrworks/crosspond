@@ -219,7 +219,11 @@ Read the request, then fill the ordinary details yourself:
    `list_models` offers it. `read_bot_model_default` says what an unpinned bot
    will actually run here.
 4. **Projects** — none unless the work clearly belongs in a repository; with
-   none, its threads work in its home (`list_projects` if it does).
+   none, its threads work in its home (`list_projects` if it does). When the
+   person names a folder that is not a project yet, register it with
+   `add_project` and pass that project's id: the person asked for the work and
+   the folder, not for a visit to Settings. A folder that is already a project
+   is the project's id, not a second row.
 
 ## Ask only when it matters
 
@@ -234,7 +238,9 @@ Call `create_bot` with those details:
 
 - `name` and `purpose` (the purpose is written to the new bot's `BOTS.md`).
 - `harness`, and `model`/`reasoning` only when they are actually chosen.
-- `projects`, as the ids `list_projects` gives.
+- `projects`, as the ids `list_projects` gives — or a folder's absolute path,
+  which the engine registers as a project first (`add_project` is the same
+  path when the folder is not part of making a bot).
 
 It answers with the bot's id and the id of its conversation. There is nothing
 left to set up: the engine made the conversation and already asked the new bot

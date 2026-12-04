@@ -104,7 +104,7 @@ Two persistent doc kinds. When sync is enabled, session docs ride the `chat2` ro
 
 1. **Session doc** (per chat) — the transcript + durable command queue (`crates/doc`): `meta` map, `messages` list (parts as list-of-maps with **LoroText bodies** — the measured 1.03× oplog shape; never LWW value rewrites), `commands` list with ledger rules 1–3 (append-only per-device entries; host-only outcomes; dedupe/TTL/supersede evaluation). Continuation splitting at 256 KB, render-only tool parts (full inputs stay in the host's local run journal), tail/diff sidecars. Constants: `STREAM_COMMIT_MS=120`, `DO_FLUSH_MS=5s`, compaction at 8 MB, retain 30 d, tail 64.
 
-2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`), the chats index (`id`, `deviceId`, `title`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `unreadCount`, `lastMessagePreview/At`, `titleAuto`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
+2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`, `createdByChatId?` — the chat whose agent registered it, ADR 0057), the chats index (`id`, `deviceId`, `title`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `unreadCount`, `lastMessagePreview/At`, `titleAuto`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
 
    Writer discipline: each device writes its own device and session-status rows, rows for chats it hosts, and git stamps for spaces it owns. Creates, renames, archives, and seen marks are LWW sets accepted from any device. `deleteSpace` tombstones the space and every chat/session row in it in one commit. Presence uses ephemeral room frames rather than durable heartbeat writes.
 
@@ -694,7 +694,10 @@ change-request machinery apply unchanged. The list is written whole
 (`set_bot_projects`, LWW), so two devices editing it end on one of their lists;
 `LinkBotProject {botId, project | projectId | name, role?}` and
 `UnlinkBotProject {botId, project | projectId | name}` are the IPC — an app call,
-not an agent one, because a link widens where a bot's threads run. A project is
+not an agent one, because a link widens where a bot's threads run. It has one
+exception (ADR 0057): a bot's own conversation that registers a project
+(`createSpace`, `add_project`) is linked to that project in the same call, and
+only that one. A project is
 named by id, a unique id prefix or its exact name, and what cannot work is
 refused by name: an unknown or archived bot, no such project, one that fits
 several; linking again updates the role in place.
@@ -1178,7 +1181,9 @@ any row a write has stamped.
 
 The other bots are made by asking it. `NewBot {name, purpose, harness, model?,
 reasoning?, projects?}` mints the id (an agent has none to hand out), makes the
-home, writes `purpose` as the new bot's `BOTS.md`, links the named projects and
+home, writes `purpose` as the new bot's `BOTS.md`, links the named projects —
+including a folder path that is no project yet, which is registered first
+(ADR 0057) — and
 makes and greets its conversation — the row is in the sidebar before the answer.
 `BotSettings` is the read side (binding, linked projects, skills and MCP
 servers, whether it is archived), `SetBotBinding` the write side (scoped to a
@@ -1195,8 +1200,9 @@ and `delete_bot` in that conversation alone, and `list_shared_skills` to anyone.
 Since issue #306 the same surface carries the subbot lifecycle of ADR 0046 —
 `create_subbot`, `configure_subbot`, `set_bot_role` and `list_subbots` — so
 "make a bot that develops" is a conversation and not an app errand: the bot,
-its subbots, and the role bindings that put them in the template's stages are
-made in one sitting. Those tools mint the id and resolve a bot or subbot by the
+the folder it works in (registered by the same conversation, ADR 0057), its
+subbots, and the role bindings that put them in the template's stages are made
+in one sitting, with no clicks in between. Those tools mint the id and resolve a bot or subbot by the
 name the person used; everything else is the RPC's own — the parent bot as the
 ceiling, refusals by name, and `worker` as the unbound role (the listing shows
 it as every bot's default, issue #307).

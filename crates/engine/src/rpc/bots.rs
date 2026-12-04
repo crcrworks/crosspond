@@ -255,6 +255,45 @@ impl EngineRpc {
         Ok(())
     }
 
+    /// The bot whose own conversation registered a project, given that project
+    /// (ADR 0057, issue #304): the link is part of registration, so a bot can
+    /// complete a setup the person asked for without a click in Settings.
+    ///
+    /// Only that one project, and only onto the registering bot: the link is
+    /// still written whole by [`Self::link_bot_project`]'s owner (the person's
+    /// app), `LinkBotProject` is still not an agent verb, and a chat that is
+    /// not a bot's own conversation (a plain chat, a thread) registers without
+    /// a link. An archived bot is not working anywhere, so it links nothing.
+    pub(super) fn link_registered_project(
+        &self,
+        chat_id: &str,
+        space_id: &str,
+    ) -> Result<(), RpcError> {
+        let chat = self.workspace.chat(chat_id).map_err(failed)?;
+        let Some(bot_id) = chat.as_ref().and_then(|c| c.bot_id.clone()) else {
+            return Ok(());
+        };
+        let Some(bot) = self.workspace.bot(&bot_id).map_err(failed)? else {
+            return Ok(());
+        };
+        let own_conversation = chat.as_ref().is_some_and(|c| {
+            c.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+        });
+        if bot.is_archived() || !own_conversation || bot.project_link(space_id).is_some() {
+            return Ok(());
+        }
+        let mut projects = bot.projects.clone();
+        projects.push(zeron_proto::BotProject {
+            space_id: space_id.to_string(),
+            role: None,
+            linked_at: chrono::Utc::now(),
+        });
+        self.workspace
+            .set_bot_projects(&bot.id, &projects)
+            .map_err(failed)?;
+        Ok(())
+    }
+
     /// `LinkBotProject {botId, project | projectId | name, role?}` → the bot
     /// row: this bot may start threads in that project's checkout.
     ///

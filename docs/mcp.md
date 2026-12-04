@@ -258,6 +258,7 @@ name (default: the local engine's device).
 | `whoami`           | `LocalDevice`, `EngineInfo`, origin chat summary          |
 | `list_devices`     | `WatchDevices` snapshot                                   |
 | `list_projects`    | `WatchSpaces` snapshot                                    |
+| `add_project`      | `Mutate createSpace` (a folder on this device; the engine stamps the calling chat as its provenance) |
 | `list_harnesses`   | `ListHarnesses` + `ListAgentAccounts` (`targetDeviceId?`) |
 | `list_models`      | `ListModels {harness, targetDeviceId?}`                                    |
 | `list_chats`       | `WatchChats` + `WatchSessions` snapshots (status merged)  |
@@ -400,7 +401,14 @@ an agent about that: the tool description and server instructions name only
 ## Selecting a host and project
 
 `list_projects {device?}` filters by device id or exact name; without arguments
-it lists all projects. `list_harnesses {device?}` and
+it lists all projects. `add_project {path}` registers a folder on the engine's
+own device as a project (ADR 0057): the row records which chat added it, a
+folder that is already a project is answered with that project instead of a
+second row, and it is the one project change an agent may make — Cloud
+projects, other devices' folders, and removing or relinking a project stay the
+person's. A bot's own conversation that adds one is linked to it in the same
+call.
+`list_harnesses {device?}` and
 `list_models {harness, device?}` query the selected host with `targetDeviceId`;
 without `device` they retain the local engine catalogs.
 

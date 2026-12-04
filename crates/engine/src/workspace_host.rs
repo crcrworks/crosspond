@@ -1242,6 +1242,7 @@ impl WorkspaceHost {
             repository_id: None,
             github_repo: None,
             icon: None,
+            created_by_chat_id: None,
             created_at: Utc::now(),
         };
         self.mutate(|doc| doc.upsert_space(&space))?;
@@ -1556,7 +1557,7 @@ impl WorkspaceHost {
     /// Create a space (any device). Idempotent by id; a live duplicate of the
     /// same `(deviceId, path)` is a no-op backstop (the UI reuses via
     /// WatchSpaces). `git_detected` is seeded from the picker's FolderEntry;
-    /// the owning device's SpacesSync re-verifies.
+    /// the owning device's SpacesSync re-verifies. The person's own calls.
     pub fn create_space(
         &self,
         space_id: &str,
@@ -1564,6 +1565,22 @@ impl WorkspaceHost {
         path: &str,
         name: Option<String>,
         git_detected: bool,
+    ) -> Result<(), EngineError> {
+        self.create_space_with(space_id, device_id, path, name, git_detected, None)
+    }
+
+    /// [`create_space`](Self::create_space) with provenance: `created_by` is
+    /// the chat whose agent registered the project (ADR 0057, issue #304), so
+    /// the person can read who added it. The engine stamps it from the agent
+    /// gate, never from the caller's word.
+    pub fn create_space_with(
+        &self,
+        space_id: &str,
+        device_id: &str,
+        path: &str,
+        name: Option<String>,
+        git_detected: bool,
+        created_by: Option<&str>,
     ) -> Result<(), EngineError> {
         let spaces = self.read(|doc| doc.read_spaces())?;
         if spaces
@@ -1584,6 +1601,7 @@ impl WorkspaceHost {
                 repository_id: None,
                 github_repo: None,
                 icon: None,
+                created_by_chat_id: created_by.map(str::to_string),
                 created_at: Utc::now(),
             })
         })?;
@@ -1632,6 +1650,7 @@ impl WorkspaceHost {
                 repository_id: Some(zeron_proto::view::cloud_repository_id(&spaces, github_repo)),
                 github_repo: Some(github_repo.to_string()),
                 icon: None,
+                created_by_chat_id: None,
                 created_at: Utc::now(),
             })
         })?;
