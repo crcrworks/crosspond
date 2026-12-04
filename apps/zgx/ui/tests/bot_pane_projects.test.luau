@@ -14,8 +14,9 @@ local LIST = "#palette-list"
 local function open(): any
 	local app = mount("bot_pane_fixture.luau")
 	-- Tall enough for the whole settings stack: Projects follows Model
-	-- (issue #319), and a short window clips its rows off the fold.
-	app:resize(460, 1500)
+	-- (issue #319) and the worker's card stands between them (issue #316), and
+	-- a short window clips its rows off the fold.
+	app:resize(460, 1900)
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
