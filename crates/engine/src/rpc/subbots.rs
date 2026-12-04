@@ -388,7 +388,8 @@ impl EngineRpc {
     /// `worker` first), or every row this profile knows when no bot is named.
     /// A `worker` is a bot's own identity, so only that bot's listing holds it
     /// (#316): the account's list is the subbots a person made, and a worker
-    /// configured for an archived bot is read in the bot's own pane.
+    /// configured for an archived bot — a bot the app draws no pane for — is
+    /// answered by that bot's own listing, an RPC/MCP surface.
     pub(super) fn list_subbots(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -410,7 +411,8 @@ impl EngineRpc {
             // The account's list: the identities people made. A `worker` row
             // (one exists once somebody configured it) is the bot's own
             // identity, shown in its pane and never as a row beside them
-            // (#316) — a worker whose bot is archived is still read there.
+            // (#316) — an archived bot's stays in its own listing, RPC/MCP
+            // only, since the app draws no pane for an archived bot.
             None => rows.iter().filter(|row| !row.is_worker()).cloned().collect(),
         };
         RpcReply::value(&serde_json::json!({ "subbots": subbots }))

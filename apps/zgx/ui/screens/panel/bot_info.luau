@@ -839,13 +839,16 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local live = ui.computed(function(): subbots.Subbot?
 		return subbots.worker(props.bot)
 	end)
-	local asked = ui.use_state(false)
+	-- (Asked per bot: a pane that moves to another bot's settings reads that
+	-- bot's worker too, rather than keeping the one it first looked at.)
+	local asked = ui.use_state("")
 	ui.effect(function()
-		if asked:peek() then
+		local bot = props.bot
+		if bot == "" or asked:peek() == bot then
 			return
 		end
-		asked:set(true)
-		pcall(subbots.load_bot, props.bot)
+		asked:set(bot)
+		pcall(subbots.load_bot, bot)
 	end)
 	-- The switch is its own until the engine's row answers (a pick on its way),
 	-- as the page's controls are.

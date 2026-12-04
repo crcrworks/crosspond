@@ -320,11 +320,14 @@ async fn an_account_listing_leaves_every_bots_worker_out() {
     rig.core.shutdown().await;
 }
 
-/// A worker whose bot is archived is read in that bot's pane, never in the
-/// account's list (issue #316). The row stays stored (the configuration is
-/// still the bot's), and the bot's own listing still names it first.
+/// A worker whose bot is archived is out of the account's list too (issue
+/// #316). The row stays stored — the configuration is still the bot's, and
+/// the bot's own listing still names it first — but the app draws no pane for
+/// an archived bot (archiving is an API/MCP state, not something the app
+/// offers), so that listing is the RPC/MCP surface of the configuration, not a
+/// screen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_archived_bots_worker_is_read_in_its_own_pane() {
+async fn an_archived_bots_worker_is_answered_by_its_own_listing() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let _ada = rig.bot("ada", "Ada").await;
@@ -351,7 +354,7 @@ async fn an_archived_bots_worker_is_read_in_its_own_pane() {
     let worker = pane
         .iter()
         .find(|row| row["id"] == json!("ada:worker"))
-        .unwrap_or_else(|| panic!("the archived bot's pane keeps its worker: {pane:?}"));
+        .unwrap_or_else(|| panic!("the archived bot's own listing keeps its worker: {pane:?}"));
     assert_eq!(worker["model"]["inheritParent"], json!(false), "{worker}");
     rig.core.shutdown().await;
 }

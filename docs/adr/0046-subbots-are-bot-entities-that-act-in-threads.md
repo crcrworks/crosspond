@@ -543,8 +543,9 @@ that is the one place a worker is read and configured. Its card says what the
 engine allows as before — **Default**, no retire, no name field, no memory pick,
 while its model and read-only capability stay editable — now in the bot's own
 pane (its settings, beside the roles) rather than among the account's rows. An
-archived bot keeps its worker in its own pane the same way; the account's list
-shows neither.
+archived bot's worker row stays in storage — `ListSubbots {botId}` still names it
+first, and that listing is an RPC/MCP surface, since the app draws no pane for an
+archived bot — and the account's list shows neither.
 
 Nothing about the worker itself changes: it is still the implicit identity every
 bot has, still the fallback a role resolves to, still the bot's name and memory.

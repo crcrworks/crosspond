@@ -484,8 +484,10 @@ name is reserved), no memory pick (the worker reads and writes its bot's memory)
 — each said in words instead, while its model and its read-only capability,
 which the engine does allow, stay editable. `ListSubbots` with no bot lists the
 identities people made: a worker row is the bot's own, so it is never one of
-them, and an archived bot's worker is read in that bot's pane, which still
-lists it.
+them — an archived bot's included. Because the app draws no pane for an
+archived bot (archiving is not something the app offers; an API or MCP client
+makes that state), the archived bot's worker row stays in storage reachable
+only over RPC/MCP (`ListSubbots {botId}` still names it first), not on a screen.
 
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,

@@ -36,3 +36,25 @@ test("a bot's pane reads its worker, and says what the engine refuses on one", f
 	expect(app:has("#panel-bot-info-worker-read-only >> role:switch")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("the worker's model and read-only switch write that worker, and nothing else", function()
+	local app = mount("bot_pane_fixture.luau")
+	-- Tall enough for the whole settings stack, so the card's controls are
+	-- where a pointer reaches them (the card follows the Model group).
+	app:resize(460, 1500)
+	app:frames(30)
+	app:click("#panel-bot-info-gear")
+	app:frames(30)
+	-- The model its runs use: picked here, written as the worker's own binding
+	-- (`<bot>:worker`), not the bot's model and not a subbot's.
+	app:click("#panel-bot-info-worker-model >> role:button")
+	app:frames(20)
+	app:click('#panel-bot-info-worker-model >> role:option ~"Sonnet 5"')
+	app:frames(20)
+	expect(app:state("test_bot_pane_calls")).to_contain("configure:Ada:worker:modelInherit=false:harness=claude-code:model=sonnet-5")
+	-- Read-only: the same row, the one field the switch owns.
+	app:click("#panel-bot-info-worker-read-only >> role:switch")
+	app:frames(20)
+	expect(app:state("test_bot_pane_calls")).to_contain("configure:Ada:worker:readOnly=true")
+	expect(app:error()).to_be(nil)
+end)
