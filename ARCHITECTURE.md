@@ -952,7 +952,8 @@ move.
   #298) refuses the move into its terminal stage until a verdict the person
   recorded — one with no thread, so no agent chat wrote it — is unspent for the
   stage being left; the reviewer's verdict certifies the proposal and is not the
-  finish, and an `escalate` from the person keeps the run where it is. A
+  finish, only the person's `advance` allows the move (their `loopBack` asks for
+  another round and their `escalate` keeps the run where it is). A
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.

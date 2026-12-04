@@ -92,14 +92,6 @@ impl MergeMode {
             MergeMode::Auto => "auto",
         }
     }
-
-    pub fn parse(text: &str) -> Option<MergeMode> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "confirm" | "person" => Some(MergeMode::Confirm),
-            "auto" | "reviewer" => Some(MergeMode::Auto),
-            _ => None,
-        }
-    }
 }
 
 /// One edge of the walk the machine counts. `limit` is the skill's documented
@@ -1079,9 +1071,6 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(auto.merge_mode, MergeMode::Auto);
-        assert_eq!(MergeMode::parse("AUTO"), Some(MergeMode::Auto));
-        assert_eq!(MergeMode::parse("person"), Some(MergeMode::Confirm));
-        assert_eq!(MergeMode::parse("sometimes"), None);
     }
 
     #[test]

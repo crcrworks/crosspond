@@ -1270,14 +1270,31 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
     .await;
     // The bundled workflow is `confirm` (ADR 0058, issue #298): the reviewer
     // passing the proposal certifies it, and the last move is the person's.
-    let refused = refused(
+    let nobody_spoke = refused(
         &tools,
         "advance",
         json!({ "stage": "done", "edge": "merge-done" }),
     )
     .await;
-    assert!(refused.contains("person"), "{refused}");
-    assert!(refused.contains("merge-proposal"), "{refused}");
+    assert!(nobody_spoke.contains("person"), "{nobody_spoke}");
+    assert!(nobody_spoke.contains("merge-proposal"), "{nobody_spoke}");
+    // The person's `loopBack` is a request for another round, not consent to
+    // finish (issue #312 review): it is refused by name and the run stays put.
+    rig_verdict(&rig, &run_id, "loopBack", "not yet: rework the numbers").await;
+    let still_refused = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "merge-done" }),
+    )
+    .await;
+    assert!(still_refused.contains("loopBack"), "{still_refused}");
+    assert_eq!(
+        rig.rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
+            .await
+            .expect("workflowState")["run"]["stage"],
+        "merge-proposal",
+        "a refused last move leaves the run where it was"
+    );
     rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
     let done = call(
         &tools,
@@ -2050,7 +2067,12 @@ async fn a_bot_written_yaml_workflow_runs_end_to_end() {
     let state = call(&tools, "workflow_state", json!({})).await;
     assert!(state["run"]["unspentVerdict"].is_object(), "{state}");
 
-    // The same verdict carries the run to the terminal stage the YAML names.
+    // A `loopBack` is a request for a round the file forbids, not the word that
+    // ships the work (issue #312 review): the terminal move wants the person's
+    // `advance`, and then the run reaches the stage the YAML names.
+    let refusal = refused(&tools, "advance", json!({ "stage": "shipped" })).await;
+    assert!(refusal.contains("loopBack"), "{refusal}");
+    rig_verdict(&rig, &run_id, "advance", "the arena settled it; ship it").await;
     let shipped = call(&tools, "advance", json!({ "stage": "shipped" })).await;
     assert_eq!(shipped["run"]["stage"], "shipped");
     assert_eq!(shipped["run"]["finished"], true);

@@ -239,7 +239,8 @@ it was given, and the person's word that ended it.
   what the next move is made on.
 - The move into the terminal stage is the person's word when the template is
   `mergeMode: confirm` (the default): the refusal names the stage it wants a
-  person verdict for, and an `escalate` from the person keeps the run where it
+  person verdict for, and only the person's `advance` allows the move — their
+  `loopBack` asks for another round, and their `escalate` keeps the run where it
   is. A `mergeMode: auto` template finishes on the reviewer's verdict, as every
   run did before the mode was declared.
 - A verdict may carry `scores` — one row per acceptance criterion, each with the

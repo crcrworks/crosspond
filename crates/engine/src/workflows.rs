@@ -2203,17 +2203,26 @@ impl WorkflowStore {
                     return Err(format!(
                         "the {} workflow is `confirm`: it moves into `{}` on the person's word \
                          and this run has none for stage `{}` — the reviewer's verdict certifies \
-                         the work, not the finish. Ask the person to decide, and record their \
-                         verdict with `RecordWorkflowVerdict` (an app caller records it as \
+                         the work, not the finish. Ask the person to decide, and have their \
+                         verdict recorded (`RecordWorkflowVerdict` from the app records it as \
                          `judge: \"person\"`) before advancing",
                         template.id, stage, run.stage
                     ));
                 };
-                if !verdict.verdict.allows_a_move() {
+                // Only `advance` is the person's word that the work is done
+                // (issue #312 review): `loopBack` asks for another round and
+                // `escalate` is a question, so neither may carry the run into
+                // its terminal stage.
+                if verdict.verdict != Verdict::Advance {
                     return Err(format!(
-                        "the person's verdict on stage `{}` escalated ({}): {} — the run does \
-                         not move into `{}` until they say it may",
-                        run.stage, verdict.id, verdict.reason, stage
+                        "the person's verdict on stage `{}` is `{}` ({}): {} — the run moves \
+                         into `{}` only on their `advance`; a `loopBack` asks for another round \
+                         (fix, then review again) and an `escalate` keeps the run where it is",
+                        run.stage,
+                        verdict.verdict.as_str(),
+                        verdict.id,
+                        verdict.reason,
+                        stage
                     ));
                 }
             }
@@ -2717,7 +2726,32 @@ mod tests {
         let refused = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap_err();
-        assert!(refused.contains("escalated"), "{refused}");
+        assert!(refused.contains("escalate"), "{refused}");
+        // A person's `loopBack` is a request for another round, never consent to
+        // finish (issue #312 review): the terminal move is refused by name and
+        // the run stays put.
+        let looped_back = store
+            .record_verdict(
+                &run.id,
+                Verdict::LoopBack,
+                "not yet: rework the numbers",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            looped_back.unspent_person_verdict("merge-proposal").map(|v| v.verdict),
+            Some(Verdict::LoopBack)
+        );
+        let refused = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("loopBack"), "{refused}");
+        assert_eq!(store.get(&run.id).unwrap().stage, "merge-proposal");
         store
             .record_verdict(
                 &run.id,

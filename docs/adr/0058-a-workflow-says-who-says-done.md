@@ -39,10 +39,11 @@ method whose last stage is a formality should be able to say so.
    unspent `WorkflowVerdict` for the stage being left has `thread: None` — a
    verdict no agent chat wrote. A person's verdict is recorded through the app's
    connection with `RecordWorkflowVerdict` (`judge: "person"`, no calling chat,
-   no thread); the reviewer's verdict does not satisfy this gate, and a
-   `escalate` from the person keeps the run where it is rather than allowing the
-   move. The refusal names the workflow, the terminal stage and the stage it
-   wants the person's word for.
+   no thread); the reviewer's verdict does not satisfy this gate, and only the
+   person's `advance` allows the move — a `loopBack` asks for another round and
+   an `escalate` keeps the run where it is (issue #312 review). The refusal
+   names the workflow, the terminal stage and the stage it wants the person's
+   word for.
 
 3. **`auto` is the behaviour every run had before.** The reviewer's `advance` on
    the last judged stage is the merge word, and `advance` moves into the terminal
