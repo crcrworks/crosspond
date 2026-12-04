@@ -312,8 +312,30 @@ async fn rig_verdict(rig: &Rig, run: &str, verdict: &str, reason: &str) -> Value
 
 /// The walk itself: start, freeze, implement, review, two fix rounds, the merge
 /// proposal, done — with a restart in the middle of the second fix round.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_walks_the_development_workflow_across_a_restart() {
+#[test]
+fn a_task_walks_the_development_workflow_across_a_restart() {
+    // Two engine boots, their rigs and every JSON value the walk builds live in
+    // this test's future, and a debug build keeps all of them in the state
+    // machine: on the default 2 MiB test-thread stack the poll aborts inside the
+    // first tool call (SIGABRT, no failing assertion). `Runtime::block_on` polls
+    // the future on the calling thread, so the walk gets a thread sized for it.
+    std::thread::Builder::new()
+        .name("workflow-walk".into())
+        .stack_size(32 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(walks_the_development_workflow_across_a_restart());
+        })
+        .expect("thread")
+        .join()
+        .expect("the walk");
+}
+
+async fn walks_the_development_workflow_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let (chat_id, run_id);
