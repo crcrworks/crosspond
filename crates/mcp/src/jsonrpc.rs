@@ -86,9 +86,18 @@ subagent, delegate through Crosspond chats instead, with `create_chats` (or `cre
 /// own prompt recommends them, so the rule names them.
 const NATIVE_SUBAGENTS: &str = "\n\n\
 Your runtime's own subagent tools ({tools}) are not Crosspond's: work you start there never \
-becomes a thread, lands in no ledger and is never seen by the person. Use `create_thread` (a \
-bot's own conversation), `start_task`, or `create_chat` for anything that produces work product, \
-even where the runtime suggests its own tool.";
+becomes a thread, lands in no ledger and is never seen by the person. {instead}, even where the \
+runtime suggests its own tool.";
+
+/// What a bot's own conversation uses instead: the tools only it is offered
+/// (`CREATE_THREAD`, `START_TASK`).
+const START_A_THREAD: &str =
+    "Start a thread with `create_thread` (or `start_task` when the work is one task to see through)";
+
+/// What every other run uses instead: a thread and a collaboration run are
+/// offered no `create_thread` of their own, so the chat they work in delegates
+/// with `create_chat`, the tool [`SIDE_CHATS_ONLY`] already names.
+const OPEN_A_CHAT: &str = "Delegate through `create_chat`";
 
 /// The runtime's own delegation tools that `initialize` must name for
 /// `harness`, because Crosspond cannot launch that harness without them (issue
@@ -117,6 +126,7 @@ pub(crate) fn instructions(
     side_chats_only: bool,
     delegation: crate::Delegation,
     harness: Option<HarnessId>,
+    bot_conversation: bool,
 ) -> std::borrow::Cow<'static, str> {
     let parallel = match delegation {
         crate::Delegation::Off => PARALLEL,
@@ -134,7 +144,15 @@ pub(crate) fn instructions(
     let waits = if waits { WAITS_ON_BACKGROUND } else { "" };
     let side_chats = if side_chats_only { SIDE_CHATS_ONLY } else { "" };
     let native = match native {
-        Some(tools) => NATIVE_SUBAGENTS.replace("{tools}", tools),
+        Some(tools) => NATIVE_SUBAGENTS
+            .replace("{tools}", tools)
+            .replace(
+                "{instead}",
+                match bot_conversation {
+                    true => START_A_THREAD,
+                    false => OPEN_A_CHAT,
+                },
+            ),
         None => String::new(),
     };
     let base = INSTRUCTIONS.replace(PARALLEL, parallel);
@@ -342,7 +360,7 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                         "name": "zeron",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": instructions(tools.waits_on_background(), tools.side_chats_only(), tools.delegation(), tools.harness()),
+                    "instructions": instructions(tools.waits_on_background(), tools.side_chats_only(), tools.delegation(), tools.harness(), tools.bot_conversation()),
                 }),
             )
         }
@@ -567,10 +585,10 @@ mod tests {
     #[test]
     fn side_chats_only_instructions_add_the_delegation_rule() {
         assert_eq!(
-            instructions(false, false, crate::Delegation::Off, None),
+            instructions(false, false, crate::Delegation::Off, None, false),
             INSTRUCTIONS
         );
-        let side_chats = instructions(false, true, crate::Delegation::Off, None);
+        let side_chats = instructions(false, true, crate::Delegation::Off, None, false);
         assert!(side_chats.starts_with(INSTRUCTIONS));
         assert!(side_chats.ends_with("with `create_chats` (or `create_chat`)."));
     }
@@ -578,7 +596,9 @@ mod tests {
     /// Issue #283: the bot's harness (Antigravity) keeps its own subagent tools
     /// whatever Crosspond asks, so `initialize` names them instead of claiming
     /// they are off. A harness whose switch Crosspond does have, and one with
-    /// no such tool, are told nothing extra.
+    /// no such tool, are told nothing extra. The way out names only the tools
+    /// the run is offered: a bot's own conversation starts a thread, and a
+    /// thread (or a collaboration run) opens a chat.
     #[test]
     fn a_harness_that_keeps_its_subagents_is_told_they_are_not_threads() {
         let antigravity = instructions(
@@ -586,37 +606,67 @@ mod tests {
             false,
             crate::Delegation::Off,
             Some(HarnessId::Antigravity),
+            true,
         );
         assert!(antigravity.starts_with(INSTRUCTIONS));
         assert!(antigravity.contains("`invoke_subagent` and `manage_subagents`"));
         assert!(antigravity.contains("never becomes a thread"));
+        assert!(antigravity.contains("`create_thread`"), "the bot's own way out");
         assert!(!antigravity.contains("turned off in Crosspond's settings"));
+        // A thread has no `create_thread` of its own: it is not told to call one.
+        let in_a_thread = instructions(
+            false,
+            false,
+            crate::Delegation::Off,
+            Some(HarnessId::Antigravity),
+            false,
+        );
+        assert!(in_a_thread.contains("`create_chat`"));
+        for absent in ["create_thread", "start_task"] {
+            assert!(!in_a_thread.contains(absent), "{absent}: {in_a_thread}");
+        }
         let devin = instructions(
             false,
             false,
             crate::Delegation::Off,
             Some(HarnessId::Devin),
+            false,
         );
         assert!(devin.contains("`run_subagent`"));
+        assert!(devin.contains("`create_chat`"));
         for harness in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
-            assert_eq!(
-                instructions(false, false, crate::Delegation::Off, Some(harness)),
-                INSTRUCTIONS,
-                "{harness:?}"
-            );
+            for bot_conversation in [true, false] {
+                assert_eq!(
+                    instructions(
+                        false,
+                        false,
+                        crate::Delegation::Off,
+                        Some(harness),
+                        bot_conversation
+                    ),
+                    INSTRUCTIONS,
+                    "{harness:?}"
+                );
+            }
         }
         // A run whose tools the host did remove is never told to avoid them.
-        let off = instructions(false, true, crate::Delegation::Off, Some(HarnessId::ClaudeCode));
+        let off = instructions(
+            false,
+            true,
+            crate::Delegation::Off,
+            Some(HarnessId::ClaudeCode),
+            true,
+        );
         assert!(off.contains("turned off in Crosspond's settings"));
         assert!(!off.contains("`invoke_subagent`"));
     }
 
     #[test]
     fn background_delegation_replaces_waiting_with_ending_the_turn() {
-        let parent = instructions(false, false, crate::Delegation::Parent, None);
+        let parent = instructions(false, false, crate::Delegation::Parent, None, false);
         assert!(!parent.contains(PARALLEL) && parent.contains(DELEGATES));
         assert!(parent.contains("show_image"), "the rest stands");
-        let child = instructions(true, false, crate::Delegation::Child, None);
+        let child = instructions(true, false, crate::Delegation::Child, None, false);
         assert!(child.contains(DELEGATE) && child.ends_with(WAITS_ON_BACKGROUND));
     }
 
@@ -659,10 +709,10 @@ mod tests {
     #[test]
     fn only_an_agent_offered_wait_on_background_is_told_when_to_use_it() {
         assert!(!INSTRUCTIONS.contains("wait_on_background"));
-        let waits = instructions(true, false, crate::Delegation::Off, None);
+        let waits = instructions(true, false, crate::Delegation::Off, None, false);
         assert!(waits.starts_with(INSTRUCTIONS));
         assert!(waits.contains("call `wait_on_background`"));
-        let both = instructions(true, true, crate::Delegation::Off, None);
+        let both = instructions(true, true, crate::Delegation::Off, None, false);
         assert!(both.contains("call `wait_on_background`"));
         assert!(both.ends_with("with `create_chats` (or `create_chat`)."));
     }

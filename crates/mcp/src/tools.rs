@@ -1962,6 +1962,13 @@ impl Tools {
         self.zeron.origin().harness
     }
 
+    /// Whether this run speaks from a bot's own conversation: only it is
+    /// offered `create_thread` and `start_task` (issue #283 names the way out).
+    pub fn bot_conversation(&self) -> bool {
+        let origin = self.zeron.origin();
+        origin.bot_id.is_some() && origin.collaboration.is_none()
+    }
+
     /// How this server's agent works with others: only a chat's has anyone
     /// to be woken as.
     pub fn delegation(&self) -> Delegation {

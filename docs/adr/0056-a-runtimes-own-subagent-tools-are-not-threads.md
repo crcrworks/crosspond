@@ -42,10 +42,11 @@ transcript, while `invoke_subagent` stays an unknown tool part.
    Antigravity (`invoke_subagent`, `manage_subagents`) and Devin
    (`run_subagent`) the server's instructions say those tools are not
    Crosspond's, that work started there never becomes a thread, reaches no
-   ledger and is never seen by the person, and that `create_thread`,
-   `start_task` or `create_chat` is what produces work. Where the host did
-   remove the tools (`SIDE_CHATS_ONLY`), the existing text stands instead — a
-   run is never told to avoid a tool it does not have.
+   ledger and is never seen by the person, and that the way out is the tool
+   that run is offered: `create_thread` (or `start_task`) in a bot's own
+   conversation, `create_chat` in a thread or a collaboration run. Where the
+   host did remove the tools (`SIDE_CHATS_ONLY`), the existing text stands
+   instead — a run is never told to avoid a tool it does not have.
 2. **The bot prompt carries the same rule.** `## Where work happens` in a
    bot's own conversation names the two harness tools as examples and says the
    same thing. The prompt is what the model reads before it reaches for a
