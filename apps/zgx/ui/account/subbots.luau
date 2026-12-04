@@ -14,27 +14,24 @@
 --   subbots.of_bot(bot)          the rows `bot` may run: its own, then the
 --                                shared ones — the `worker` is not among them,
 --                                since every bot already has it
---   subbots.roles(bot)           the workflow roles `bot`'s templates name
---                                (`implementer`, `reviewer`, …), then any role
---                                its row binds but no template declares — so a
---                                binding whose template went away can be undone
---   subbots.bound(bot, role)     the subbot bound to that role, nil when the
---                                role is unassigned (and so falls back to the
---                                bot's `worker`)
---   subbots.role_names:get()[bot]  the declared roles, once read
---   subbots.role_templates:get()[bot][role]  the workflow templates that
---                                name that role (the bundled `development`
---                                first) — a role's row says where it comes
---                                from (issue #307); nil for a bot never read
---   subbots.templates_of(bot, role)  those templates, or the bundled ones
---                                before the engine answers, or none for a
---                                binding no template names any more
+--   subbots.sections(bot)        the roles `bot`'s workflow templates name,
+--                                grouped by template (`{ id, title, bundled,
+--                                roles }`, #310): one section per template the
+--                                bot carries, bundled `development` first
+--   subbots.bound(bot, role, template?)  the subbot bound at one level: that
+--                                template's own binding, or (no template) the
+--                                bot-wide fallback; nil when that level is
+--                                unassigned, so the level above answers
+--   subbots.bindings(bot)        the bot's rows as it keeps them, each with
+--                                the template it answers for (nil: every one)
+--   subbots.roles_request(bot, chat)  the templates' answer, as one call (a
+--                                fixture may stand in for it)
 --   subbots.load_roles(bot, chat)  read what its templates declare (the pane's
 --                                first look; `chat` is the bot's conversation,
 --                                where its own templates live)
---   subbots.set_role(bot, role, subbot?)  a promise of the bot's row (naming
---                                nobody clears the binding: the worker
---                                answers, which is the same thing)
+--   subbots.set_role(bot, role, subbot?, template?)  a promise of the bot's row
+--                                (naming nobody clears that level: the level
+--                                above answers, the worker last)
 --   subbots.create/configure/done  a promise of the row written
 --   subbots.describe(s)          its model in the picker's spelling
 --
@@ -81,23 +78,34 @@ export type Now = { state: string, rows: { Subbot } }
 
 M.now = ui.shared("subbots.registry", { state = "looking", rows = {} } :: Now)
 
--- The roles each bot's workflow templates declare, by bot id (`bots.roles`,
--- read once while a pane or page shows them).
-M.role_names = ui.shared("subbots.roles", {} :: { [string]: { string } })
-
--- Which templates name each role, by bot id then by the role's lowercase name
--- (`bots.roles` answers them beside the roles): the pane's rows say where a
--- role comes from, so a role of the bundled `development` and a role of a
--- bot's own YAML read apart (issue #307). A bot absent here has not been read:
--- before the engine answers, the bundled roles are the ones the pane shows.
-M.role_templates = ui.shared("subbots.role_templates", {} :: { [string]: { [string]: { string } } })
-
--- The memory policies a subbot may hold, in the order the pages offer them.
-M.MEMORIES = { "inherit", "own", "off" }
+-- The roles each bot's workflow templates declare, grouped by template (issue
+-- #310): one section per workflow the bot carries — the bundled `development`
+-- first, then its own YAML — each with the roles that template's contracts
+-- name. Read once while a pane shows them (`bots.roles`).
+export type RoleSection = { id: string, title: string, bundled: boolean, roles: { string } }
+M.role_sections = ui.shared("subbots.role_sections", {} :: { [string]: { RoleSection } })
 
 -- The roles the bundled `development` workflow names: what a bot's pane shows
 -- while its templates have not been read yet, so the rows are there at once.
 M.BUNDLED_ROLES = { "implementer", "reviewer" }
+
+-- The section the bundled `development` makes before a bot's templates are read.
+local function bundled_sections(): { RoleSection }
+	return { { id = "development", title = "Development", bundled = true, roles = M.BUNDLED_ROLES } }
+end
+
+-- The memory policies a subbot may hold, in the order the pages offer them.
+M.MEMORIES = { "inherit", "own", "off" }
+
+-- The sections to show for `bot`: what its templates declare, or the bundled
+-- one before they are read.
+function M.sections(bot: string?): { RoleSection }
+	local known = if bot then M.role_sections:get()[bot] else nil
+	if known ~= nil and #known > 0 then
+		return known
+	end
+	return bundled_sections()
+end
 
 -- Whether a row is a bot's implicit `worker` (a row only exists once somebody
 -- configured it; the identity is every bot's either way).
@@ -218,16 +226,37 @@ local function bot_row(bot: string?): sessions.Bot?
 	return nil
 end
 
--- The subbot bound to `role` for `bot`, as its row keeps the binding: an id,
--- nil when the role is unassigned. The `worker` is said as unassigned — naming
+-- The template a binding answers for: its id, or nil for the bot-wide fallback
+-- (a row written before templates existed, or one that names every workflow).
+local function template_of(binding: any): string?
+	local template = binding.template
+	if type(template) == "string" and template ~= "" then
+		return template
+	end
+	return nil
+end
+
+local function same_template(bound: string?, asked: string?): boolean
+	if bound == nil or asked == nil then
+		return bound == nil and asked == nil
+	end
+	return string.lower(bound) == string.lower(asked)
+end
+
+-- The subbot bound at one level for `bot`, as its row keeps the binding: an id,
+-- nil when that level is unassigned (the level above answers, the worker last).
+-- `template` names the workflow's own binding; nil is the bot-wide fallback
+-- every template without one runs. The `worker` is said as unassigned — naming
 -- it is the same choice, and the pages show one of them.
-function M.bound(bot: string?, role: string): string?
+function M.bound(bot: string?, role: string, template: string?): string?
 	local row = bot_row(bot)
 	if row == nil or type(row.roles) ~= "table" then
 		return nil
 	end
 	for _, binding in row.roles do
-		if type(binding.role) == "string" and string.lower(binding.role) == string.lower(role) then
+		if type(binding.role) == "string"
+			and string.lower(binding.role) == string.lower(role)
+			and same_template(template_of(binding), template) then
 			local id = binding.subbotId
 			if type(id) == "string" and id ~= "" and string.sub(id, -#":worker") ~= ":worker" then
 				return id
@@ -238,98 +267,82 @@ function M.bound(bot: string?, role: string): string?
 	return nil
 end
 
--- The workflow templates that name `role` for `bot`: what the engine last
--- answered, or — before it answers — the bundled ones, since those are the
--- rows a pane shows against `BUNDLED_ROLES`. A role its templates no longer
--- name reads as none, which is how a stale binding says so.
-function M.templates_of(bot: string?, role: string): { string }
-	local known = if bot then M.role_templates:get()[bot] else nil
-	if known ~= nil then
-		return known[string.lower(role)] or {}
-	end
-	for _, bundled in M.BUNDLED_ROLES do
-		if string.lower(bundled) == string.lower(role) then
-			return { "development" }
-		end
-	end
-	return {}
-end
-
--- The roles to show for `bot`: what its templates declare (or the bundled
--- ones, before they are read), then any role its row binds that no template
--- names any more — a stale binding a person can still clear.
-function M.roles(bot: string?): { string }
-	local out: { string } = {}
-	local declared = if bot then M.role_names:get()[bot] else nil
-	for _, role in declared or M.BUNDLED_ROLES do
-		table.insert(out, role)
-	end
+-- The bot's bindings as its row keeps them, each with the template it answers
+-- for (nil: every workflow) — what a pane reads to show the levels beside the
+-- templates' own sections, and the bindings no template names any more.
+function M.bindings(bot: string?): { { role: string, subbotId: string, template: string? } }
 	local row = bot_row(bot)
-	if row and type(row.roles) == "table" then
-		for _, binding in row.roles do
-			local role = binding.role
-			if type(role) == "string" and role ~= "" then
-				local seen = false
-				for _, known in out do
-					if string.lower(known) == string.lower(role) then
-						seen = true
-					end
-				end
-				if not seen then
-					table.insert(out, role)
-				end
-			end
+	local out: { { role: string, subbotId: string, template: string? } } = {}
+	if row == nil or type(row.roles) ~= "table" then
+		return out
+	end
+	for _, binding in row.roles do
+		if type(binding.role) == "string" and binding.role ~= "" then
+			table.insert(out, {
+				role = binding.role,
+				subbotId = if type(binding.subbotId) == "string" then binding.subbotId else "",
+				template = template_of(binding),
+			})
 		end
 	end
 	return out
 end
 
--- Read the roles `bot`'s workflow templates name: the bundled `development`
--- template plus whatever its home's `workflows/*.yaml` declares (`chat` is the
--- bot's conversation — where the engine reads its home from).
+-- The templates' answer, as one call: a module function rather than a bare
+-- `ui.call` so a fixture or a test can stand in for the engine's fold (an app's
+-- `ui.actions` handler cannot answer with a value; a function can).
+function M.roles_request(bot: string?, chat: string?): any
+	return ui.call("bots.roles", { bot = bot, chat = chat })
+end
+
+-- Read the roles `bot`'s workflow templates name, grouped by template: the
+-- bundled `development` template plus whatever its home's `workflows/*.yaml`
+-- declares (`chat` is the bot's conversation — where the engine reads its home
+-- from).
 function M.load_roles(bot: string?, chat: string?)
 	if bot == nil or bot == "" then
 		return
 	end
-	local ok, promise = pcall(ui.call, "bots.roles", { bot = bot, chat = chat })
+	local ok, promise = pcall(M.roles_request, bot, chat)
 	if not ok then
 		return
 	end
 	promise:after(function(answer: any)
-		local roles: { string } = {}
-		local templates: { [string]: { string } } = {}
-		for _, entry in (if type(answer) == "table" and type(answer.roles) == "table" then answer.roles else {}) do
-			-- (An entry is its role and the templates that name it; a host that
-			-- answers the roles alone still lists them, with no source to say.)
-			local role = if type(entry) == "string" then entry else entry.role
-			if type(role) == "string" and role ~= "" then
-				table.insert(roles, role)
-				local named: { string } = {}
-				if type(entry) == "table" and type(entry.templates) == "table" then
-					for _, id in entry.templates do
-						if type(id) == "string" and id ~= "" then
-							table.insert(named, id)
-						end
+		local sections: { RoleSection } = {}
+		for _, entry in (if type(answer) == "table" and type(answer.sections) == "table" then answer.sections else {}) do
+			if type(entry) == "table" and type(entry.id) == "string" and entry.id ~= "" then
+				local roles: { string } = {}
+				for _, role in (if type(entry.roles) == "table" then entry.roles else {}) do
+					if type(role) == "string" and role ~= "" then
+						table.insert(roles, role)
 					end
 				end
-				templates[string.lower(role)] = named
+				if #roles > 0 then
+					table.insert(sections, {
+						id = entry.id,
+						title = if type(entry.title) == "string" then entry.title else "",
+						bundled = entry.bundled == true,
+						roles = roles,
+					})
+				end
 			end
 		end
-		-- (The sources land first: the rows are built from the roles.)
-		M.role_templates:set_key({ bot }, templates)
-		M.role_names:set_key({ bot }, roles)
+		if #sections > 0 then
+			M.role_sections:set_key({ bot }, sections)
+		end
 	end, function() end)
 end
 
--- Write one role's subbot (`SetBotRole`): the promise is the bot's row, and
--- WatchBots brings it back to `sessions.bots`, so every surface reading the
--- binding shows the new value. `subbot` nil (or the `worker`) clears it.
-function M.set_role(bot: string, role: string, subbot_id: string?): any
+-- Write one role's subbot at one level (`SetBotRole`): `template` scopes it to
+-- that workflow, nil writes the bot-wide fallback. The promise is the bot's row,
+-- and WatchBots brings it back to `sessions.bots`, so every surface reading the
+-- binding shows the new value. `subbot` nil (or the `worker`) clears that level.
+function M.set_role(bot: string, role: string, subbot_id: string?, template: string?): any
 	local value = subbot_id
 	if value and string.sub(value, -#":worker") == ":worker" then
 		value = nil
 	end
-	return ui.call("bots.set_role", { bot = bot, role = role, subbot = value })
+	return ui.call("bots.set_role", { bot = bot, role = role, subbot = value, template = template })
 end
 
 -- Make a subbot: `{ name, scope ("own" | "shared"), bot? (its owner), model?,

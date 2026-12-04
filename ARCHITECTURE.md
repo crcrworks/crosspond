@@ -496,30 +496,51 @@ call, shows without reopening the page.
 
 **The pane assigns the subbot a workflow role runs** (issue #241, ADR 0046 §5).
 A bot's row carries its bindings (`Bot.roles`, one `RoleBinding {role,
-subbotId}` each), so the pane's rows and what a workflow thread actually runs
-are one fact rather than two. The rows are the roles this bot's workflow
-templates name; a pick writes the whole list (`SetBotRole {botId, role,
-subbot?}`), a name is resolved the way a spawn resolves one (id, unique id
-prefix, or name) and refused by name when this bot may not run it, and a role
-unassigned — or set back to the bot's own `worker` — runs the `worker`, since an
-unbound role and a worker binding would be one fact spelled twice. A binding
-whose subbot has since retired or been made unrunnable stays listed so it can be
-cleared, and the run refuses it by name, saying which role, which subbot and
-what it lacks, rather than falling back to the worker behind the person's back.
+subbotId, template?}` each), so the pane's rows and what a workflow thread
+actually runs are one fact rather than two. **A binding is per workflow as well
+as per role** (issue #310): two templates may each name a `reviewer` and mean two
+subbots, so `template` names the workflow a binding answers for and a binding
+naming none is the bot-wide fallback. Resolution is `(template, role)` →
+`(role)` → the bot's `worker`, so a template with no binding of its own still
+runs what the bot said for the role name. A pick writes the whole list
+(`SetBotRole {botId, template?, role, subbot?}`); a *write* naming a template
+this bot's library does not offer is refused by name — a binding against a
+workflow nobody runs would be a write that never answers — while a *clear* is
+not, because the level a row already holds has to stay removable after its
+workflow was renamed or dropped, which is what the leftover row is for. A subbot
+name is resolved the way a spawn resolves one (id, unique id prefix, or name) and
+refused by name when this bot may not run it, and naming nobody (or the bot's own
+`worker`) clears that level, since an unbound level already falls back to the next
+and two spellings of that would be one too many. A binding whose subbot has since retired or been made
+unrunnable stays listed so it can be cleared, and the run refuses it by name,
+saying which role, which subbot and what it lacks, rather than falling back to
+the worker behind the person's back.
 The roles are the only answer to *who acts* now: the purpose labels that named
 a thread's model beside them are gone (issue #243, ADR 0054), so the pane
-cannot read as two competing answers to one question. Each row also says where
-the role comes from — the workflow templates that name it (`from development`,
-or several, comma-separated, in the library's order), because a role exists
-because a template asks for it; a binding whose role no template names any more
-says that instead of naming a workflow that doesn't, and is kept so it can be
-cleared (issue #307). The templates are read once per pane (`ListWorkflowTemplates`)
-and handed to the rows as role → template ids, never a fact each row asks for.
+cannot read as two competing answers to one question.
+
+**The rows are grouped the way the bot's workflows are** (issues #307 and #310):
+one section per template its library offers — the bundled `development` first,
+then its own `workflows/*.yaml` — each listing that template's roles with their
+pickers, then **Every workflow**, the fallback offered for every role its
+templates name so one can be set before a workflow wants it, then any binding no
+workflow names any more, so it can be cleared. Nothing in the pane knows a
+template's name: a YAML added tomorrow is a section, and a role written into one
+is assignable without the pane knowing it. A template's row that binds nothing of
+its own says which level answers (`Every workflow: <subbot>`), because a picker
+reading `Worker` while the workflow runs somebody else would be a second,
+different answer. Clearing a leftover row is the one write a template does not
+have to still offer. The templates are read once per pane (`ListWorkflowTemplates`)
+and handed to the rows as sections (`bots.roles` answers `{sections}`, one
+`{id, title, bundled, roles}` per template) — one answer to *which roles, where*,
+never a fact each row asks for, and no per-role fold beside it that could
+disagree.
 
 **The pane edits its model and its roles** (issue #106, ADR 0028; its rows say
 values, ADR 0034). Its Model group is one section in two parts: **Bot**, the
-picker that writes the bot's binding, then **Roles**, the picker per role that
-names the subbot filling it (the bot's `worker` when it binds none). The picker
+picker that writes the bot's binding, then **Roles**, one section per workflow
+with the picker per role that names the subbot filling it there (and the
+bot-wide fallback the section above it). The picker
 names the agent, so there is no Agent line and no harness row beside it, and the
 rows say values, never how a model is resolved (issue #158). A thread's model is
 the subbot it was started as, so there is no **Thread** part to read here and no
@@ -985,9 +1006,11 @@ move.
   review of the current visit is still out: the thread was briefed for it and no
   verdict has been recorded.
   The role resolves to a subbot the caller may name (id, prefix or name); omitted,
-  it is the subbot this bot's row binds to `reviewer` (ADR 0046 §5, issue #241),
-  else its `worker` — the binding decides, not a name, and a binding this bot
-  cannot run is refused by name rather than quietly replaced by the worker. A
+  it is the subbot this bot's row binds to `reviewer` **for the run's own
+  template** (ADR 0046 §5, issues #241 and #310), else the bot-wide binding for
+  that role, else its `worker` — the binding decides, not a name, and a binding
+  this bot cannot run is refused by name rather than quietly replaced by the
+  worker. A
   review runs on that subbot's own model configuration, not on a registry
   purpose label. `escalate` leaves the run
   where it is and waits for the person, who records their own verdict through

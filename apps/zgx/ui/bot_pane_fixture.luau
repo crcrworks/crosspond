@@ -34,25 +34,36 @@ ui.actions {
 		local id = if type(arg) == "table" and type(arg.id) == "string" then arg.id else ""
 		note(`open_lane:{id}`)
 	end,
-	-- A role's subbot (issue #241): noted (`role:<role>:<subbot id>`), then the
-	-- bot's row written as the engine would write it — `WatchBots`' part played
-	-- here, so a row shows the binding the call made.
+	-- A role's subbot at one level (issues #241 and #310): noted
+	-- (`role:<template or every>:<role>:<subbot id>`), then the bot's row written
+	-- as the engine would write it — `WatchBots`' part played here, so a row
+	-- shows the binding the call made. One level only: the same role bound for
+	-- another workflow, or bot-wide, is another binding and stays.
 	["bots.set_role"] = function(arg: any)
 		local role = if type(arg) == "table" and type(arg.role) == "string" then arg.role else ""
+		local template = if type(arg) == "table" and type(arg.template) == "string" and arg.template ~= ""
+			then arg.template
+			else nil
 		local id = if type(arg) == "table" and type(arg.subbot) == "string" then arg.subbot else ""
-		note(`role:{role}:{id}`)
+		note(`role:{template or "every"}:{role}:{id}`)
 		local rows = {}
 		for _, b in sessions.now:get().bots do
 			local bot = table.clone(b)
 			if b.id == "Ada" then
 				local kept = {}
 				for _, binding in b.roles or {} do
-					if string.lower(binding.role) ~= string.lower(role) then
+					local bound = if type(binding.template) == "string" and binding.template ~= ""
+						then binding.template
+						else nil
+					local same = if bound == nil or template == nil
+						then bound == nil and template == nil
+						else string.lower(bound) == string.lower(template)
+					if string.lower(binding.role) ~= string.lower(role) or not same then
 						table.insert(kept, binding)
 					end
 				end
 				if id ~= "" then
-					table.insert(kept, { role = role, subbotId = id })
+					table.insert(kept, { role = role, subbotId = id, template = template })
 				end
 				bot.roles = kept
 			end
@@ -83,6 +94,19 @@ local function answer(value: any): any
 	}
 end
 local HOME = "/Users/ada"
+-- The roles Ada's workflow templates name (issues #307 and #310), as the
+-- engine's fold answers them: the bundled `development`, and one YAML of Ada's
+-- own that names `reviewer` too — one word, two workflows, so the pane must keep
+-- their bindings apart. (A module function, not a `ui.actions` handler: an
+-- action settles with nil, and this answer is the data.)
+subbots.roles_request = function(): any
+	return answer({
+		sections = {
+			{ id = "development", title = "Development", bundled = true, roles = { "implementer", "reviewer" } },
+			{ id = "music", title = "Music", bundled = false, roles = { "composer", "reviewer" } },
+		},
+	})
+end
 projects_stub.folders = function(device: string, path: string?): any
 	note(`folders:{device}:{path or "~"}`)
 	return answer({
@@ -166,7 +190,7 @@ sessions.now:set(({
 	state = "ready",
 	here = "mac",
 	bots = {
-		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" } }, projects = { { spaceId = "p1", role = "where it keeps its notes", linkedAt = "2026-01-02T03:04:05Z" } } },
+		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" }, { role = "reviewer", subbotId = "s11", template = "music" }, { role = "composer", subbotId = "s11", template = "arena" } }, projects = { { spaceId = "p1", role = "where it keeps its notes", linkedAt = "2026-01-02T03:04:05Z" } } },
 	},
 	devices = { { id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true } },
 	projects = {

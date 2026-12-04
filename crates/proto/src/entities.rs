@@ -556,15 +556,47 @@ impl Bot {
         self.mcp_servers.iter().any(|id| id == server_id)
     }
 
-    /// The subbot bound to `role` for this bot (ADR 0046 §5, issue #241): the
-    /// role name as a template spells it, matched the way every other
-    /// person-typed name here is — trimmed and case-insensitive. `None` when the
-    /// role is unassigned, which is what falls back to the bot's `worker`.
-    pub fn role_subbot(&self, role: &str) -> Option<&str> {
-        let role = role.trim();
-        self.roles
-            .iter()
-            .find(|binding| binding.role.trim().eq_ignore_ascii_case(role))
+    /// The subbot bound to `role` for this bot (ADR 0046 §5, issues #241 and
+    /// #310): the role name as a template spells it, matched the way every other
+    /// person-typed name here is — trimmed and case-insensitive.
+    ///
+    /// `template` is the workflow the role is being run for (`development`, or a
+    /// template the bot wrote). A binding naming that template answers first, and
+    /// a binding naming none is the bot-wide fallback for the role name — so a
+    /// template with no binding of its own still runs what the bot said for the
+    /// role. `None` when neither is assigned, which is what falls back to the
+    /// bot's `worker`. Asking with no template reads the fallback alone.
+    pub fn role_subbot(&self, template: Option<&str>, role: &str) -> Option<&str> {
+        let answers = |binding: &&RoleBinding| {
+            binding.role.trim().eq_ignore_ascii_case(role.trim())
+        };
+        let named = template
+            .map(str::trim)
+            .filter(|template| !template.is_empty());
+        // (template, role) first: the workflow's own answer, whatever the
+        // fallback says.
+        let specific = named.and_then(|template| {
+            self.roles
+                .iter()
+                .filter(answers)
+                .find(|binding| {
+                    binding
+                        .template
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|bound| bound.eq_ignore_ascii_case(template))
+                })
+        });
+        let fallback = self.roles.iter().filter(answers).find(|binding| {
+            binding
+                .template
+                .as_deref()
+                .map(str::trim)
+                .filter(|template| !template.is_empty())
+                .is_none()
+        });
+        specific
+            .or(fallback)
             .map(|binding| binding.subbot_id.as_str())
     }
 

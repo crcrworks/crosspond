@@ -36,12 +36,20 @@ use crate::{Bot, BotBinding};
 /// its stages by — never a sentence, and never a subbot's name.
 pub const MAX_ROLE_BYTES: usize = 64;
 
-/// One role a bot's workflows run, and the subbot that fills it (ADR 0046 §5).
+/// One role a bot's workflows run, and the subbot that fills it (ADR 0046 §5,
+/// issue #310).
 ///
 /// The binding lives with the bot, not with a template: the template declares
 /// the roles its stages need (`implementer`, `reviewer`), the bot says which
 /// subbot answers for each, and a role with no binding falls back to the bot's
 /// [`WORKER_NAME`] — which is what every thread did before subbots existed.
+///
+/// A binding is per workflow as well as per role, because two templates may
+/// each name a `reviewer` and mean two different identities (issue #310): a
+/// binding naming a template answers for that template alone, and one naming
+/// none is the bot-wide fallback for that role name. Resolution is
+/// `(template, role)` → `(role)` → the worker, so a template with no binding of
+/// its own still runs what the bot said for the role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleBinding {
@@ -50,6 +58,11 @@ pub struct RoleBinding {
     /// The subbot that fills it: a bot's own, a shared one, or its implicit
     /// worker (`<botId>:worker`).
     pub subbot_id: String,
+    /// The workflow template this binding answers for (its id, `development`
+    /// or a template the bot wrote). Absent is the bot-wide fallback for the
+    /// role name — what every template without a binding of its own runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
 }
 
 impl RoleBinding {
@@ -67,6 +80,36 @@ impl RoleBinding {
             ));
         }
         Ok(role.to_string())
+    }
+
+    /// The template a binding answers for, as the row keeps it: trimmed, and
+    /// `None` when nothing was named — the bot-wide fallback, never a template
+    /// called `""`. The id is the template file's stem (`development`), and the
+    /// *library* is what decides one exists, so this only shapes the row: an
+    /// empty name is the fallback, and any other is kept as the person typed it
+    /// (a stem longer than a role name is still a workflow the bot carries).
+    pub fn clean_template(template: Option<&str>) -> Option<String> {
+        template
+            .map(str::trim)
+            .filter(|template| !template.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Whether this binding answers for `template` (a template id) and `role`:
+    /// both trimmed and case-insensitive, the way every person-typed name here
+    /// matches. `template` of `None` asks for the bot-wide fallback alone.
+    pub fn answers(&self, template: Option<&str>, role: &str) -> bool {
+        if !self.role.trim().eq_ignore_ascii_case(role.trim()) {
+            return false;
+        }
+        match (
+            template.map(str::trim).filter(|template| !template.is_empty()),
+            self.template.as_deref().map(str::trim).filter(|template| !template.is_empty()),
+        ) {
+            (Some(asked), Some(bound)) => asked.eq_ignore_ascii_case(bound),
+            (None, None) => true,
+            _ => false,
+        }
     }
 }
 

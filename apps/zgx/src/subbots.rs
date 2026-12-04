@@ -11,11 +11,12 @@
 //!   subbots.configure { subbot, name?, model?, memory?, readOnly? }
 //!                                      the row as it now reads
 //!   subbots.done { subbot, done }       the row, retired or back
-//!   bots.roles { bot, chat? }          `{ roles }`: the roles the bot's
-//!                                      workflow templates declare, each with
-//!                                      the templates that name it (`[{role,
-//!                                      templates}]`)
-//!   bots.set_role { bot, role, subbot? } the bot's row, with its bindings
+//!   bots.roles { bot, chat? }          `{ sections }`: one section per template
+//!                                      the bot carries, with that template's
+//!                                      roles (`[{id, title, bundled, roles}]`,
+//!                                      #310)
+//!   bots.set_role { bot, template?, role, subbot? }
+//!                                      the bot's row, with its bindings
 //!
 //! (The Luau stores spell the scope `bot`/`shared` and translate to the
 //! engine's `scope`/`ownerBotId` here.) A subbot is an account-level entity
@@ -35,48 +36,50 @@ use zgx_script::{ScriptHost, Value};
 
 use crate::{auth::text, engine};
 
-/// The roles a bot's workflow templates name, folded for the pane's rows: one
-/// entry per role — the templates that ask for it, deduplicated and in the
-/// library's order (the bundled one first), so a row can say where a role comes
-/// from (issue #307). The role is one fact whatever case a template spells it
-/// in. Shapes are read leniently: a template this device did not write is a
-/// role to show, never a panic inside an action.
-pub(crate) fn roles_of(found: &Json) -> Vec<Json> {
-    let mut roles: Vec<Json> = Vec::new();
+/// One section per workflow template the bot carries (issue #310): the template
+/// as the library lists it — the bundled `development` first, then the bot's own
+/// YAML — with the roles its contracts name, deduplicated and in the template's
+/// own order. A template that names no role is left out: a section with nothing
+/// to assign is not a section. Shapes are read leniently: a template this device
+/// did not write is a section to show, never a panic inside an action. The
+/// per-role fold the pane used to read is gone with the sections — one answer
+/// grouped by who asks for it, rather than two that could disagree.
+pub(crate) fn role_sections_of(found: &Json) -> Vec<Json> {
+    let mut sections: Vec<Json> = Vec::new();
     for template in found["templates"].as_array().into_iter().flatten() {
         let id = template["id"].as_str().unwrap_or_default().trim().to_owned();
-        if id.is_empty() {
+        if id.is_empty()
+            || sections
+                .iter()
+                .any(|seen| seen["id"].as_str().is_some_and(|seen| seen.eq_ignore_ascii_case(&id)))
+        {
             continue;
         }
-        let contracts = template["contracts"].as_array().cloned().unwrap_or_default();
-        for contract in contracts {
+        let mut roles: Vec<Json> = Vec::new();
+        for contract in template["contracts"].as_array().into_iter().flatten() {
             let role = contract["role"].as_str().unwrap_or_default().trim().to_owned();
             if role.is_empty() {
                 continue;
             }
-            let at = roles.iter().position(|seen| {
-                seen["role"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case(&role)
-            });
-            match at {
-                Some(at) => {
-                    let entry = &mut roles[at];
-                    if !entry["templates"].is_array() {
-                        entry["templates"] = json!([]);
-                    }
-                    if let Some(templates) = entry["templates"].as_array_mut()
-                        && !templates.iter().any(|seen| seen.as_str() == Some(id.as_str()))
-                    {
-                        templates.push(Json::from(id.clone()));
-                    }
-                }
-                None => roles.push(json!({ "role": role, "templates": [id.clone()] })),
+            if roles.iter().any(|seen| {
+                seen.as_str()
+                    .is_some_and(|seen| seen.eq_ignore_ascii_case(&role))
+            }) {
+                continue;
             }
+            roles.push(Json::from(role));
         }
+        if roles.is_empty() {
+            continue;
+        }
+        sections.push(json!({
+            "id": id,
+            "title": template["title"].as_str().unwrap_or_default().trim(),
+            "bundled": template["bundled"].as_bool().unwrap_or(false),
+            "roles": roles,
+        }));
     }
-    roles
+    sections
 }
 
 pub fn install(host: &ScriptHost) {
@@ -162,7 +165,9 @@ pub fn install(host: &ScriptHost) {
     // into a template is assignable without the page knowing its name — and
     // each role carries the templates that name it (the bundled one first, as
     // the library orders them), so a pane can say where a role comes from
-    // (issue #307).
+    // (issue #307). The same answer grouped by template is what the pane's
+    // sections are (issue #310): one section per workflow the bot carries, each
+    // with its own roles.
     host.async_action("bots.roles", |arg| async move {
         let chat = arg.field("chat").map(text).filter(|chat| !chat.trim().is_empty());
         let mut params = json!({});
@@ -170,10 +175,12 @@ pub fn install(host: &ScriptHost) {
             params["chatId"] = Json::from(chat);
         }
         let found = engine::get().call("ListWorkflowTemplates", params).await?;
-        Ok(value(&json!({ "roles": roles_of(&found) })))
+        Ok(value(&json!({ "sections": role_sections_of(&found) })))
     });
-    // One role, one subbot (or none, which is the bot's `worker`): written on
-    // the bot's own row, so a workflow thread runs what the pane says.
+    // One role, one subbot at one level (or none, which is the level above — the
+    // bot-wide fallback, then the bot's `worker`): written on the bot's own row,
+    // so a workflow thread runs what the pane says. `template` scopes it to one
+    // workflow (issue #310).
     host.async_action("bots.set_role", |arg| async move {
         let bot = arg.field("bot").map(text).unwrap_or_default();
         let role = arg.field("role").map(text).unwrap_or_default();
@@ -181,6 +188,13 @@ pub fn install(host: &ScriptHost) {
             return Err("a role binding needs a bot and a role".into());
         }
         let mut params = json!({ "botId": bot, "role": role });
+        if let Some(template) = arg
+            .field("template")
+            .map(text)
+            .filter(|template| !template.trim().is_empty())
+        {
+            params["template"] = Json::from(template);
+        }
         if let Some(subbot) = arg.field("subbot").map(text).filter(|s| !s.trim().is_empty()) {
             params["subbot"] = Json::from(subbot);
         }

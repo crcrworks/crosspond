@@ -238,7 +238,11 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     assert!(app.find("#panel-bot-info-model-part-thread").is_none(), "{}", app.tree());
     assert!(app.find("#panel-bot-info-thread-default").is_none(), "{}", app.tree());
     assert!(app.find("#panel-bot-info-preset-m1").is_none(), "{}", app.tree());
-    assert!(app.find("#panel-bot-info-role-implementer").is_some(), "{}", app.tree());
+    assert!(
+        app.find("#panel-bot-info-role-development-implementer").is_some(),
+        "{}",
+        app.tree()
+    );
 
     // A pick writes the binding (the one write the composer's picker makes).
     // (The picker shows Ada's model folded — the chip is the control, the
@@ -537,7 +541,7 @@ fn the_pane_fits_its_least_width() {
     // they stood beside are gone with the purpose labels).
     app.scroll("#panel-bot-info-body", 420.);
     app.frames(20);
-    for part in ["#panel-bot-info-role-implementer"] {
+    for part in ["#panel-bot-info-role-development-implementer"] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
         assert!(at.height > 0., "{part} has no height: {at:?}");
@@ -611,7 +615,7 @@ fn the_model_section_holds_the_bot_s_model_and_its_roles_together() {
     );
     // In order, in the one section: the bot's own model, then the roles.
     let bot = app.bounds("#panel-bot-info-model");
-    let role = app.bounds("#panel-bot-info-role-implementer");
+    let role = app.bounds("#panel-bot-info-role-development-implementer");
     assert!(
         bot.y < role.y,
         "the roles are not under the bot's model: {tree}"

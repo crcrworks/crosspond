@@ -159,8 +159,10 @@ export type Bot = {
 	-- The bot's binding (`WatchBots`, the engine's `BotBinding`): its
 	-- conversation runs this, not its chat's config (issue #18).
 	backend: BotBinding?,
-	-- Which subbot fills which workflow role for this bot (ADR 0046 §5, issue
-	-- #241): `{ role, subbotId }` each. Empty (or absent, on a row written
+	-- Which subbot fills which workflow role for this bot (ADR 0046 §5, issues
+	-- #241 and #310): `{ role, subbotId, template? }` each. A binding naming a
+	-- template answers for that workflow alone, and one naming none is the
+	-- bot-wide fallback for the role name. Empty (or absent, on a row written
 	-- before bindings existed) means every role falls back to its `worker`.
 	roles: { RoleBinding },
 	-- The projects this bot may work in (ADR 0013, issue #305): its links, as
@@ -169,7 +171,7 @@ export type Bot = {
 	projects: { BotProject }?,
 }
 
-export type RoleBinding = { role: string, subbotId: string }
+export type RoleBinding = { role: string, subbotId: string, template: string? }
 export type Now = {
 	state: string,
 	here: string?,

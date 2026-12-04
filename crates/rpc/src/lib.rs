@@ -264,20 +264,28 @@ pub mod methods {
     /// finish; nothing new starts under it. The `worker` cannot be done: it is
     /// what a thread that names nothing runs.
     pub const SET_SUBBOT_DONE: &str = "SetSubbotDone";
-    /// `SetBotRole {botId, role, subbot?}` → the bot row: which subbot fills a
-    /// workflow role for this bot (`implementer`, `reviewer`, …), ADR 0046 §5
-    /// and issue #241.
+    /// `SetBotRole {botId, template?, role, subbot?}` → the bot row: which
+    /// subbot fills a workflow role for this bot (`implementer`, `reviewer`, …),
+    /// ADR 0046 §5 and issues #241 and #310.
     ///
     /// The binding lives with the bot, so the sidepane's role rows and what a
     /// workflow thread actually runs are one fact: a task's work thread runs the
     /// subbot bound to its entry stage's role, a review runs the one bound to
     /// `reviewer`, and a role with no binding falls back to the bot's `worker` —
-    /// exactly what every role did before bindings existed. `subbot` is resolved
-    /// as a run resolves one (id, id prefix or name) and refused by name when
-    /// this bot may not run it, rather than quietly leaving the role unassigned;
-    /// naming nothing, or the bot's own `worker`, clears the binding. The same
-    /// gate as the subbot surface: the person's app, or the settings bot's own
-    /// conversation.
+    /// exactly what every role did before bindings existed. `template` scopes the
+    /// binding to one workflow (issue #310): two templates may each name a
+    /// `reviewer` and mean different subbots, and a binding without a template is
+    /// the bot-wide fallback for that role name, which a template with no binding
+    /// of its own runs — resolution is `(template, role)` → `(role)` → the
+    /// worker. A *write* naming a template this bot does not offer is refused by
+    /// name, while a clear is not: the level a row already holds has to stay
+    /// removable after its workflow was renamed or dropped, which is what the
+    /// leftover row is for. `subbot` is resolved as a run resolves one (id, id
+    /// prefix or name) and refused by name when this bot may not run it, rather
+    /// than quietly leaving the role unassigned; naming nothing, or the bot's own
+    /// `worker`, clears that level.
+    /// The same gate as the subbot surface: the person's app, or the settings
+    /// bot's own conversation.
     pub const SET_BOT_ROLE: &str = "SetBotRole";
     /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
     /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),

@@ -475,3 +475,52 @@ follows `create_subbot`'s rule — a name another row answers to is refused with
 that row, its own name in any case excepted — and the reserved `worker` is a row
 every listing shows (the amendment above), so the tools say that instead of
 claiming it never appears.
+
+## Amendment (2026-12-05): a role binding is per workflow, and the settings follow the bot's templates
+
+Decision 5 said the bot's settings map roles to subbots, one binding per role
+name. That holds while a bot carries one workflow and breaks as soon as it
+carries two: a `reviewer` in a development template and a `reviewer` in a
+template the bot wrote are the same word for two different jobs, and the flat map
+had one row for both — so binding one silently rebound the other, and the pane's
+list was a union of role names with no way to say which workflow asked for what.
+The amendment the 2026-12-04 section deferred is this one.
+
+**The binding's key is `(template, role)`.** `RoleBinding` gains
+`template: Option<String>`, the workflow's id, and a binding naming none is the
+bot-wide fallback for the role name. Resolution is `(template, role)` →
+`(role)` → the bot's `worker`: a template's own binding answers first, a
+template with none still runs what the bot said for that role, and a role nobody
+bound is the worker, exactly as before. `SetBotRole {botId, template?, role,
+subbot?}` writes one level and leaves the other; naming no subbot clears that
+level rather than the role everywhere. A template this bot's library does not
+offer is refused by name — the same "refused by name, never silently replaced"
+rule decision 5 gives a retired subbot — because a binding against a workflow
+nobody runs is a write that never answers. A *clear* is not a write and is not
+held to it: it names the level the row already holds, so a binding whose workflow
+was renamed or dropped stays removable, which is the only reason the leftover row
+is kept. Rows written before this amendment
+have no template, which reads as the fallback: an upgraded workspace keeps
+running what it ran.
+
+**The surface groups by template, and never hardcodes one.** `bots.roles` answers
+`sections`: one entry per template the bot's library offers — the bundled
+`development` first, then its own `workflows/*.yaml` — each `{id, title,
+bundled, roles}`. The pane renders a section per entry, so a YAML added tomorrow
+is a section with no code change, and a role a person wrote into a template is
+assignable without the pane knowing its name. The flat per-role fold the
+2026-12-04 amendment added beside it (every template that names a role) goes with
+the change: the pane reads sections now, nothing else read the fold, and two
+answers to one question are two answers that can disagree. Two sections are
+the pane's own, not a template's: **Every workflow**, the bot-wide fallback,
+offered for every role the templates name (a level nobody can reach would be a
+fallback that cannot be set), and the leftover bindings a workflow no longer
+names, kept so they can be cleared. A template row that binds nothing of its own
+says which level answers instead (`Every workflow: <subbot>`), so the picker never
+reads `Worker` while a run would use somebody else.
+
+**What this does not change.** The role is still the only thing a template names
+and the subbot is still the only thing that acts: a workflow never names an
+identity, a subbot's model configuration still decides its model, and a shared
+subbot is still clamped to the bot it runs for. The binding lives with the bot
+and syncs with its row, so the pane and the run read one fact.
