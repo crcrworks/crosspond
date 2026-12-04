@@ -9,11 +9,21 @@
 //! home, conversation and greeting are made by the engine, so nothing here has
 //! to be trusted with them.
 //!
+//! The subbot tools (ADR 0046, issue #306) are the same surface one step down:
+//! `create_subbot` and `configure_subbot` make the identities a bot's threads
+//! run as, `set_bot_role` binds one to a workflow role (the step that makes a
+//! template's `implementer`/`reviewer` real), and `list_subbots` reads what is
+//! there. What the engine keeps is the same list: ids and homes, the parent
+//! bot as the capability ceiling, and the refusals by name (a retired subbot,
+//! another bot's own, the reserved `worker`). Nothing here retires a subbot —
+//! `SetSubbotDone` stays the app's, since a retired row is the person's call.
+//!
 //! The skills the settings bot ships with (`create-bot`, `configure-model`,
-//! `delete-bot`, under its home's `.agents/skills/`) are where the *discipline*
-//! lives — make a first version and say what you assumed, never guess a model
-//! id, confirm a delete in the person's words. These descriptions only say what
-//! the tool does.
+//! `delete-bot`, `create-subbot`, under its home's `.agents/skills/`) are where
+//! the *discipline* lives — make a first version and say what you assumed,
+//! never guess a model id, confirm a delete in the person's words, give a
+//! reviewer `readOnly` and bind the roles. These descriptions only say what the
+//! tool does.
 
 use anyhow::anyhow;
 use serde::Deserialize;
@@ -29,6 +39,10 @@ pub(super) const CONFIGURE_BOT_CAPABILITIES: &str = "configure_bot_capabilities"
 pub(super) const LIST_SHARED_SKILLS: &str = "list_shared_skills";
 pub(super) const RENAME_BOT: &str = "rename_bot";
 pub(super) const DELETE_BOT: &str = "delete_bot";
+pub(super) const CREATE_SUBBOT: &str = "create_subbot";
+pub(super) const CONFIGURE_SUBBOT: &str = "configure_subbot";
+pub(super) const SET_BOT_ROLE: &str = "set_bot_role";
+pub(super) const LIST_SUBBOTS: &str = "list_subbots";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +94,59 @@ pub(super) struct RenameBotArgs {
 #[derive(Deserialize)]
 pub(super) struct DeleteBotArgs {
     bot: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CreateSubbotArgs {
+    name: String,
+    /// `own` (the default) for one bot's subbot, `shared` for one every bot may
+    /// bind. The engine reads the same two words.
+    scope: Option<String>,
+    /// The bot an `own` subbot answers for: its id or exact name.
+    owner: Option<String>,
+    /// A model configuration of its own; leave all three out to run the bot's.
+    harness: Option<zeron_proto::HarnessId>,
+    model: Option<String>,
+    reasoning: Option<zeron_proto::ReasoningLevel>,
+    /// `inherit` (the default), `own` or `off`.
+    memory: Option<String>,
+    skills: Option<Vec<String>>,
+    mcp_servers: Option<Vec<String>>,
+    read_only: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConfigureSubbotArgs {
+    /// A subbot's id, its unique name, `<botId>:worker`, or `worker` with
+    /// `bot` naming whose.
+    subbot: String,
+    /// Qualifies a bare `worker`: the bot whose worker it is, by id or exact name.
+    bot: Option<String>,
+    name: Option<String>,
+    harness: Option<zeron_proto::HarnessId>,
+    model: Option<String>,
+    reasoning: Option<zeron_proto::ReasoningLevel>,
+    memory: Option<String>,
+    skills: Option<Vec<String>>,
+    mcp_servers: Option<Vec<String>>,
+    read_only: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SetBotRoleArgs {
+    /// The bot whose workflow roles these are: its id or exact name.
+    bot: String,
+    role: String,
+    /// The subbot that fills it, by id or unique name. Omitted clears it.
+    subbot: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ListSubbotsArgs {
+    bot: Option<String>,
 }
 
 impl Tools {
@@ -355,5 +422,283 @@ impl Tools {
             "bot": { "id": settings["id"], "name": settings["name"] },
             "kept": "Its conversation and its home folder on disk stay; only its place in the sidebar is gone.",
         }))
+    }
+}
+
+/// Subbots and the roles they fill (ADR 0046, issues #239/#241/#306): the same
+/// settings surface and the same gates as making a bot. These tools only say
+/// what they do — the engine owns the id rules, the home, the capability
+/// ceiling and the refusals, and the settings bot's `create-subbot` skill
+/// carries the discipline (what a subbot is for, when a role needs one).
+impl Tools {
+    /// `create_subbot`: a new identity a bot's threads may run as, made from
+    /// the settings conversation. The id is minted here, as the app mints one:
+    /// the engine refuses a taken id by name rather than inventing another.
+    pub(super) async fn create_subbot(&self, args: CreateSubbotArgs) -> anyhow::Result<Value> {
+        let name = args.name.trim();
+        anyhow::ensure!(!name.is_empty(), "a subbot needs a name");
+        let scope = match args.scope.as_deref().map(str::trim) {
+            None | Some("") | Some("own") => "own",
+            Some("shared") => "shared",
+            Some(other) => anyhow::bail!(
+                "a subbot's scope is `own` (one bot's, the default) or `shared` (every bot may \
+                 bind it), not `{other}`"
+            ),
+        };
+        let mut params = json!({
+            "subbotId": uuid::Uuid::new_v4().to_string(),
+            "name": name,
+            "scope": scope,
+        });
+        if scope == "own" {
+            let owner = args.owner.as_deref().map(str::trim).unwrap_or_default();
+            anyhow::ensure!(
+                !owner.is_empty(),
+                "a bot's own subbot names the bot it answers for (`owner`): list_bots gives the ids"
+            );
+            params["ownerBotId"] = json!(self.resolve_bot_id(owner).await?);
+        }
+        if let Some(model) = subbot_model(args.harness, args.model, args.reasoning)? {
+            params["model"] = model;
+        }
+        if let Some(memory) = subbot_memory(args.memory.as_deref())? {
+            params["memory"] = json!(memory);
+        }
+        if let Some(skills) = args.skills {
+            params["skills"] = json!(skills);
+        }
+        if let Some(servers) = args.mcp_servers {
+            params["mcpServers"] = json!(servers);
+        }
+        if let Some(read_only) = args.read_only {
+            params["readOnly"] = json!(read_only);
+        }
+        let made = self.subbot_call(methods::CREATE_SUBBOT, params).await?;
+        Ok(json!({
+            "subbot": made,
+            "note": "Made. Give it to a workflow role with set_bot_role when a template needs that \
+                     role, or name it when a thread starts as it.",
+        }))
+    }
+
+    /// `configure_subbot`: every field named is applied, every field left out is
+    /// left alone — the same rule the settings page keeps.
+    pub(super) async fn configure_subbot(
+        &self,
+        args: ConfigureSubbotArgs,
+    ) -> anyhow::Result<Value> {
+        let id = self
+            .resolve_subbot_id(args.subbot.trim(), args.bot.as_deref())
+            .await?;
+        let mut params = json!({ "subbotId": id });
+        if let Some(name) = args.name.as_deref().map(str::trim) {
+            anyhow::ensure!(!name.is_empty(), "a name cannot be empty: omit it to leave the name alone");
+            params["name"] = json!(name);
+        }
+        if let Some(model) = subbot_model(args.harness, args.model, args.reasoning)? {
+            params["model"] = model;
+        }
+        if let Some(memory) = subbot_memory(args.memory.as_deref())? {
+            params["memory"] = json!(memory);
+        }
+        if let Some(skills) = args.skills {
+            params["skills"] = json!(skills);
+        }
+        if let Some(servers) = args.mcp_servers {
+            params["mcpServers"] = json!(servers);
+        }
+        if let Some(read_only) = args.read_only {
+            params["readOnly"] = json!(read_only);
+        }
+        anyhow::ensure!(
+            params.as_object().is_some_and(|fields| fields.len() > 1),
+            "nothing to change: name at least one field (name, harness/model/reasoning, memory, \
+             skills, mcpServers or readOnly)"
+        );
+        let saved = self.subbot_call(methods::CONFIGURE_SUBBOT, params).await?;
+        Ok(json!({
+            "subbot": saved,
+            "note": "Saved. A running thread keeps the identity it started with; the next one runs \
+                     this. Its skills and servers are clamped to the bot's at run time, and \
+                     readOnly narrows further.",
+        }))
+    }
+
+    /// `set_bot_role`: which subbot fills one of a bot's workflow roles (ADR
+    /// 0046 §5). Naming none clears the binding, which is the bot's `worker`.
+    pub(super) async fn set_bot_role(&self, args: SetBotRoleArgs) -> anyhow::Result<Value> {
+        let bot = self.resolve_bot_id(&args.bot).await?;
+        let role = args.role.trim();
+        anyhow::ensure!(!role.is_empty(), "name the role to fill, one word like `reviewer`");
+        let subbot = match args.subbot.as_deref().map(str::trim) {
+            Some(named) if !named.is_empty() => {
+                Some(self.resolve_subbot_id(named, Some(&bot)).await?)
+            }
+            _ => None,
+        };
+        let mut params = json!({ "botId": bot, "role": role });
+        if let Some(subbot) = subbot {
+            params["subbot"] = json!(subbot);
+        }
+        let saved = self.subbot_call(methods::SET_BOT_ROLE, params).await?;
+        Ok(json!({
+            "bot": { "id": saved["id"], "name": saved["name"] },
+            "roles": saved["roles"],
+            "note": "Bound. The bot's workflow threads that fill this role run that subbot; \
+                     naming none is the bot's own worker.",
+        }))
+    }
+
+    /// `list_subbots`: the identities this profile has, or the ones one bot may
+    /// use (its `worker` first).
+    pub(super) async fn list_subbots(&self, args: ListSubbotsArgs) -> anyhow::Result<Value> {
+        let mut params = json!({});
+        if let Some(bot) = args.bot.as_deref().map(str::trim).filter(|bot| !bot.is_empty()) {
+            params["botId"] = json!(self.resolve_bot_id(bot).await?);
+        }
+        let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
+        Ok(json!({
+            "subbots": listed["subbots"],
+            "note": "`worker` is every bot's own identity and never a row here; a retired subbot \
+                     stays listed so old threads still name it.",
+        }))
+    }
+
+    /// One subbot-surface call, with the old-engine error in the words a person
+    /// can act on.
+    async fn subbot_call(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> anyhow::Result<Value> {
+        self.zeron.call_rpc(method, params).await.map_err(|error| match error {
+            zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                "This device's running Crosspond is too old for subbot tools: update Crosspond and restart it"
+            ),
+            other => anyhow!("{other}"),
+        })
+    }
+
+    /// A bot's row from its id or its exact name, refused by name when it fits
+    /// none or several.
+    async fn resolve_bot_id(&self, named: &str) -> anyhow::Result<String> {
+        let named = named.trim();
+        anyhow::ensure!(!named.is_empty(), "name the bot: its id, or its exact name");
+        let listed = self
+            .zeron
+            .call_rpc(methods::LIST_BOTS, json!({}))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to list bots: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        let bots = listed["bots"].as_array().cloned().unwrap_or_default();
+        if bots.iter().any(|bot| bot["id"] == json!(named)) {
+            return Ok(named.to_string());
+        }
+        let fits: Vec<&Value> = bots
+            .iter()
+            .filter(|bot| {
+                bot["name"]
+                    .as_str()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case(named))
+            })
+            .collect();
+        match fits.as_slice() {
+            [bot] => Ok(bot["id"].as_str().unwrap_or_default().to_string()),
+            [] => anyhow::bail!("no such bot: {named} (list_bots gives the ids)"),
+            several => anyhow::bail!(
+                "several bots are named {named}: name one by id ({})",
+                several
+                    .iter()
+                    .filter_map(|bot| bot["id"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
+    /// A subbot's id from what the person called it: its id, its unique name,
+    /// `<botId>:worker`, or `worker` with `bot` naming whose. The engine
+    /// resolves ids the same way again, so this only spares a person a UUID.
+    async fn resolve_subbot_id(
+        &self,
+        named: &str,
+        bot: Option<&str>,
+    ) -> anyhow::Result<String> {
+        anyhow::ensure!(!named.is_empty(), "name the subbot: its id, its name, or `<bot>:worker`");
+        if named.contains(zeron_proto::WORKER_ID_SEPARATOR) {
+            return Ok(named.to_string());
+        }
+        if named == zeron_proto::WORKER_NAME {
+            let bot = bot.map(str::trim).filter(|bot| !bot.is_empty());
+            let Some(bot) = bot else {
+                // The settings bot's own worker, which is what a bare `worker`
+                // means to the engine from this surface.
+                return Ok(named.to_string());
+            };
+            return Ok(format!("{}{}", self.resolve_bot_id(bot).await?, zeron_proto::WORKER_ID_SEPARATOR));
+        }
+        let listed = self.subbot_call(methods::LIST_SUBBOTS, json!({})).await?;
+        let rows = listed["subbots"].as_array().cloned().unwrap_or_default();
+        if rows.iter().any(|row| row["id"] == json!(named)) {
+            return Ok(named.to_string());
+        }
+        let fits: Vec<&Value> = rows
+            .iter()
+            .filter(|row| {
+                row["name"]
+                    .as_str()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case(named))
+            })
+            .collect();
+        match fits.as_slice() {
+            [row] => Ok(row["id"].as_str().unwrap_or_default().to_string()),
+            [] => anyhow::bail!("no such subbot: {named} (list_subbots gives the ids)"),
+            several => anyhow::bail!(
+                "several subbots are named {named}: name one by id ({})",
+                several
+                    .iter()
+                    .filter_map(|row| row["id"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+/// A subbot's model as the engine reads one: `inherit` when nothing is named,
+/// otherwise a binding — which needs the harness, so a model or effort alone is
+/// refused here rather than half-written.
+fn subbot_model(
+    harness: Option<zeron_proto::HarnessId>,
+    model: Option<String>,
+    reasoning: Option<zeron_proto::ReasoningLevel>,
+) -> anyhow::Result<Option<Value>> {
+    let Some(harness) = harness else {
+        anyhow::ensure!(
+            model.is_none() && reasoning.is_none(),
+            "a subbot's own model names the harness it runs (list_models); leave harness, model \
+             and reasoning all out to run the bot's own"
+        );
+        return Ok(None);
+    };
+    Ok(Some(json!({
+        "inheritParent": false,
+        "binding": { "harness": harness, "model": model, "reasoning": reasoning },
+    })))
+}
+
+/// A subbot's memory policy, in the three words the engine uses.
+fn subbot_memory(memory: Option<&str>) -> anyhow::Result<Option<String>> {
+    match memory.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some("inherit" | "own" | "off") => Ok(memory.map(|memory| memory.trim().to_string())),
+        Some(other) => anyhow::bail!(
+            "a subbot's memory is `inherit` (the bot's own, the default), `own` (its own files) or \
+             `off` (none), not `{other}`"
+        ),
     }
 }

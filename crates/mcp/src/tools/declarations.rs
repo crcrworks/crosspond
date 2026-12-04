@@ -796,6 +796,10 @@ mod tests {
             bots_admin::CONFIGURE_BOT_CAPABILITIES,
             bots_admin::RENAME_BOT,
             bots_admin::DELETE_BOT,
+            bots_admin::CREATE_SUBBOT,
+            bots_admin::CONFIGURE_SUBBOT,
+            bots_admin::SET_BOT_ROLE,
+            bots_admin::LIST_SUBBOTS,
         ] {
             assert!(
                 only_the_settings_bot.contains(name),
