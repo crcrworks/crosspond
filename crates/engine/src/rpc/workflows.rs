@@ -1925,10 +1925,9 @@ impl EngineRpc {
                 json!([])
             } else {
                 template
-                    .stages
-                    .iter()
-                    .filter(|stage| !stage.eq_ignore_ascii_case(&run.stage))
-                    .map(|stage| serde_json::Value::from(stage.clone()))
+                    .next_stages(&run.stage)
+                    .into_iter()
+                    .map(serde_json::Value::from)
                     .collect::<Vec<serde_json::Value>>()
                     .into()
             },

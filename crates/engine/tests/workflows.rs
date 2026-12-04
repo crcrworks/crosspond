@@ -404,10 +404,9 @@ async fn walks_the_development_workflow_across_a_restart() {
         assert_eq!(run["workflow"], "development");
         assert_eq!(run["criteria"].as_array().map(Vec::len), Some(2));
         assert!(run["criteriaFrozenAt"].is_string(), "{run}");
-        assert_eq!(
-            run["nextStages"],
-            json!(["review", "fix", "merge-proposal", "done"])
-        );
+        // The template's declared step, not every other stage: `implement` hands
+        // over to `review` and nothing else (issue #301).
+        assert_eq!(run["nextStages"], json!(["review"]));
 
         // The criteria are read back through their own tool, and a second write
         // is refused: frozen means frozen.
@@ -1516,12 +1515,6 @@ async fn a_refused_step_is_the_runs_recorded_attention_and_wakes_the_chat_once()
     // The same exception again — a bot that retries, or a restart that reads the
     // position and asks — does not wake the chat a second time: the row is what
     // remembers, not the wake.
-    let again = call(
-        &tools,
-        "advance",
-        json!({ "stage": "fix", "edge": "review-fix" }),
-    );
-    let _ = again;
     let second = rig
         .rpc(
             methods::RECORD_WORKFLOW_VERDICT,

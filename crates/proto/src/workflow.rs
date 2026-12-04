@@ -120,13 +120,15 @@ impl TransitionOn {
         }
     }
 
-    /// The trigger a template's spelling names (`deliverables`, `advance`,
-    /// `loopBack` or `loop-back`).
+    /// The trigger a template's spelling names: `deliverables`, `advance` or
+    /// `loopBack` (case and a hyphen are forgiven, `loop-back` included). No
+    /// other spelling loads — an alias would let `on: fix` mean a loop its
+    /// author did not write, and the load error names the three words instead.
     pub fn parse(text: &str) -> Option<TransitionOn> {
         match text.trim().to_ascii_lowercase().replace('-', "").as_str() {
-            "deliverables" | "deliverable" | "handover" => Some(TransitionOn::Deliverables),
-            "advance" | "pass" => Some(TransitionOn::Advance),
-            "loopback" | "loop" | "fix" => Some(TransitionOn::LoopBack),
+            "deliverables" => Some(TransitionOn::Deliverables),
+            "advance" => Some(TransitionOn::Advance),
+            "loopback" => Some(TransitionOn::LoopBack),
             _ => None,
         }
     }

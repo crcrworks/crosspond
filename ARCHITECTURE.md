@@ -902,7 +902,7 @@ next look, typed `refs` to what it depends on, and how its last wake went.
   The app's own connection reads all of them — the surface a later sidepane will
   show as "who is waiting on what".
 
-### A task's stage: the skill walks, the engine only records (ADR 0021, ADR 0030)
+### A task's stage: the skill does the work, the engine takes the declared step (ADR 0021, ADR 0030, ADR 0060)
 
 A bot building something already follows a procedure in prose. Issue #43 sketched
 the heavy form for it — a YAML workflow compiler and a transition graph — which
@@ -911,7 +911,9 @@ skill** (`crates/engine/skills/development.md`: implement → review → fix, th
 rounds at most, then a merge proposal, then done), and the engine keeps only the
 **machine layer**: which stage a task is in, how many times each loop edge ran,
 and the acceptance criteria it started with. Nothing in the engine decides a
-move.
+judgment: a move is the template's declared transition (ADR 0060 below), and a
+verdict, a cap and the person's merge word stay with the reviewer and the
+person.
 
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
   (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, cwd?, workflow,

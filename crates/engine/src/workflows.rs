@@ -37,7 +37,6 @@ use zeron_proto::workflow::{
     WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 
-
 /// How many stage transitions one run's history keeps (the audit trail a
 /// sidepane shows; older ones fall off the front).
 const KEEP_STEPS: usize = 100;

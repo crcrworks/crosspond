@@ -93,9 +93,10 @@ const POSITION_NOTE: &str = "Your task's position: `stage`, `history` (what move
 /// something a turn can only do by ending.
 const ELSEWHERE_NOTE: &str = "No workflow run is walked here. A run belongs to a bot's task: the \
      bot's own conversation opens one with `start_task`, and the thread that task starts walks it \
-     (`workflow_artifact` hands over the stage's deliverable and the engine takes the next \
-     started — a plain chat, or a shared collaboration thread, holds no task — so there is no \
-     position to read here and none can be started from it. Say this to the person and end your turn \
+     (`workflow_artifact` hands over the stage's deliverable and the engine takes the declared \
+     next step). This chat is neither a bot's conversation nor a thread it started — a plain chat, \
+     or a shared collaboration thread, holds no task — so there is no position to read here and none \
+     can be started from it. Say this to the person and end your turn \
      before doing the work a workflow would record: they can have their bot start the task. If they \
      later ask for the change in this chat anyway, it is plain work here — nothing records it, so \
      never report a stage, an artifact or a verdict as if a run existed.";
@@ -399,7 +400,7 @@ impl Tools {
                 "Recorded. The machine keeps the position and counts the loop edge you named (a \
                  capped edge is refused once its limit is reached: three `review-fix` rounds, then \
                  the loop is exhausted); it does not judge the move — the template's \
-                 transitions do, and a refused step is the run's attention.",
+                 transitions do, and a refused step is recorded as the run's attention.",
             )
             .to_string();
         Ok(json!({

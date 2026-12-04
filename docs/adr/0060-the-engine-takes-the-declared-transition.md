@@ -109,9 +109,12 @@ being done through an agent that has other work to do.
 - The implementer's whole part of a happy path is one `workflow_artifact`; the
   reviewer's is one `workflow_verdict`. Neither opens anything, moves anything,
   or is woken about a step that is not its own work.
-- The walk survives a restart in the middle of a step: the triggers are rows, so
-  the boot that follows either finds the step taken or finds the same evidence
-  and takes it.
+- The triggers are rows, so a restart reads the position back with every step it
+  took already in it. A crash *between* the row and the driver — the artifact
+  recorded, the transition not yet taken — leaves the step untaken: `drive` runs
+  only from the three writes, and no boot drives a run, so the stage's next write
+  or a person moves it. That is a gap this change does not close, not a property
+  it claims.
 - The exceptions are what the parent is for, and they are visible: `attention`
   is in `workflow_state`, so "the run is waiting on a person" is a field rather
   than an absence of progress.
