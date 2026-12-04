@@ -398,7 +398,8 @@ impl Tools {
             .unwrap_or(
                 "Recorded. The machine keeps the position and counts the loop edge you named (a \
                  capped edge is refused once its limit is reached: three `review-fix` rounds, then \
-                 the loop is exhausted); it does not judge the move — the skill does.",
+                 the loop is exhausted); it does not judge the move — the template's \
+                 transitions do, and a refused step is the run's attention.",
             )
             .to_string();
         Ok(json!({

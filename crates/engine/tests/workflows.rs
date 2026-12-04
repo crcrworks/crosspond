@@ -1547,6 +1547,88 @@ async fn a_refused_step_is_the_runs_recorded_attention_and_wakes_the_chat_once()
     );
 }
 
+/// A stage that declares two deliverables writes them one call at a time, so
+/// the first write is only half of the handover (issue #301's review): the
+/// engine waits for the rest instead of reporting a step it could not take and
+/// waking the chat about a stage that is merely mid-handover.
+const CARRIED_YAML: &str = "\
+title: Carried
+entry: draft
+terminal: shipped
+stages:
+  - draft
+  - built
+  - shipped
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+      - draft-notes
+transitions:
+  - from: draft
+    on: deliverables
+    to: built
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stage_that_still_owes_a_deliverable_is_not_an_exception() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "carried", CARRIED_YAML, "# Carried\n\nDraft it, then ship it.\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "carried", "criteria": ["the draft is complete"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // Half the handover: nothing has triggered, so nothing is waiting and
+    // nobody is woken.
+    let first = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(first["run"]["stage"], "draft", "{first}");
+    assert_eq!(first["transition"]["waiting"], json!(null), "{first}");
+    assert_eq!(first["transition"]["wokeChat"], false, "{first}");
+    assert_eq!(first["run"]["stage"], "draft", "{first}");
+    assert!(
+        rig.store().get(&run_id).unwrap().attention.is_none(),
+        "a stage that still owes a deliverable is not an exception"
+    );
+    assert!(
+        !rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("This is the exception path")),
+        "the chat was woken about a half-written stage: {:?}",
+        rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        first["run"]["contract"]["produces"],
+        json!(["draft-report", "draft-notes"]),
+        "{first}"
+    );
+
+    // The rest of it: the stage's whole handover is in, and the engine takes
+    // the declared step itself.
+    let second = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-notes", "content": "the notes, in full" }),
+    )
+    .await;
+    assert_eq!(second["run"]["stage"], "built", "{second}");
+    assert_eq!(second["transition"]["stage"], "built", "{second}");
+    assert!(
+        rig.store().get(&run_id).unwrap().attention.is_none(),
+        "the walk finished without an exception"
+    );
+}
+
 /// A bot-written YAML that declares `judged: true` is reviewed by the reviewer
 /// role whatever its contract names (issue #240's review): a stage with no
 /// role, or with a role of its own, was reviewable before subbots and stays
@@ -3153,13 +3235,12 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     .await;
 
     let tools = rig.tools(&chat);
-    let started = call(
+    call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the reviewer can read the change"] }),
     )
     .await;
-    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
     // A real reviewer: a subbot of its own, so its home is a folder of its own
     // and ADR 0046 would put its turn there — the run's checkout has to outrank

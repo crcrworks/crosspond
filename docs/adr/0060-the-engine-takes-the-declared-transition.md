@@ -42,14 +42,17 @@ being done through an agent that has other work to do.
    advance (`review-merge`), `review` → `fix` and `merge-proposal` → `fix` on
    loopBack (`review-fix`), `fix` → `review` on deliverables (`fix-review`),
    `merge-proposal` → `done` on advance (`merge-done`). A template with no
-   transitions keeps working: the engine then offers the caller no step of its
-   own and the bot walks as it did before.
+   transitions keeps working: the engine takes no step and opens nothing on it
+   (its bot opens its own review and calls `advance`, exactly as before #301), so
+   a custom template written before this change still walks.
 
 2. **A transition is validated when the template loads.** `from` and `to` must be
-   declared stages, an `edge` must be one the template counts, and one trigger
-   from one stage has one next stage. The engine takes these steps without a bot
-   to notice a typo, so the typo is refused at load with the stage and the
-   trigger's valid values named.
+   declared stages, an `edge` must be one the template counts, one trigger from
+   one stage has one next stage, and a `deliverables` step out of a judged stage
+   is refused: a judged stage's deliverable opens its review, and the verdict is
+   what moves it, so such a row would be a declaration nothing ever takes. The
+   engine takes these steps without a bot to notice a typo, so the typo is
+   refused at load with the stage and the trigger's valid values named.
 
 3. **Three writes are the triggers, and the driver runs after them.**
    `workflow_artifact` (the stage's evidence may now be complete),
@@ -58,10 +61,14 @@ being done through an agent that has other work to do.
    Each records its write, then asks the template what the write triggers. The
    reply carries `transition: {stage, from, edge, reviewOpened, wokeChat,
    waiting}` so the caller reads the position rather than inferring it and asking
-   again.
+   again. The `deliverables` trigger is the stage's whole handover, not its first
+   row: a stage that declares two deliverables writes them one call at a time,
+   and the engine waits for the second instead of reporting a step it could not
+   take while the stage was merely half-written.
 
-4. **A judged stage's reviewer is opened by the engine.** When a judged stage's
-   declared deliverables are in, the engine opens the reviewer subbot's thread
+4. **A judged stage's reviewer is opened by the engine.** On a template that
+   declares transitions, when a judged stage's declared deliverables are in, the
+   engine opens the reviewer subbot's thread
    (ADR 0046's construction: read-only, supervised, the run's own checkout) and
    briefs it with the frozen criteria and the deliverables. The implementer no
    longer asks for its own audit, which is the part of the procedure a bot

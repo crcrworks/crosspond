@@ -722,6 +722,12 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 template.stages.join(", ")
             ));
         }
+        if step.on == TransitionOn::Deliverables && template.is_judged(&step.from) {
+            return Err(format!(
+                "`{id}` declares a `deliverables` transition out of `{}`, which is judged: a                  judged stage's evidence opens its review, and the verdict is what moves it",
+                step.from
+            ));
+        }
         if template.transitions[..index]
             .iter()
             .any(|other| other.on == step.on && other.from.eq_ignore_ascii_case(&step.from))
@@ -3229,11 +3235,6 @@ skill: procedure.md
         );
     }
 
-    /// The merge mode is the template's, spelled in its YAML (ADR 0058, issue
-    /// #298): `auto` finishes on the reviewer's verdict, an omitted field is
-    /// `confirm`, and an unknown word is a load error rather than a template
-    /// that silently means something else.
-    #[test]
     /// Issue #301: a template the bot wrote declares the same transitions the
     /// bundled one does, and a misspelled trigger is a load error naming the
     /// valid ones rather than a step the engine silently never takes.
@@ -3289,6 +3290,11 @@ skill: procedure.md
         );
     }
 
+    /// The merge mode is the template's, spelled in its YAML (ADR 0058, issue
+    /// #298): `auto` finishes on the reviewer's verdict, an omitted field is
+    /// `confirm`, and an unknown word is a load error rather than a template
+    /// that silently means something else.
+    #[test]
     fn a_bot_home_template_declares_who_says_done() {
         let dir = tempfile::tempdir().unwrap();
         let workflows = dir.path().join(WORKFLOWS_DIR);
@@ -3500,12 +3506,24 @@ skill: procedure.md
         );
         assert!(
             refused(|t| t.transitions.push(WorkflowTransition {
+                from: "done".into(),
+                on: TransitionOn::Deliverables,
+                to: "fix".into(),
+                edge: Some("done-nowhere".into()),
+            }))
+            .contains("done-nowhere")
+        );
+        // A judged stage moves on its verdict, so a `deliverables` step out of
+        // one is data the engine would never take: refused at load rather than
+        // carried as a declaration nothing executes.
+        assert!(
+            refused(|t| t.transitions.push(WorkflowTransition {
                 from: "review".into(),
                 on: TransitionOn::Deliverables,
                 to: "fix".into(),
-                edge: Some("review-nowhere".into()),
+                edge: Some("review-fix".into()),
             }))
-            .contains("review-nowhere")
+            .contains("which is judged")
         );
         // The bundled template passes the same rules it imposes on a file — an
         // edge's halves may be the skill's short word (`review-merge` is

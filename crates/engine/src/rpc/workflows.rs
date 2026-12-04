@@ -781,18 +781,32 @@ impl EngineRpc {
         if run.live_fanout().is_some() {
             return driven;
         }
-        if on == TransitionOn::Deliverables && template.is_judged(&run.stage) {
+        // A template that declares no transitions is walked by its bot, exactly
+        // as every template was before issue #301: the engine opens nothing and
+        // takes nothing, so a run on such a template cannot stall waiting for a
+        // step nobody takes.
+        if template.transitions.is_empty() {
+            return driven;
+        }
+        if on == TransitionOn::Deliverables {
+            // The trigger is the stage's whole handover, not one row of it: a
+            // stage that still owes a deliverable has triggered nothing, and a
+            // wake about it would be an exception reported for a step that is
+            // merely half-written (a stage declaring two deliverables writes
+            // them one call at a time).
             if !evidence_complete(&template, run) {
                 return driven;
             }
-            match self.open_review(store, run, None) {
-                Ok(opened) => {
-                    driven.review_opened = true;
-                    driven.stage = Some(opened.run().stage.clone());
+            if template.is_judged(&run.stage) {
+                match self.open_review(store, run, None) {
+                    Ok(opened) => {
+                        driven.review_opened = true;
+                        driven.stage = Some(opened.run().stage.clone());
+                    }
+                    Err(error) => self.attention(store, run, &error.to_string(), &mut driven),
                 }
-                Err(error) => self.attention(store, run, &error.to_string(), &mut driven),
+                return driven;
             }
-            return driven;
         }
         let Some(step) = template.transition(&run.stage, on).cloned() else {
             return driven;
@@ -833,6 +847,11 @@ impl EngineRpc {
         driven: &mut Driven,
     ) {
         let template = workflows::template_of(run);
+        if template.transitions.is_empty() {
+            // The bot walks this template (the compatibility path): it opens its
+            // own review and takes its own steps, as before issue #301.
+            return;
+        }
         if template.is_finished(&run.stage) || run.live_fanout().is_some() {
             return;
         }

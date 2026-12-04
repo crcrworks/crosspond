@@ -1053,8 +1053,11 @@ move.
   `workflows.json` rather than failing the write that made it possible, and
   `advance` clears it when the run finally moves; an `advance` for a step the
   engine already took is answered with the run and `alreadyMoved`, as long as it
-  names the edge that was crossed. Transitions are validated at load — declared
-  stages, a counted edge, one next stage per trigger — and a template that
+  names the edge that was crossed. The `deliverables` trigger is the stage's
+  whole handover: a stage owes two deliverables until the second is recorded, and
+  nothing is waiting or woken in between. Transitions are validated at load —
+  declared stages, a counted edge, one next stage per trigger, no `deliverables`
+  step out of a judged stage (its verdict moves it) — and a template that
   declares none is walked by its bot, as every template was before the field.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is

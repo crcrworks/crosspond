@@ -145,7 +145,7 @@ Recording it is the handover: the engine moves the run to `review` on the
 `implement-review` edge and opens the review. This is not a formality — the next
 stage reads the artifact, and so does the judge.
 
-## 3. `review` — open the reviewer's thread, do not give the verdict
+## 3. `review` — the reviewer's thread is opened for you; do not give the verdict
 
 `review` declares no deliverable of its own and is judged. The engine opens the
 reviewer's thread for it and briefs it with the frozen criteria and the
@@ -226,8 +226,9 @@ to compare, or verification by contexts that wrote none of what they read
   abandoned fan-out is a decision, never a success.
 
 You may also fan out to implement: children with `readOnly: false` inherit this
-chat's sandbox, and you still join and move the stage yourself. Use it when the
-work truly splits; one stage done once is just `advance`. Two children that write
+chat's sandbox, and the join is still yours to record — the engine moves the
+stage when the joined deliverable is in. Use it when the work truly splits; a
+stage that needs no splitting just hands over. Two children that write
 need two checkouts: make each worktree yourself (`git worktree add <path>`) and
 name it as that child's `cwd` — the engine honors the path and records it on the
 child, and never makes or removes one. A child without a `cwd` writes in this
@@ -248,7 +249,7 @@ Recording it is the handover: the engine moves the run back to `review` on the
 judgment reads that report against the last one: a round that fixes nothing and
 says so honestly is better than one that reports progress it did not make.
 
-## 5. `merge-proposal` — hand over `merge-proposal`, then ask again
+## 5. `merge-proposal` — hand over `merge-proposal`, then it is the person's word
 
 Write the proposal the person will actually decide on: what changed, why, what
 was verified (commands and their result), what remains uncertain, and the links
