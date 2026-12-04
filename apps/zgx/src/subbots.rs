@@ -3,14 +3,18 @@
 //! workflow role.
 //!
 //!   subbots.list { bot? }              `{ subbots }` — every row, or the ones
-//!                                      `bot` may run (its `worker` first)
+//!                                      `bot` may run (its `worker` first);
+//!                                      the account's list also holds each
+//!                                      bot's `worker`, first (#307)
 //!   subbots.create { name, scope, bot?, model?, memory?, readOnly? }
 //!                                      the row made
 //!   subbots.configure { subbot, name?, model?, memory?, readOnly? }
 //!                                      the row as it now reads
 //!   subbots.done { subbot, done }       the row, retired or back
 //!   bots.roles { bot, chat? }          `{ roles }`: the roles the bot's
-//!                                      workflow templates declare
+//!                                      workflow templates declare, each with
+//!                                      the templates that name it (`[{role,
+//!                                      templates}]`)
 //!   bots.set_role { bot, role, subbot? } the bot's row, with its bindings
 //!
 //! (The Luau stores spell the scope `bot`/`shared` and translate to the
@@ -34,8 +38,11 @@ use crate::{auth::text, engine};
 pub fn install(host: &ScriptHost) {
     host.async_action("subbots.list", |arg| async move {
         let mut params = json!({});
-        if let Some(bot) = arg.field("bot").map(text).filter(|bot| !bot.trim().is_empty()) {
-            params["botId"] = Json::from(bot);
+        match arg.field("bot").map(text).filter(|bot| !bot.trim().is_empty()) {
+            Some(bot) => params["botId"] = Json::from(bot),
+            // The account's list shows the identity every bot has beside the
+            // rows (issue #307): the `worker` first, as one bot's page does.
+            None => params["workers"] = Json::from(true),
         }
         let found = engine::get().call("ListSubbots", params).await?;
         Ok(value(&found))
@@ -108,7 +115,10 @@ pub fn install(host: &ScriptHost) {
     // The roles a bot's workflow templates name (ADR 0046 §5): the bundled
     // `development` template's contracts, plus whatever the bot's own YAML
     // declares. Read from the templates themselves so a role a person wrote
-    // into a template is assignable without the page knowing its name.
+    // into a template is assignable without the page knowing its name — and
+    // each role carries the templates that name it (the bundled one first, as
+    // the library orders them), so a pane can say where a role comes from
+    // (issue #307).
     host.async_action("bots.roles", |arg| async move {
         let chat = arg.field("chat").map(text).filter(|chat| !chat.trim().is_empty());
         let mut params = json!({});
@@ -116,13 +126,32 @@ pub fn install(host: &ScriptHost) {
             params["chatId"] = Json::from(chat);
         }
         let found = engine::get().call("ListWorkflowTemplates", params).await?;
-        let mut roles: Vec<String> = Vec::new();
+        let mut roles: Vec<Json> = Vec::new();
         for template in found["templates"].as_array().into_iter().flatten() {
+            let id = template["id"].as_str().unwrap_or_default().trim().to_owned();
+            if id.is_empty() {
+                continue;
+            }
             let contracts = template["contracts"].as_array().cloned().unwrap_or_default();
             for contract in contracts {
                 let role = contract["role"].as_str().unwrap_or_default().trim();
-                if !role.is_empty() && !roles.iter().any(|seen| seen.eq_ignore_ascii_case(role)) {
-                    roles.push(role.to_string());
+                if role.is_empty() {
+                    continue;
+                }
+                // One entry per role, its templates in the library's order: a
+                // person binds the role, and the row says every workflow that
+                // asks for it (a bot's own YAML beside the bundled one).
+                let at = roles
+                    .iter()
+                    .position(|seen| seen["role"].as_str().unwrap_or_default().eq_ignore_ascii_case(role));
+                match at {
+                    Some(at) => {
+                        let templates = roles[at]["templates"].as_array_mut().expect("templates");
+                        if !templates.iter().any(|seen| seen.as_str() == Some(id.as_str())) {
+                            templates.push(Json::from(id.clone()));
+                        }
+                    }
+                    None => roles.push(json!({ "role": role, "templates": [id.clone()] })),
                 }
             }
         }

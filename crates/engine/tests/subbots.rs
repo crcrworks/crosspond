@@ -282,6 +282,51 @@ async fn every_bot_has_a_worker_without_a_row() {
     rig.core.shutdown().await;
 }
 
+/// The account's page shows the worker too (issue #307): asked for, a listing
+/// with no bot names each live bot's `worker` first — the identity every bot
+/// has, configured or not — and then the rows, so a person can see and
+/// configure the default their threads run as.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_listing_can_ask_for_every_bots_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada = rig.bot("ada", "Ada").await;
+    let _bo = rig.bot("bo", "Bo").await;
+    rig.create_subbot(json!({ "subbotId": "s1", "name": "implementer", "scope": "shared" }))
+        .await
+        .expect("createSubbot");
+
+    let listed = rig
+        .rpc(methods::LIST_SUBBOTS, json!({ "workers": true }))
+        .await
+        .expect("listSubbots");
+    let ids: Vec<&str> = listed["subbots"]
+        .as_array()
+        .expect("subbots")
+        .iter()
+        .map(|row| row["id"].as_str().unwrap_or_default())
+        .collect();
+    // (The engine's own Settings bot has a worker too: it is a bot like any
+    // other, and the listing is every live bot's.)
+    assert_eq!(
+        ids,
+        vec!["ada:worker", "bo:worker", "settings:worker", "s1"],
+        "{listed}"
+    );
+    // The worker reads as the identity it is, and an unconfigured one names
+    // nothing of its own: the bot's model, the bot's memory.
+    let worker = &listed["subbots"][0];
+    assert_eq!(worker["name"], json!("worker"));
+    assert_eq!(worker["ownerBotId"], json!("ada"));
+    assert_eq!(worker["model"]["inheritParent"], json!(true));
+    assert_eq!(worker["memory"], json!("inherit"));
+
+    // Without the ask, the listing is what it was: rows only.
+    let rows = rig.subbots(None).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rig.core.shutdown().await;
+}
+
 /// A thread that names no subbot runs as it always did: the bot's own folder,
 /// the bot's own prompt, and no row saying otherwise.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

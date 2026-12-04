@@ -398,3 +398,40 @@ whole knowledge.
 the management surface that lets a person choose it (#241); the entity and its
 enforcement are here. Nothing in the engine reads a role name to decide memory —
 only the row.
+
+## Amendment (2026-12-04): the `worker` is a row a person can see, and a role says where it comes from
+
+Decision 1 makes every bot's `worker` implicit — an identity that exists whether
+or not a row does. Surfaces took "implicit" to mean "absent": Settings → Subbots
+listed the rows with definitions and left the worker out, so the page that claims
+to list the account's subbots listed everything except the one every thread
+actually runs, and the pane's role rows named a subbot without saying which
+workflow asked for that role. Both are the same mistake — the truth kept in the
+engine and not spoken where the person decides — and this amendment corrects the
+surfaces, not the model.
+
+**The worker is listed, and listed as the default.** `ListSubbots {workers}`
+answers every live bot's `subs::worker` row first, then the rows with definitions;
+a bot's worker is where its identities begin. The page says the two things the
+worker is: **Default** ("a thread that names no subbot runs it"), and, in place of
+each control the engine refuses by name, the reason — no retire (the default
+would go missing), no name field (the name is reserved, and renaming is refused by
+name rather than leaving a phantom under the worker's id), no memory pick (the
+worker's memory is its bot's). Its model and read-only capability, which
+`ConfigureSubbot` does allow, stay editable: the page offers what the engine
+allows and says what it does not, because a control that fails on click teaches
+the person nothing about the rule.
+
+**A role row names the templates that ask for it.** `bots.roles` answers, per
+role, the ids of the workflow templates that name it (`development` and any the
+account wrote), deduplicated and in library order; the pane's row says `from
+development`. A binding whose role no template names any more says so instead of
+naming a workflow that no longer asks for it, and stays listed so it can be
+cleared — the same "refused by name, never silently replaced" rule decision 5
+gives a retired subbot. The templates are read once per pane and handed to the
+rows; no row asks the engine for its own.
+
+Nothing here widens what a subbot may do: the worker's capability is still its
+bot's, and a role binding still decides only *who acts*. A role's binding
+becoming per-workflow — the same role name in two templates filling two subbots —
+is not this amendment; it changes `SetBotRole`'s data model and needs its own.
