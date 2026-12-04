@@ -403,7 +403,12 @@ ADR 0036). What its turns run is the model group's to
 say rather than a status label under its name: the pane's trailing corner is
 spent on the bot's own tools. The gear at the pane's top right swaps the same
 pane to the bot's settings — collapsible groups, each one card whose open
-content stands in from its edge under the group's hairline: profile, model
+content stands in from its edge under the group's hairline: profile, projects
+(the app's own projects linked to this bot — `LinkBotProject` /
+`UnlinkBotProject`, each row the project's name and folder with a way to let it
+go, a pick of the rest, and **New project…**, which opens the new-project
+palette for this bot so a folder is added and linked in one pass, issue #305),
+model
 (the bot's binding, then the roles its workflow threads run — the Roles rows
 below), MCP servers, skills (the agent's own
 list for this conversation, through `chat.invocations`), memory and
@@ -689,6 +694,15 @@ as. So `ListBotThreads` says which workspace each thread
 ran in. The bot's own conversation's prompt lists the linked projects (name,
 role, folder, one per line) so it can choose where a piece of work belongs; a
 thread lists none, and is told where it stands when it was started in one.
+
+A person links and unlinks them from the bot's own settings in the right
+sidebar (`sessions.link_bot_project` / `sessions.unlink_bot_project`, the app's
+calls — issue #305), where the app's projects are the projects' one list
+(`sessions.projects`, `WatchBots`' rows): the pane never keeps a second list,
+and **New project…** there opens the new-project palette for that bot, so the
+folder is added to the app and linked to the bot in one pass. Settings →
+Devices → Projects reads the same rows, and a project's row names the bots
+linked to it, so a link made in one surface shows in the other.
 
 
 ### A bot's voice is built in (ADR 0014)
