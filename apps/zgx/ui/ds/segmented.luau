@@ -33,7 +33,6 @@ local TRACK_RADIUS = "$radius.md"
 -- under the pointer. On the segment, so its label takes it (a hover there
 -- can restyle it; a colour on the label itself couldn't). Focused from the
 -- keys, zgx's control ring, inset.
-local motion = require("@self/motion")
 local control = require("@self/control")
 
 local recipe = ui.variants {
@@ -56,20 +55,29 @@ return function(props: Props): Node
 	local fixed = props.segment
 	-- The thumb's inset in its track.
 	local PAD = ui.theme.get("zeron.space.hair") :: number
-	local index = ui.computed(function(): number
-		local v = value:get()
-		for i, option in props.options do
-			if option.value == v then
-				return i - 1
-			end
-		end
-		return 0
-	end)
+	-- What the segment's thumb is known by (`layout_id`): the control's own id,
+	-- else one its options make, so a choice slides the thumb between segments
+	-- and a fresh control's stands where it is.
+	local layout = if props.id
+		then `{props.id}-thumb`
+		else `segmented-{tostring(props.options[1] and props.options[1].value)}-{#props.options}`
 	local segments: { Node } = {}
 	local refs: { any } = {}
-	for _, option in props.options do
+	for n, option in props.options do
 		local function chosen(): boolean
 			return value:get() == option.value
+		end
+		-- The segment the thumb marks: the one holding the value, or the
+		-- first when the value is none of them (nothing chosen still shows a
+		-- thumb, as the track always has).
+		local function lit(): boolean
+			local v = value:get()
+			for i, each in props.options do
+				if each.value == v then
+					return i == n
+				end
+			end
+			return n == 1
 		end
 		local ref = ui.ref()
 		table.insert(refs, ref)
@@ -77,6 +85,11 @@ return function(props: Props): Node
 			segments,
 			ui.div {
 				ref = ref,
+				-- The thumb's containing block, and where its layout comes from:
+				-- the thumb stands in the chosen segment, so it is where the
+				-- layout puts that segment — never a width or a place the
+				-- script was told a pass late (a control rebuilt, a reload).
+				relative = true,
 				role = "radio",
 				checked = chosen,
 				focusable = true,
@@ -101,6 +114,27 @@ return function(props: Props): Node
 					end
 					return false
 				end,
+				-- The thumb, under the label: flat, the selected wash alone
+				-- (as a sidebar's selected row); concentric with the track (its
+				-- radius less the inset). Every segment's thumb answers to the
+				-- one id, so a choice that moves slides it from the segment it
+				-- left (`layout_id`).
+				ui.presence(function(): string?
+					return if lit() then "chosen" else nil
+				end, function(): Node
+					return ui.div {
+						id = if props.id then `{props.id}-thumb` else nil,
+						layout_id = layout,
+						layout_duration = 190,
+						layout_ease = "outQuint",
+						w_full = true,
+						h_full = true,
+						rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
+						bg = "$zeron.segmented.thumb",
+						pointer_events = "none",
+						aria_hidden = true,
+					}
+				end, { absolute = true, left = 0, right = 0, top = 0, bottom = 0 }),
 				ui.text {
 					option.label,
 					text_size = "$font.size.sm",
@@ -123,7 +157,6 @@ return function(props: Props): Node
 		end
 		return true
 	end
-	local SPRING: SpringOptions = { stiffness = 380, damping = 30 }
 	local track: ContainerProps = {
 		role = "radiogroup",
 		id = props.id,
@@ -146,36 +179,7 @@ return function(props: Props): Node
 				end
 				return sum
 			end,
-		-- The thumb's containing block. It sits in a `ui.show`'s wrapper, so
-		-- without this it places against the nearest `relative` ancestor
-		-- outside (a FilesPane's box), not this track.
-		relative = true,
 		bg = "$zeron.secondary.bg",
-		-- The thumb, under the labels: flat, the selected wash alone (as a
-		-- sidebar's selected row); concentric with the track (its radius less
-		-- the inset).
-		ui.show(
-			measured,
-			ui.div {
-				id = if props.id then `{props.id}-thumb` else nil,
-				absolute = true,
-				left = PAD,
-				top = PAD,
-				h = H - PAD * 2,
-				rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
-				bg = "$zeron.segmented.thumb",
-				w = motion.spring(ui.computed(function(): number
-					return width(index:get() + 1)
-				end), SPRING),
-				x = motion.spring(ui.computed(function(): number
-					local x = 0
-					for i = 1, index:get() do
-						x += width(i)
-					end
-					return x
-				end), SPRING),
-			}
-		),
 		table.unpack(segments),
 	}
 	control.contain(track, { radius = TRACK_RADIUS, inset = "$zeron.space.hair" })

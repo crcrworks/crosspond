@@ -86,9 +86,10 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	settle(app)
 	app:key("Tab")
 	settle(app)
-	-- (Bots comes first now, and this fixture has none: its scope says so.)
+	-- (Bots comes first: the fixture's one bot, and none of a file's rows.)
 	local bots = rows(app)
-	expect(#bots).to_be(0)
+	expect(bots).to_contain("@ada")
+	expect(bots).never.to_contain("chat.rs")
 	app:key("Tab")
 	settle(app)
 	local files = rows(app)
@@ -117,7 +118,8 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	app:key("ArrowDown")
 	app:key("Enter")
 	settle(app)
-	expect(app:text(BOX)).to_contain("@photo.heic")
+	-- (An inline chip: its label is what the draft holds.)
+	expect(app:text(BOX)).to_contain("photo.heic")
 end)
 
 test("an `@` before what's written, the caret back past it, lists the other chats too; a draft with none lists them once one is typed", function()
@@ -286,18 +288,14 @@ test("a tab clicked switches to it and the launcher stays, the draft keeping the
 	settle(app)
 	app:type(BOX, "look @")
 	settle(app)
-	local wants = { Bots = nil, Files = "chat.rs", Chats = "Long chat", Attachments = "zgx.png", All = "# Chats" }
+	local wants = { Bots = "@ada", Files = "chat.rs", Chats = "Long chat", Attachments = "zgx.png", All = "# Chats" }
 	for _, tab in { "Bots", "Files", "Chats", "Attachments", "All" } do
 		app:click(`role:tab "{tab}"`)
 		settle(app)
 		expect(`{tab}: {open_now(app)}`).to_be(`{tab}: true`)
-		-- (A scope with nothing in it shows no rows at all: the fixture has no
-		-- bots, and the section is still its own tab.)
-		if wants[tab] then
-			expect(rows(app)).to_contain(wants[tab])
-		else
-			expect(#rows(app)).to_be(0)
-		end
+		-- (Each scope lists its own kind: the fixture's bot, its files, its
+		-- chats, what the draft carries.)
+		expect(rows(app)).to_contain(wants[tab])
 		expect(field_has_keys(app)).to_be(true)
 		expect(app:text(BOX)).to_be("look @")
 	end
@@ -321,7 +319,8 @@ test("a click on the launcher's blank room keeps it; a click on a row inserts it
 	end
 	app:click('role:option "Long chat"')
 	settle(app)
-	expect(app:text(BOX)).to_contain("@Long-chat")
+	-- (An inline chip: the draft holds its label, the atom the chat it names.)
+	expect(app:text(BOX)).to_contain("Long chat")
 	expect(field_has_keys(app)).to_be(true)
 end)
 

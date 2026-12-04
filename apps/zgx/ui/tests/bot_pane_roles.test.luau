@@ -89,7 +89,10 @@ test("a pick in the Every workflow section writes the fallback, not a template's
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	app:scroll("#panel-bot-info-body", 2000)
+	-- (Down to the Every workflow rows, which stand a page's length in: a
+	-- wheel fling past the end is not what this test picks through, and a
+	-- fling leaves the last card's rows outside its own clip.)
+	app:scroll("#panel-bot-info-body", 700)
 	app:frames(20)
 	app:click("#panel-bot-info-role-every-reviewer")
 	app:frames(20)
@@ -129,7 +132,10 @@ test("a binding whose workflow went away is shown, and clearing it names that le
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	app:scroll("#panel-bot-info-body", 2000)
+	-- (Down to the Every workflow rows, which stand a page's length in: a
+	-- wheel fling past the end is not what this test picks through, and a
+	-- fling leaves the last card's rows outside its own clip.)
+	app:scroll("#panel-bot-info-body", 700)
 	app:frames(20)
 	-- Ada's row still binds a role of a YAML it no longer carries (`arena`): the
 	-- pane keeps the row so it can be cleared, and says where it came from.

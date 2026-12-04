@@ -945,6 +945,20 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return prefs.conversation_width:get()
 		end,
 		messages = view.messages,
+		-- Who speaks a row: a lane's transcript names a speaker the engine
+		-- stamped with a bot's id (a collaboration thread's member, issue #159,
+		-- ADR 0036) from the bot rows, as the chat page does — a lane that
+		-- passed neither read every one of them as "A bot" (issue #184). The
+		-- chat's own bot is the fallback only where the lane *is* a chat with a
+		-- person to talk to: a subagent's transcript is not turned into cards
+		-- of a bot that never spoke in it.
+		speaker = if tab.kind == "subagent"
+			then nil
+			else function(): T.Speaker?
+				local s = view.session:get()
+				return sessions.bot_speaker(if s then s.bot else nil)
+			end,
+		speaker_of = sessions.speaker_by_id,
 		draft = view.draft,
 		offset = offset,
 		keep = anchor,

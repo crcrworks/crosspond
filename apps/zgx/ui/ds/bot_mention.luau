@@ -17,35 +17,51 @@ function M.word(name: string): string
 	return if w ~= "" then w else "item"
 end
 
--- Whether `draft` names the bot whose handle is `handle`: a `@token` at a
--- word's start whose letters, once `-`, `_` and case are set aside, are the
--- handle's. The engine's own reading (bot_mention.rs `matches`) is the
--- authority; this is the composer's, for what it offers and hands over.
-local function names(draft: string, handle: string): boolean
+-- Where in `draft` the bot whose handle is `handle` is first named: the start
+-- of that `@token` at a word's start whose letters, once `-`, `_` and case
+-- are set aside, are the handle's. The engine's own reading (bot_mention.rs
+-- `matches`) is the authority; this is the composer's, for what it offers and
+-- hands over.
+local function first_named(draft: string, handle: string): number?
 	local flat = string.gsub(string.lower(handle), "[-_]", "")
 	if flat == "" then
-		return false
+		return nil
 	end
-	for token in string.gmatch(draft, "[^%s]+") do
-		local word = string.gsub(token, "^[%(%[{\"']+", "")
-		local typed = string.match(word, "^@([%w%._:%-]+)")
-		if typed and string.gsub(string.lower(typed), "[-_]", "") == flat then
-			return true
+	local at = 1
+	while true do
+		local start, stop = string.find(draft, "[^%s]+", at)
+		if not start then
+			return nil
 		end
+		local word = string.gsub(string.sub(draft, start, stop), "^[%(%[{\"']+", "")
+		-- (A `.` or `:` right after the name is the sentence's, not the
+		-- handle's: `@pond: what do you think?` names Pond.)
+		local typed = string.gsub(string.match(word, "^@([%w%._:%-]+)") or "", "[%.:]+$", "")
+		if typed ~= "" and string.gsub(string.lower(typed), "[-_]", "") == flat then
+			return start
+		end
+		at = stop + 1
 	end
-	return false
 end
 
 -- The bots `draft` names, out of `bots` as the shell lists them
 -- (`sessions.bots`: `{ id, name, handle, device, here, conversation }`): as
--- `{ id, handle, label }`, in the list's order, once each. Only the bots this
+-- `{ id, handle, label }`, in the draft's order, once each. Only the bots this
 -- device runs: the engine refuses a mention of one another device holds.
 function M.mentionable(draft: string, bots: { any }): { any }
-	local out = {}
+	local named = {}
 	for _, b in bots do
-		if b.here and names(draft, b.handle) then
-			table.insert(out, { id = b.id, handle = b.handle, label = "@" .. b.handle })
+		local at = if b.here then first_named(draft, b.handle) else nil
+		if at then
+			table.insert(named, { at = at, item = { id = b.id, handle = b.handle, label = "@" .. b.handle } })
 		end
+	end
+	table.sort(named, function(a, b)
+		return a.at < b.at
+	end)
+	local out = {}
+	for _, n in named do
+		table.insert(out, n.item)
 	end
 	return out
 end
