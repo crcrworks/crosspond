@@ -53,7 +53,7 @@ function M.open_for_bot(bot: string)
 	M.open()
 end
 ui.effect(function()
-	if not M.shown:get() then
+	if not M.shown:get() and link_bot:peek() ~= nil then
 		link_bot:set(nil)
 	end
 end)
