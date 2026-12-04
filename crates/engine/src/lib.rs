@@ -494,6 +494,11 @@ impl EngineCore {
         let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
+        // The workflow ledger is wired before boot recovery: a turn revived
+        // there asks the run it walks where it works (issue #297), and the
+        // ledger is the only record of that which outlives the restart.
+        let workflows = workflows::WorkflowStore::open(profile.store_root());
+        doc_host.set_workflows(workflows);
         // Recovering clears the journals' marks of what to resume, which a
         // rollback doesn't restore: it waits with all other new work.
         if !holds_work {
@@ -625,9 +630,8 @@ impl EngineCore {
         // Workflows: the thin machine layer under a skill-driven procedure
         // (issue #46, ADR 0021). No supervisor and no driver: the bot follows
         // the bundled skill and records each move through `advance`, and the
-        // ledger is what a restart reads back.
-        let workflows = workflows::WorkflowStore::open(profile.store_root());
-        doc_host.set_workflows(workflows);
+        // ledger is what a restart reads back. (Its store is opened above,
+        // ahead of boot recovery — issue #297.)
         // Tasks: the durable container a bot groups its threads into (issue
         // #47, ADR 0022). Pure data beside the workflow ledger, and no
         // supervisor: a task runs nothing, its threads do.

@@ -23,6 +23,7 @@ use futures::stream::BoxStream;
 use zeron_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionDoc, SessionMessageEntry,
 };
+use zeron_engine::workflows::{NewRun, WorkflowStore};
 use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
@@ -1577,6 +1578,163 @@ async fn steer_after_restart_dispatches_new_turn_with_resume() {
             log[1].resume.as_deref(),
             Some("hs-steer"),
             "steer-turned-run must resume the stored harness session"
+        );
+    }
+    core.shutdown().await;
+}
+
+/// Issue #297: a turn revived after a restart lands where the run worked, not
+/// where the chat row says. The dogfood (#296) revived a cut-off `implement`
+/// into the bot's home while the run had worked in
+/// `/tmp/dogfood296/work/toy2`: the first command it ran there was
+/// `cat package.json`, and it only recovered because the bot remembered the
+/// path itself. The run's checkout is the durable record the row is not.
+#[tokio::test]
+async fn a_revived_turn_lands_in_the_runs_checkout_not_the_chat_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("data");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store_root = dir.join("orgs/dev-org/dev-user");
+    // A chat row that says one place …
+    let device = {
+        let first = assemble(
+            &dir,
+            RecordingHarness {
+                requests: Default::default(),
+                session_id: "hs-297-first".into(),
+                fail_starts: Default::default(),
+            },
+        );
+        first
+            .workspace
+            .create_space("space-297", &first.device_id, "/tmp", None, false)
+            .expect("create space row");
+        first
+            .workspace
+            .create_chat_hosted(
+                CHAT,
+                Some("space-297"),
+                None,
+                None,
+                None,
+                Some("/tmp/row-folder".into()),
+                None,
+                None,
+            )
+            .expect("create chat row");
+        let device = first.device_id.clone();
+        first.shutdown().await;
+        device
+    };
+    // … and a run that recorded another.
+    let run = WorkflowStore::open(&store_root)
+        .start(
+            NewRun {
+                task_id: format!("chat:{CHAT}"),
+                chat_id: Some(CHAT.into()),
+                cwd: Some("/tmp/run-checkout".into()),
+                workflow: "development".into(),
+                template: None,
+                criteria: vec!["the work is where the run says".into()],
+                note: None,
+            },
+            chrono::Utc::now(),
+        )
+        .expect("the run starts");
+    assert_eq!(run.cwd.as_deref(), Some("/tmp/run-checkout"));
+
+    // The crash: the user's message, a reply still streaming, and a journal
+    // with no `Done` — a kill -9 mid-turn.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    {
+        let store = DocsStore::open(&store_root).unwrap();
+        let doc = SessionDoc::init(CHAT).unwrap();
+        doc.push_message(&SessionMessageEntry {
+            answers: None,
+            speaker_bot_id: None,
+            reply_to: None,
+            id: "msg-user-1".into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "long task".into(),
+            }],
+            created_at: now - 60_000,
+            device_id: device.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        doc.push_message(&SessionMessageEntry {
+            answers: None,
+            speaker_bot_id: None,
+            reply_to: None,
+            id: "msg-assistant-1".into(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "partial…".into(),
+            }],
+            created_at: now - 30_000,
+            device_id: device.clone(),
+            status: Some(MessageStatus::Streaming),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        store
+            .save_snapshot(CHAT, &doc.export_snapshot().unwrap())
+            .unwrap();
+
+        let journal = RunJournal::open(store_root.join("journals")).unwrap();
+        journal
+            .append(
+                CHAT,
+                &AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock-1".into(),
+                    tools: vec![],
+                    cwd: "/tmp/row-folder".into(),
+                    session_id: "hs-297-crash".into(),
+                    assistant_message_id: "msg-assistant-1".into(),
+                },
+            )
+            .unwrap();
+        journal
+            .append(
+                CHAT,
+                &AgentEvent::TextDelta {
+                    text: "partial…".into(),
+                },
+            )
+            .unwrap();
+    }
+
+    // Boot: the revived turn asks the harness to run in the run's checkout.
+    let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
+    let core = assemble(
+        &dir,
+        RecordingHarness {
+            requests: requests.clone(),
+            session_id: "hs-297-revived".into(),
+            fail_starts: Default::default(),
+        },
+    );
+    wait_for(
+        || complete_assistant_count(&core) == 1,
+        "the revived turn to complete",
+    )
+    .await;
+    let recorded = requests.lock().unwrap().clone();
+    assert!(!recorded.is_empty(), "the revived turn reached the harness");
+    for request in &recorded {
+        assert_eq!(
+            request.cwd, "/tmp/run-checkout",
+            "a revived turn lands where the run worked, not where the row says: {recorded:#?}"
         );
     }
     core.shutdown().await;
