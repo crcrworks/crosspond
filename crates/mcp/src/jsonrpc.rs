@@ -564,6 +564,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn initialize_names_the_harness_tools_a_bot_conversation_must_not_use() {
+        // The payload an Antigravity bot's own conversation receives (issue
+        // #283): the origin the engine stamps decides both the names and the
+        // way out, and `initialize` is where the agent reads them.
+        let origin = Origin {
+            chat_id: Some("ada-conversation".into()),
+            bot_id: Some("ada".into()),
+            harness: Some(HarnessId::Antigravity),
+            ..Origin::default()
+        };
+        let tools = Arc::new(Tools::new(Arc::new(Crosspond::with_client(
+            memory_client(Arc::new(Watching)),
+            origin,
+        ))));
+        let init = handle_request(&tools, json!(1), "initialize", json!({})).await;
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(text.contains("`invoke_subagent` and `manage_subagents`"), "{text}");
+        assert!(text.contains("`create_thread`"), "{text}");
+        assert!(!text.contains("turned off in Crosspond's settings"), "{text}");
+    }
+
+    #[tokio::test]
     async fn initialize_advertises_list_changed_and_the_listing_names_plugin_tools() {
         let tools = watching_tools();
         let init = handle_request(&tools, json!(1), "initialize", json!({})).await;

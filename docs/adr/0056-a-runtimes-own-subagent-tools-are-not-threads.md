@@ -69,6 +69,13 @@ untouched.
   transcripts where they are understood); the bot prompt's rule still tells a
   bot not to hand work product to them. If those become a problem, the same
   table is where they are named and a switch is where they are removed.
-- **Not verified**: that Antigravity forwards MCP `initialize` instructions to
-  its model. The prompt rule does not depend on it. A live bot session on
-  Antigravity, asked to investigate, has not been re-run for this change.
+- **Not verified**: that a live Antigravity bot, asked to investigate, now
+  reaches `create_thread`/`start_task` rather than `invoke_subagent`. This
+  worktree has no bot conversation to drive a real model from, so the check
+  stops at the payload the model actually reads: `initialize`'s response for an
+  Antigravity origin (`jsonrpc::tests::initialize_names_the_harness_tools_a_bot_conversation_must_not_use`)
+  and the assembled bot prompt (`bots.rs`). A production bot run, with its
+  journal line, is the remaining evidence; the window decides whether that
+  substitutes for the live bullet. That Antigravity forwards MCP `initialize`
+  instructions into the model's context is likewise unestablished, and the
+  prompt rule does not depend on it.
