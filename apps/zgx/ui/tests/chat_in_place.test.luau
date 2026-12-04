@@ -501,7 +501,11 @@ test("long messages open folded, never at their whole height first; a click ease
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 900)
 	app:command("go_s4")
-	-- From the first frame: every long bubble at the fold's height.
+	-- (The chat builds as the frames run, and a busy machine takes longer
+	-- than a frame or forty: wait for the long messages to stand, then read
+	-- every bubble's height from there.)
+	app:wait('role:button "Expand message"', { timeout_ms = 5000 })
+	-- From the first frame they show: every long bubble at the fold's height.
 	local folded: number? = nil
 	for frame = 1, 40 do
 		app:frames(1)

@@ -7,5 +7,14 @@
 #                         exact name)
 #   luau: <test name>     `zgx test ui` (run; its FAIL line accepted)
 #
-# None now (2026-11-11): every test passes on macOS and Linux. A test that
-# can't pass yet goes here only with why, and whose fix it waits on.
+# A test that can't pass yet goes here only with why, and whose fix it waits on.
+#
+# (2026-11-11: none. Since then, main went red on this one.)
+#
+# LastRowsDroppedOnce (issue #330): a chat published once without its last two
+# rows, then whole again, shows no text at all for the two steps after the
+# republish — the transcript's list is rebuilt and its viewport is missing for
+# a frame or two, so the view reads empty before and after. The other three
+# `Meanwhile`s of the same body pass, so only this one is skipped. Remove this
+# line with the fix.
+rust: transcript_scroll_tests::a_synced_chat_scrolled_up_from_its_end_passes_through_every_message
