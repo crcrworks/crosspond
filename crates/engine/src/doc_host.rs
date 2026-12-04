@@ -1373,6 +1373,40 @@ impl ChatDocHandle {
         Ok(stamped)
     }
 
+    /// Put a finished message into this transcript from the engine itself, in
+    /// the chat's own voice (issue #303): the close of a `passthrough`
+    /// collaboration is the person-facing answer, so it is written here as the
+    /// host's own closing words and no run follows it. Idempotent by `key`: one
+    /// closing, one message.
+    pub(crate) fn push_engine_message(&self, key: &str, text: &str) -> Result<bool, DocError> {
+        if self
+            .doc
+            .read_entries_shared()?
+            .iter()
+            .any(|entry| entry.id == key)
+        {
+            return Ok(false);
+        }
+        self.doc.push_message(&SessionMessageEntry {
+            answers: None,
+            speaker_bot_id: None,
+            reply_to: None,
+            id: key.to_string(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Text {
+                id: format!("{key}-text"),
+                text: text.to_string(),
+            }],
+            created_at: now_ms(),
+            device_id: self.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        self.publish_messages();
+        Ok(true)
+    }
+
     /// A turn ended with nothing in the transcript to say so (its reply never
     /// reached this disk, or it never got to run): write that it failed, so
     /// the chat doesn't just stop at the user's message. Idempotent per `key`.
@@ -2171,6 +2205,13 @@ impl DocHost {
     /// carrying who ended the thread, why, where its record is, and the
     /// thread's last words.
     ///
+    /// What "hand it over" means is the host's own declaration (issue #303):
+    /// a thread opened `input` is woken to integrate the outcome, and one
+    /// opened `passthrough` has its outcome posted here in the host's own
+    /// voice instead — the closer's words, attributed — so a pure delegation
+    /// closes without a turn spent re-telling it. Either way the ending is
+    /// never silent: trouble falls back to the wake.
+    ///
     /// Idempotent per row (`hostTold`), so a close, the thread's turn end and
     /// a boot reconcile can all ask and the host is told once. It declines
     /// while the thread's own run is still in flight: the run that closes a
@@ -2208,6 +2249,37 @@ impl DocHost {
             return false;
         }
         let closing = self.collaboration_closing_words(&row);
+        // Issue #303: a `passthrough` thread's outcome *is* the person-facing
+        // answer, so it is posted into the host's own conversation as the
+        // host's closing words, quoting the thread it came from — and no run
+        // follows it. The host would otherwise spend a turn re-telling what the
+        // person can read in the thread already. An ending with no outcome (a
+        // thread nobody closed, a stopped or failed last turn, no words at
+        // all) keeps the wake below: silence is not an acceptable end.
+        if let Some(outcome) = crate::collaborations::passthrough_surface(&row, &closing) {
+            match self.open(&row.host_chat_id) {
+                Ok(handle) => {
+                    let message_id = format!("collab-outcome-{}", row.id);
+                    match handle.push_engine_message(&message_id, &outcome) {
+                        Ok(_) => {
+                            store.mark_host_told(&row.id);
+                            tracing::info!(collaboration = %row.id, chat = %row.host_chat_id,
+                                message = %message_id,
+                                "a passthrough collaboration's outcome was posted to its host's conversation");
+                            return true;
+                        }
+                        Err(error) => {
+                            tracing::warn!(collaboration = %row.id, chat = %row.host_chat_id, %error,
+                                "a passthrough outcome could not be posted; the host is woken instead");
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(collaboration = %row.id, chat = %row.host_chat_id, %error,
+                        "a passthrough outcome could not be posted; the host is woken instead");
+                }
+            }
+        }
         let turn = turns.enqueue(crate::bot_turns::NewTurn {
             bot_id: row.host_bot_id.clone(),
             chat_id: row.host_chat_id.clone(),

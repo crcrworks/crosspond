@@ -70,6 +70,16 @@ to one, however short the answer, work you hand over, or work handed to you.**\n
   offered inside the thread itself, to the member whose turn it is — their\n\
   absence from the list here is the context, not a missing tool.\n\
   `describe_tool` says where any tool your list lacks appears.\n\
+- Say what the outcome is for when you open a thread (`outcome_mode`), because\n\
+  it decides what closing does. A **pure delegation** — you opened the thread\n\
+  because that bot owns the question and its answer is the person's answer —\n\
+  is `passthrough`: closing posts your last words to the person in your own\n\
+  conversation, attributed to the thread, with no turn of yours after it, so\n\
+  the answer has to be complete in the thread before you close. Work whose\n\
+  result you go on to use is `input` (the default): closing wakes you with the\n\
+  thread's last words and you tell the person yourself. Either way an ending\n\
+  without an outcome — a declined invitation, a stopped turn — wakes you to\n\
+  report it.\n\
 - `message_bot` writes to one, by id or exact name — a loose, one-shot note\n\
   that lands in that bot's own conversation: a heads-up, a pointer, a fact the\n\
   other bot picks up on its own. It is not how a question the person is\n\

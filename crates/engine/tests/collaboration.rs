@@ -1025,6 +1025,231 @@ async fn a_close_hands_the_outcome_to_the_hosts_own_conversation() {
     rig.core.shutdown().await;
 }
 
+/// Issue #303: a thread opened `passthrough` is a pure delegation — its
+/// outcome *is* the person's answer, so the close posts the closer's last words
+/// into the host's own conversation, attributed to the thread, and no host turn
+/// runs to re-tell them. The person can still answer, which does wake the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_passthrough_close_is_the_answer_and_runs_no_host_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new_held(dir.path(), "hold-the-thread");
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Can settings register a project?",
+                "brief": "answer from the settings rules; the person wants the answer itself",
+                "members": [{ "bot": "bo" }],
+                "outcomeMode": "passthrough",
+            }),
+        )
+        .await
+        .expect("the host opens a passthrough collaboration");
+    assert_eq!(
+        started["collaboration"]["outcomeMode"], "passthrough",
+        "the declaration sits on the row, where a restart still reads it"
+    );
+    let collaboration_id = started["id"].as_str().unwrap().to_string();
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+    rig.wait_for("the invitation ran", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("[invitation from Ada]"))
+    })
+    .await;
+
+    // The person asks the host, in the thread, to settle it — and the rig holds
+    // that turn: the close happens while the words it will carry are still
+    // being written, the case ADR 0036's deferral exists for.
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": collab_chat, "text": "@Ada hold-the-thread: settle it and close" }),
+    )
+    .await
+    .expect("the person writes in the shared thread");
+    rig.wait_for("the host is mid-turn in its thread", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("hold-the-thread") && prompt.starts_with("You are Ada"))
+    })
+    .await;
+    let closed = rig
+        .as_agent(
+            &collab_chat,
+            methods::CLOSE_COLLABORATION,
+            json!({ "reason": "answered: registration is person-only by design" }),
+        )
+        .await
+        .expect("the host closes its own thread");
+    assert_eq!(closed["collaboration"]["status"], "closed");
+    assert_eq!(
+        closed["hostTold"], false,
+        "the outcome waits for the turn that is still speaking in the thread"
+    );
+    assert!(
+        !rig.entries(&ada_chat)
+            .iter()
+            .any(|entry| words(entry).contains("The collaboration with")),
+        "nothing was posted before the closing turn had spoken"
+    );
+
+    rig.let_go();
+    rig.wait_for("the outcome landed in Ada's own conversation", |rig| {
+        rig.entries(&ada_chat)
+            .iter()
+            .any(|entry| words(entry).contains("The collaboration with Bo closed."))
+    })
+    .await;
+    let posted = rig
+        .entries(&ada_chat)
+        .into_iter()
+        .find(|entry| words(entry).contains("The collaboration with Bo closed."))
+        .expect("the outcome is in Ada's conversation");
+    assert_eq!(
+        posted.id,
+        format!("collab-outcome-{collaboration_id}"),
+        "one closing, one message, recognisable by id"
+    );
+    assert_eq!(posted.role, zeron_doc::MessageRole::Assistant);
+    assert_eq!(posted.status, Some(zeron_doc::MessageStatus::Complete));
+    assert!(
+        posted.speaker_bot_id.is_none(),
+        "in the host's own conversation the entry names no bot, exactly as its runs write"
+    );
+    let text = words(&posted);
+    assert!(
+        text.contains("Ada:\n> noted"),
+        "the closer's last words are quoted, attributed: {text}"
+    );
+    assert!(
+        text.contains("Why: answered: registration is person-only by design"),
+        "the reason travels with the outcome: {text}"
+    );
+    assert!(
+        text.contains(&collab_chat),
+        "the person is told which thread it came from: {text}"
+    );
+    let store = rig.core.doc_host.collaborations().expect("ledger wired");
+    assert!(
+        store.get(&collaboration_id).unwrap().host_told,
+        "the close is settled: no wake is owed"
+    );
+    assert!(
+        !rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("[collaboration closed: Can settings register a project?]")),
+        "a passthrough close spends no host turn re-telling it"
+    );
+
+    // The person can still answer — and that does wake the host, as any
+    // message in its own conversation does.
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": ada_chat, "text": "so who can create a project?" }),
+    )
+    .await
+    .expect("the person answers in Ada's conversation");
+    rig.wait_for("the person's answer wakes the host", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.starts_with("You are Ada") && prompt.contains("so who can create a project?")
+        })
+    })
+    .await;
+
+    // And once: the host was told, so no later turn end posts a second one.
+    assert_eq!(
+        rig.entries(&ada_chat)
+            .iter()
+            .filter(|entry| entry.id.starts_with("collab-outcome-"))
+            .count(),
+        1,
+        "one closing, one message"
+    );
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #303: a passthrough thread that ends without an outcome — a declined
+/// invitation, or the person putting the thread away — wakes the host to say
+/// so. Silence is not an acceptable end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_passthrough_thread_that_dies_without_an_outcome_wakes_its_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let _bo_chat = rig.bot("bo", "Bo").await;
+
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Audit the release notes",
+                "members": [{ "bot": "bo" }],
+                "outcomeMode": "passthrough",
+            }),
+        )
+        .await
+        .expect("the host opens a passthrough collaboration");
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+    rig.wait_for("the invitation ran", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("[invitation from Ada]"))
+    })
+    .await;
+
+    // An invited member declining is an ending the person is owed too: the host
+    // is woken with it, even though the thread was opened `passthrough`.
+    rig.as_agent(
+        &collab_chat,
+        methods::DECLINE_COLLABORATION,
+        json!({ "reason": "the changelog is not mine to audit" }),
+    )
+    .await
+    .expect("an invited member declines");
+    rig.wait_for("the decline reached the host", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.contains("[invite declined by Bo]")
+                && prompt.contains("the changelog is not mine to audit")
+        })
+    })
+    .await;
+    assert!(
+        !rig.entries(&ada_chat)
+            .iter()
+            .any(|entry| entry.id.starts_with("collab-outcome-")),
+        "a decline is not an outcome to quote"
+    );
+
+    // The person puts the thread away: the host is woken to say how it ended.
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "setChatArchived", "chatId": collab_chat, "archived": true }),
+    )
+    .await
+    .expect("the person archives the thread");
+    rig.wait_for("the ending reached the host", |rig| {
+        rig.ran().iter().any(|prompt| {
+            prompt.starts_with("You are Ada")
+                && prompt.contains("[collaboration closed: Audit the release notes]")
+        })
+    })
+    .await;
+    assert!(
+        !rig.entries(&ada_chat)
+            .iter()
+            .any(|entry| entry.id.starts_with("collab-outcome-")),
+        "a thread with no outcome to pass through wakes the host instead of posting"
+    );
+
+    rig.core.shutdown().await;
+}
+
 /// The words an entry actually carries.
 fn words(entry: &zeron_doc::SessionMessageEntry) -> String {
     entry

@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::collaboration::{
-    Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET, Member, MemberStatus, TurnFailure,
-    TurnFailureKind,
+    Collaboration, CollaborationStatus, DEFAULT_TURN_BUDGET, Member, MemberStatus, OutcomeMode,
+    TurnFailure, TurnFailureKind,
 };
 
 /// Kept rows: a closed collaboration is history, not a reason to grow forever.
@@ -44,6 +44,9 @@ pub struct NewCollaboration {
     /// `(bot_id, name)`, guests only: the host is added as the first member by
     /// [`open`](CollaborationStore::open_thread).
     pub invited: Vec<(String, String)>,
+    /// What the outcome is for, as the host declared it when it opened the
+    /// thread (issue #303).
+    pub outcome_mode: OutcomeMode,
 }
 
 /// The store ([`crate::doc_host::DocHost`] hands it out).
@@ -125,6 +128,7 @@ impl CollaborationStore {
             closed_by: None,
             close_reason: String::new(),
             host_told: false,
+            outcome_mode: new.outcome_mode,
             last_turn_failure: None,
         };
         self.update(|state| {
@@ -466,6 +470,77 @@ pub fn closed_body(row: &Collaboration, closing: &[(String, String)]) -> String 
 /// synthesis, not a second copy of the thread.
 const CLOSING_EXCERPT_CHARS: usize = 2000;
 
+/// The message a `passthrough` thread's outcome becomes in the host's own
+/// conversation (issue #303): the closer's last words, quoting the thread they
+/// were said in, said in the host's voice. No model turn runs after this, so
+/// this text is the whole of what the person reads.
+///
+/// The attribution is the point: the person is not shown collab transcript
+/// content as if it were a DM (issue #159) — they are shown the host's close,
+/// naming the thread it came from and the member whose words those were.
+pub fn passthrough_body(row: &Collaboration, closing: &[(String, String)]) -> String {
+    let others: Vec<String> = row
+        .members
+        .iter()
+        .filter(|member| member.bot_id != row.host_bot_id && member.status != MemberStatus::Declined)
+        .map(|member| member.name.clone())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let with = if others.is_empty() {
+        format!("\"{}\"", row.title)
+    } else {
+        others.join(" and ")
+    };
+    let mut text = format!("The collaboration with {with} closed.");
+    for (speaker, words) in closing {
+        let words = words.trim();
+        if words.is_empty() {
+            continue;
+        }
+        let quoted = words
+            .lines()
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        text.push_str(&format!("\n\n{speaker}:\n{quoted}"));
+    }
+    let reason = row.close_reason.trim();
+    if !reason.is_empty() {
+        text.push_str(&format!("\n\nWhy: {reason}"));
+    }
+    text.push_str(&format!(
+        "\n\nThe whole thread is the chat \"{title}\" (`{chat}`).",
+        title = row.title,
+        chat = row.chat_id,
+    ));
+    text
+}
+
+/// The message a `passthrough` thread's close posts into the host's own
+/// conversation — `None` when the wake is what this ending needs instead
+/// (issue #303).
+///
+/// Silence is not an end: a thread nobody bot closed, one whose last turn
+/// stopped or failed, and one that never got any words are all failures the
+/// host has to be woken to report, so they keep the `[collaboration closed: …]`
+/// turn. A decline never gets here: it wakes the host as it always has.
+pub fn passthrough_surface(
+    row: &Collaboration,
+    closing: &[(String, String)],
+) -> Option<String> {
+    if row.outcome_mode != OutcomeMode::Passthrough {
+        return None;
+    }
+    if row.closed_by.is_none() || row.last_turn_failure.is_some() {
+        return None;
+    }
+    let spoke = closing.iter().any(|(_, words)| !words.trim().is_empty());
+    if !spoke {
+        return None;
+    }
+    Some(passthrough_body(row, closing))
+}
+
 /// The tail of long closing words: the report carries the point the host made,
 /// not the whole message.
 pub fn closing_excerpt(text: &str) -> String {
@@ -526,6 +601,7 @@ mod tests {
                 title: "Fix the pond".into(),
                 brief: "the fuzz target is red".into(),
                 invited: vec![("bo".into(), "Bo".into())],
+                outcome_mode: OutcomeMode::Input,
             },
         )
     }
@@ -567,6 +643,7 @@ mod tests {
                 title: "Audit".into(),
                 brief: String::new(),
                 invited: vec![("cy".into(), "Cy".into())],
+                outcome_mode: OutcomeMode::Input,
             },
         );
         assert_eq!(
@@ -671,6 +748,67 @@ mod tests {
         assert!(body.contains("the person archived the thread"), "{body}");
     }
 
+    /// Issue #303: a `passthrough` thread's outcome is what its closer last
+    /// said, posted in the host's voice with the thread named — and an ending
+    /// with no outcome keeps the wake instead of a silent post.
+    #[test]
+    fn a_passthrough_threads_outcome_is_its_closers_words_or_a_wake() {
+        let (_dir, store) = store();
+        store.name_host(&thread(&store).id, "Ada");
+        let passthrough = |chat: &str| {
+            store.open_thread(
+                &store.next_id(),
+                NewCollaboration {
+                    chat_id: chat.into(),
+                    host_bot_id: "ada".into(),
+                    host_chat_id: "ada-chat".into(),
+                    title: "Can settings register a project?".into(),
+                    brief: String::new(),
+                    invited: vec![("bo".into(), "Bo".into())],
+                    outcome_mode: OutcomeMode::Passthrough,
+                },
+            )
+        };
+        let closing = vec![("Bo".into(), "project registration is person-only".into())];
+
+        // `input` (the default) is never posted: the host is woken to tell it.
+        let input = thread(&store);
+        let closed_input = store.close(&input.id, Utc::now(), Some("ada"), "settled").unwrap();
+        assert_eq!(closed_input.outcome_mode, OutcomeMode::Input);
+        assert!(passthrough_surface(&closed_input, &closing).is_none());
+
+        let row = passthrough("pt-chat");
+        let closed = store
+            .close(&row.id, Utc::now(), Some("ada"), "answered by design")
+            .unwrap();
+        let posted = passthrough_surface(&closed, &closing).expect("a passthrough outcome is posted");
+        assert!(
+            posted.starts_with("The collaboration with Bo closed."),
+            "the quote names who it was with: {posted}"
+        );
+        assert!(posted.contains("Bo:\n> project registration is person-only"), "{posted}");
+        assert!(posted.contains("Why: answered by design"), "{posted}");
+        assert!(posted.contains("`pt-chat`"), "the record is linked: {posted}");
+
+        // A thread nobody bot closed is an ending to report, not an outcome to
+        // quote; so is one whose last turn stopped, and one that never spoke.
+        let archived = passthrough("pt-archived");
+        let archived = store
+            .close(&archived.id, Utc::now(), None, "the person archived the thread")
+            .unwrap();
+        assert!(passthrough_surface(&archived, &closing).is_none());
+        let mut failed = closed.clone();
+        failed.last_turn_failure = Some(TurnFailure {
+            kind: TurnFailureKind::Stopped,
+            bot_id: "bo".into(),
+            reason: "the person stopped it".into(),
+            at: Utc::now(),
+        });
+        assert!(passthrough_surface(&failed, &closing).is_none());
+        assert!(passthrough_surface(&closed, &[]).is_none());
+        assert!(passthrough_surface(&closed, &[("Bo".into(), "  ".into())]).is_none());
+    }
+
     #[test]
     fn a_key_resolves_by_id_prefix_chat_or_title_and_an_ambiguous_one_is_refused() {
         let (_dir, store) = store();
@@ -689,6 +827,7 @@ mod tests {
                 title: "Fix the pond".into(),
                 brief: String::new(),
                 invited: vec![],
+                outcome_mode: OutcomeMode::Input,
             },
         );
         let error = store.resolve("Fix the pond").unwrap_err();
