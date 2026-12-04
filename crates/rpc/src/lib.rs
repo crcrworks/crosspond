@@ -1508,7 +1508,9 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_HARNESSES
             | methods::LIST_MODELS
             | methods::LIST_AGENT_ACCOUNTS
-            // Chats: create, message, steer, archive (`Mutate`).
+            // Chats: create, message, steer, archive; projects: register a
+            // folder on this device (`Mutate`; the engine's gate checks and
+            // attributes it, ADR 0057).
             | methods::MUTATE
             | methods::QUEUE_MESSAGE
             | methods::QUEUE_COMMAND

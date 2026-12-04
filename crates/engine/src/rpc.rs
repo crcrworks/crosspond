@@ -896,6 +896,12 @@ enum MutateParams {
         /// a device stamps its own folders.
         #[serde(default)]
         github_repo: Option<String>,
+        /// The chat whose agent registered this project (ADR 0057, issue
+        /// #304), stamped by the engine's agent gate — never taken from a
+        /// caller's word where it would mean something. `None` for the
+        /// person's own adds.
+        #[serde(default)]
+        created_by_chat_id: Option<String>,
     },
     /// LWW display-name set; `name: None` clears back to basename(path).
     #[serde(rename_all = "camelCase")]
@@ -2381,16 +2387,33 @@ impl EngineRpc {
                 name,
                 git_detected,
                 github_repo,
-            } => match github_repo {
-                Some(repo) if device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX) => self
-                    .workspace
-                    .create_cloud_space(&space_id, &device_id, &path, name, &repo)
-                    .map_err(failed),
-                _ => self
-                    .workspace
-                    .create_space(&space_id, &device_id, &path, name, git_detected)
-                    .map_err(failed),
-            },
+                created_by_chat_id,
+            } => {
+                match github_repo {
+                    Some(repo) if device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX) => self
+                        .workspace
+                        .create_cloud_space(&space_id, &device_id, &path, name, &repo)
+                        .map_err(failed)?,
+                    _ => self
+                        .workspace
+                        .create_space_with(
+                            &space_id,
+                            &device_id,
+                            &path,
+                            name,
+                            git_detected,
+                            created_by_chat_id.as_deref(),
+                        )
+                        .map_err(failed)?,
+                }
+                // A bot that registers a project works in it: the link is
+                // part of registration (ADR 0057, issue #304), for that one
+                // project only. Every other link stays the person's.
+                if let Some(chat) = created_by_chat_id.as_deref() {
+                    self.link_registered_project(chat, &space_id)?;
+                }
+                Ok(())
+            }
             MutateParams::RenameSpace { space_id, name } => self
                 .workspace
                 .rename_space(&space_id, name.as_deref())

@@ -1398,6 +1398,7 @@ impl Client {
             repository_id: None,
             github_repo: None,
             icon: None,
+            created_by_chat_id: None,
             created_at: Utc::now(),
         };
         let id = space.id.clone();

@@ -418,6 +418,17 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
+            name: ADD_PROJECT,
+            description: ADD_PROJECT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Absolute path of an existing folder on this device." }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDef {
             name: "list_harnesses",
             description: "Agent harnesses (claude-code, codex, cursor, …) on the chosen device (local when omitted). `connected` = installed, enabled and not known to be signed out: those are the providers you can delegate to, whichever provider you are. `signedIn` is null when the login state is unknown.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
@@ -976,7 +987,7 @@ fn catalog() -> Vec<ToolDef> {
                     "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex." },
                     "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: its turns then run the device's shared bot default (see read_bot_model_default), and the harness's own default only when none is set." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort, or the harness's own, applies to the bot's turns." },
-                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Project ids (list_projects) its threads may work in. Omit for a bot that works in its home." }
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), or the absolute path of an existing folder on this device, which is registered as a project in the same breath (see add_project). Omit for a bot that works in its home." }
                 },
                 "required": ["name", "harness"]
             }),
@@ -1152,6 +1163,18 @@ const WAIT_ON_BACKGROUND: &str = "wait_on_background";
 /// conversation (`ZERON_BOT_ID` set), the one place with an identity to sign
 /// with and somewhere for an answer to come back to.
 const LIST_BOTS: &str = "list_bots";
+
+const ADD_PROJECT: &str = "add_project";
+
+const ADD_PROJECT_DESCRIPTION: &str = "\
+Add a folder on this device as a project. It appears in the person's project list and New Chat \
+pickers like any other project, and the row records which chat added it. The folder must already \
+exist, its path absolute, and it must not be a project yet (a folder that already is one is \
+answered with that project, `alreadyRegistered: true`). A bot's own conversation that adds a project \
+gets it linked in the same call, so its threads can work there. This is the one project change an \
+agent may make: removing a project, moving one, Cloud projects, and linking or unlinking a project \
+that was not just registered are the person's, in Crosspond. Tell the person the project's name and \
+folder after adding it; never call this to re-add a folder already on their list.";
 const MESSAGE_BOT: &str = "message_bot";
 
 /// The waits under bot mail (issue #79): what the sender is still waiting on,
@@ -1754,6 +1777,12 @@ struct DeviceArgs {
     device: Option<String>,
 }
 
+/// `add_project {path}`: the folder to register on this device (issue #304).
+#[derive(Deserialize)]
+struct AddProjectArgs {
+    path: String,
+}
+
 /// Where a turn's replies start: the message that began it, whose id the
 /// sender chose. Replies are matched by position after it, not by time
 /// (`createdAt` is stamped on the host's clock, which can run behind the
@@ -2076,6 +2105,7 @@ impl Tools {
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
             "list_projects" => self.list_projects(parse(args)?).await,
+            ADD_PROJECT => self.add_project(parse(args)?).await,
             "list_harnesses" => self.list_harnesses(parse(args)?).await,
             "list_models" => self.list_models(parse(args)?).await,
             "list_chats" => Box::pin(self.list_chats(parse(args)?)).await,
@@ -2317,7 +2347,83 @@ impl Tools {
                 "deviceId": s.device_id,
                 "deviceName": device_name(&s.device_id),
                 "git": s.git_detected,
+                // Which chat's agent registered it, when an agent did (issue
+                // #304): absent for the person's own projects.
+                "createdByChatId": s.created_by_chat_id,
             })).collect::<Vec<_>>()
+        }))
+    }
+
+    /// `add_project {path}`: register a folder on this device as a project
+    /// (ADR 0057, issue #304). The engine's agent gate checks the folder and
+    /// stamps the calling chat as its provenance; a folder that is already a
+    /// project answers with that project instead of failing, so a person
+    /// asking for one already on their list is served in the same words.
+    async fn add_project(&self, args: AddProjectArgs) -> anyhow::Result<Value> {
+        let path = args.path.trim().to_owned();
+        anyhow::ensure!(
+            !path.is_empty(),
+            "A project names a folder: pass the absolute path of an existing directory"
+        );
+        let path = match std::path::Path::new(&path).is_absolute() {
+            true => path,
+            false => anyhow::bail!(
+                "{path} is not an absolute path: a project names an existing directory on this device"
+            ),
+        };
+        let local = self.zeron.local_device_id().await?;
+        let project = |space: &zeron_proto::Space| {
+            json!({
+                "id": space.id,
+                "name": space.display_name(),
+                "path": space.path,
+                "deviceId": space.device_id,
+                "createdByChatId": space.created_by_chat_id,
+            })
+        };
+        // Already a project here: answer it, do not register a second row.
+        let spaces = self.zeron.spaces().await?;
+        let key = |folder: &str| {
+            let trimmed = folder.trim_end_matches(['/', '\\']);
+            if trimmed.is_empty() || trimmed.ends_with(':') {
+                folder.to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        if let Some(existing) = spaces
+            .iter()
+            .find(|s| s.device_id == local && key(&s.path) == key(&path))
+        {
+            return Ok(json!({
+                "project": project(existing),
+                "alreadyRegistered": true,
+                "note": "It is already a project here: use its id, or the person sees it in their list.",
+            }));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.zeron
+            .call_rpc(
+                zeron_rpc::methods::MUTATE,
+                json!({
+                    "op": "createSpace",
+                    "spaceId": id,
+                    "deviceId": local,
+                    "path": path,
+                    "gitDetected": false,
+                }),
+            )
+            .await
+            .map_err(|error| anyhow!("{error}"))?;
+        let spaces = self.zeron.spaces().await?;
+        let made = spaces
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| anyhow!("the engine registered the project but the list has not caught up: try list_projects"))?;
+        Ok(json!({
+            "project": project(made),
+            "alreadyRegistered": false,
+            "note": "Added. It is in the person's project list now; tell them its name and folder.",
         }))
     }
 
@@ -3964,6 +4070,9 @@ mod tests {
         extra_chats: Vec<Value>,
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
+        /// Rows `add_project` registered: `WatchSpaces` serves the fixture plus
+        /// these, so a second call sees the project the first one made.
+        added: Mutex<Vec<Value>>,
         /// `DeviceStats` reply; absent = an engine without the method.
         stats: Option<Value>,
         /// `GetBotModelDefault` reply's `backend`; absent = no default set.
@@ -4011,16 +4120,22 @@ mod tests {
                     "id": "dev-local", "name": "Laptop", "platform": "linux",
                     "lastSeenAt": null
                 }, {"id": "dev-remote", "name": "Worker", "platform": "linux", "lastSeenAt": null}])),
-                methods::WATCH_SPACES => stream(json!([{
-                    "id": "space-1", "deviceId": "dev-local", "path": "/repo/comet",
-                    "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
-                }, {
-                    "id": "space-remote", "deviceId": "dev-remote", "path": "/repo/comet",
-                    "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
-                }, {
-                    "id": "space-unique", "deviceId": "dev-remote", "path": "/repo/unique",
-                    "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
-                }])),
+                methods::WATCH_SPACES => {
+                    let mut spaces = json!([{
+                        "id": "space-1", "deviceId": "dev-local", "path": "/repo/comet",
+                        "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
+                    }, {
+                        "id": "space-remote", "deviceId": "dev-remote", "path": "/repo/comet",
+                        "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
+                    }, {
+                        "id": "space-unique", "deviceId": "dev-remote", "path": "/repo/unique",
+                        "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
+                    }]);
+                    for row in self.added.lock().unwrap().iter() {
+                        spaces.as_array_mut().unwrap().push(row.clone());
+                    }
+                    stream(spaces)
+                }
                 methods::WATCH_CHATS => {
                     let mut chats = json!([
                     {
@@ -4312,6 +4427,16 @@ mod tests {
                     RpcReply::Value(json!({ "id": "img:1", "name": params["name"] }))
                 }
                 methods::MUTATE | methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE => {
+                    if method == methods::MUTATE && params["op"] == "createSpace" {
+                        // A registered project answers `WatchSpaces` at once, with
+                        // the provenance the engine stamps (the calling chat).
+                        self.added.lock().unwrap().push(json!({
+                            "id": params["spaceId"], "deviceId": params["deviceId"],
+                            "path": params["path"], "gitDetected": params["gitDetected"],
+                            "createdByChatId": "chat-alpha-1",
+                            "createdAt": "2026-09-05T00:00:00Z",
+                        }));
+                    }
                     // A Cloud chat gets a machine of its own from the engine.
                     let cloud_create = method == methods::MUTATE
                         && params["op"] == "createChat"
@@ -7536,6 +7661,69 @@ mod tests {
             root.call("create_chat", json!({"parent":"Alpha"})).await.unwrap()["kind"],
             "subagent"
         );
+    }
+
+    /// `add_project` registers a folder on this device once, and answers a
+    /// folder already there with that project instead of a second row (ADR
+    /// 0057, issue #304).
+    #[tokio::test]
+    async fn add_project_registers_a_folder_and_answers_one_already_there() {
+        let world = Arc::new(World::default());
+        let tools = tools(world.clone(), Origin::default());
+        let added = tools
+            .call(ADD_PROJECT, json!({"path":"/repo/pond"}))
+            .await
+            .expect("add_project");
+        assert_eq!(added["project"]["path"], json!("/repo/pond"));
+        assert_eq!(added["project"]["deviceId"], json!("dev-local"));
+        assert_eq!(added["project"]["createdByChatId"], json!("chat-alpha-1"));
+        assert_eq!(added["alreadyRegistered"], json!(false));
+        let writes = world.writes.lock().unwrap();
+        let (_, params) = writes
+            .iter()
+            .find(|(_, params)| params["op"] == "createSpace")
+            .expect("Mutate createSpace");
+        assert_eq!(params["deviceId"], json!("dev-local"));
+        assert_eq!(params["path"], json!("/repo/pond"));
+        assert!(
+            uuid::Uuid::parse_str(params["spaceId"].as_str().unwrap_or_default()).is_ok(),
+            "{params}"
+        );
+        drop(writes);
+
+        // The same folder, spelled with a trailing separator: that project,
+        // not a second row.
+        let again = tools
+            .call(ADD_PROJECT, json!({"path":"/repo/pond/"}))
+            .await
+            .expect("add_project again");
+        assert_eq!(again["alreadyRegistered"], json!(true));
+        assert_eq!(again["project"]["id"], added["project"]["id"]);
+        // A project the person already had answers the same way.
+        let theirs = tools
+            .call(ADD_PROJECT, json!({"path":"/repo/comet"}))
+            .await
+            .expect("the person's project");
+        assert_eq!(theirs["alreadyRegistered"], json!(true));
+        assert_eq!(theirs["project"]["id"], json!("space-1"));
+        // A path that is not absolute never reaches the engine.
+        let refused = tools
+            .call(ADD_PROJECT, json!({"path":"pond"}))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("absolute"), "{refused}");
+        // The list carries the provenance beside the project.
+        let listed = tools
+            .call("list_projects", json!({"device":"dev-local"}))
+            .await
+            .expect("list_projects");
+        let pond = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"] == json!("/repo/pond"))
+            .expect("the project that was added");
+        assert_eq!(pond["createdByChatId"], json!("chat-alpha-1"));
     }
 
     #[tokio::test]

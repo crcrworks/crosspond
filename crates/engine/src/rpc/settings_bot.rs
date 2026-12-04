@@ -91,7 +91,8 @@ impl EngineRpc {
     /// The id is minted here (an agent names nothing it can address later), the
     /// home and its files are made as `CreateBot` makes them, `purpose` is
     /// written as the new bot's `BOTS.md` (an empty file when the person gave
-    /// none, never invented text), the projects it names are linked, and its
+    /// none, never invented text), the projects it names are linked (and a
+    /// folder that is no project yet is registered, ADR 0057), and its
     /// conversation is made and handed a short `[message from Settings]` turn —
     /// so the bot's row, its conversation and its first turn exist before this
     /// answers.
@@ -162,11 +163,16 @@ impl EngineRpc {
         let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
         bot.home = Some(home.to_string_lossy().into_owned());
         // The linked projects, resolved by the same three spellings a link call
-        // takes. A project that is refused refuses the create: a bot made with
-        // half its projects would silently work in the wrong place.
+        // takes — or, for a folder that exists and is no project yet, the
+        // folder itself (ADR 0057, issue #304): making the bot registers what
+        // it needs in the same breath, so a bot for work on an unregistered
+        // repository is not stopped halfway. A project that is refused refuses
+        // the create: a bot made with half its projects would silently work in
+        // the wrong place.
+        let caller_chat = super::bot_threads::calling_chat().unwrap_or_default();
         let mut links = Vec::new();
         for project in &p.projects {
-            let space = self.resolve_project(Some(project), None)?;
+            let space = self.project_for_new_bot(project, &caller_chat)?;
             links.push(zeron_proto::BotProject {
                 space_id: space.id,
                 role: None,
@@ -192,6 +198,50 @@ impl EngineRpc {
             tracing::warn!(bot = %bot.id, %error, "could not queue the new bot's greeting");
         }
         RpcReply::value(&bot)
+    }
+
+    /// The project a new bot is linked to, named as `NewBot.projects` names
+    /// one: an existing project's id, unique id prefix or exact name; else a
+    /// folder path (ADR 0057, issue #304). A folder registered here is this
+    /// device's, its provenance the settings conversation that is making the
+    /// bot, and its git state is left to the owning device's SpacesSync — the
+    /// same row a `createSpace` the person's app makes leaves behind. A path
+    /// that is no folder either is refused in the words a link call uses.
+    fn project_for_new_bot(
+        &self,
+        entry: &str,
+        chat: &str,
+    ) -> Result<zeron_proto::Space, RpcError> {
+        let key = entry.trim();
+        match self.resolve_project(Some(key), None) {
+            Ok(space) => return Ok(space),
+            // Fits several: the caller must say which, never a guess.
+            Err(RpcError::BadParams(message)) => return Err(RpcError::BadParams(message)),
+            Err(_) => {}
+        }
+        let device = self.workspace.device_id().to_owned();
+        let spaces = self.workspace.read_spaces().map_err(failed)?;
+        let folder = std::path::Path::new(key);
+        if let Some(existing) = spaces.iter().find(|space| {
+            space.device_id == device
+                && super::agent_gate::folder_key(&space.path) == super::agent_gate::folder_key(key)
+        }) {
+            return Ok(existing.clone());
+        }
+        if key.is_empty() || !folder.is_absolute() || !folder.is_dir() {
+            return Err(RpcError::Failed(format!(
+                "no such project: {key} (and no existing folder at that path to register)"
+            )));
+        }
+        let id = crate::new_id();
+        let created_by = Some(chat).filter(|chat| !chat.is_empty());
+        self.workspace
+            .create_space_with(&id, &device, key, None, false, created_by)
+            .map_err(failed)?;
+        self.workspace
+            .space(&id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("the project at {key} vanished while it was made")))
     }
 
     /// `BotSettings {bot?}` → one bot's configuration for the settings bot:
