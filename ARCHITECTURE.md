@@ -477,17 +477,18 @@ bot's row, so the page and the pane read the same rows (`ListSubbots`,
 (issues #307 and #316). It is the identity every bot has — a thread that names
 no subbot runs it — and it is a subbot with an id (`<botId>:worker`) and,
 whenever somebody configured it, a row of its own. `ListSubbots {botId}` names
-it first for its bot, and the bot's own pane shows it there with what the engine
-allows said plainly: **Default** ("a thread that names no subbot runs it"), no
-retire (a retired worker would leave the default missing), no name field (the
-name is reserved), no memory pick (the worker reads and writes its bot's memory)
-— each said in words instead, while its model and its read-only capability,
-which the engine does allow, stay editable. `ListSubbots` with no bot lists the
-identities people made: a worker row is the bot's own, so it is never one of
-them — an archived bot's included. Because the app draws no pane for an
-archived bot (archiving is not something the app offers; an API or MCP client
-makes that state), the archived bot's worker row stays in storage reachable
-only over RPC/MCP (`ListSubbots {botId}` still names it first), not on a screen.
+it first for its bot, and the bot's own pane shows it there, after the Model
+group whose roles may name other subbots, with what the engine allows said
+plainly: no retire (a retired worker would leave the default missing), no name
+field (the name is reserved), no memory pick (the worker reads and writes its
+bot's memory) — each said in words instead, while its model and its read-only
+capability, which the engine does allow, stay editable. `ListSubbots` with no
+bot lists the identities people made: a worker row is the bot's own, so it is
+never one of them — an archived bot's included. Because the app draws no pane
+for an archived bot (archiving is not something the app offers; an API or MCP
+client makes that state), the archived bot's worker row stays in storage
+reachable only over RPC/MCP (`ListSubbots {botId}` still names it first), not
+on a screen.
 
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,

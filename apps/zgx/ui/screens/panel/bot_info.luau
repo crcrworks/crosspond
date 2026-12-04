@@ -2034,7 +2034,8 @@ function M.Pane(props: Props): Node
 			end),
 			-- The worker is an identity of the bot's own, so it is read here rather
 			-- than in the account's list (issue #316): what a thread that names no
-			-- subbot runs, before the roles that may name others.
+			-- subbot runs, after the Model group whose roles may name others and
+			-- before the bot's projects.
 			group(id, "worker", locale.s("panel.bot_info.group.worker"), function(): string
 				local worker = if bot then subbots.worker(bot.id) else nil
 				return if worker then subbots.describe(worker) else locale.s("panel.bot_info.worker.summary")

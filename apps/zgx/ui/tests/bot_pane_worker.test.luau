@@ -17,8 +17,8 @@ test("a bot's pane reads its worker, and says what the engine refuses on one", f
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	-- The card stands in the bot's own settings, before the roles it is the
-	-- fallback for.
+	-- The card stands in the bot's own settings, after the Model group whose
+	-- roles it is the fallback for.
 	expect(app:has("#panel-bot-info-group-worker")).to_be(true)
 	expect(app:has("#panel-bot-info-group-worker-body")).to_be(true)
 	-- It says what it is, and whose memory it shares.
