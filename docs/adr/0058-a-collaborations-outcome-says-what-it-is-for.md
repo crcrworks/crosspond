@@ -1,4 +1,4 @@
-# 0057 — A collaboration's outcome says what it is for
+# 0058 — A collaboration's outcome says what it is for
 
 Status: accepted (issue #303).
 Relates to: [0036](0036-a-collaboration-is-a-shared-thread-whose-runs-speak-as-a-member.md) (the host's four duties and
