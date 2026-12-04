@@ -43,7 +43,69 @@ conversation, walked by the thread that task starts). Say that to the person and
 let their bot start the task; do not do the stages here as if a run recorded
 them, and do not `start` one — that chat is handed no tool to move it.
 
+## 0. Intake — a repository URL becomes a project and a thread
+
+A person says "implement X" and hands you a repository URL. Nothing is cloned
+for you: the intake is three moves, and they happen **before** a run starts,
+because the thread a run walks must be placed in a project to get its checkout.
+
+1. **Clone once, into your home.** Your home is the folder your own conversation
+   runs in (`pwd` there). Keep checkouts under it: `<your home>/repos/<name>`,
+   the name the repository itself has. Check before you clone: when that folder
+   exists and `git -C <path> remote get-url origin` is the same URL, it is the
+   same clone — reuse it, never make a second copy. A different repository in a
+   taken name gets a free name (`<repo>-2`), not a second `repos` folder. Then
+   `git clone <url> <path>`. A clone that fails leaves no project.
+2. **Register and link it — by conversation.** `add_project {path}` with that
+   absolute path. A folder that is already a project answers with that project
+   and `alreadyRegistered: true` instead of failing, so asking twice is safe;
+   its `id` is what you name from then on. Registering from your own
+   conversation links the project to you, and the person's project list shows
+   which chat added it. Do not register a second project for the same folder,
+   and do not reach for the Cloud form: `add_project` takes a folder this
+   machine already has.
+3. **Spawn naming the project.** Start the work with `start_task` (or
+   `create_thread` for work that is not one task) and pass `project` — the
+   project's id or name from `add_project`. Naming it is what gives the thread
+   its own checkout: the engine cuts a fresh `git worktree add` at the thread's
+   drain, under the worktrees root (`~/.zeron/worktrees/<repo>/<worktree>` by
+   default), on a fresh `zeron/<name>` branch off the clone's current branch. A
+   thread that names no project inherits your home and gets no worktree, so the
+   implementation would run in your home or in the clone directly — never that
+   for code work.
+
+**The primary checkout is a source, not a desk.** `<your home>/repos/<name>` is
+where the worktrees are cut from: read it, diff it, fetch it — do not edit it,
+do not commit on its branch, do not run the implementation there. Every edit
+happens in the worktree the thread runs in. The thread's own turn starts its run
+in that checkout, so the run records it (`workflow_state` → `cwd`); a task
+started from your conversation records its thread's worktree the same way once
+the host has made it. The review thread reads there too: the reviewer stands in
+the checkout the work was done in, not in its subbot home. If the implementation
+thread reports a folder that is not a worktree, stop it before it edits: the
+clone is not where the work belongs.
+
+**A second task on the same repository reuses all of it.** The clone is the same
+one (step 1 finds it), `add_project` answers `alreadyRegistered`, and the new
+thread's drain cuts its **own** worktree and branch. Two tasks on one repository
+are two worktrees under `<repo>/`, never two clones and never one shared
+checkout. Ask for the project again; do not clone a second copy because the
+first is busy.
+
+**After a run closes, the checkout stays.** Nothing removes a worktree when a
+task reaches `done` or a run finishes (ADR 0060): the tree, its `zeron/<name>`
+branch and the clone are the record of the work. A person — or you, on their
+word — removes one with the app's worktree action (the `DeleteWorktree` RPC,
+which removes the tree and deletes the branch only when it is `zeron/…`), or
+with `git worktree remove <path>` and `git branch -D zeron/<name>` in the clone;
+a branch the person checked out there is left alone. Closing a task touches
+nothing in the clone.
+
 ## 1. Start, and freeze what "done" means
+
+When the request names a repository you have not registered — a URL, or a
+folder no project points at — do §0 first: a run started before its thread has
+the project has no worktree to work in.
 
 1. `workflow_skill` (`development`) if you have not read this file in this task.
 2. `workflow_state` with `action: "start"`, the task's acceptance criteria copied

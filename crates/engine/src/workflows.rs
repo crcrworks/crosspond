@@ -1044,6 +1044,33 @@ impl WorkflowStore {
         })
     }
 
+    /// Name the checkout the run works in once the host has made it. Issues
+    /// #297/#317: the run is written at `start_task` time, before the thread's
+    /// worktree exists, so its `cwd` is the project's primary folder until the
+    /// drain cuts the worktree. Stamping it here is what makes the reviewer,
+    /// the fan-out children that name no checkout of their own and a revived
+    /// turn read the checkout the work happened in, not the clone it came from.
+    pub fn set_cwd(
+        &self,
+        id: &str,
+        cwd: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            if run.cwd.as_deref() == Some(cwd) {
+                return Ok(run.clone());
+            }
+            run.cwd = Some(cwd.to_string());
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
     /// Record a stage's declared deliverable: the content is written to the
     /// run's own directory first (durable, run-scoped) and the row joins the
     /// ledger, so a restart — and the judging context, and the next stage —

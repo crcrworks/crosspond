@@ -180,6 +180,40 @@ impl EngineRpc {
             }
             None => None,
         };
+        // The host may have cut the thread's worktree before the row above was
+        // read (a spawn the supervisor drained at once). Take that folder, so
+        // the ledger names where the work happens rather than the clone it was
+        // cut from. The drain stamps the same path in the other write order
+        // (doc_host, ADR 0060, issue #317).
+        let run = run.map(|run| {
+            let row_cwd = self
+                .workspace
+                .chat(&thread.child_chat_id)
+                .ok()
+                .flatten()
+                .and_then(|row| row.cwd);
+            let in_worktree = row_cwd.as_deref().is_some_and(|cwd| {
+                run.cwd.as_deref() != Some(cwd)
+                    && crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd))
+                        .is_some()
+            });
+            if !in_worktree {
+                return run;
+            }
+            let cwd = row_cwd.expect("in_worktree checked the row's cwd");
+            match self
+                .doc_host
+                .workflows()
+                .map(|store| store.set_cwd(&run.id, &cwd, Utc::now()))
+            {
+                Some(Ok(stamped)) => stamped,
+                Some(Err(err)) => {
+                    tracing::warn!(run = %run.id, error = %err, "workflow run cwd stamp failed");
+                    run
+                }
+                None => run,
+            }
+        });
         // The container: both the thread and (when it walks one) the run.
         new.title = prepared.title;
         new.workflow = prepared.workflow;
