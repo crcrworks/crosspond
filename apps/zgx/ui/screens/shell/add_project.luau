@@ -22,6 +22,9 @@
 --   AddProject()            placed once in the window
 --   add_project.open()      ⌘⇧N, the palette's and the project filter's
 --                           "New project", the composer's
+--   add_project.open_for_bot(bot)  a bot's own settings (issue #305): the
+--                           added project is linked to that bot instead of
+--                           the window landing in a new chat
 --   add_project.shown       whether it's open (a state)
 
 local CommandPalette = require("@ds/command_palette")
@@ -40,6 +43,20 @@ function M.open()
 	view.palette:set(false)
 	M.shown:set(true)
 end
+-- The bot the flow is adding a project for (issue #305): a bot's own settings
+-- open it that way, and the project added — or found there already — is
+-- linked to that bot instead of the window landing in a new chat. Cleared
+-- when the flow closes, so the next ⌘⇧N is the ordinary one.
+local link_bot = ui.state("shell_add_project_link_bot", nil :: string?)
+function M.open_for_bot(bot: string)
+	link_bot:set(bot)
+	M.open()
+end
+ui.effect(function()
+	if not M.shown:get() and link_bot:peek() ~= nil then
+		link_bot:set(nil)
+	end
+end)
 -- Its steps as a page of ⌘K's own (its "New project": the palette slides
 -- to it as to "New chat in…", Back returning), while ⌘K shows it.
 M.hosted = ui.state("shell_add_project_hosted", false)
@@ -91,18 +108,37 @@ end)
 
 -- A folder as a project on `device`: the one there already, else made.
 -- (`repo`: a Cloud project's repository; Cloud's same repository is the
--- same project.)
+-- same project.) A pick made for a bot links the project to it instead of
+-- opening a chat (issue #305): the link is the bot's own row, so the project
+-- is the app's project either way.
 function M.add(device: string, path: string, git: boolean, repo: string?)
+	-- (Which bot this pick is for is taken now and let go: the flow may close
+	-- before the answer, and what the pick does then must not change.)
+	local bot = link_bot:peek()
+	link_bot:set(nil)
+	local function landed(id: string)
+		if bot == nil then
+			route.new_chat(id)
+			return
+		end
+		sessions.link_bot_project(bot, id):after(function() end, function(err: any)
+			toast.show { title = locale.s("shell.add_project.couldnt_link"), body = says(err), tone = "danger" }
+		end)
+	end
 	for _, p in sessions.now:peek().projects do
 		local same_repo = repo ~= nil and p.github ~= nil and string.lower(p.github :: string) == string.lower(repo :: string)
 		if p.device == device and (p.path == path or same_repo) then
-			route.new_chat(p.id)
+			landed(p.id)
 			return
 		end
 	end
 	projects.create(device, path, git, repo):after(function(id: any)
 		if type(id) == "string" then
-			arriving:set(id)
+			if bot then
+				landed(id)
+			else
+				arriving:set(id)
+			end
 		end
 	end, function(err: any)
 		toast.show { title = locale.s("shell.add_project.couldnt_add"), body = says(err, path), tone = "danger" }

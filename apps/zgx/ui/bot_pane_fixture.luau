@@ -15,7 +15,9 @@ local threads = require("@account/bot_threads")
 local tasks = require("@account/tasks")
 local automations = require("@account/automations")
 local subbots = require("@account/subbots")
+local projects_stub = require("@account/projects")
 local chat_store = require("@app/screens/chat/store")
+local AddProject = require("@app/screens/shell/add_project")
 local Panel = require("@app/screens/panel")
 
 -- The open lane, noted (`open_lane:<child chat id>`): the panel opens a
@@ -23,11 +25,14 @@ local Panel = require("@app/screens/panel")
 -- a plain action of the fixture's (zgx's `ui.actions`), as a test's host
 -- would, so the row's click is looked at and not the engine's absence.
 local calls = ui.state("test_bot_pane_calls", "")
+local function note(text: string)
+	local said = calls:peek()
+	calls:set(if said == "" then text else `{said},{text}`)
+end
 ui.actions {
 	["chat.open_lane"] = function(arg: any)
 		local id = if type(arg) == "table" and type(arg.id) == "string" then arg.id else ""
-		local said = calls:peek()
-		calls:set(if said == "" then `open_lane:{id}` else `{said},open_lane:{id}`)
+		note(`open_lane:{id}`)
 	end,
 	-- A role's subbot (issue #241): noted (`role:<role>:<subbot id>`), then the
 	-- bot's row written as the engine would write it — `WatchBots`' part played
@@ -35,8 +40,7 @@ ui.actions {
 	["bots.set_role"] = function(arg: any)
 		local role = if type(arg) == "table" and type(arg.role) == "string" then arg.role else ""
 		local id = if type(arg) == "table" and type(arg.subbot) == "string" then arg.subbot else ""
-		local said = calls:peek()
-		calls:set(if said == "" then `role:{role}:{id}` else `{said},role:{role}:{id}`)
+		note(`role:{role}:{id}`)
 		local rows = {}
 		for _, b in sessions.now:get().bots do
 			local bot = table.clone(b)
@@ -58,6 +62,103 @@ ui.actions {
 	end,
 }
 
+-- The app's projects and one bot's links, as the pages read them (issue #305):
+-- `projects.*` answers as the engine would (this device's home a folder of
+-- two), and `LinkBotProject` / `UnlinkBotProject` are noted, then the bot's row
+-- written as `WatchBots` would bring it back — so the pane follows the write it
+-- made, and a project linked there is the project the app's list holds.
+local function answer(value: any): any
+	return {
+		after = function(_, ok: (any) -> (), fail: ((any) -> ())?)
+			ui.after(0, function()
+				if type(value) == "table" and value.refused then
+					if fail then
+						fail(value.refused)
+					end
+				else
+					ok(value)
+				end
+			end)
+		end,
+	}
+end
+local HOME = "/Users/ada"
+projects_stub.folders = function(device: string, path: string?): any
+	note(`folders:{device}:{path or "~"}`)
+	return answer({
+		path = path or HOME,
+		truncated = false,
+		entries = {
+			{ name = "pond", is_dir = true, is_repo = true },
+			{ name = "zephyr", is_dir = true, is_repo = true },
+		},
+	})
+end
+projects_stub.drives = function(device: string): any
+	note(`drives:{device}`)
+	return answer({ { name = "Macintosh HD", path = "/" } })
+end
+projects_stub.search_home = function(device: string, query: string): any
+	note(`search_home:{device}:{query}`)
+	return answer({ matches = {}, indexing = false })
+end
+projects_stub.release_home = function(device: string)
+	note(`release_home:{device}`)
+end
+local made = 0
+projects_stub.create = function(device: string, path: string, git: boolean, repo: string?): any
+	-- (The project arriving a beat after the answer, as the engine tells the
+	-- sessions: the same way round as the app's own list.)
+	note(`create:{device}:{path}:{tostring(git)}`)
+	made += 1
+	local id = `made{made}`
+	ui.after(0, function()
+		local rows = table.clone(sessions.now:get().projects)
+		table.insert(rows, { id = id, name = (string.match(path, "([^/\\]+)$") or path), device = device, path = path, git = git, github = repo })
+		sessions.now:set_key({ "projects" }, rows)
+	end)
+	return answer(id)
+end
+sessions.link_bot_project = function(bot: string, space: string): any
+	note(`link:{bot}:{space}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if b.id == bot then
+			local kept = {}
+			for _, l in b.projects or {} do
+				if l.spaceId ~= space then
+					table.insert(kept, l)
+				end
+			end
+			table.insert(kept, { spaceId = space, linkedAt = "2026-02-03T04:05:06Z" })
+			row.projects = kept
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
+sessions.unlink_bot_project = function(bot: string, space: string): any
+	note(`unlink:{bot}:{space}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if b.id == bot then
+			local kept = {}
+			for _, l in b.projects or {} do
+				if l.spaceId ~= space then
+					table.insert(kept, l)
+				end
+			end
+			row.projects = kept
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
+
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`), so the
 -- same panel beside each shows what each should.
 local at = os.time()
@@ -65,10 +166,14 @@ sessions.now:set(({
 	state = "ready",
 	here = "mac",
 	bots = {
-		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" } } },
+		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" } }, projects = { { spaceId = "p1", role = "where it keeps its notes", linkedAt = "2026-01-02T03:04:05Z" } } },
 	},
 	devices = { { id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true } },
-	projects = {},
+	projects = {
+		{ id = "p1", name = "pond", device = "mac", path = "/Users/ada/pond", git = true },
+		{ id = "p2", name = "site", device = "mac", path = "/Users/ada/site", git = true },
+		{ id = "p3", name = "notes", device = "mac", path = "/Users/ada/notes", git = false },
+	},
 	chats = {
 		{ id = "z1", title = "Ada's conversation", device = "mac", updated = at, created = at - 600, status = "working", bot = "Ada" },
 		{ id = "s2", title = "An ordinary chat", device = "mac", updated = at, created = at - 600 },
@@ -157,6 +262,26 @@ ui.command {
 			table.insert(rows, bot)
 		end
 		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
+-- A project renamed (or moved) in the app's own list — Settings → Devices →
+-- Projects edits the same row the pane reads (issue #305): a link row names the
+-- project as the list holds it now, not as it read when the row was built.
+ui.command {
+	id = "test.bot_pane_rename_project",
+	title = "Rename a project",
+	run = function()
+		local rows = {}
+		for _, p in sessions.now:get().projects do
+			local row = table.clone(p)
+			if row.id == "p1" then
+				row.name = "garden"
+				row.path = "/Users/ada/garden"
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "projects" }, rows)
 	end,
 }
 
@@ -466,6 +591,9 @@ return ui.column {
 			h_full = true,
 		}
 	end, { w_full = true, grow = 1, min_h = 0 }),
+	-- (The new-project flow, as the shell stands it in the window: a bot's own
+	-- settings open it for that bot — issue #305.)
+	AddProject(),
 	-- (The toasts a refused write says its reason in: the window's root holds
 	-- one; the pane alone does not.)
 	ds.toast.Host {},

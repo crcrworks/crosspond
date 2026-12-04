@@ -397,6 +397,27 @@ local function removal_words(): string
 	return said_last
 end
 
+-- The bots that work in a project row (its links, ADR 0013): the bot's row
+-- names its projects by id, the projects' names are here, and this is the one
+-- place a person reads them together (issue #305 — a link made in a bot's
+-- settings shows here, since both read the same row).
+local function bots_in(now: Row): string
+	local have: { [string]: boolean } = {}
+	for _, m in now.members or { now } do
+		have[m.id] = true
+	end
+	local names: { string } = {}
+	for _, b in sessions.bots:get() do
+		for _, l in b.projects or {} do
+			if have[l.spaceId] then
+				table.insert(names, b.name)
+				break
+			end
+		end
+	end
+	return table.concat(names, ", ")
+end
+
 local function project_row(_p: Row, _i: number, p: State<Row>): Node
 	-- (A Cloud row's key; else its project's id.)
 	local id = p:peek().key or p:peek().id
@@ -537,7 +558,10 @@ local function project_row(_p: Row, _i: number, p: State<Row>): Node
 			label = function(): string
 				return name_of(p:get())
 			end,
-			-- How many sessions, then its folder (fading where it's long).
+			-- How many sessions, then its folder (fading where it's long), then
+			-- the bots that work in it (their links, issue #305): a project
+			-- linked from a bot's own pane reads on both sides, the bot and
+			-- this list, because both read the bot's row (`WatchBots`).
 			description = function(): string
 				local now = p:get()
 				local n = 0
@@ -547,7 +571,9 @@ local function project_row(_p: Row, _i: number, p: State<Row>): Node
 				end
 				local count = if n == 0 then ui.t("settings.projects.no_sessions"):get() else ui.t("settings.projects.sessions", { n = n }):get()
 				local where = if now.members or is_cloud(now.device) then (now.github or now.path) else now.path
-				return if where and where ~= "" then `{count} · {where}` else count
+				local bots = bots_in(now)
+				local words = if where and where ~= "" then `{count} · {where}` else count
+				return if bots == "" then words else `{words} · {bots}`
 			end,
 			lead = tile(),
 			truncate = true,

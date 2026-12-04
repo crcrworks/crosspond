@@ -994,6 +994,29 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("RenameBot", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
+    // The projects a bot may work in (ADR 0013), from the bot's own settings
+    // (issue #305): `LinkBotProject` / `UnlinkBotProject` take the app's
+    // project by id, and the link lands on the bot's row — the same row its
+    // prompt lists them from and its threads choose a workspace from, so this
+    // is the one write and there is no second project list. Widening where a
+    // bot's threads run is the person's call, which is why it is an app call
+    // and not an agent tool.
+    host.async_action("sessions.link_bot_project", move |args| async move {
+        let params = json!({
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+            "projectId": args.field("project").map(text).unwrap_or_default(),
+        });
+        let answer = engine::get().call("LinkBotProject", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    host.async_action("sessions.unlink_bot_project", move |args| async move {
+        let params = json!({
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+            "projectId": args.field("project").map(text).unwrap_or_default(),
+        });
+        let answer = engine::get().call("UnlinkBotProject", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
     for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
         let a = s.clone();
         host.async_action(name, move |id| {
@@ -1884,6 +1907,19 @@ impl Sessions {
                     (
                         "roles",
                         Value::from_json(&b["roles"].to_string()).unwrap_or(Value::List(vec![].into())),
+                    ),
+                    // The projects this bot may work in (ADR 0013), as its row
+                    // keeps them: `{spaceId, role?, linkedAt}` each. A project's
+                    // name, folder and device are the projects' own (the
+                    // `sessions.projects` list), so its pane reads one list of
+                    // projects. Absent on a row with no link — said as an empty
+                    // list here, so a page reads one shape.
+                    (
+                        "projects",
+                        Value::from_json(
+                            &Json::Array(b["projects"].as_array().cloned().unwrap_or_default()).to_string(),
+                        )
+                        .unwrap_or(Value::List(vec![].into())),
                     ),
                 ])
             })

@@ -144,6 +144,11 @@ export type Places = { pinned: { string }, sections: { Section } }
 -- What a bot's turns run: its agent, and the model and effort it pins
 -- (absent: not pinned here, so the run takes the agent's own default).
 export type BotBinding = { harness: string?, model: string?, reasoning: string? }
+-- One project a bot may work in (ADR 0013, issue #305): the app's own
+-- project, by id, and what the bot is to it in its own words (absent when
+-- the project's name says enough). The folder, its device and its name are
+-- the project's (`M.projects`), never a copy here.
+export type BotProject = { spaceId: string, role: string?, linkedAt: string? }
 export type Bot = {
 	id: string,
 	name: string,
@@ -158,6 +163,10 @@ export type Bot = {
 	-- #241): `{ role, subbotId }` each. Empty (or absent, on a row written
 	-- before bindings existed) means every role falls back to its `worker`.
 	roles: { RoleBinding },
+	-- The projects this bot may work in (ADR 0013, issue #305): its links, as
+	-- its row keeps them. Empty (or absent, on a row written before links
+	-- existed) means its threads work in its home.
+	projects: { BotProject }?,
 }
 
 export type RoleBinding = { role: string, subbotId: string }
@@ -274,6 +283,18 @@ end
 -- through `WatchBots`, as everything of a bot does.
 function M.rename_bot(bot: string, name: string): any
 	return ui.call("sessions.rename_bot", { bot = bot, name = name })
+end
+
+-- The projects a bot may work in (ADR 0013, issue #305), written from its own
+-- settings: `LinkBotProject` / `UnlinkBotProject`, the app's calls (a link
+-- widens where a bot's threads run, so no agent has it). The link lands on the
+-- bot's row and comes back with `WatchBots`; the project itself stays the app's
+-- project, so Settings → Devices → Projects lists the same one.
+function M.link_bot_project(bot: string, project: string): any
+	return ui.call("sessions.link_bot_project", { bot = bot, project = project })
+end
+function M.unlink_bot_project(bot: string, project: string): any
+	return ui.call("sessions.unlink_bot_project", { bot = bot, project = project })
 end
 
 -- One more chat with a bot (`NewBotChat`, issue #180): its id. The chat runs

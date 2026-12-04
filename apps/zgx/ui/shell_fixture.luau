@@ -616,7 +616,9 @@ ui.command {
 	title = "Fixture: two bots, from the engine's WatchBots",
 	run = function()
 		model.bots = {
-			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora" },
+			-- (Sora works in Atlas (ADR 0013, issue #305): the bot's row names the
+			-- project by id, and Projects lists it under the name.)
+			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora", projects = { { spaceId = "atlas", linkedAt = "2026-01-02T03:04:05Z" } } },
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude" })

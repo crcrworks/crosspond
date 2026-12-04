@@ -3088,6 +3088,7 @@
       "no_folder_at": "{path} 处没有文件夹",
       "not_a_folder": "{path} 不是文件夹",
       "couldnt_add": "无法添加项目",
+      "couldnt_link": "项目未能链接到这个机器人",
       "go_to": "前往",
       "open": "打开",
       "add_project": "添加项目",
@@ -3866,6 +3867,7 @@
       "all_threads": "所有会话",
       "group": {
         "profile": "资料",
+        "projects": "项目",
         "model": "模型",
         "mcp": "MCP 服务器",
         "skills": "技能",
@@ -3897,6 +3899,18 @@
       },
       "skills": {
         "empty": "还没有找到这个机器人的技能。"
+      },
+      "projects": {
+        "summary": "{n, plural, other {# 个项目}}",
+        "none": "在主目录",
+        "empty": "链接项目之前，这个机器人的线程在主目录工作。",
+        "link": "链接项目…",
+        "link_failed": "项目未能链接",
+        "unlink": "取消链接 {name}",
+        "unlink_failed": "项目未能取消链接",
+        "gone": "一个已不存在的项目",
+        "new": "新建项目…",
+        "new_note": "这个文件夹会加入应用，并链接到这个机器人。"
       },
       "memory": {
         "note": "MEMORY.md 是索引，主题放在 memory/，每个话题一个文件。"

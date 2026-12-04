@@ -3058,6 +3058,7 @@
       "no_folder_at": "No folder at {path}",
       "not_a_folder": "{path} isn't a folder",
       "couldnt_add": "Couldn't add the project",
+      "couldnt_link": "The project wasn't linked to the bot",
       "go_to": "Go to",
       "open": "Open",
       "add_project": "Add project",
@@ -3836,6 +3837,7 @@
       "all_threads": "All threads",
       "group": {
         "profile": "Profile",
+        "projects": "Projects",
         "model": "Model",
         "mcp": "MCP servers",
         "skills": "Skills",
@@ -3867,6 +3869,18 @@
       },
       "skills": {
         "empty": "No skills found for this bot yet."
+      },
+      "projects": {
+        "summary": "{n, plural, one {# project} other {# projects}}",
+        "none": "In its home",
+        "empty": "This bot's threads work in its home until a project is linked.",
+        "link": "Link a project…",
+        "link_failed": "The project wasn't linked",
+        "unlink": "Unlink {name}",
+        "unlink_failed": "The project wasn't unlinked",
+        "gone": "A project that's gone",
+        "new": "New project…",
+        "new_note": "The folder is added to the app and linked to this bot."
       },
       "memory": {
         "note": "MEMORY.md is the index; the topics live in memory/, one file each."

@@ -35,6 +35,7 @@ local BotThreadsStore = require("@account/bot_threads")
 local TasksStore = require("@account/tasks")
 local AutomationsStore = require("@account/automations")
 local AutomationsSection = require("@app/screens/panel/automations")
+local AddProject = require("@app/screens/shell/add_project")
 local BotView = require("@app/screens/panel/bot_view")
 local ThreadsView = require("@app/screens/panel/bot_threads")
 local sessions = require("@account/sessions")
@@ -672,6 +673,206 @@ local RoleAssignments = ui.component(function(props: { bot: string, chat: (() ->
 			end,
 			w_full = true,
 		}),
+	}
+end)
+
+-- The projects one bot may work in (ADR 0013, issue #305), as its row keeps
+-- them: `{spaceId, role?, linkedAt}`, the app's own project by id. What a
+-- project is (its name, folder, device) is the project's — `sessions.projects`,
+-- the list Settings → Devices → Projects reads — so the pane copies nothing and
+-- one project is one fact.
+local function link_of(bot: string): { sessions.BotProject }
+	local b = live_bot(bot)
+	if b and type(b.projects) == "table" then
+		return b.projects :: { sessions.BotProject }
+	end
+	return {}
+end
+
+local function project_of(space: string): sessions.Project?
+	for _, p in sessions.projects:get() do
+		if p.id == space then
+			return p
+		end
+	end
+	return nil
+end
+
+-- A project's name and where it is, for a row in the bot's pane. A link whose
+-- project the app no longer lists still reads as itself (its id), so a stale
+-- link can be let go rather than lurking unseen.
+local function project_words(p: sessions.Project?, space: string): { name: string, where: string }
+	if p == nil then
+		return { name = locale.s("panel.bot_info.projects.gone"), where = space }
+	end
+	return {
+		name = p.name,
+		where = `{p.path} · {device_name(p.device) or p.device}`,
+	}
+end
+
+-- The projects one bot may work in, from its own settings (issue #305): the
+-- ones linked to it, a pick for any of the rest, and the app's new-project
+-- flow opened for this bot, so a folder is added and linked in one pass — no
+-- detour through Settings → Devices → Projects. The write is the bot's row
+-- (`LinkBotProject`/`UnlinkBotProject`, the app's calls: a link widens where a
+-- bot's threads run), and `WatchBots` brings it back.
+local BotProjects = ui.component(function(props: { bot: string }): Node
+	local chosen = ui.use_state("")
+	-- The links the bot's row holds, followed as `WatchBots` moves it (the
+	-- settings view is built once, so the list is this component's own
+	-- `ui.each` — a write landing adds or drops a row without the pane being
+	-- rebuilt, as the roles' rows do).
+	local links = ui.computed(function(): { sessions.BotProject }
+		return link_of(props.bot)
+	end)
+	local function linked(): { [string]: boolean }
+		local out: { [string]: boolean } = {}
+		for _, l in links:get() do
+			out[l.spaceId] = true
+		end
+		return out
+	end
+	-- The projects that can still be linked: the app's own, by name (a folder
+	-- added elsewhere is linkable here the moment the sessions have it).
+	local function rest(): { sessions.Project }
+		local have = linked()
+		local out: { sessions.Project } = {}
+		for _, p in sessions.projects:get() do
+			if not have[p.id] then
+				table.insert(out, p)
+			end
+		end
+		table.sort(out, function(a: sessions.Project, b: sessions.Project): boolean
+			return string.lower(a.name) < string.lower(b.name)
+		end)
+		return out
+	end
+	local function failed(title: string): (any) -> ()
+		return function(err: any)
+			toast.show {
+				title = title,
+				body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+				tone = "danger",
+			}
+		end
+	end
+	local function unlink(space: string)
+		sessions.unlink_bot_project(props.bot, space):after(function() end, failed(locale.s("panel.bot_info.projects.unlink_failed")))
+	end
+	local rows = ui.each(links, function(l: sessions.BotProject): Node
+		-- The row is the link; its name and folder are the project's own, read as
+		-- the app's list holds them now, so a project renamed or moved in
+		-- Settings → Devices → Projects reads here as it is (a copy taken when
+		-- the row was built would keep the old one).
+		local function words(): { name: string, where: string }
+			return project_words(project_of(l.spaceId), l.spaceId)
+		end
+		return ui.row {
+			id = `panel-bot-info-project-{l.spaceId}`,
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			py = ui.raw(6, "a project's two lines read as one row, as a field's do"),
+			ui.column {
+				w_full = true,
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.text {
+					function(): string
+						return words().name
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = "$font.size.sm",
+					color = "$text.primary",
+				},
+				ui.text {
+					function(): string
+						return words().where
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			},
+			IconButton {
+				id = `panel-bot-info-project-unlink-{l.spaceId}`,
+				icon = "close",
+				label = function(): string
+					return locale.s("panel.bot_info.projects.unlink", { name = words().name })
+				end,
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					unlink(l.spaceId)
+				end,
+			},
+		}
+	end, {
+		key = function(l: sessions.BotProject): string
+			return l.spaceId
+		end,
+		w_full = true,
+	})
+	return ui.column {
+		id = "panel-bot-info-projects",
+		w_full = true,
+		gap = GAP,
+		ui.show(function(): boolean
+			return #links:get() == 0
+		end, nothing("panel-bot-info-projects-empty", locale.s("panel.bot_info.projects.empty"))),
+		rows,
+		ui.div {
+			id = "panel-bot-info-project-link",
+			w_full = true,
+			pt = "$space.1",
+			ds.Select {
+				value = chosen,
+				name = locale.s("panel.bot_info.projects.link"),
+				placeholder = locale.s("panel.bot_info.projects.link"),
+				w_full = true,
+				size = "sm",
+				disabled = function(): boolean
+					return #rest() == 0
+				end,
+				options = function(): { any }
+					local out: { any } = {}
+					for _, p in rest() do
+						table.insert(out, {
+							value = p.id,
+							label = p.name,
+							description = `{p.path} · {device_name(p.device) or p.device}`,
+						})
+					end
+					return out
+				end,
+				on_change = function(value: string)
+					-- (The picker goes back to its placeholder: the link is the
+					-- picker's one act, and the list of what is left changes under it.)
+					chosen:set("")
+					sessions.link_bot_project(props.bot, value):after(function() end, failed(locale.s("panel.bot_info.projects.link_failed")))
+				end,
+			},
+		},
+		ds.Button {
+			id = "panel-bot-info-project-new",
+			locale.t("panel.bot_info.projects.new"),
+			tone = "secondary",
+			size = "sm",
+			on_click = function()
+				AddProject.open_for_bot(props.bot)
+			end,
+		},
+		ui.text {
+			locale.t("panel.bot_info.projects.new_note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
 	}
 end)
 
@@ -1477,6 +1678,15 @@ function M.Pane(props: Props): Node
 					field(locale.s("panel.bot_info.field.device"), (if bot then (device_name(bot.device) or bot.device) else "")),
 					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
 				}
+			end),
+			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
+				local n = if bot then #link_of(bot.id) else 0
+				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return BotProjects { bot = bot.id }
 			end),
 			-- One Model section (issue #106): the model this bot's own
 			-- conversation runs, and which subbot fills each of its roles — each

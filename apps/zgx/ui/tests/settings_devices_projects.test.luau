@@ -222,6 +222,17 @@ test("the search finds projects by name or folder, and says when none match", fu
 	expect(shows(app, PAGE, "No projects match")).to_be(true)
 end)
 
+test("a project's row names the bots that work in it, from their own links", function()
+	local app = open("Projects", { "fixture.bots" })
+	-- (Atlas's row: its sessions, its folder, and the bot whose row links it
+	-- (ADR 0013). A link made in a bot's own settings shows here, because both
+	-- read the bot's row — one source of truth, issue #305.)
+	expect(shows(app, PAGE, "/work/atlas · Sora")).to_be(true)
+	-- (A project no bot works in says nothing about bots.)
+	expect(shows(app, PAGE, "/srv/borealis")).to_be(true)
+	expect(shows(app, PAGE, "/srv/borealis · ")).to_be(false)
+end)
+
 test("Projects: loading, none and no engine each say so", function()
 	local app = open("Projects", { "fixture.nothing_heard" })
 	expect(app:has(`{PAGE} >> "Loading…"`)).to_be(true)
