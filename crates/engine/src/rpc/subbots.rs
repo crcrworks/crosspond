@@ -414,7 +414,17 @@ impl EngineRpc {
                             .map(|bot| subs::worker(&rows, bot)),
                     );
                 }
-                all.extend(rows.iter().filter(|row| !row.is_worker()).cloned());
+                // A worker whose bot is not live (archived, or a row whose bot
+                // this device can no longer read) stays in the tail: asking for
+                // workers adds rows of live bots, it does not take away a row
+                // this profile already knew.
+                let listed: std::collections::HashSet<String> =
+                    all.iter().map(|row| row.id.clone()).collect();
+                all.extend(
+                    rows.iter()
+                        .filter(|row| !row.is_worker() || !listed.contains(&row.id))
+                        .cloned(),
+                );
                 all
             }
         };

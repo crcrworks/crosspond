@@ -412,7 +412,10 @@ surfaces, not the model.
 
 **The worker is listed, and listed as the default.** `ListSubbots {workers}`
 answers every live bot's `subs::worker` row first, then the rows with definitions;
-a bot's worker is where its identities begin. The page says the two things the
+a bot's worker is where its identities begin. Asking for workers only adds rows:
+a worker whose bot is no longer live (archived, or a row this device cannot
+read) stays in the tail as it did before, so archiving a bot never loses the one
+place its worker's model was set. The page says the two things the
 worker is: **Default** ("a thread that names no subbot runs it"), and, in place of
 each control the engine refuses by name, the reason — no retire (the default
 would go missing), no name field (the name is reserved, and renaming is refused by

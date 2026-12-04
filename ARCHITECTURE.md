@@ -471,7 +471,10 @@ it". What the engine refuses by name is not offered as a control: no retire (a
 retired worker would leave the default missing), no name field (the name is
 reserved), no memory pick (the worker reads and writes its bot's memory) — each
 said in words instead, while its model and its read-only capability, which the
-engine does allow, stay editable.
+engine does allow, stay editable. Asking for workers only adds rows: a worker
+whose bot is no longer live (archived, or a row this device cannot read) stays
+in the tail as it did before, so archiving a bot never loses the one place its
+worker's model was set.
 
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,

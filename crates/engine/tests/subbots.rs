@@ -327,6 +327,120 @@ async fn an_account_listing_can_ask_for_every_bots_worker() {
     rig.core.shutdown().await;
 }
 
+/// A worker whose bot is not live is still a row this profile knows: asking for
+/// workers adds rows, it does not take one away (issue #307). The listing used
+/// to hold every stored row; a bot archived with a configured worker must not
+/// lose it, or a person loses the only place its model is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archived_bots_configured_worker_stays_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada = rig.bot("ada", "Ada").await;
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({
+            "subbotId": "ada:worker",
+            "model": { "inheritParent": false, "binding": { "harness": "mock", "model": "mock-narrow" } },
+        }),
+    )
+    .await
+    .expect("configure the worker");
+    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .await
+        .expect("archive");
+
+    let listed = rig
+        .rpc(methods::LIST_SUBBOTS, json!({ "workers": true }))
+        .await
+        .expect("listSubbots");
+    let rows = listed["subbots"].as_array().expect("subbots");
+    let worker = rows
+        .iter()
+        .find(|row| row["id"] == json!("ada:worker"))
+        .unwrap_or_else(|| panic!("the archived bot's worker stays: {listed}"));
+    // Once, and with the configuration it was given.
+    assert_eq!(
+        rows.iter().filter(|row| row["id"] == json!("ada:worker")).count(),
+        1,
+        "{listed}"
+    );
+    assert_eq!(worker["model"]["inheritParent"], json!(false), "{worker}");
+    rig.core.shutdown().await;
+}
+
+/// The settings page of a bot that carries no template of its own (issue #307's
+/// acceptance run, on the engine the app talks to): its worker is listed, and
+/// the bundled `development` template — the one its threads fall back to —
+/// declares the roles its rows bind. The fold is the one the app's host makes:
+/// one entry per role, each naming the templates that ask for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_with_no_yaml_of_its_own_shows_its_worker_and_the_bundled_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot("ada", "Ada").await;
+
+    let listed = rig
+        .rpc(methods::LIST_SUBBOTS, json!({ "botId": "ada" }))
+        .await
+        .expect("listSubbots");
+    let first = &listed["subbots"][0];
+    assert_eq!(first["id"], json!("ada:worker"), "{listed}");
+    assert_eq!(first["name"], json!("worker"));
+
+    let templates = rig
+        .rpc(methods::LIST_WORKFLOW_TEMPLATES, json!({ "chatId": chat }))
+        .await
+        .expect("listWorkflowTemplates");
+    let offered = templates["templates"].as_array().expect("templates");
+    assert_eq!(templates["rejected"], json!([]), "{templates}");
+    // A bot with no YAML of its own carries the bundled `development`.
+    assert_eq!(
+        offered.first().map(|template| template["id"].clone()),
+        Some(json!("development")),
+        "{templates}"
+    );
+
+    // The host's fold (`apps/zgx/src/subbots.rs`'s `bots.roles`): one entry per
+    // role, its templates in the library's order, deduplicated.
+    let mut roles: Vec<(String, Vec<String>)> = Vec::new();
+    for template in offered {
+        let id = template["id"].as_str().unwrap_or_default().trim().to_owned();
+        if id.is_empty() {
+            continue;
+        }
+        for contract in template["contracts"].as_array().cloned().unwrap_or_default() {
+            let role = contract["role"].as_str().unwrap_or_default().trim().to_owned();
+            if role.is_empty() {
+                continue;
+            }
+            match roles
+                .iter_mut()
+                .find(|(seen, _)| seen.eq_ignore_ascii_case(&role))
+            {
+                Some((_, templates)) if !templates.contains(&id) => templates.push(id.clone()),
+                Some(_) => {}
+                None => roles.push((role, vec![id.clone()])),
+            }
+        }
+    }
+    let words: Vec<String> = roles
+        .iter()
+        .map(|(role, templates)| format!("{role} — from {}", templates.join(", ")))
+        .collect();
+    println!("roles the pane shows: {words:?}");
+    println!("subbots the page lists: {listed}");
+    // What the two changed surfaces say, from the engine's own answer.
+    assert!(
+        words.contains(&"implementer — from development".to_string()),
+        "{words:?}"
+    );
+    assert!(
+        words.contains(&"reviewer — from development".to_string()),
+        "{words:?}"
+    );
+    rig.core.shutdown().await;
+}
+
 /// A thread that names no subbot runs as it always did: the bot's own folder,
 /// the bot's own prompt, and no row saying otherwise.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

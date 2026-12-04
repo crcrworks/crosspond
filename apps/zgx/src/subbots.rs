@@ -35,6 +35,50 @@ use zgx_script::{ScriptHost, Value};
 
 use crate::{auth::text, engine};
 
+/// The roles a bot's workflow templates name, folded for the pane's rows: one
+/// entry per role — the templates that ask for it, deduplicated and in the
+/// library's order (the bundled one first), so a row can say where a role comes
+/// from (issue #307). The role is one fact whatever case a template spells it
+/// in. Shapes are read leniently: a template this device did not write is a
+/// role to show, never a panic inside an action.
+pub(crate) fn roles_of(found: &Json) -> Vec<Json> {
+    let mut roles: Vec<Json> = Vec::new();
+    for template in found["templates"].as_array().into_iter().flatten() {
+        let id = template["id"].as_str().unwrap_or_default().trim().to_owned();
+        if id.is_empty() {
+            continue;
+        }
+        let contracts = template["contracts"].as_array().cloned().unwrap_or_default();
+        for contract in contracts {
+            let role = contract["role"].as_str().unwrap_or_default().trim().to_owned();
+            if role.is_empty() {
+                continue;
+            }
+            let at = roles.iter().position(|seen| {
+                seen["role"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(&role)
+            });
+            match at {
+                Some(at) => {
+                    let entry = &mut roles[at];
+                    if !entry["templates"].is_array() {
+                        entry["templates"] = json!([]);
+                    }
+                    if let Some(templates) = entry["templates"].as_array_mut()
+                        && !templates.iter().any(|seen| seen.as_str() == Some(id.as_str()))
+                    {
+                        templates.push(Json::from(id.clone()));
+                    }
+                }
+                None => roles.push(json!({ "role": role, "templates": [id.clone()] })),
+            }
+        }
+    }
+    roles
+}
+
 pub fn install(host: &ScriptHost) {
     host.async_action("subbots.list", |arg| async move {
         let mut params = json!({});
@@ -126,36 +170,7 @@ pub fn install(host: &ScriptHost) {
             params["chatId"] = Json::from(chat);
         }
         let found = engine::get().call("ListWorkflowTemplates", params).await?;
-        let mut roles: Vec<Json> = Vec::new();
-        for template in found["templates"].as_array().into_iter().flatten() {
-            let id = template["id"].as_str().unwrap_or_default().trim().to_owned();
-            if id.is_empty() {
-                continue;
-            }
-            let contracts = template["contracts"].as_array().cloned().unwrap_or_default();
-            for contract in contracts {
-                let role = contract["role"].as_str().unwrap_or_default().trim();
-                if role.is_empty() {
-                    continue;
-                }
-                // One entry per role, its templates in the library's order: a
-                // person binds the role, and the row says every workflow that
-                // asks for it (a bot's own YAML beside the bundled one).
-                let at = roles
-                    .iter()
-                    .position(|seen| seen["role"].as_str().unwrap_or_default().eq_ignore_ascii_case(role));
-                match at {
-                    Some(at) => {
-                        let templates = roles[at]["templates"].as_array_mut().expect("templates");
-                        if !templates.iter().any(|seen| seen.as_str() == Some(id.as_str())) {
-                            templates.push(Json::from(id.clone()));
-                        }
-                    }
-                    None => roles.push(json!({ "role": role, "templates": [id.clone()] })),
-                }
-            }
-        }
-        Ok(value(&json!({ "roles": roles })))
+        Ok(value(&json!({ "roles": roles_of(&found) })))
     });
     // One role, one subbot (or none, which is the bot's `worker`): written on
     // the bot's own row, so a workflow thread runs what the pane says.

@@ -126,6 +126,8 @@ mod composer_atoms_tests;
 #[cfg(test)]
 mod drop_tests;
 #[cfg(test)]
+mod subbots_roles_tests;
+#[cfg(test)]
 mod picker_settle_tests;
 #[cfg(test)]
 mod fit_tests;
