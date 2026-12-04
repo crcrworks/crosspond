@@ -582,6 +582,12 @@ fn catalog() -> Vec<ToolDef> {
                             }
                         },
                         "description": "The bots to invite (not you: you host the thread)."
+                    },
+                    "outcomeMode": {
+                        "type": "string",
+                        "enum": ["input", "passthrough"],
+                        "default": "input",
+                        "description": "What the outcome is for. `input` (the default): closing wakes you with the thread's last words to integrate and report yourself. `passthrough`: the outcome IS the answer — a pure delegation, where the other bot owns the question — so closing posts your last words to the person in this conversation, attributed to the thread, and no turn of yours follows."
                     }
                 },
                 "required": ["title", "members"]
@@ -1266,7 +1272,16 @@ runs with its own identity and model there, and nothing is copied into anyone's 
 the `members` to invite (ids or exact names; `list_bots` shows them) and put the work in `brief`: the \
 whole ask, one paragraph, links instead of copies. You are woken with their answers as \
 `[collaboration from …]` turns; when it is settled, say so in your own conversation and close the \
-thread with `collaboration_close`.";
+thread with `collaboration_close`.
+
+Decide `outcomeMode` when you open it, because it decides what the close does: leave it at \
+`input` (or omit it) when the outcome is material for work you go on with — you are woken, you read \
+what came back, and you tell the person yourself. Pass `passthrough` for a pure delegation, where \
+you opened the thread because another bot owns the question and the thread's answer *is* the \
+person's answer: closing then puts your last words in this conversation as your own closing report, \
+attributed to the thread, and no turn of yours runs after it — so say the whole answer in the thread \
+before you close. Neither mode leaves the person uninformed when a thread dies: a declined invitation \
+and a thread that ends without an outcome wake you to report what happened.";
 
 const COLLABORATION_SAY_DESCRIPTION: &str = "\
 Hand this collaboration thread's turn to one named member: the next ask, a finding you have just \
@@ -1303,7 +1318,10 @@ ended in the thread first (that answer is your synthesis), then close it with th
 shared chat is archived so no further turn is delivered there, and its membership stays on record. \
 Closing does not leave the person to find the thread: your OWN conversation is woken with how it \
 ended, why, and the thread's last words, as a `[collaboration closed: …]` turn — report the outcome there, \
-where they are reading. Only close it once no member is still owed an answer.";
+where they are reading. A thread you opened with `outcomeMode: passthrough` works the other way \
+round: there is no turn after the close, because your last words from the thread are posted into your \
+conversation for the person, attributed to the thread — so the answer has to be complete in the \
+thread before you close it. Only close it once no member is still owed an answer.";
 
 const COLLABORATIONS_DESCRIPTION: &str = "\
 The collaboration threads this device knows: id, title, the shared chat, its host and members (who \
@@ -1359,6 +1377,13 @@ struct StartCollaborationArgs {
     #[serde(default)]
     brief: String,
     members: Vec<CollaborationMemberArg>,
+    /// `input` (the default) or `passthrough` (issue #303): what the outcome
+    /// is for, declared at open time because only the opener knows. The schema
+    /// declares it `outcomeMode` and the prose uses that spelling, so both it
+    /// and the struct's own name are read: a declaration silently dropped here
+    /// would give the host the relay turn the mode exists to remove.
+    #[serde(default, alias = "outcomeMode")]
+    outcome_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3156,11 +3181,24 @@ impl Tools {
             .zeron
             .call_rpc(
                 methods::START_COLLABORATION,
-                json!({
-                    "title": args.title,
-                    "brief": args.brief,
-                    "members": members,
-                }),
+                {
+                    let mut params = json!({
+                        "title": args.title,
+                        "brief": args.brief,
+                        "members": members,
+                    });
+                    // The outcome's role is the opener's call (issue #303); the
+                    // engine reads it once and refuses an unknown one.
+                    if let Some(mode) = args
+                        .outcome_mode
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|mode| !mode.is_empty())
+                    {
+                        params["outcomeMode"] = json!(mode);
+                    }
+                    params
+                },
             )
             .await
             .map_err(|error| match error {
@@ -3174,6 +3212,7 @@ impl Tools {
             "chatId": sent["chatId"],
             "collaboration": sent["collaboration"],
             "invited": sent["invited"],
+            "outcomeMode": sent["collaboration"]["outcomeMode"],
             "note": "Opened. The invited bots were woken in the shared thread with your brief; \
                      their answers come back to you as `[collaboration from …]` turns. Carry on \
                      with your own work — don't poll — and close the thread with \
@@ -3924,6 +3963,92 @@ mod tests {
         }
     }
 
+    /// Issue #303: what a collaboration's outcome is *for* is the opener's
+    /// declaration — the tool says which mode fits which reason, and the schema
+    /// keeps the two names a model may pass.
+    #[test]
+    fn the_open_description_says_what_the_outcome_is_for() {
+        assert!(
+            START_COLLABORATION_DESCRIPTION.contains("pure delegation"),
+            "{START_COLLABORATION_DESCRIPTION}"
+        );
+        assert!(
+            START_COLLABORATION_DESCRIPTION.contains("no turn of yours runs after it"),
+            "{START_COLLABORATION_DESCRIPTION}"
+        );
+        let tool = catalog()
+            .into_iter()
+            .find(|tool| tool.name == START_COLLABORATION)
+            .expect("the tool is in the catalog");
+        let mode = &tool.input_schema["properties"]["outcomeMode"];
+        assert_eq!(mode["enum"], json!(["input", "passthrough"]), "{mode}");
+        assert_eq!(mode["default"], json!("input"), "{mode}");
+        assert!(
+            !tool.input_schema["required"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .any(|field| field == "outcomeMode"),
+            "the declaration is optional: {}",
+            tool.input_schema
+        );
+    }
+
+    /// The declaration reaches the engine under the name the schema declares
+    /// (issue #303): a host that follows its own tool declaration must not have
+    /// the mode silently dropped, or it gets the relay turn it asked to avoid.
+    #[tokio::test]
+    async fn opening_a_collaboration_carries_the_outcome_mode_it_was_given() {
+        let world = Arc::new(World::default());
+        let tools = tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-ada".into()),
+                device_id: Some("dev-local".into()),
+                bot_workspace: true,
+                ..Default::default()
+            },
+        );
+    async fn open(
+        tools: &Tools,
+        world: &Arc<World>,
+        extra: Option<(&str, serde_json::Value)>,
+    ) -> (Value, Vec<Value>) {
+        let mut args = json!({ "title": "check the invoices", "members": [{ "bot": "bo" }] });
+        if let Some((key, value)) = extra {
+            args[key] = value;
+        }
+        let reply = tools.call(START_COLLABORATION, args).await.expect("opened");
+        let sent: Vec<Value> = world
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == methods::START_COLLABORATION)
+            .map(|(_, params)| params.clone())
+            .collect();
+        (reply, sent)
+    }
+
+    let (reply, sent) = open(&tools, &world, Some(("outcomeMode", json!("passthrough")))).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["outcomeMode"], json!("passthrough"), "{}", sent[0]);
+    assert_eq!(reply["outcomeMode"], json!("passthrough"), "{reply}");
+
+    // The struct's own spelling works too: one name is enough, but not the
+    // only one a caller may have read.
+    let (snake, sent) = open(&tools, &world, Some(("outcome_mode", json!("input")))).await;
+    assert_eq!(sent[1]["outcomeMode"], json!("input"), "{}", sent[1]);
+    assert_eq!(snake["outcomeMode"], json!("input"), "{snake}");
+
+    // Left out, the declaration is not sent at all: the engine's default is
+    // `input`, and the tool does not invent one.
+    let (default, sent) = open(&tools, &world, None).await;
+    assert_eq!(sent[2].get("outcomeMode"), None, "{}", sent[2]);
+    assert_eq!(default["outcomeMode"], json!("input"), "{default}");
+    }
+
     /// Two devices with distinct catalogs and repeated project paths, plus
     /// two chats with a two-message transcript. Writes are recorded for assertions.
     #[derive(Default)]
@@ -4576,6 +4701,27 @@ mod tests {
                         "createdAt": "2026-12-01T07:00:00Z",
                         "updatedAt": "2026-12-01T08:00:00Z",
                     } }))
+                }
+                methods::START_COLLABORATION => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": "collaboration-1",
+                        "chatId": "collab-chat",
+                        "collaboration": {
+                            "id": "collaboration-1",
+                            "title": params["title"],
+                            "chatId": "collab-chat",
+                            // The engine echoes the stored mode (issue #303).
+                            "outcomeMode": match params["outcomeMode"].as_str() {
+                                Some(mode) => json!(mode),
+                                None => json!("input"),
+                            },
+                        },
+                        "invited": [],
+                    }))
                 }
                 other => return Err(RpcError::UnknownMethod(other.into())),
             })

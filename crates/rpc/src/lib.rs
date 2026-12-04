@@ -226,11 +226,13 @@ pub mod methods {
     /// skill or MCP server this device does not offer, and a model configuration
     /// that names no model while refusing the parent's.
     pub const CREATE_SUBBOT: &str = "CreateSubbot";
-    /// `ListSubbots {botId?}` → `{subbots}`: the subbots `botId` may use — its
+    /// `ListSubbots {botId?, workers?}` → `{subbots}`: the subbots `botId` may use — its
     /// implicit `worker` first, then its own, then the shared ones — or, with no
     /// `botId`, every subbot row this profile knows (the shared ones and the
-    /// ones owned by bots here). Retired subbots are included: they are kept as
-    /// reference, and their `doneAt` says so.
+    /// ones owned by bots here). `workers` asks for each live bot's `worker` too,
+    /// first: the identity every bot has, configured or not (#307). Retired
+    /// subbots are included: they are kept as reference, and their `doneAt` says
+    /// so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
     /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?,
     /// mcpServers?, readOnly?}` → the subbot row, each field applied only when
@@ -682,14 +684,21 @@ pub mod methods {
     /// one, a name that fits two bots, a bot whose turns run on another device,
     /// and a sender that is not writing from a bot's own conversation.
     pub const MESSAGE_BOT: &str = "MessageBot";
-    /// `StartCollaboration {title, brief?, members, fromChatId?}` →
-    /// `{id, chatId, collaboration, invited}`: a host bot opens a shared
+    /// `StartCollaboration {title, brief?, members, outcomeMode?, fromChatId?}`
+    /// → `{id, chatId, collaboration, invited}`: a host bot opens a shared
     /// transcript — a chat of its own conversation's device and project — and
     /// invites other bots into it (issue #159).
     ///
     /// No member is copied into another's conversation: each invited bot is
     /// woken in the shared chat by one `[invitation from …]` turn, and the
     /// person reads the thread as one conversation they are part of.
+    ///
+    /// `outcomeMode` is the host's declaration of what the outcome is for
+    /// (issue #303): `input` (the default) wakes the host to integrate it and
+    /// report, and `passthrough` — a pure delegation, where the answer is the
+    /// person's answer — posts the closer's last words into the host's own
+    /// conversation as its close, with no model turn after it. An unknown mode
+    /// is refused rather than read as the default.
     pub const START_COLLABORATION: &str = "StartCollaboration";
     /// `CollaborationSay {collaborationId?, to, text?, reply?, expectsReply?,
     /// expectationId?}` → `{turnId, chatId, botId, botTurns, turnBudget}`: one

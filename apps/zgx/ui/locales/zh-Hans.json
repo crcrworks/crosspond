@@ -2758,7 +2758,15 @@
       "done_failed": "这个子机器人没有改成",
       "row": {
         "description": "{scope} · {model}",
-        "retired": "已停用 · {scope} · {model}"
+        "retired": "已停用 · {scope} · {model}",
+        "worker": "默认：没有指定子机器人的线程跑的就是它 · {model}"
+      },
+      "worker": {
+        "default": "默认",
+        "not_retirable": "不能停用",
+        "memory": "机器人的 —— worker 和它的机器人用同一份记忆。",
+        "name": "worker —— 这个名字是保留的",
+        "name_description": "每个机器人的 worker 都叫 worker：没有指定子机器人的线程跑的就是它，引擎会拒绝别的名字。"
       },
       "scope": {
         "everyone": "每个机器人",
@@ -2767,7 +2775,7 @@
       "list": {
         "title": "这个配置里的子机器人",
         "terms": "列表 子机器人 停用 恢复",
-        "description": "这个配置认识的每个子机器人，包括在另一台设备上运行的。每个都有自己的模型配置；它能做什么，以它所负责的机器人为上限。",
+        "description": "这个配置认识的每个子机器人，包括在另一台设备上运行的。每个机器人的 worker 排在最前：线程默认就跑它，它不能停用。其它每个子机器人都有自己的模型配置；它能做什么，以它所负责的机器人为上限。",
         "empty": "还没有子机器人。在下面新建一个，或在机器人的侧栏里给角色指定一个。"
       },
       "model": {
@@ -3917,6 +3925,8 @@
         "title": "角色",
         "note": "每个角色的工作在对应子机器人自己的线程里运行。没有指定子机器人的角色，由这个机器人自己的 worker 运行。",
         "worker": "Worker—机器人本身",
+        "from": "来自 {templates}",
+        "orphan": "现在没有哪个 workflow 声明它",
         "failed": "这个角色没有改成"
       }
     }

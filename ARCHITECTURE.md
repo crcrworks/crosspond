@@ -119,7 +119,7 @@ Send/steer/interrupt/respondInput are durable command entries in the session doc
 A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn is a row in a profile-scoped `bot-turns.json` (`crates/engine/src/bot_turns.rs`), written durably **before** anything acts on it, and drained by one engine task: the oldest turn of each chat, retried with a bounded backoff while that chat is busy (deferred, never dropped), and settled only after `DocHost::deliver_wake` accepted it. Exactly-once comes from the row's id being the doc message id: the row is marked claimed before the hand-over, and at boot a claimed row whose message is in the transcript is settled (its run, if it died, is boot recovery's) while one whose message is not waits again. Turns carry a label — `[message from …]`, `[reply from …]`, `[declined by …]`, `[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]` (`crates/proto/src/bot_turn.rs`) — on the first line of the message, in the transcript and the prompt alike; bodies are quoted against forged labels, and the bot's prompt (assembled by `BotStore`) tells it the label is machinery to be neither quoted nor answered. `WakeBot` writes a turn; `ListBotTurns` shows what is still owed.
 
 ### Bot-to-bot mail
-**Collaboration threads (ADR 0036):** work two bots do together has one shared transcript rather than mail interleaved into each side's conversation. A host bot calls `StartCollaboration {title, brief?, members}` from its own conversation: the engine makes a chat of that conversation (same device and project, `parentChatId` = the host's conversation, `ChildKind::Collaboration`) and a collaboration row beside the turn queue — host, members (`invited` / `member` / `declined`), whose turn it is (`speakerBotId`), bot turns spent, and a `turnBudget` of 12. Each invited bot is woken there by one `[invitation from <host>]` turn; it joins when it first speaks, or answers with `collaboration_decline` and the host reads `[invite declined by <bot>]`. What a member says is its run's final assistant text — an ordinary chat's utterance, drawn as that member's speaker card — and `collaboration_say {to, text?}` is the addressing and hand-off: a turn is addressed to exactly one member — `[collaboration from <sender>]` — and wakes only that bot, which is why two bots cannot talk past each other. `text` is optional and normally absent (a short note the member must read as addressed words); a turn whose label carries no words is a hand-off, and the addressee reads the sender's own message above it (issue #254). Identity follows the bot, not the chat: a run in a collaboration takes `ZERON_BOT_ID` from the ledger's speaker (never the chat's host), gets that bot's prompt plus the collaboration section, runs on that bot's own binding (harness, model, effort, sandbox, access), in that bot's own home folder, with the skills attached to it and its MCP servers — not the host's — is marked `ZERON_COLLABORATION`, and is not offered the tools that need a bot's own conversation (mail, threads, tasks, automations); the thread grants a voice, not that authority. A question between members uses ADR 0027's wait in the thread itself: `collaboration_say {expectsReply}` asks, the recipient's turn says to answer in its final text and hand the turn back with `collaboration_say {reply, expectationId}` (or decline with `decline_reply`), and `reply_expectations` lists the thread's waits — no `message_bot` into either conversation. Each assistant entry the run writes carries `speakerBotId` (the member whose turn it was), so the app attributes two bots' speech in one chat by name on desktop and mobile; the chat's own `botId` stays the host. A person's message in the thread gives the turn to the member they named (`@Bo`), else the host, and restarts the breaker. At the budget the next turn is refused, the thread pauses once, and one `[collaboration over budget: <title>]` turn tells the host in its own conversation. `CloseCollaboration` (host only) closes the row and archives the chat; membership stays on record. The app draws a collaboration turn as that member's speaker card and a decline or pause as a backstage notice row (ADR 0032). A person naming a bot in a chat is not a collaboration: their `@Bo` keeps issue #7's `[mention]` turn, answered in that same chat, and never opens a thread. `message_bot` remains the loose, one-shot channel for a note the person does not need to follow (a heads-up, a pointer) — but anything with another bot that the person is involved in, a single question included, defaults to a collaboration thread, and both tools' words and the identity prompt say so. The app shows a collaboration thread where the threads of a conversation stand: the bot pane's Running card while it is open and its All threads archive with the closed ones, marked with its members' glyph and count, and its row opens the shared chat (ADR 0052) — never a row of the sidebar's tree (ADR 0043).
+**Collaboration threads (ADR 0036):** work two bots do together has one shared transcript rather than mail interleaved into each side's conversation. A host bot calls `StartCollaboration {title, brief?, members}` from its own conversation: the engine makes a chat of that conversation (same device and project, `parentChatId` = the host's conversation, `ChildKind::Collaboration`) and a collaboration row beside the turn queue — host, members (`invited` / `member` / `declined`), whose turn it is (`speakerBotId`), bot turns spent, and a `turnBudget` of 12. Each invited bot is woken there by one `[invitation from <host>]` turn; it joins when it first speaks, or answers with `collaboration_decline` and the host reads `[invite declined by <bot>]`. What a member says is its run's final assistant text — an ordinary chat's utterance, drawn as that member's speaker card — and `collaboration_say {to, text?}` is the addressing and hand-off: a turn is addressed to exactly one member — `[collaboration from <sender>]` — and wakes only that bot, which is why two bots cannot talk past each other. `text` is optional and normally absent (a short note the member must read as addressed words); a turn whose label carries no words is a hand-off, and the addressee reads the sender's own message above it (issue #254). Identity follows the bot, not the chat: a run in a collaboration takes `ZERON_BOT_ID` from the ledger's speaker (never the chat's host), gets that bot's prompt plus the collaboration section, runs on that bot's own binding (harness, model, effort, sandbox, access), in that bot's own home folder, with the skills attached to it and its MCP servers — not the host's — is marked `ZERON_COLLABORATION`, and is not offered the tools that need a bot's own conversation (mail, threads, tasks, automations); the thread grants a voice, not that authority. A question between members uses ADR 0027's wait in the thread itself: `collaboration_say {expectsReply}` asks, the recipient's turn says to answer in its final text and hand the turn back with `collaboration_say {reply, expectationId}` (or decline with `decline_reply`), and `reply_expectations` lists the thread's waits — no `message_bot` into either conversation. Each assistant entry the run writes carries `speakerBotId` (the member whose turn it was), so the app attributes two bots' speech in one chat by name on desktop and mobile; the chat's own `botId` stays the host. A person's message in the thread gives the turn to the member they named (`@Bo`), else the host, and restarts the breaker. At the budget the next turn is refused, the thread pauses once, and one `[collaboration over budget: <title>]` turn tells the host in its own conversation. `CloseCollaboration` (host only) closes the row and archives the chat; membership stays on record. The row's `outcomeMode` — declared by the host at open time (`StartCollaboration {outcomeMode}`, `input` by default, and only the opener can know) — says what the outcome is *for*: `input` wakes the host in its own conversation with `[collaboration closed: <title>]`, the reason and the thread's last words, and the host integrates and reports; `passthrough` is the pure delegation (the other bot owns the question, its answer is the person's answer), so the close itself is the answer — the engine writes the closer's last words into the host's own transcript as the host's close, quoting them and naming the thread and its chat, and no model turn runs after it (issue #303, ADR 0058). The surface is a mechanical, attributed quote in the host's voice, never collab content leaking into a DM (issue #159). An ending without an outcome — a declined invitation, a stopped or failed last turn, a chat the person archived, a thread nobody spoke in — wakes the host either way: silence is not an acceptable end, and the person's next message wakes the host as usual. The app draws a collaboration turn as that member's speaker card and a decline or pause as a backstage notice row (ADR 0032). A person naming a bot in a chat is not a collaboration: their `@Bo` keeps issue #7's `[mention]` turn, answered in that same chat, and never opens a thread. `message_bot` remains the loose, one-shot channel for a note the person does not need to follow (a heads-up, a pointer) — but anything with another bot that the person is involved in, a single question included, defaults to a collaboration thread, and both tools' words and the identity prompt say so. The app shows a collaboration thread where the threads of a conversation stand: the bot pane's Running card while it is open and its All threads archive with the closed ones, marked with its members' glyph and count, and its row opens the shared chat (ADR 0052) — never a row of the sidebar's tree (ADR 0043).
 
 **A turn nothing is running is settled, never left loading (ADR 0054, issue #269).** A chat reads as loading only from its session row, and nothing else in the app asks whether a turn is really running: the liveness heartbeat answers "is the engine alive" and the quiesce watchdog is retired for the drivers that end a turn themselves, so a harness that hangs with its process alive — or a status row that outlived its run — left the row `working` with nothing behind it, and Stop then tore down a runtime that was not there and returned without touching the row. One slow task reconciles what the engine thinks is in flight against what is actually running it (`crates/engine/src/turn_reconcile.rs`, once as soon as the engine is up — boot recovery has run by then — and once a minute after that): a turn whose known agent process is gone from the process table, or that has shown no sign of life for 45 minutes (3 hours while it holds work of its own — an open tool call, a pending question, background subagents), or a row still reading as in flight with no run behind it, is settled with a `Done{Errored, error}` injected into the run plus its cancellation token: the entry is stamped, the journal closes, the row settles `errored`, and the reason stands in the transcript — never an auto-resume, since reviving what hung would repeat it. A Stop whose chat has no live run but a row still reading as in flight settles that row `Interrupted` then and there instead of returning `false`. The collaboration ledger carries the ending too (`lastTurnFailure {kind: stopped|failed, botId, reason, at}`, written when the person's Stop is issued over a turn actually in flight and cleared when the thread moves again — a turn addressed, a bot speaking, the person writing; the teardowns no person asked for — a config restart, a deleted space, a shutdown — settle the row without naming it a stop), and the app draws that thread `cancelled` or `failed` rather than open and running; boot recovery writes it for a journal it cannot resume, except where the turn had already finished and only a parked session's subagents journaled on past its `Done`. A stop of a host conversation's own turn still delivers the reports its closed threads owed it (queued for its next turn, deferred by the paused queue, never dropped).
 
@@ -234,8 +234,10 @@ a non-`worker` subbot runs in its own home with its own instructions (its
 memory (memory writes route by actor — `DocHost::run_bot` is what the prompt,
 the sessions' capability check and `memory_search` read), and its own model
 configuration, so a spawn names no model beside it: a `model` parameter is
-refused by name, pointing at the subbot's own configuration (ADR 0054). A
-subbot's home
+refused by name, pointing at the subbot's own configuration (ADR 0054). A thread
+of a workflow run is the exception: it stands where the run works (ADR 0057), so
+a reviewer reads the checkout the work was done in, while its identity, skills
+and memory are still read from its home by path. A subbot's home
 is made on its own device, and a thread placed elsewhere is refused by name.
 `readOnly` is enforced, not stored: the child chat is born with
 `SandboxLevel::ReadOnly` as its config *and* every dispatch clamps the run
@@ -459,6 +461,21 @@ page says where **Bots** says a bot's own. Which bot runs which subbot is the
 bot's row, so the page and the pane read the same rows (`ListSubbots`,
 `WatchBots`) and write through the same calls (`SetBotRole` below).
 
+**Each bot's `worker` stands in that list** (issue #307). It is a subbot with an
+id (`<botId>:worker`) and a row of its own, so a settings page that lists
+subbots and leaves it out lists something that is not the truth: `ListSubbots
+{workers}` asks for the workers of every live bot beside the rows with
+definitions, the worker first for its bot, and the page says what it is rather
+than what it would refuse — **Default**, "a thread that names no subbot runs
+it". What the engine refuses by name is not offered as a control: no retire (a
+retired worker would leave the default missing), no name field (the name is
+reserved), no memory pick (the worker reads and writes its bot's memory) — each
+said in words instead, while its model and its read-only capability, which the
+engine does allow, stay editable. Asking for workers only adds rows: a worker
+whose bot is no longer live (archived, or a row this device cannot read) stays
+in the tail as it did before, so archiving a bot never loses the one place its
+worker's model was set.
+
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,
 descriptions as functions, and the entry rows in a component over
@@ -479,7 +496,13 @@ cleared, and the run refuses it by name, saying which role, which subbot and
 what it lacks, rather than falling back to the worker behind the person's back.
 The roles are the only answer to *who acts* now: the purpose labels that named
 a thread's model beside them are gone (issue #243, ADR 0054), so the pane
-cannot read as two competing answers to one question.
+cannot read as two competing answers to one question. Each row also says where
+the role comes from — the workflow templates that name it (`from development`,
+or several, comma-separated, in the library's order), because a role exists
+because a template asks for it; a binding whose role no template names any more
+says that instead of naming a workflow that doesn't, and is kept so it can be
+cleared (issue #307). The templates are read once per pane (`ListWorkflowTemplates`)
+and handed to the rows as role → template ids, never a fact each row asks for.
 
 **The pane edits its model and its roles** (issue #106, ADR 0028; its rows say
 values, ADR 0034). Its Model group is one section in two parts: **Bot**, the
@@ -843,10 +866,16 @@ and the acceptance criteria it started with. Nothing in the engine decides a
 move.
 
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
-  (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, workflow, template?,
-  stage, criteria, criteriaFrozenAt?, loops, history, artifacts, verdicts,
-  threads, createdAt, updatedAt`; history is `WorkflowStep` rows (`from, to,
+  (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, cwd?, workflow,
+  template?, stage, criteria, criteriaFrozenAt?, loops, history, artifacts,
+  verdicts, threads, createdAt, updatedAt`; history is `WorkflowStep` rows
+  (`from, to,
   edge?, note?, verdict?, at`), the entry into the first stage included.
+  `cwd` is where the run works (ADR 0057, issue #297): the working directory the
+  turn that started it carried, recorded rather than read back from the chat
+  row — a bot's conversation row is its home, and the work is rarely there.
+  The run's threads run in it (the reviewer's, and every fan-out child that
+  names no checkout of its own) and a turn revived after a restart lands in it.
   `template` is the copy the run froze at birth (ADR 0030): every later write
   validates against it, so editing the YAML does not move a run in flight, and a
   row without one reads as the bundled `development`. `crates/engine/src/workflows.rs` keeps them in
@@ -909,7 +938,9 @@ move.
   verdict given as one line stays valid — and a malformed row (no criterion,
   neither `pass` nor `score`, a score above 100) is refused by name.
   `StartWorkflowReview` opens the thread itself: a child of the chat that did
-  the work, in that chat's checkout, running as the reviewer subbot (a chat row
+  the work, in the run's checkout (`cwd`, ADR 0057 — it outranks the subbot's
+  home at dispatch, so the reviewer's session starts where the work is), running
+  as the reviewer subbot (a chat row
   with the bot's id and the subbot's, read-only sandbox, supervised access, no
   plan), stamped with `ZERON_WORKFLOW_REVIEW=<run id>`. That marker offers the
   session `workflow_state`, `workflow_skill` and `workflow_verdict` and nothing
@@ -1003,7 +1034,8 @@ prose.
   because they are in different trees — not because they were told to be.
   Making the worktree stays the caller's shell work (`git worktree add` and the
   cleanup that follows); the engine never creates or removes one. Omitting
-  `cwd` keeps the work chat's own, which is what every child got before.
+  `cwd` keeps the run's own (ADR 0057), or the work chat's row when the run
+  recorded none — what every child got before.
 - **A child runs the work chat's configuration.** `workflow_fanout`
   `action: start` builds every child from the work chat, with no model to name:
   a `model` on a child is refused by name (issue #243, ADR 0054), since a thread

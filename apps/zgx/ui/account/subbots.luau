@@ -22,6 +22,13 @@
 --                                role is unassigned (and so falls back to the
 --                                bot's `worker`)
 --   subbots.role_names:get()[bot]  the declared roles, once read
+--   subbots.role_templates:get()[bot][role]  the workflow templates that
+--                                name that role (the bundled `development`
+--                                first) — a role's row says where it comes
+--                                from (issue #307); nil for a bot never read
+--   subbots.templates_of(bot, role)  those templates, or the bundled ones
+--                                before the engine answers, or none for a
+--                                binding no template names any more
 --   subbots.load_roles(bot, chat)  read what its templates declare (the pane's
 --                                first look; `chat` is the bot's conversation,
 --                                where its own templates live)
@@ -77,6 +84,13 @@ M.now = ui.shared("subbots.registry", { state = "looking", rows = {} } :: Now)
 -- The roles each bot's workflow templates declare, by bot id (`bots.roles`,
 -- read once while a pane or page shows them).
 M.role_names = ui.shared("subbots.roles", {} :: { [string]: { string } })
+
+-- Which templates name each role, by bot id then by the role's lowercase name
+-- (`bots.roles` answers them beside the roles): the pane's rows say where a
+-- role comes from, so a role of the bundled `development` and a role of a
+-- bot's own YAML read apart (issue #307). A bot absent here has not been read:
+-- before the engine answers, the bundled roles are the ones the pane shows.
+M.role_templates = ui.shared("subbots.role_templates", {} :: { [string]: { [string]: { string } } })
 
 -- The memory policies a subbot may hold, in the order the pages offer them.
 M.MEMORIES = { "inherit", "own", "off" }
@@ -224,6 +238,23 @@ function M.bound(bot: string?, role: string): string?
 	return nil
 end
 
+-- The workflow templates that name `role` for `bot`: what the engine last
+-- answered, or — before it answers — the bundled ones, since those are the
+-- rows a pane shows against `BUNDLED_ROLES`. A role its templates no longer
+-- name reads as none, which is how a stale binding says so.
+function M.templates_of(bot: string?, role: string): { string }
+	local known = if bot then M.role_templates:get()[bot] else nil
+	if known ~= nil then
+		return known[string.lower(role)] or {}
+	end
+	for _, bundled in M.BUNDLED_ROLES do
+		if string.lower(bundled) == string.lower(role) then
+			return { "development" }
+		end
+	end
+	return {}
+end
+
 -- The roles to show for `bot`: what its templates declare (or the bundled
 -- ones, before they are read), then any role its row binds that no template
 -- names any more — a stale binding a person can still clear.
@@ -266,13 +297,26 @@ function M.load_roles(bot: string?, chat: string?)
 	end
 	promise:after(function(answer: any)
 		local roles: { string } = {}
-		if type(answer) == "table" and type(answer.roles) == "table" then
-			for _, role in answer.roles do
-				if type(role) == "string" and role ~= "" then
-					table.insert(roles, role)
+		local templates: { [string]: { string } } = {}
+		for _, entry in (if type(answer) == "table" and type(answer.roles) == "table" then answer.roles else {}) do
+			-- (An entry is its role and the templates that name it; a host that
+			-- answers the roles alone still lists them, with no source to say.)
+			local role = if type(entry) == "string" then entry else entry.role
+			if type(role) == "string" and role ~= "" then
+				table.insert(roles, role)
+				local named: { string } = {}
+				if type(entry) == "table" and type(entry.templates) == "table" then
+					for _, id in entry.templates do
+						if type(id) == "string" and id ~= "" then
+							table.insert(named, id)
+						end
+					end
 				end
+				templates[string.lower(role)] = named
 			end
 		end
+		-- (The sources land first: the rows are built from the roles.)
+		M.role_templates:set_key({ bot }, templates)
 		M.role_names:set_key({ bot }, roles)
 	end, function() end)
 end

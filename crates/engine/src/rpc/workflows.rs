@@ -76,6 +76,8 @@ impl EngineRpc {
             p.chat_id = Some(calling);
         }
         let store = self.workflow_store()?;
+        // Read before `p.chat_id` is moved into the run.
+        let run_cwd = self.starting_cwd(p.chat_id.as_deref());
         let task_id = match p.task.as_deref().map(str::trim).filter(|task| !task.is_empty()) {
             Some(task) => task.to_string(),
             None => match p.chat_id.as_deref() {
@@ -113,6 +115,13 @@ impl EngineRpc {
                 NewRun {
                     task_id,
                     chat_id: p.chat_id,
+                    // Where this run works is the turn's own working directory
+                    // (issue #297), not the chat row's: a bot's conversation row
+                    // is its home, and the run usually works elsewhere. The
+                    // row is the fallback for a caller with no live turn (the
+                    // app, a peer device), and the only truth a projectless
+                    // chat has.
+                    cwd: run_cwd,
                     workflow: p.workflow.unwrap_or_default(),
                     template,
                     criteria: p.criteria.unwrap_or_default(),
@@ -412,10 +421,11 @@ impl EngineRpc {
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
-        // binding, the work chat's own place (a review reads the checkout the
-        // work was done in), and read-only, supervised access whatever the
-        // subbot's row says — a reviewer that cannot write is a capability, not
-        // a promise.
+        // binding, the run's own checkout (a review reads the work where it was
+        // done — the run's cwd, not the chat row's, which for a bot's
+        // conversation is its home: issue #297), and read-only, supervised
+        // access whatever the subbot's row says — a reviewer that cannot write
+        // is a capability, not a promise.
         let mut config = crate::bots::conversation_config(&binding);
         config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         config.access = zeron_proto::AccessMode::Supervised;
@@ -427,7 +437,7 @@ impl EngineRpc {
                 Some(&parent.device_id),
                 Some(&parent.device_id),
                 Some(config),
-                parent.cwd.clone(),
+                run.cwd.clone().or_else(|| parent.cwd.clone()),
                 Some(parent_chat_id.clone()),
                 Some(zeron_proto::ChildKind::Subagent),
             )
@@ -709,10 +719,10 @@ impl EngineRpc {
     /// `workflow_child_report`, and none of the tools that move or write — so a
     /// child cannot certify or move the stage whose work it is doing.
     ///
-    /// A child runs in the checkout its `cwd` names, or in the work chat's own
-    /// (as every child did before this was optional): parallel children that
-    /// write can each have their own tree, which the caller makes itself
-    /// (issue #143).
+    /// A child runs in the checkout its `cwd` names, or in the run's own —
+    /// where the work is (issue #297) — or in the work chat's row when the run
+    /// recorded none: parallel children that write can each have their own
+    /// tree, which the caller makes itself (issue #143).
     ///
     /// Asking twice for the same stage and visit is not an error: the existing
     /// fan-out comes back, and only the briefs a crash left unsent go out, so a
@@ -730,8 +740,9 @@ impl EngineRpc {
             read_only: Option<bool>,
             /// The checkout this child runs in (issue #143): a path the caller
             /// named — a worktree it made itself, since creating one is its
-            /// shell work and not the engine's. Omitted keeps the work chat's
-            /// own cwd, which is what every child got before.
+            /// shell work and not the engine's. Omitted keeps the run's own
+            /// (issue #297), or the work chat's row when the run recorded
+            /// none: what every child got before.
             #[serde(default)]
             cwd: Option<String>,
             // A child no longer names a model (issue #243): it runs the work
@@ -884,6 +895,9 @@ impl EngineRpc {
         });
         let mut slots: Vec<NewChildSlot> = Vec::new();
         let mut made: Vec<String> = Vec::new();
+        // Where a child that names no checkout runs: the run's own (issue
+        // #297), then the work chat's row.
+        let run_cwd = run.cwd.clone().or_else(|| parent.cwd.clone());
         for child in &p.children {
             // Read-only by default: a child that may edit says so, and even then
             // it inherits the parent's sandbox rather than a wider one.
@@ -897,8 +911,8 @@ impl EngineRpc {
             config.access = zeron_proto::AccessMode::Supervised;
             config.plan = false;
             let chat_id = crate::new_id();
-            // Where this child runs: the checkout the caller named, or the work
-            // chat's own — the same path every child got before (issue #143), so
+            // Where this child runs: the checkout the caller named, or the
+            // run's own — the same path every child got before (issue #143), so
             // omitting `cwd` is not a behavior change.
             let cwd = child
                 .cwd
@@ -906,7 +920,7 @@ impl EngineRpc {
                 .map(str::trim)
                 .filter(|cwd| !cwd.is_empty())
                 .map(str::to_string)
-                .or_else(|| parent.cwd.clone());
+                .or_else(|| run_cwd.clone());
             self.workspace
                 .create_chat_hosted(
                     &chat_id,
@@ -1363,6 +1377,27 @@ impl EngineRpc {
             Some(bot_id) => TemplateLibrary::for_bot_home(&self.bot_store().home(&bot_id)),
             None => TemplateLibrary::bundled(),
         }
+    }
+
+    /// Where a run that `chat_id` starts works (issue #297): the working
+    /// directory the chat's live turn carries, which is what the run's
+    /// `RunRequest` named. The chat row is the fallback — a caller with no turn
+    /// of its own (the app, a peer device) has only that, and a projectless
+    /// chat's row is the folder it was given.
+    fn starting_cwd(&self, chat_id: Option<&str>) -> Option<String> {
+        let chat_id = chat_id?;
+        self.sessions
+            .last_request(chat_id)
+            .map(|request| request.cwd)
+            .filter(|cwd| !cwd.trim().is_empty())
+            .or_else(|| {
+                self.workspace
+                    .chat(chat_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| row.cwd)
+                    .filter(|cwd| !cwd.trim().is_empty())
+            })
     }
 
     fn workflow_store(&self) -> Result<WorkflowStore, RpcError> {

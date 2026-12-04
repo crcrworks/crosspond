@@ -345,6 +345,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              Layout nodes carry no fill, border, shadow or padding. Hover must not change its \
              height. Crosspond returns the first error with its line: fix it and call again."
         }
+        super::START_COLLABORATION => {
+            "Open a collaboration thread — one shared chat you host, the bots you invite working \
+             there as themselves — with `title`, `brief` (the whole ask) and `members` (ids or exact \
+             names). Their answers come back as `[collaboration from …]` turns. `outcomeMode` says \
+             what the outcome is for: `input` (default) wakes you on close to integrate and report; \
+             `passthrough` for a pure delegation — the close posts your last words to the person \
+             and no turn of yours follows, so say the answer in the thread before you close."
+        }
         super::themes::CREATE_THEME => {
             "Make a theme: `name` with a `light` and/or `dark` palette of \"#rrggbb\" \
              colours, or `vscode` (a VS Code colour theme's JSON). `syntax` is the 12 syntax \
@@ -1076,7 +1084,6 @@ mod tests {
             "review",
             "child",
             "delegating parent",
-            "delegated child",
         ];
         assert_eq!(
             over, known,
