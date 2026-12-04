@@ -2530,13 +2530,25 @@ impl Tools {
             )
             .await
             .map_err(|error| anyhow!("{error}"))?;
-        let spaces = self.zeron.spaces().await?;
-        let made = spaces
-            .iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| anyhow!("the engine registered the project but the list has not caught up: try list_projects"))?;
+        let mut spaces = self.zeron.spaces().await?;
+        // The registration is written by the engine's own doc and a read right
+        // after it can still see the previous snapshot: the bot was told "the
+        // list has not caught up" and had to call `list_projects` to win a race
+        // it should never see (dogfood, issue #317). The row exists, so wait the
+        // few milliseconds it takes to read back rather than answering with an
+        // error that is not one.
+        let mut made = None;
+        for _ in 0..40 {
+            made = spaces.iter().find(|s| s.id == id).cloned();
+            if made.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            spaces = self.zeron.spaces().await?;
+        }
+        let made = made.ok_or_else(|| anyhow!("the engine registered the project but its row is not readable yet: try list_projects"))?;
         Ok(json!({
-            "project": project(made),
+            "project": project(&made),
             "alreadyRegistered": false,
             "note": "Added. It is in the person's project list now; tell them its name and folder.",
         }))

@@ -702,7 +702,8 @@ change-request machinery apply unchanged. The list is written whole
 not an agent one, because a link widens where a bot's threads run. It has one
 exception (ADR 0057): a bot's own conversation that registers a project
 (`createSpace`, `add_project`) is linked to that project in the same call, and
-only that one. A project is
+only that one; `add_project` waits for its own row to read back before it
+answers, so the id it just made is usable at once (issue #317). A project is
 named by id, a unique id prefix or its exact name, and what cannot work is
 refused by name: an unknown or archived bot, no such project, one that fits
 several; linking again updates the role in place.
