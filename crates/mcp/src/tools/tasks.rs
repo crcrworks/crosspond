@@ -45,6 +45,12 @@ pub(super) struct StartTaskArgs {
     criteria: Option<Vec<String>>,
     /// One of the bot's linked projects (id, unique id prefix, or its name).
     project: Option<String>,
+    /// An existing worktree of that project to work in, instead of cutting a
+    /// fresh `zeron/<name>` one (issue #357): the `cwd` the earlier thread on
+    /// this work reported, so a follow-up task continues on the branch that
+    /// exists. The engine verifies it against the repository's own worktree
+    /// list and refuses by name.
+    worktree: Option<String>,
     /// Not offered in the schema and not used: the task's thread runs the
     /// subbot it is started as, so its model is that subbot's configuration
     /// (ADR 0054). Kept here so a caller that still names one reaches the
@@ -99,6 +105,7 @@ impl Tools {
                     "workflow": args.workflow,
                     "criteria": args.criteria,
                     "project": args.project,
+                    "worktree": args.worktree,
                     "model": args.model,
                 }),
             )

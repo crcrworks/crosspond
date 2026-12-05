@@ -1523,6 +1523,28 @@ impl ChatDocHandle {
     }
 }
 
+/// The checkout a chat really works in, when it is an isolated worktree of the
+/// project whose folder is `project_path` (ADR 0060): its own `cwd` if that is
+/// a linked worktree cut from that repository, else `None` (the project's own
+/// folder is the folder it works in).
+///
+/// The prompt has to print the folder a run's commands start in. A thread told
+/// it stands in the clone `cd`s into its worktree before every command; that
+/// habit is what this reads the row for (issue #357).
+fn checkout_of(chat: &zeron_proto::Chat, project_path: &str) -> Option<String> {
+    chat.cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty() && *cwd != project_path)
+        .filter(|cwd| {
+            crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd))
+                .is_some_and(|root| {
+                    same_file::is_same_file(&root, project_path).unwrap_or(false)
+                })
+        })
+        .map(str::to_owned)
+}
+
 impl DocHost {
     pub(crate) fn downgrade(&self) -> WeakDocHost {
         WeakDocHost(Arc::downgrade(&self.inner))
@@ -2423,6 +2445,9 @@ impl DocHost {
                     path: space.path.clone(),
                     space_id: space.id.clone(),
                     role: link.role.clone(),
+                    // Filled in below for the project this conversation
+                    // stands in: only that one has a checkout of its own.
+                    checkout: None,
                 }),
                 Ok(None) => {
                     tracing::warn!(
@@ -2437,14 +2462,46 @@ impl DocHost {
             .collect();
         projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.space_id.cmp(&b.space_id)));
         // Where this conversation stands: its own space, when it has one. The
-        // bot's own conversation works in the home, so it passes none.
-        let standing = if main_conversation {
+        // bot's own conversation works in the home, so it passes none. The
+        // project's **checkout** is the chat's own cwd when that is not the
+        // project's folder — a thread's run works in an isolated worktree
+        // (ADR 0060), and the prompt has to say the folder the commands will
+        // really start in. A cwd that is not a linked worktree of the space
+        // (another folder of the same project, or one the row lost) is left
+        // to the project's own path, and the row's cwd is what the run uses.
+        let standing_index = if main_conversation {
             None
         } else {
             chat.space_id
                 .as_deref()
-                .and_then(|id| projects.iter().find(|project| project.space_id == id))
+                .and_then(|id| projects.iter().position(|project| project.space_id == id))
         };
+        if let Some(index) = standing_index {
+            projects[index].checkout = checkout_of(&chat, &projects[index].path);
+        }
+        // A thread can stand in a project the bot does not *link* — a child of a
+        // conversation that already worked there inherits its project, not a
+        // grant (ADR 0012). Its prompt still has to say where it works: without
+        // this the workspace paragraph goes missing and the home paragraph
+        // claims the home is its working folder, which is exactly the bug a
+        // thread standing in a checkout reports (issue #357).
+        let unlinked_standing = match (standing_index, main_conversation) {
+            (None, false) => chat
+                .space_id
+                .as_deref()
+                .and_then(|id| workspace.space(id).ok().flatten())
+                .map(|space| crate::bots::LinkedProject {
+                    name: space.display_name().to_string(),
+                    path: space.path.clone(),
+                    space_id: space.id.clone(),
+                    role: None,
+                    checkout: checkout_of(&chat, &space.path),
+                }),
+            _ => None,
+        };
+        let standing = standing_index
+            .and_then(|index| projects.get(index))
+            .or(unlinked_standing.as_ref());
         // Whether this run is a subbot's rather than the bot's own: its
         // identity is the subbot, so its instructions are its own file and its
         // threads read them (ADR 0046).

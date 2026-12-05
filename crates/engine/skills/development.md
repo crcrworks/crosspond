@@ -108,6 +108,22 @@ are two worktrees under `<repo>/`, never two clones and never one shared
 checkout. Ask for the project again; do not clone a second copy because the
 first is busy.
 
+**A small follow-up is the same thread, not a new one.** When PR review asks for
+a tweak, a test is flaky, or a check needs one more pass, `send_message` it to
+the thread that did the work. That thread's run already stands in the worktree
+and on the branch, so the fix lands on the change under review; a new thread
+starts from a fresh checkout of the clone's branch and cannot see it. This is
+also why a thread must not `cd` into anything: its commands already start in its
+own worktree.
+
+**A fresh thread that must continue an existing branch names `worktree`.** When
+the original thread is gone and the work has to carry on — a second round of
+review that is genuinely a new task, a task reopened after the first one settled
+— pass `worktree` the `cwd` the earlier chat reported (`get_chat`, or the
+`worktree` in its `git worktree list`). The engine verifies the path against the
+repository's own worktrees and refuses anything that is not one, including the
+clone itself: the clone is a source, never a desk.
+
 **After a run closes, the checkout stays.** Nothing removes a worktree when a
 task reaches `done` or a run finishes (ADR 0060, issue #317): the tree, its `zeron/<name>`
 branch and the clone are the record of the work. A person — or you, on their

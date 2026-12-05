@@ -82,6 +82,13 @@ impl EngineRpc {
             title: Option<String>,
             #[serde(default)]
             project: Option<String>,
+            /// An existing worktree of that project this thread should work in
+            /// instead of cutting a fresh `zeron/<name>` one (issue #357): the
+            /// absolute path a previous thread's run ended up in. Validated
+            /// against the repository's own worktree list, never taken on the
+            /// caller's word.
+            #[serde(default)]
+            worktree: Option<String>,
             // Where it runs (issue #90, ADR 0030): the account's device to place
             // the thread on, by id, a unique id prefix, or its name. Absent is
             // the default and today's behavior — the parent conversation's
@@ -123,7 +130,16 @@ impl EngineRpc {
         }
         let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
         let thread = self
-            .start_thread(&bot, &parent, p.brief, p.title, p.project, p.device, p.subbot)
+            .start_thread(
+                &bot,
+                &parent,
+                p.brief,
+                p.title,
+                p.project,
+                p.device,
+                p.subbot,
+                p.worktree,
+            )
             .await?;
         RpcReply::value(&thread)
     }
@@ -299,6 +315,11 @@ impl EngineRpc {
         // The identity it runs as (ADR 0046): a subbot the bot may use, or the
         // implicit `worker` when nothing is named.
         subbot: Option<String>,
+        // The worktree to work in, when one already exists (issue #357): the
+        // absolute path of a checkout of the project the thread names, verified
+        // against that repository's own worktree list below. `None` cuts a fresh
+        // `zeron/<name>` worktree, which is what every thread did before.
+        worktree: Option<String>,
     ) -> Result<BotThread, RpcError> {
         if brief.trim().is_empty() {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
@@ -391,19 +412,38 @@ impl EngineRpc {
             Some(space) => Some(space.id.clone()),
             None => parent.space_id.clone(),
         };
-        let child_cwd = match &project {
-            // The project's own folder, exactly as a chat of that project is
-            // made (the host's checkout for it).
-            Some(space) => Some(space.path.clone()),
-            // A thread that runs as a subbot more specific than the bot's
-            // `worker` works in the subbot's home (ADR 0046): its own folder,
-            // its own identity files, its own memory. It inherits a checkout
-            // like any other child when there is one — a checkout is the
-            // work's place, and the row says so.
-            None if distinctive && child_space_id.is_none() => {
-                Some(crate::subbots::home_cwd(&subbot, &bot))
-            }
-            None => parent.cwd.clone(),
+        // The checkout it works in, when it was handed an existing worktree
+        // (issue #357): a follow-up on a thread's own branch belongs in that
+        // thread's checkout, and cutting a second worktree of the same branch
+        // is what a bot ends up doing when it cannot say so — then `cd`-ing
+        // into the old one before every command. Verified against the
+        // repository's own `git worktree list`, so the argument is a checkout
+        // of the project, never an arbitrary folder; and only a project (or an
+        // inherited one) can have worktrees at all.
+        let attached = match worktree.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+            Some(path) => Some(
+                self.worktree_for_project(&project, &inherited, path, &placement)
+                    .await?,
+            ),
+            None => None,
+        };
+        let child_cwd = match &attached {
+            // The existing checkout, exactly as the caller named it.
+            Some(path) => Some(path.clone()),
+            None => match &project {
+                // The project's own folder, exactly as a chat of that project is
+                // made (the host's checkout for it).
+                Some(space) => Some(space.path.clone()),
+                // A thread that runs as a subbot more specific than the bot's
+                // `worker` works in the subbot's home (ADR 0046): its own folder,
+                // its own identity files, its own memory. It inherits a checkout
+                // like any other child when there is one — a checkout is the
+                // work's place, and the row says so.
+                None if distinctive && child_space_id.is_none() => {
+                    Some(crate::subbots::home_cwd(&subbot, &bot))
+                }
+                None => parent.cwd.clone(),
+            },
         };
         // Where it ran, recorded on the row: the project the bot chose, the one
         // it inherited, or none (the home). The folder is the one the child
@@ -493,6 +533,89 @@ impl EngineRpc {
             result_turn_id: None,
         });
         Ok(thread)
+    }
+
+    /// The existing worktree a thread may be attached to (issue #357),
+    /// verified rather than believed.
+    ///
+    /// A bot continuing work on a branch does not need a second `zeron/<name>`
+    /// checkout of the same repository: it needs the one its earlier thread
+    /// worked in. `create_thread` can therefore name `worktree`, and the
+    /// thread's run starts there instead of in a fresh one. Everything here is
+    /// the engine's own reading of the filesystem:
+    ///
+    /// - the thread must stand in a project (named or inherited), because a
+    ///   home has no worktrees to attach to;
+    /// - the path must exist and be a git checkout whose root is a **linked
+    ///   worktree** of that project's repository — resolved from the project's
+    ///   own `git worktree list`, never from the path's own claim about which
+    ///   repository it belongs to;
+    /// - the project's folder itself is not an attachable worktree: that is the
+    ///   source the checkouts are cut from, and working there is the very
+    ///   mistake this parameter exists to prevent.
+    ///
+    /// Refused by name, all of it: a path that is not a worktree of the named
+    /// project would silently put the thread in an unrelated checkout.
+    async fn worktree_for_project(
+        &self,
+        project: &Option<Space>,
+        inherited: &Option<Space>,
+        path: &str,
+        device_id: &str,
+    ) -> Result<String, RpcError> {
+        let Some(space) = project.as_ref().or(inherited.as_ref()) else {
+            return Err(RpcError::BadParams(format!(
+                "{path} is a worktree, and a thread with no project has none: name the project \
+                 the checkout belongs to, or leave `worktree` out to work in the home"
+            )));
+        };
+        if space.device_id != device_id {
+            return Err(RpcError::Failed(format!(
+                "{} is a project on {}: a thread placed on {device_id} cannot work in its \
+                 checkouts",
+                space.display_name(),
+                space.device_id
+            )));
+        }
+        let requested = std::path::Path::new(path);
+        // The project's folder is the source, never a desk.
+        if same_file::is_same_file(requested, &space.path).unwrap_or(false) {
+            return Err(RpcError::BadParams(format!(
+                "{path} is {}'s own folder, which is the source its worktrees are cut from: name \
+                 the thread's worktree instead (`list_chats` on the earlier thread reports its \
+                 `cwd`), or leave `worktree` out to cut a fresh one",
+                space.display_name()
+            )));
+        }
+        // A path that is not there is refused here rather than at the first
+        // run: the bot learns while it can still choose, not by finding out the
+        // work went nowhere.
+        if !crate::repos::Repos::path_exists(requested).await {
+            return Err(RpcError::BadParams(format!(
+                "no checkout at {path}: a worktree this thread should work in has to exist — read \
+                 the earlier thread's chat (`list_chats`) for the `cwd` it worked in"
+            )));
+        }
+        if !crate::workspace_host::linked_worktree_root(requested).is_some() {
+            return Err(RpcError::BadParams(format!(
+                "{path} is not a linked git worktree (its `.git` is not a worktree link): a \
+                 thread attaches to one of {}'s worktrees, or to none and cuts its own",
+                space.display_name()
+            )));
+        }
+        let verified = self
+            .repos
+            .workspace_checkout(std::path::Path::new(&space.path), requested)
+            .await;
+        match verified {
+            Some(found) => Ok(found.to_string_lossy().into_owned()),
+            None => Err(RpcError::Failed(format!(
+                "{path} is not a worktree of {} (`{}`): name one of that repository's checkouts \
+                 (`git worktree list` there), or leave `worktree` out to cut a fresh one",
+                space.display_name(),
+                space.path
+            ))),
+        }
     }
 
     /// The project a thread may be started in: one of the bot's linked

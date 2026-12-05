@@ -1148,6 +1148,27 @@ async fn a_thread_without_a_project_inherits_its_parents_project() {
     // A non-git project has no worktree to make; the folder is the point.
     assert_eq!(spawned["workspace"]["path"], project_path.as_str());
 
+    // Its prompt says where it works even though the bot does not *link* that
+    // project — it inherited it (ADR 0012) — and does not claim the home is
+    // its working folder (issue #357).
+    rig.wait_for("the inherited-project thread ran", |rig| {
+        rig.ran_containing("fix the parser") == 1
+    })
+    .await;
+    let prompt = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("This is a thread a bot started."))
+        .expect("the thread's prompt");
+    assert!(
+        prompt.contains(&format!("You were started in the project pond (`{project_path}`)")),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("your home is your working folder"),
+        "an inherited project is still not the home: {prompt}"
+    );
+
     // A named project still wins over the inherited one.
     let other = dir.path().join("site");
     std::fs::create_dir_all(&other).unwrap();
@@ -1498,5 +1519,225 @@ async fn an_entry_is_written_retuned_listed_and_deleted() {
         .await
         .expect("deleteModelRegistryEntry");
     assert!(rig.entries().await.is_empty());
+    rig.core.shutdown().await;
+}
+
+/// A follow-up thread continues in an existing worktree instead of cutting a
+/// second one (issue #357): `worktree` names a checkout the project's own
+/// `git worktree list` already has, and the thread's run starts there. Every
+/// path that is not one of that project's worktrees is refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_thread_can_attach_to_an_existing_worktree() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let clone = dir.path().join("pond");
+    std::fs::create_dir_all(&clone).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(clone.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let clone_path = clone.to_string_lossy().into_owned();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": clone_path.clone(),
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    // Worktrees under the rig, so the test touches no `~/.zeron`.
+    let worktrees = dir.path().join("worktrees");
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    // An existing checkout of the repository, as an earlier task's drain would
+    // have cut it.
+    let checkout = worktrees.join("pond").join("quiet-cedar");
+    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&clone)
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "zeron/quiet-cedar",
+            &checkout.to_string_lossy(),
+            "main",
+        ])
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git worktree add: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let canonical = std::fs::canonicalize(&checkout)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    // The project's own folder is the source, never a desk: refused by name.
+    let source = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({
+                "botId": "ada", "brief": "continue it",
+                "project": "pond",
+                "worktree": &clone_path,
+            }),
+        )
+        .await
+        .expect_err("the clone is not a worktree to attach to");
+    assert!(source.contains("own folder"), "{source}");
+
+    // A path that is not there, and one that is not a worktree at all.
+    let missing = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({
+                "botId": "ada", "brief": "continue it",
+                "project": "pond",
+                "worktree": dir.path().join("nowhere").to_string_lossy(),
+            }),
+        )
+        .await
+        .expect_err("a missing checkout is refused");
+    assert!(missing.contains("no checkout at"), "{missing}");
+    let plain = dir.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let not_a_worktree = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({
+                "botId": "ada", "brief": "continue it",
+                "project": "pond",
+                "worktree": &plain.to_string_lossy(),
+            }),
+        )
+        .await
+        .expect_err("a folder that is no worktree is refused");
+    assert!(not_a_worktree.contains("not a linked git worktree"), "{not_a_worktree}");
+    assert!(rig.threads(&chat_id).await.is_empty(), "a refusal writes nothing");
+
+    // With no project at all there are no worktrees to attach to.
+    let projectless = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "continue it", "worktree": &canonical }),
+        )
+        .await
+        .expect_err("a thread with no project has no worktree");
+    assert!(
+        projectless.contains("a thread with no project has none"),
+        "{projectless}"
+    );
+
+    // The real thing: the thread is born in that checkout, not the clone and
+    // not a fresh worktree.
+    let spawned = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({
+                "botId": "ada", "brief": "continue the quiet-cedar work",
+                "project": "pond",
+                "worktree": &checkout.to_string_lossy(),
+            }),
+        )
+        .await
+        .expect("attach to the existing worktree");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(
+        row.cwd.as_deref(),
+        Some(canonical.as_str()),
+        "the thread works in the worktree it was handed"
+    );
+    assert_eq!(spawned["workspace"]["spaceId"], "pond-space");
+    assert_eq!(spawned["workspace"]["path"], canonical.as_str());
+    // No second worktree was cut for it.
+    let listed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&clone)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .expect("git runs");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(
+        listed.matches("worktree ").count(),
+        2,
+        "the clone and the one worktree: {listed}"
+    );
+
+    // ... and its prompt says the checkout it stands in, so its commands need
+    // no `cd` (issue #357's other half).
+    rig.wait_for("the thread ran", |rig| {
+        rig.ran_containing("continue the quiet-cedar work") == 1
+    })
+    .await;
+    let prompt = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("continue the quiet-cedar work"))
+        .expect("the thread's prompt");
+    assert!(
+        prompt.contains(&canonical),
+        "the prompt prints the checkout the run starts in: {prompt}"
+    );
+    assert!(prompt.contains("no need to `cd` into it"), "{prompt}");
+    assert!(
+        !prompt.contains("your home is your working folder"),
+        "{prompt}"
+    );
+    // The drain reused the attached checkout instead of cutting its own: the
+    // thread's next turn still starts where it was placed.
+    let listed = Command::new("git")
+        .arg("-C")
+        .arg(&clone)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .expect("git runs");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(
+        listed.matches("worktree ").count(),
+        2,
+        "the run reused the attached worktree: {listed}"
+    );
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    assert_eq!(row.cwd.as_deref(), Some(canonical.as_str()));
     rig.core.shutdown().await;
 }
