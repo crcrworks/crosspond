@@ -669,6 +669,67 @@ do
 			})
 		end,
 	}
+	ui.command {
+		id = "grandchild_threads",
+		title = "z1 has a thread under a thread: the implementer's reviewer, and a cycle besides",
+		run = function()
+			local bot_threads = require("@account/bot_threads")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			-- (The conversation's own thread: the implementer, and one of the
+			-- two chats a cycle names.)
+			children.z1 = {
+				{ id = "k12", parent = "z1", title = "Fix the invoice import", device = "mac", status = "done", bot = "Ada", child_kind = "subagent", updated = at - 600, created = at - 900 },
+				{ id = "cyc1", parent = "z1", title = "Overlap one", device = "mac", status = "working", child_kind = "subagent", updated = at - 20, created = at - 200 },
+			}
+			-- (Under it, the reviewer the run opened (issue #340, #374): a
+			-- grandchild of z1, which the conversation's own list does not
+			-- carry, and which still works. It runs on another device ("box"),
+			-- as an away thread's row does.)
+			children.k12 = {
+				{ id = "k12r", parent = "k12", title = "Review · review · Fix the invoice import", device = "box", status = "working", bot = "Ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 300 },
+			}
+			-- (A cycle: two chats naming each other, which only a hand-written
+			-- list makes. It must neither loop nor list a chat twice: the
+			-- second naming of `cyc1` is what a walk with no seen-set would
+			-- draw a second "Overlap one" row for.)
+			children.cyc1 = { { id = "cyc2", parent = "cyc1", title = "Overlap two", device = "mac", status = "working", child_kind = "subagent", updated = at - 20, created = at - 100 } }
+			children.cyc2 = { { id = "cyc1", parent = "cyc2", title = "Overlap one", device = "mac", status = "working", child_kind = "subagent", updated = at - 20, created = at - 200 } }
+			now.children = children
+			sessions.now:set(now)
+			bot_threads.seed("z1", {
+				{
+					id = "bt1",
+					bot = "Ada",
+					chat = "k12",
+					parent = "z1",
+					turn = "t1",
+					title = "Fix the invoice import",
+					brief = "Make the import read the sample file and keep the totals.",
+					device = "mac",
+					status = "completed",
+					created = at - 900,
+					updated = at - 600,
+					settled = at - 600,
+				},
+				{
+					id = "btr1",
+					bot = "Ada",
+					chat = "k12r",
+					parent = "k12",
+					turn = "t9",
+					title = "Review · review · Fix the invoice import",
+					brief = "Read the deliverables in full and judge whether the stage is complete.",
+					device = "mac",
+					status = "running",
+					created = at - 300,
+					updated = at - 30,
+					settled = 0,
+				},
+			})
+		end,
+	}
 	-- Ada's own conversation (z1) with a thread the supervisor has not sent the
 	-- brief of yet: the child chat exists as the engine's spawn leaves it but
 	-- its row carries no status (`SpawnBotThread` has answered and the
