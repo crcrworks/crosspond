@@ -3908,7 +3908,23 @@
         "criteria": "Acceptance criteria",
         "criteria_none": "None written.",
         "threads": "Threads",
-        "threads_none": "No thread yet."
+        "threads_none": "No thread yet.",
+        "decision": {
+          "title": "Your decision",
+          "ask": "The reviewer certified this proposal. Finishing the task is yours to say.",
+          "certified": "Certified",
+          "uncertified": "Not certified yet: the reviewer has not passed this stage.",
+          "proposal": "Proposal",
+          "reason": "Words for the ledger",
+          "reason_hint": "Optional: what you decided on.",
+          "reason_advance": "The person confirmed the work is done.",
+          "reason_loopBack": "The person asked for another round.",
+          "reason_escalate": "The person left the decision open.",
+          "done": "Done",
+          "another": "Another round",
+          "undecided": "Leave undecided",
+          "failed": "The decision wasn't recorded"
+        }
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {

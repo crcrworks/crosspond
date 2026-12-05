@@ -18,11 +18,25 @@
 --   tasks.seed(chat, list)      what a fixture (or a gallery page) is given:
 --                               a seeded conversation reads nothing more
 --
--- A task is `{ id, bot, chat, title, status, open, workflow?, stage?,
+-- A task is `{ id, bot, chat, title, status, open, workflow?, stage?, run?,
 -- criteria, threads, created, updated, closed? }` (`chat`: the bot's
 -- conversation it belongs to; `threads`: `{ id, chat, added }` — the engine's
 -- thread and the child chat it is; `stage`: a workflow task's stage, else
--- nil). `criteria` is the acceptance criteria frozen with the task.
+-- nil; `run`: the workflow run the task walks, else nil — where it stands, who
+-- says done, and what the last judgment on its stage was). `criteria` is the
+-- acceptance criteria frozen with the task.
+--
+-- The run is what the pane reads to ask the person for their word (issue
+-- #341, ADR 0058): a `confirm` workflow's merge proposal is certified by its
+-- reviewer and finished by nobody until the person decides, and `decide` is
+-- how the app records that decision (`RecordWorkflowVerdict` as
+-- `judge: "person"`).
+--
+--   tasks.decide(run, verdict, reason)
+--                               the person's own judgment of the stage a run is
+--                               in: `advance` finishes the task, `loopBack`
+--                               asks the work for another round, `escalate`
+--                               leaves it undecided
 
 local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
@@ -35,6 +49,41 @@ export type Thread = {
 	added: number,
 }
 
+export type Run = {
+	id: string,
+	stage: string,
+	summary: string,
+	-- Who says done (ADR 0058): `confirm` waits for the person's own verdict
+	-- before the run enters `terminal`, `auto` takes the reviewer's.
+	mergeMode: string,
+	terminal: string,
+	nextStages: { string },
+	-- The judgment on the stage the run is in, while no move has spent it: a
+	-- reviewer's certification of the proposal, or the person's own earlier
+	-- word.
+	certification: Verdict?,
+	-- What the engine could not do and left on the run, when the step it waits
+	-- for is one only a person can take.
+	attention: Attention?,
+	-- The last forge write that landed a pull request: what the person opens
+	-- before deciding.
+	proposal: Proposal?,
+}
+
+export type Verdict = {
+	id: string,
+	verdict: string,
+	reason: string,
+	judge: string,
+	-- (The person's own word: a verdict written from no thread at all.)
+	person: boolean,
+	at: number,
+}
+
+export type Attention = { stage: string, reason: string, at: number }
+
+export type Proposal = { url: string, step: string, detail: string }
+
 export type Task = {
 	id: string,
 	bot: string,
@@ -44,6 +93,7 @@ export type Task = {
 	open: boolean,
 	workflow: string?,
 	stage: string?,
+	run: Run?,
 	criteria: { string },
 	threads: { Thread },
 	created: number,
@@ -94,6 +144,15 @@ function M.get(chat: string?, id: string?): Task?
 	return nil
 end
 
+-- The person's own word on what a task's run is waiting for (issue #341,
+-- ADR 0058): `RecordWorkflowVerdict` over the app's own connection, which the
+-- engine records as `judge: "person"` — the identity its `confirm` gate asks
+-- for, and the only one that finishes a `confirm` task. `reason` is what the
+-- ledger keeps as the person's words about it.
+function M.decide(run: string, verdict: string, reason: string): any
+	return ui.call("sessions.workflow_verdict", { run = run, verdict = verdict, reason = reason })
+end
+
 -- The tasks of `chat`, written as the engine would list them, for a fixture
 -- (or a gallery page) with no engine behind it.
 function M.seed(chat: string, list: { Task })
@@ -118,6 +177,20 @@ function M.follow(chat: string?, stamp: string)
 		return
 	end
 	asked[chat] = stamp
+	M.read(chat)
+end
+
+-- Read `chat`'s tasks now, whatever the stamp says: what a decision asks for
+-- once the engine has moved the run on the person's verdict (issue #341).
+function M.refresh(chat: string?)
+	M.read(chat)
+end
+
+-- The read itself: the tasks the conversation holds, newest first.
+function M.read(chat: string?)
+	if chat == nil or chat == "" then
+		return
+	end
 	-- (A host without the action — a fixture's, a test's — reads nothing: the
 	-- tab and the section stay empty rather than the page failing.)
 	local ok, promise = pcall(ui.call, "sessions.tasks", { chat = chat })
@@ -138,7 +211,7 @@ function M.follow(chat: string?, stamp: string)
 	end, function()
 		-- (A read that failed reads again when the conversation moves next:
 		-- what was already shown is not lost.)
-		if asked[chat] == stamp then
+		if asked[chat] == M.stamp(chat) then
 			asked[chat] = ""
 		end
 	end)

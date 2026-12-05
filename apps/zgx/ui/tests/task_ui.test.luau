@@ -520,3 +520,76 @@ test("a workflow's task with no criteria written keeps the section and its empty
 	expect(app:has("#panel-bot-info-task-threads")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+-- (The person's word on a `confirm` workflow (issue #341, ADR 0058): the run's
+-- last step is theirs, and the detail is where they take it — the proposal,
+-- what the reviewer certified, and one call per verdict.)
+test("a confirm run one move from its end asks the person to decide, with the proposal and the certification", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Ship the invoice import"')
+	app:frames(30)
+	-- The decision's own part of the detail, with the question it asks.
+	expect(app:has("#panel-bot-info-task-decide")).to_be(true)
+	expect(app:has("#panel-bot-info-task-decide-heading")).to_be(true)
+	expect(app:has('#panel-bot-info-task-decide >> ~"Your decision"')).to_be(true)
+	-- The proposal it is about, linked, with the reviewer's certification
+	-- beside it rather than in a place of its own.
+	expect(app:has("#panel-bot-info-task-proposal")).to_be(true)
+	expect(app:has('#panel-bot-info-task-proposal >> ~"/crcrworks/crosspond/pull/341"')).to_be(true)
+	expect(app:has("#panel-bot-info-task-certified")).to_be(true)
+	expect(app:has('#panel-bot-info-task-certified >> ~"The two criteria are met"')).to_be(true)
+	-- What the engine is waiting for, in its own words.
+	expect(app:has("#panel-bot-info-task-decide-why")).to_be(true)
+	expect(app:has('#panel-bot-info-task-decide-why >> ~"on the person\'s word"')).to_be(true)
+	-- Three decisions, and no more: done, another round, left undecided.
+	expect(app:has("#panel-bot-info-task-decide-advance")).to_be(true)
+	expect(app:has("#panel-bot-info-task-decide-loop")).to_be(true)
+	expect(app:has("#panel-bot-info-task-decide-escalate")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the person's decision is recorded as their own word, and the run finishes on it", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Ship the invoice import"')
+	app:frames(30)
+	-- (What they are deciding on, in their own words, or the ledger's when they
+	-- write none.)
+	app:click("#panel-bot-info-task-decide-advance")
+	app:frames(30)
+	expect(app:state("test_bot_pane_calls")).to_contain("decide:workflow-tk7:advance:")
+	-- The run moved on it: the task's stage is the terminal one and the
+	-- decision part is gone with the wait it answered.
+	expect((app:state("panel_bot_info_view") :: any).z1).to_be("task:tk7")
+	expect(app:has("#panel-bot-info-task")).to_be(true)
+	expect(app:has("#panel-bot-info-task-decide")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("another round and left undecided are different words, not the same button twice", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Ship the invoice import"')
+	app:frames(30)
+	app:click("#panel-bot-info-task-decide-loop")
+	app:frames(30)
+	expect(app:state("test_bot_pane_calls")).to_contain("decide:workflow-tk7:loopBack:")
+	expect(app:error()).to_be(nil)
+end)
+
+test("an uncertified confirm run has no decisions of its own to offer", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	-- (Walking the workflow at `review`: the merge proposal does not exist yet,
+	-- so there is nothing for the person to decide.)
+	app:click('role:button "Open task Fix the invoice import"')
+	app:frames(30)
+	expect(app:has("#panel-bot-info-task")).to_be(true)
+	expect(app:has("#panel-bot-info-task-decide")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

@@ -197,6 +197,54 @@ sessions.unlink_bot_project = function(bot: string, space: string): any
 	return answer(bot)
 end
 
+-- The person's own word on a run (`RecordWorkflowVerdict` over the app's
+-- connection, issue #341): noted (`decide:<run>:<verdict>:<reason>`), then the
+-- task's rows written as the engine would leave them — the verdict recorded
+-- on the run, and the run's stage moved where the template's transition says
+-- so. The engine's `confirm` gate is not played here: what a test reads is
+-- the call the panel made, not the ledger's rules. (The store's own function,
+-- as the writes above it are: the host action behind it is the engine's.)
+tasks.decide = function(run: string, verdict: string, reason: string): any
+	note(`decide:{run}:{verdict}:{reason}`)
+	local rows = {}
+	for _, t in tasks.of("z1") do
+		local row = table.clone(t)
+		local r = t.run
+		if r ~= nil and r.id == run then
+			local moved = table.clone(r)
+			moved.certification = {
+				id = `{r.id}-person`,
+				verdict = verdict,
+				reason = reason,
+				judge = "person",
+				person = true,
+				at = at,
+			}
+			-- (The template's own transitions: `advance` off the proposal's stage
+			-- finishes the run, `loopBack` sends it back to the fix stage, and an
+			-- `escalate` leaves it where it is.)
+			if verdict == "advance" then
+				moved.stage = r.terminal
+				moved.nextStages = {}
+			elseif verdict == "loopBack" then
+				moved.stage = "fix"
+				moved.nextStages = { "review" }
+			end
+			row.run = moved
+			row.stage = moved.stage
+		end
+		table.insert(rows, row)
+	end
+	tasks.seed("z1", rows)
+	local said = { stage = "", finished = verdict == "advance" }
+	for _, t in rows do
+		if t.run ~= nil and t.run.id == run then
+			said.stage = t.run.stage
+		end
+	end
+	return answer(said)
+end
+
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`), so the
 -- same panel beside each shows what each should.
 local at = os.time()
@@ -499,6 +547,20 @@ tasks.seed("z1", {
 		open = true,
 		workflow = "ship",
 		stage = "review",
+		-- (A `confirm` run whose proposal its reviewer certified (issue #341,
+		-- ADR 0058): the detail asks the person for their word, because the
+		-- engine will not take the last step without it.)
+		run = {
+			id = "workflow-tk1",
+			stage = "review",
+			summary = "review (ship)",
+			mergeMode = "confirm",
+			terminal = "done",
+			nextStages = { "merge-proposal" },
+			certification = nil,
+			attention = nil,
+			proposal = nil,
+		},
 		criteria = { "Imports the sample file", "Keeps the totals the same" },
 		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 }, { id = "btr1", chat = "k9r", added = at - 300 } },
 		created = at - 3600,
@@ -563,6 +625,47 @@ tasks.seed("z1", {
 		threads = {},
 		created = at - 600,
 		updated = at - 60,
+		closed = 0,
+	},
+	-- (A `confirm` run one move from its end, with its reviewer's certification
+	-- already recorded (issue #341, ADR 0058): the detail asks the person to
+	-- decide, shows the proposal and what the reviewer certified, and records
+	-- their word as `judge: "person"`.)
+	{
+		id = "tk7",
+		bot = "Ada",
+		chat = "z1",
+		title = "Ship the invoice import",
+		status = "inProgress",
+		open = true,
+		workflow = "ship",
+		stage = "merge-proposal",
+		run = {
+			id = "workflow-tk7",
+			stage = "merge-proposal",
+			summary = "merge-proposal (ship)",
+			mergeMode = "confirm",
+			terminal = "done",
+			nextStages = { "done" },
+			certification = {
+				id = "verdict-tk7",
+				verdict = "advance",
+				reason = "The two criteria are met and the import is covered by a test.",
+				judge = "reviewer",
+				person = false,
+				at = at - 240,
+			},
+			attention = {
+				stage = "merge-proposal",
+				reason = "the ship workflow is `confirm`: it moves into `done` on the person's word",
+				at = at - 180,
+			},
+			proposal = { url = "https://github.com/crcrworks/crosspond/pull/341", step = "publish-pr", detail = "opened the pull request" },
+		},
+		criteria = { "Imports the sample file", "Keeps the totals the same" },
+		threads = { { id = "k9", chat = "k9", added = at - 3600 }, { id = "btr7", chat = "k9r", added = at - 900 } },
+		created = at - 4000,
+		updated = at - 180,
 		closed = 0,
 	},
 })

@@ -3938,7 +3938,23 @@
         "criteria": "Acceptance criteria",
         "criteria_none": "None written.",
         "threads": "Threads",
-        "threads_none": "No thread yet."
+        "threads_none": "No thread yet.",
+        "decision": {
+          "title": "你的决定",
+          "ask": "审查者已认证这份提案。任务是否完成由你决定。",
+          "certified": "已认证",
+          "uncertified": "尚未认证：审查者还没有通过这个阶段。",
+          "proposal": "提案",
+          "reason": "记录备注",
+          "reason_hint": "可选：你据以决定的说明。",
+          "reason_advance": "本人确认工作已完成。",
+          "reason_loopBack": "本人要求再来一轮。",
+          "reason_escalate": "本人把决定留待以后。",
+          "done": "完成",
+          "another": "再来一轮",
+          "undecided": "暂不决定",
+          "failed": "决定未能记录"
+        }
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {

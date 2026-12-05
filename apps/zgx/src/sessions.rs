@@ -44,9 +44,18 @@
 //!                                  the chat moves (`ui/account/bot_threads`)
 //!   sessions.tasks({ chat })        the units of work the conversation holds
 //!                                  (`ListTasks`): each with its threads, its
-//!                                  status and a workflow task's stage; read
+//!                                  status, a workflow task's stage and the run
+//!                                  it walks — where the pane reads a `confirm`
+//!                                  workflow's merge proposal and asks the
+//!                                  person for their word (issue #341); read
 //!                                  again as the conversation moves
 //!                                  (`ui/account/tasks`)
+//!   sessions.workflow_verdict({ run, verdict, reason })
+//!                                  the person's own judgment of the stage a run
+//!                                  is in (`RecordWorkflowVerdict`, recorded as
+//!                                  `judge: "person"`): `advance` finishes the
+//!                                  task, `loopBack` asks for another round,
+//!                                  `escalate` leaves it undecided (ADR 0058)
 //!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
@@ -1179,6 +1188,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         .flatten()
                         .map(|c| Value::from(c.as_str().unwrap_or_default()))
                         .collect();
+                    // The run a workflow task walks (issue #341): where it
+                    // stands, who says done, and what the last judgment was —
+                    // what the detail reads to ask the person for their word on
+                    // a `confirm` workflow's merge proposal, instead of telling
+                    // them in prose that only the RPC can finish it.
+                    let run = task_run(&t["run"], &secs);
                     Value::record([
                         ("id", Value::from(t["taskId"].as_str().unwrap_or_default())),
                         ("bot", Value::from(t["botId"].as_str().unwrap_or_default())),
@@ -1190,6 +1205,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("stage", opt("stage")),
                         ("criteria", Value::List(criteria.into())),
                         ("threads", Value::List(threads.into())),
+                        ("run", run),
                         ("created", secs(&t["createdAt"])),
                         ("updated", secs(&t["updatedAt"])),
                         ("closed", secs(&t["closedAt"])),
@@ -1197,6 +1213,29 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 })
                 .collect();
             Ok(Value::record([("tasks", Value::List(tasks.into()))]))
+        }
+    });
+    // The person's word on what a task's run handded over (issue #341,
+    // ADR 0058): `RecordWorkflowVerdict` over the app's own connection, which
+    // the engine reads as the person's — no calling chat, so the row carries
+    // `judge: "person"` and no thread, which is the identity the `confirm`
+    // gate asks for. The step the app calls it with is the word the person
+    // gave: `advance` finishes the task, `loopBack` asks the work for another
+    // round, and `escalate` leaves the run undecided.
+    host.async_action("sessions.workflow_verdict", move |args| {
+        async move {
+            let run = args.field("run").map(text).unwrap_or_default();
+            let verdict = args.field("verdict").map(text).unwrap_or_default();
+            let reason = args.field("reason").map(text).unwrap_or_default();
+            if run.is_empty() {
+                return Err("a verdict names the run it is about".to_string());
+            }
+            let params = json!({ "run": run, "verdict": verdict, "reason": reason });
+            let answer = engine::get().call("RecordWorkflowVerdict", params).await?;
+            Ok(Value::record([
+                ("stage", Value::from(answer["run"]["stage"].as_str().unwrap_or_default())),
+                ("finished", Value::from(answer["run"]["finished"].as_bool().unwrap_or(false))),
+            ]))
         }
     });
     // The reply expectations this conversation is holding (`ListReply
@@ -2788,6 +2827,101 @@ pub(crate) fn rfc3339(secs: i64) -> String {
 
 /// A wait's age in one short word, as the conversation shows it beside the
 /// bot's name (`waiting for Pond's reply · 12m`).
+/// The run a workflow task walks, as the pane reads it (issue #341): where the
+/// run stands, who says the task is done, the last judgment recorded on the
+/// stage it is in, and what the last move's forge writes produced (the pull
+/// request's address is what the person opens before deciding).
+///
+/// The engine's own `workflow_view` is the source, and only the parts a person
+/// reads before giving the run their word are kept: the whole row carries the
+/// template, every artifact and every thread, which the detail does not draw.
+/// `Value::Nil` for a plain task, and for a run whose stage is already the
+/// terminal one — there is nothing to decide on a finished run.
+fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value) -> Value {
+    if !run.is_object() || run["finished"].as_bool().unwrap_or(false) {
+        return Value::Nil;
+    }
+    let words = |value: &serde_json::Value, key: &str| {
+        value[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Nil, Value::from)
+    };
+    let strings = |value: &serde_json::Value, key: &str| {
+        Value::List(
+            value[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.as_str())
+                .map(Value::from)
+                .collect::<Vec<Value>>()
+                .into(),
+        )
+    };
+    let verdict = |value: &serde_json::Value| {
+        if !value.is_object() {
+            return Value::Nil;
+        }
+        Value::record([
+            ("id", words(value, "id")),
+            ("verdict", words(value, "verdict")),
+            ("reason", words(value, "reason")),
+            // (`judge: "person"` with no thread is the person's own word; an
+            // agent's names the thread it was written from.)
+            ("judge", words(value, "judge")),
+            ("person", Value::from(value["thread"].is_null())),
+            ("at", secs(&value["at"])),
+        ])
+    };
+    // The proposal the person decides on: the last forge write that landed a
+    // pull request, whichever stage visit produced it.
+    let published = run["publications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["published"].as_bool().unwrap_or(false) && !row["url"].is_null())
+        .next_back()
+        .map(|row| {
+            Value::record([
+                ("url", words(row, "url")),
+                ("step", words(row, "step")),
+                ("detail", words(row, "detail")),
+            ])
+        })
+        .unwrap_or(Value::Nil);
+    let attention = &run["attention"];
+    Value::record([
+        ("id", words(run, "id")),
+        ("stage", words(run, "stage")),
+        ("summary", words(run, "summary")),
+        // Who says done (ADR 0058): `confirm` waits for the person's own word
+        // before the run enters its terminal stage, and `auto` takes the
+        // reviewer's.
+        ("mergeMode", words(&run["template"], "mergeMode")),
+        ("terminal", words(&run["template"], "terminal")),
+        ("nextStages", strings(run, "nextStages")),
+        // (The judgment on the stage the run is in, while no move spent it: the
+        // reviewer's certification of the merge proposal.)
+        ("certification", verdict(&run["unspentVerdict"])),
+        // (What the engine could not do and left on the run, when the step the
+        // run waits for is the person's.)
+        (
+            "attention",
+            if attention.is_object() {
+                Value::record([
+                    ("stage", words(attention, "stage")),
+                    ("reason", words(attention, "reason")),
+                    ("at", secs(&attention["at"])),
+                ])
+            } else {
+                Value::Nil
+            },
+        ),
+        ("proposal", published),
+    ])
+}
+
 fn waiting_words(minutes: i64) -> String {
     let minutes = minutes.max(0);
     match minutes {
@@ -2888,6 +3022,71 @@ mod tests {
         // one crates/notify builds. An older build's `zeron://` link is still
         // read, and never written.)
         assert_eq!(super::conversation_link("c 1/x", "abc"), "crosspond://open/chat/c%201%2Fx?workspace=abc");
+    }
+
+    /// A task's run, as the pane reads it before asking the person to decide
+    /// (issue #341, ADR 0058): the engine's `workflow_view` narrowed to what the
+    /// decision section draws — is it `confirm`, is the stage certified, is the
+    /// next declared move the terminal one, what is the forge's address, and
+    /// what is the engine waiting for — and nothing for a plain or finished
+    /// task.
+    #[test]
+    fn a_tasks_run_carries_what_the_decision_needs() {
+        use serde_json::json;
+        let at = |stamp: &str| unix_seconds(stamp).expect("a stamp") as f64;
+        let secs = |stamp: &serde_json::Value| {
+            Value::from(stamp.as_str().and_then(unix_seconds).map_or(0, |at| at) as f64)
+        };
+        let run = json!({
+            "id": "workflow-r1",
+            "stage": "merge-proposal",
+            "summary": "merge-proposal (development)",
+            "finished": false,
+            "template": { "mergeMode": "confirm", "terminal": "done" },
+            "nextStages": ["done"],
+            "unspentVerdict": {
+                "id": "verdict-1",
+                "verdict": "advance",
+                "reason": "the criteria are met",
+                "judge": "reviewer",
+                "thread": "chat-reviewer",
+                "at": "2026-12-06T10:00:00Z"
+            },
+            "attention": { "stage": "merge-proposal", "reason": "the person decides", "at": "2026-12-06T10:01:00Z" },
+            "publications": [
+                { "step": "post-review", "published": false, "url": null, "detail": "refused" },
+                { "step": "publish-pr", "published": true, "url": "https://example.test/pull/1", "detail": "opened" }
+            ]
+        });
+        let view = super::task_run(&run, &secs);
+        // (A certification: an agent's verdict names the thread it was written
+        // from, so it is not the person's own word; the proposal is the write
+        // that landed rather than the one the forge refused.)
+        let expected = json!({
+            "id": "workflow-r1",
+            "stage": "merge-proposal",
+            "summary": "merge-proposal (development)",
+            "mergeMode": "confirm",
+            "terminal": "done",
+            "nextStages": ["done"],
+            "certification": {
+                "id": "verdict-1",
+                "verdict": "advance",
+                "reason": "the criteria are met",
+                "judge": "reviewer",
+                "person": false,
+                "at": at("2026-12-06T10:00:00Z")
+            },
+            "attention": { "stage": "merge-proposal", "reason": "the person decides", "at": at("2026-12-06T10:01:00Z") },
+            "proposal": { "url": "https://example.test/pull/1", "step": "publish-pr", "detail": "opened" }
+        });
+        assert_eq!(view, Value::from_json(&expected.to_string()).expect("a record"));
+        // (A plain task, a finished run and no run at all draw nothing: there is
+        // no decision to offer.)
+        assert_eq!(super::task_run(&json!(null), &secs), Value::Nil);
+        let mut done = run.clone();
+        done["finished"] = json!(true);
+        assert_eq!(super::task_run(&done, &secs), Value::Nil);
     }
 
     /// The connection line says what production's pill says, a chat's

@@ -1089,6 +1089,19 @@ person.
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.
+- **The person takes that word in the app** (issue #341). A `confirm` run whose
+  stage is certified and whose declared transition leads into its terminal stage
+  is one the pane's task detail asks about: it shows the proposal (the pull
+  request the last publication landed, linked), what the reviewer certified, the
+  engine's own words for the wait, and one button per verdict — `advance`
+  (done), `loopBack` (another round) and `escalate` (left undecided). Each calls
+  `sessions.workflow_verdict`, which is `RecordWorkflowVerdict` over the app's
+  connection: no calling chat, so the row carries no thread and is the person's
+  by construction, and the engine's declared transitions take it from there.
+  `sessions.tasks` carries each task's run (its stage, `mergeMode`, `terminal`,
+  `nextStages`, the unspent judgment, any attention, and the published
+  proposal) so the detail draws all of it from the ledger rather than deciding
+  from prose.
 - **The engine takes the declared transition** (ADR 0060, issue #301). The
   template declares `transitions: [{from, on, to, edge?}]` with three triggers —
   `deliverables` (the stage handed over everything its contract produces),

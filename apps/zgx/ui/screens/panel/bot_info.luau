@@ -43,6 +43,7 @@ local mcp = require("@account/mcp")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
+local Links = require("@ds/links")
 
 local M = {}
 
@@ -1347,6 +1348,243 @@ local function threads_of(t: TasksStore.Task): { BotThreadsStore.Thread }
 	return out
 end
 
+-- Whether a run is the person's to finish (issue #341, ADR 0058): a
+-- `confirm` workflow whose stage is certified and that is one move from its
+-- terminal stage — the reviewer said the proposal is ready, and the engine
+-- will not take the last step until a verdict the person recorded is on it.
+local function awaiting_person(r: TasksStore.Run?): boolean
+	if r == nil or r.mergeMode ~= "confirm" then
+		return false
+	end
+	local finished = false
+	for _, stage in r.nextStages do
+		if stage == r.terminal then
+			finished = true
+		end
+	end
+	if not finished then
+		return false
+	end
+	-- (Certified: the reviewer's `advance` on this stage. An `escalate` is a
+	-- question the reviewer put to the person too, and it is shown beside this
+	-- — it just is not a certification.)
+	local c = r.certification
+	return c ~= nil and c.verdict == "advance"
+end
+
+-- What the reviewer certified, in its own words, over the decisions: a
+-- `confirm` run's proposal is not the person's to read cold — the judgment
+-- that read it stands beside the buttons.
+local function certification(r: TasksStore.Run): Node
+	local c = (r.certification :: TasksStore.Verdict)
+	return ui.column {
+		id = "panel-bot-info-task-certified",
+		w_full = true,
+		gap = "$zeron.space.hair",
+		py = "$space.1",
+		ui.row {
+			w_full = true,
+			gap = "$zeron.space.tight",
+			items = "center",
+			badge.Badge { locale.s("panel.bot_info.task.decision.certified"), tone = "neutral", size = "sm", shape = "pill" },
+			ui.show(function(): boolean
+				return at_word(c.at) ~= nil
+			end, ui.text {
+				function(): string
+					return at_word(c.at) or ""
+				end,
+				shrink = 0,
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
+		},
+		ui.text {
+			c.reason,
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.secondary",
+		},
+	}
+end
+
+-- A `confirm` run's merge proposal and the person's decisions (issue #341,
+-- ADR 0058): the proposal itself, the reviewer's certification of it, what the
+-- engine is waiting for, and one button per verdict — the same three the
+-- ledger records, `advance` (the work is done), `loopBack` (another round) and
+-- `escalate` (left undecided). Each records `RecordWorkflowVerdict` from the
+-- app, which the engine reads as `judge: "person"`: the reviewer's verdict
+-- certifies the work, and only this one finishes it.
+local function decision(chat: string?, r: TasksStore.Run): Node
+	-- What the person is typing about their decision, per run: the verdict, and
+	-- the words the ledger keeps with it.
+	local typed = ui.use_state("")
+	local busy = ui.use_state("")
+	local failed = ui.use_state("")
+	local function choose(verdict: string)
+		if busy:peek() ~= "" then
+			return
+		end
+		local reason = (string.gsub(typed:peek(), "^%s*(.-)%s*$", "%1"))
+		if reason == "" then
+			reason = locale.s(`panel.bot_info.task.decision.reason_{verdict}`)
+		end
+		busy:set(verdict)
+		failed:set("")
+		TasksStore.decide(r.id, verdict, reason :: string):after(function()
+			busy:set("")
+			typed:set("")
+			-- (The run moved on the person's word: the list is read again rather
+			-- than waiting for the conversation's own stamp, so the detail says
+			-- where the task stands now.)
+			TasksStore.refresh(chat)
+		end, function(err: any)
+			busy:set("")
+			local why = if type(err) == "table" and type(err.message) == "string" then err.message else ""
+			failed:set(if why == "" then locale.s("panel.bot_info.task.decision.failed") else why)
+		end)
+	end
+	local proposal = r.proposal
+	local attention = r.attention
+	return ui.column {
+		id = "panel-bot-info-task-decide",
+		w_full = true,
+		gap = "$zeron.space.hair",
+		heading("panel-bot-info-task-decide-heading", locale.s("panel.bot_info.task.decision.title")),
+		ui.column {
+			w_full = true,
+			gap = "$space.1",
+			px = CARD_PAD,
+			pb = "$space.2",
+			ui.text {
+				locale.s("panel.bot_info.task.decision.ask"),
+				w_full = true,
+				wrap = true,
+				text_size = SUB,
+				color = "$text.tertiary",
+			},
+			-- (The proposal: the pull request the run published, linked so a
+			-- click opens it — the person decides on what the forge holds, not
+			-- on a summary of it.)
+			ui.show(function(): boolean
+				return proposal ~= nil
+			end, ui.row {
+				id = "panel-bot-info-task-proposal",
+				w_full = true,
+				gap = "$zeron.space.tight",
+				items = "center",
+				py = "$space.1",
+				cursor = "pointer",
+				on_click = function()
+					local p = r.proposal
+					if p then
+						Links.open(p.url)
+					end
+				end,
+				ui.text {
+					locale.s("panel.bot_info.task.decision.proposal"),
+					shrink = 0,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.text {
+					function(): string
+						local p = r.proposal
+						return if p then (string.match(p.url, "^https?://[^/]+(/.*)$") or p.url) else ""
+					end,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = SUB,
+					color = "$accent",
+				},
+			}),
+			certification(r),
+			-- (What the engine could not do, in its own words: the gate it is
+			-- waiting on, so the buttons are read as the answer to it.)
+			ui.show(function(): boolean
+				return attention ~= nil
+			end, ui.text {
+				function(): string
+					local a = r.attention
+					return if a then a.reason else ""
+				end,
+				id = "panel-bot-info-task-decide-why",
+				w_full = true,
+				wrap = true,
+				py = "$space.1",
+				text_size = SUB,
+				color = "$text.secondary",
+			}),
+			ui.div {
+				id = "panel-bot-info-task-decide-reason",
+				w_full = true,
+				ds.TextField {
+					value = typed,
+					label = locale.t("panel.bot_info.task.decision.reason"),
+					placeholder = locale.t("panel.bot_info.task.decision.reason_hint"),
+					size = "sm",
+				},
+			},
+			ui.show(function(): boolean
+				return failed:get() ~= ""
+			end, ui.text {
+				function(): string
+					return failed:get()
+				end,
+				id = "panel-bot-info-task-decide-failed",
+				w_full = true,
+				wrap = true,
+				py = "$space.1",
+				text_size = SUB,
+				color = "$zeron.status.failed",
+			}),
+			ui.row {
+				w_full = true,
+				gap = "$space.1",
+				flex_wrap = true,
+				py = "$space.1",
+				ds.Button {
+					id = "panel-bot-info-task-decide-advance",
+					locale.t("panel.bot_info.task.decision.done"),
+					tone = "primary",
+					size = "sm",
+					busy = function(): boolean
+						return busy:get() == "advance"
+					end,
+					on_click = function()
+						choose("advance")
+					end,
+				},
+				ds.Button {
+					id = "panel-bot-info-task-decide-loop",
+					locale.t("panel.bot_info.task.decision.another"),
+					tone = "secondary",
+					size = "sm",
+					busy = function(): boolean
+						return busy:get() == "loopBack"
+					end,
+					on_click = function()
+						choose("loopBack")
+					end,
+				},
+				ds.Button {
+					id = "panel-bot-info-task-decide-escalate",
+					locale.t("panel.bot_info.task.decision.undecided"),
+					tone = "ghost",
+					size = "sm",
+					busy = function(): boolean
+						return busy:get() == "escalate"
+					end,
+					on_click = function()
+						choose("escalate")
+					end,
+				},
+			},
+		},
+	}
+end
+
 export type Props = {
 	chat: () -> string?,
 	-- Whether the pane shows (a closed panel builds nothing that calls).
@@ -2249,6 +2487,17 @@ function M.Pane(props: Props): Node
 					if #criteria > 0 then ui.column { w_full = true, px = CARD_PAD, pb = "$space.2", table.unpack(rows) } else nil,
 					rule(),
 				}),
+				ui.show(function(): boolean
+					local n = found:get()
+					return n ~= nil and n.run ~= nil and awaiting_person(n.run)
+				end, ui.component(function(): Node
+					local n = found:get()
+					if n == nil or n.run == nil then
+						return ui.div {}
+					end
+					return decision(chat:peek(), n.run)
+				end)),
+				rule(),
 				heading("panel-bot-info-task-threads", locale.s("panel.bot_info.task.threads"), function(): string
 					return tostring(#threads:get())
 				end),
