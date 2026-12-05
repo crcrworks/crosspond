@@ -13,6 +13,8 @@
 --                                after a write)
 --   subbots.load_bot(bot)        read the rows `bot` may run, its `worker`
 --                                first (the bot's own pane, #316)
+--   subbots.bot_request(bot)     that listing as one call (a fixture may stand
+--                                in for it, as it does for `roles_request`)
 --   subbots.worker(bot)          that bot's `worker` row, nil before it is read
 --   subbots.of_bot(bot)          the rows `bot` may run: its own, then the
 --                                shared ones — the `worker` is not among them,
@@ -175,13 +177,21 @@ end
 -- worker here. Kept per bot, apart from the account's rows.
 M.bot_now = ui.shared("subbots.bot_registry", {} :: { [string]: Now })
 
+-- One bot's listing, as one call: a module function rather than a bare
+-- `ui.call` so a fixture or a test can stand in for the engine's answer — the
+-- same seam `roles_request` is (an app's `ui.actions` handler cannot answer
+-- with a value; a function can).
+function M.bot_request(bot: string): any
+	return ui.call("subbots.list", { bot = bot })
+end
+
 -- Read the rows `bot` may run — its `worker` first. The pane's first look, and
 -- what follows a write to its worker.
 function M.load_bot(bot: string?)
 	if bot == nil or bot == "" then
 		return
 	end
-	local ok, promise = pcall(ui.call, "subbots.list", { bot = bot })
+	local ok, promise = pcall(M.bot_request, bot)
 	if not ok then
 		return
 	end
@@ -196,7 +206,11 @@ function M.worker(bot: string?): Subbot?
 	if bot == nil or bot == "" then
 		return nil
 	end
-	for _, s in (M.bot_now:get()[bot] or {}) do
+	-- (The bot's listing is kept as the account's is — `{ state, rows }` — so the
+	-- rows are the record's, not its fields: reading the record itself finds no
+	-- row, and a worker configured in its pane would never show (#371).)
+	local found = M.bot_now:get()[bot]
+	for _, s in (if found then found.rows else {}) do
 		if s.worker then
 			return s
 		end
