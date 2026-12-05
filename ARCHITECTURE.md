@@ -567,10 +567,11 @@ to what a thread runs.
 **Saved bindings are lifted once** (issue #365, ADR 0046's amendment): the rows a
 workspace saved on each bot (`Bot.roles`, with its optional `template`) are read
 by `RegistryDoc::migrate_legacy_role_bindings` as the workspace opens. It no-ops
-once any account-level role row exists; otherwise it lifts the template-less
-rows (the layer that actually answered a role) in bot-id order, first writer
-wins, and drops the per-template ones with a log line, since there is no level
-for them to land on. The old field stays on peers' rows and is read by nothing,
+once the account has written any role row — **a tombstone counts**, so clearing
+every binding does not re-lift the legacy ones on the next launch; otherwise it
+lifts the template-less rows (the layer that actually answered a role) in bot-id
+order, first writer wins, and drops the per-template ones with a log line, since
+there is no level for them to land on. The old field stays on peers' rows and is read by nothing,
 so an upgraded device neither rewrites another's rows nor resurrects what it
 dropped.
 

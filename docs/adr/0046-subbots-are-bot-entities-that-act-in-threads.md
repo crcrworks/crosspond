@@ -606,10 +606,16 @@ takes the ones with **no** template (the layer that actually answered a role
 before anyone bound one per workflow), in bot-id order, first writer wins, and
 writes them as the account's. Per-template rows have no level to land on and are
 dropped with a log line naming how many; their roles revert to the bot-wide
-answer the same fold lifted, or to the worker. Any account that already has a
-role row keeps it — the migration is a no-op then — and a second open does
-nothing. The old fields stay on peers' rows and are ignored, so an upgraded
-device neither rewrites another's rows nor resurrects what it dropped.
+answer the same fold lifted, or to the worker. Any account that has ever had a
+role row keeps what it has — **a tombstone counts** — so a person who clears
+every binding in Settings → Bots gets an empty account and stays empty: the bot
+rows still carry their old `roles` (nothing writes that field any more, so
+nothing clears it), and a guard reading only live rows would read the empty
+account as a fresh workspace and lift the legacy bindings back on every launch.
+The guard is "has this account written a role row", not "is one here now", and a
+second open does nothing. The old fields stay on peers' rows and are ignored, so
+an upgraded device neither rewrites another's rows nor resurrects what it
+dropped.
 
 **The spec of record follows the code.** `ARCHITECTURE.md` is this repository's
 description of what the engine does, so the same change was made there: the
