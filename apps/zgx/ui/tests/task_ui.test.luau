@@ -534,6 +534,9 @@ test("a confirm run one move from its end asks the person to decide, with the pr
 	expect(app:has("#panel-bot-info-task-decide")).to_be(true)
 	expect(app:has("#panel-bot-info-task-decide-heading")).to_be(true)
 	expect(app:has('#panel-bot-info-task-decide >> ~"Your decision"')).to_be(true)
+	-- (What is being asked: the reviewer certified it, so the question is
+	-- whether the work is done.)
+	expect(app:has('#panel-bot-info-task-decide-ask >> ~"Finishing the task is yours to say"')).to_be(true)
 	-- The proposal it is about, linked, with the reviewer's certification
 	-- beside it rather than in a place of its own.
 	expect(app:has("#panel-bot-info-task-proposal")).to_be(true)
@@ -566,6 +569,12 @@ test("the person's decision is recorded as their own word, and the run finishes 
 	expect((app:state("panel_bot_info_view") :: any).z1).to_be("task:tk7")
 	expect(app:has("#panel-bot-info-task")).to_be(true)
 	expect(app:has("#panel-bot-info-task-decide")).to_be(false)
+	-- (And the task is closed: `done` is the person's own word, so the card it
+	-- was listed in no longer calls it active work.)
+	expect(app:has('#panel-bot-info-task-card >> ~"Done"')).to_be(true)
+	app:click('role:button "Back to the bot"')
+	app:frames(30)
+	expect(app:has('role:button "Open task Ship the invoice import"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -591,5 +600,26 @@ test("an uncertified confirm run has no decisions of its own to offer", function
 	app:frames(30)
 	expect(app:has("#panel-bot-info-task")).to_be(true)
 	expect(app:has("#panel-bot-info-task-decide")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a reviewer's escalation is the person's to answer too, and escalate leaves it undecided", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Merge the ledger rewrite"')
+	app:frames(30)
+	-- (The same three answers: the reviewer asked, it did not decide — so the
+	-- question names that rather than saying it certified the work.)
+	expect(app:has("#panel-bot-info-task-decide")).to_be(true)
+	expect(app:has('#panel-bot-info-task-decide-ask >> ~"could not decide this proposal"')).to_be(true)
+	expect(app:has('#panel-bot-info-task-certified >> ~"Escalated to you"')).to_be(true)
+	expect(app:has('#panel-bot-info-task-certified >> ~"I cannot tell whether that is wanted"')).to_be(true)
+	app:click("#panel-bot-info-task-decide-escalate")
+	app:frames(30)
+	expect(app:state("test_bot_pane_calls")).to_contain("decide:workflow-tk8:escalate:")
+	-- (An `escalate` is not a move: the run stays at the proposal, and the
+	-- question is still there for the person to answer later.)
+	expect((app:state("panel_bot_info_view") :: any).z1).to_be("task:tk8")
 	expect(app:error()).to_be(nil)
 end)

@@ -222,13 +222,19 @@ tasks.decide = function(run: string, verdict: string, reason: string): any
 			}
 			-- (The template's own transitions: `advance` off the proposal's stage
 			-- finishes the run, `loopBack` sends it back to the fix stage, and an
-			-- `escalate` leaves it where it is.)
+			-- `escalate` leaves it where it is. A finished run closes its task,
+			-- as the host's own call does.)
 			if verdict == "advance" then
 				moved.stage = r.terminal
 				moved.nextStages = {}
+				moved.attention = nil
+				row.status = "done"
+				row.open = false
+				row.closed = os.time()
 			elseif verdict == "loopBack" then
 				moved.stage = "fix"
 				moved.nextStages = { "review" }
+				moved.attention = nil
 			end
 			row.run = moved
 			row.stage = moved.stage
@@ -666,6 +672,42 @@ tasks.seed("z1", {
 		threads = { { id = "k9", chat = "k9", added = at - 3600 }, { id = "btr7", chat = "k9r", added = at - 900 } },
 		created = at - 4000,
 		updated = at - 180,
+		closed = 0,
+	},
+	-- (The reviewer could not decide: it escalated the proposal to the person,
+	-- which is the same three buttons on the same stage — the question differs,
+	-- not the answer's shape.)
+	{
+		id = "tk8",
+		bot = "Ada",
+		chat = "z1",
+		title = "Merge the ledger rewrite",
+		status = "waitingUser",
+		open = true,
+		workflow = "ship",
+		stage = "merge-proposal",
+		run = {
+			id = "workflow-tk8",
+			stage = "merge-proposal",
+			summary = "merge-proposal (ship)",
+			mergeMode = "confirm",
+			terminal = "done",
+			nextStages = { "done" },
+			certification = {
+				id = "verdict-tk8",
+				verdict = "escalate",
+				reason = "The rename touches a public type and I cannot tell whether that is wanted.",
+				judge = "reviewer",
+				person = false,
+				at = at - 300,
+			},
+			attention = nil,
+			proposal = nil,
+		},
+		criteria = { "The ledger keeps its on-disk format" },
+		threads = {},
+		created = at - 8000,
+		updated = at - 300,
 		closed = 0,
 	},
 })

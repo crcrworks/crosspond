@@ -1365,11 +1365,11 @@ local function awaiting_person(r: TasksStore.Run?): boolean
 	if not finished then
 		return false
 	end
-	-- (Certified: the reviewer's `advance` on this stage. An `escalate` is a
-	-- question the reviewer put to the person too, and it is shown beside this
-	-- — it just is not a certification.)
+	-- (The reviewer's own word on this stage: its `advance` certifies the
+	-- proposal, and its `escalate` is the question it could not answer — both
+	-- are the person's to take, and both are shown.)
 	local c = r.certification
-	return c ~= nil and c.verdict == "advance"
+	return c ~= nil and (c.verdict == "advance" or c.verdict == "escalate")
 end
 
 -- What the reviewer certified, in its own words, over the decisions: a
@@ -1386,7 +1386,14 @@ local function certification(r: TasksStore.Run): Node
 			w_full = true,
 			gap = "$zeron.space.tight",
 			items = "center",
-			badge.Badge { locale.s("panel.bot_info.task.decision.certified"), tone = "neutral", size = "sm", shape = "pill" },
+			badge.Badge {
+				locale.s(if c.verdict == "escalate"
+					then "panel.bot_info.task.decision.escalated"
+					else "panel.bot_info.task.decision.certified"),
+				tone = "neutral",
+				size = "sm",
+				shape = "pill",
+			},
 			ui.show(function(): boolean
 				return at_word(c.at) ~= nil
 			end, ui.text {
@@ -1457,7 +1464,13 @@ local function decision(chat: string?, r: TasksStore.Run): Node
 			px = CARD_PAD,
 			pb = "$space.2",
 			ui.text {
-				locale.s("panel.bot_info.task.decision.ask"),
+				-- (The question differs: a certification asks the person to say
+				-- the work is done, an escalation hands them a decision the
+				-- reviewer could not take.)
+				locale.s(if r.certification ~= nil and r.certification.verdict == "escalate"
+					then "panel.bot_info.task.decision.ask_escalated"
+					else "panel.bot_info.task.decision.ask"),
+				id = "panel-bot-info-task-decide-ask",
 				w_full = true,
 				wrap = true,
 				text_size = SUB,
@@ -2420,7 +2433,15 @@ function M.Pane(props: Props): Node
 						w_full = true,
 						gap = "$zeron.space.tight",
 						items = "center",
-						badge.Badge { task_word(now), tone = task_tone(now), size = "sm", shape = "pill" },
+						badge.Badge {
+							function(): string
+								local n = found:get()
+								return if n then task_word(n) else ""
+							end,
+							tone = task_tone(now),
+							size = "sm",
+							shape = "pill",
+						},
 						ui.show(function(): boolean
 							return at_word(now.updated) ~= nil
 						end, ui.text {

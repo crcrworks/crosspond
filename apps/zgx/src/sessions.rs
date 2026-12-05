@@ -1215,13 +1215,17 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             Ok(Value::record([("tasks", Value::List(tasks.into()))]))
         }
     });
-    // The person's word on what a task's run handded over (issue #341,
+    // The person's word on what a task's run handed over (issue #341,
     // ADR 0058): `RecordWorkflowVerdict` over the app's own connection, which
     // the engine reads as the person's — no calling chat, so the row carries
     // `judge: "person"` and no thread, which is the identity the `confirm`
     // gate asks for. The step the app calls it with is the word the person
     // gave: `advance` finishes the task, `loopBack` asks the work for another
     // round, and `escalate` leaves the run undecided.
+    //
+    // A verdict that ended the run closes the task it belongs to: `done` is
+    // the person saying so, and the container is what the pane's lists and the
+    // composer's chip read.
     host.async_action("sessions.workflow_verdict", move |args| {
         async move {
             let run = args.field("run").map(text).unwrap_or_default();
@@ -1232,9 +1236,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             let params = json!({ "run": run, "verdict": verdict, "reason": reason });
             let answer = engine::get().call("RecordWorkflowVerdict", params).await?;
+            let finished = answer["run"]["finished"].as_bool().unwrap_or(false);
+            if finished
+                && let Some(task) = answer["run"]["taskId"].as_str().filter(|task| !task.is_empty())
+                && let Err(error) = engine::get()
+                    .call("SetTaskStatus", json!({ "task": task, "status": "done" }))
+                    .await
+            {
+                // (The verdict is on the run either way: the ledger is the
+                // record, the status is what the app draws.)
+                eprintln!(
+                    "zeron-zgx: sessions: the finished run's task {task} was not closed: {error}"
+                );
+            }
             Ok(Value::record([
                 ("stage", Value::from(answer["run"]["stage"].as_str().unwrap_or_default())),
-                ("finished", Value::from(answer["run"]["finished"].as_bool().unwrap_or(false))),
+                ("finished", Value::from(finished)),
             ]))
         }
     });

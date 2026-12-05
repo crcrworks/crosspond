@@ -3912,7 +3912,9 @@
         "decision": {
           "title": "Your decision",
           "ask": "The reviewer certified this proposal. Finishing the task is yours to say.",
+          "ask_escalated": "The reviewer could not decide this proposal and left it to you.",
           "certified": "Certified",
+          "escalated": "Escalated to you",
           "uncertified": "Not certified yet: the reviewer has not passed this stage.",
           "proposal": "Proposal",
           "reason": "Words for the ledger",

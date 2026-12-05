@@ -3942,7 +3942,9 @@
         "decision": {
           "title": "你的决定",
           "ask": "审查者已认证这份提案。任务是否完成由你决定。",
+          "ask_escalated": "审查者无法决定这份提案，把它交给了你。",
           "certified": "已认证",
+          "escalated": "已上报给你",
           "uncertified": "尚未认证：审查者还没有通过这个阶段。",
           "proposal": "提案",
           "reason": "记录备注",
