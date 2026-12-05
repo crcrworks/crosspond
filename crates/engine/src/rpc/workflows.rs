@@ -2681,8 +2681,7 @@ fn exception_brief(run: &WorkflowRun, reason: &str) -> String {
 fn person_brief(run: &WorkflowRun, reason: &str) -> String {
     let mut prompt = format!(
         "Workflow run {} (`{}` workflow) is waiting for the person's decision in stage `{}` \
-         (visit {}).
-\n{reason}\n\n",
+         (visit {}).\n\n{reason}\n\n",
         run.id,
         run.workflow,
         run.stage,
