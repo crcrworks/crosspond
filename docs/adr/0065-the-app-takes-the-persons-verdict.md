@@ -1,4 +1,4 @@
-# ADR 0064: The person's verdict is taken in the app, on the task's own detail
+# ADR 0065: The person's verdict is taken in the app, on the task's own detail
 
 - Status: Accepted (implemented: `sessions.tasks` carrying a task's run,
   `sessions.workflow_verdict`, the decision section of the task detail,
@@ -40,7 +40,18 @@ same failure ADR 0058 was written to end, moved one step later.
    round), `escalate` (left undecided). The three are the ledger's three, not a
    menu of the app's own: what the engine accepts is what the buttons say.
 
-3. **The write is the person's by construction.** The panel calls
+3. **The person's word and the reviewer's are read apart.** The engine's
+   `unspentVerdict` is whichever judgment on the stage is newest, and after the
+   person's own `escalate` that is theirs — a verdict with no thread, which no
+   move spends because an escalate asks for none. The app therefore reads the
+   run's `verdicts` (with the `history` that spends them) and splits them:
+   `certification` is the newest unspent verdict written from a thread, and
+   `decision` is the newest unspent one written from none. The section draws the
+   reviewer's certification as a certification and the person's own earlier word
+   as theirs ("You left it undecided"), so a person's escalation is never
+   attributed to the reviewer.
+
+4. **The write is the person's by construction.** The panel calls
    `sessions.workflow_verdict`, a host action that makes
    `RecordWorkflowVerdict` over the app's own connection — no calling chat. The
    engine's reader therefore records the row with `judge: "person"` and no
@@ -51,15 +62,16 @@ same failure ADR 0058 was written to end, moved one step later.
    no reason is refused by the ledger, and a button that silently fails is worse
    than a default sentence.
 
-4. **The run comes with the task.** `sessions.tasks` (`ListTasks`) now carries
+5. **The run comes with the task.** `sessions.tasks` (`ListTasks`) now carries
    each task's `run`, narrowed to what the detail draws: `id`, `stage`,
-   `summary`, `mergeMode`, `terminal`, `nextStages`, `unspentVerdict` as the
-   certification, `attention`, and the published proposal. The detail reads the
+   `summary`, `mergeMode`, `terminal`, `nextStages`, the moves the template
+   declares (`decisions`), the reviewer's unspent judgment as `certification`
+   and the person's as `decision`, `attention`, and the published proposal. The detail reads the
    ledger's own rows rather than inferring the wait from prose, and the pane
    re-reads the conversation's tasks when a decision lands, so the stage it
    shows is the stage the engine moved the run into.
 
-5. **The buttons are the answer, not the merge.** `advance` records the
+6. **The buttons are the answer, not the merge.** `advance` records the
    person's word that the work is done and the engine takes the declared
    `merge-done` step; nothing here merges a pull request, and the ledger keeps
    the proposal's address rather than a merge commit (ADR 0058 §5 stands).
