@@ -425,13 +425,14 @@ content stands in from its edge under the group's hairline: profile, projects
 go, a pick of the rest, and **New project…**, which opens the new-project
 palette for this bot so a folder is added and linked in one pass, issue #305),
 model
-(the bot's binding, then the roles its workflow threads run — the Roles rows
-below), MCP servers, skills (the agent's own
+(the bot's binding, then the worker's model its threads run when no role says
+otherwise — **Bot** and **Worker**, issue #365), MCP servers, skills (the agent's own
 list for this conversation, through `chat.invocations`), memory and
 automations — and the gear or the back control returns. The profile's name is
 a field (`RenameBot`); the model group's binding picker and effort write
-`SetBotBinding`. A thread's model is the subbot it was started as, so the group
-has no thread rows to read beside the roles — the thread default and the
+`SetBotBinding`, and its worker's picker writes `ConfigureSubbot` on that
+`worker` row. A thread's model is the subbot it was started as, so the group has
+no thread rows to read beside its two models — the thread default and the
 purpose labels are gone (issue #243, ADR 0054) and the catalog is edited on the
 Bots page below. Narrow first: every value wraps
 under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
