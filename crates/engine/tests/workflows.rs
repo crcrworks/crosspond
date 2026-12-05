@@ -4289,3 +4289,240 @@ async fn a_plain_chat_is_told_where_a_workflow_lives_and_starts_none() {
         "a refused start opened a run nothing in this chat could move"
     );
 }
+
+/// Issue #353: a step only the person can take wakes the conversation that
+/// started the work, not the worker thread. In the #349 dogfooding the reviewer
+/// certified `merge-proposal`, the run stopped for the person's word in
+/// `mergeMode: confirm`, and the wake landed in the `implement` thread — which
+/// ran a turn and stopped, while the bot the person actually talks to heard
+/// nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let worker = rig.tools_as(&worker_chat, None);
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let review_chat = run
+        .threads
+        .iter()
+        .find(|thread| thread.role == "reviewer")
+        .map(|thread| thread.chat_id.clone())
+        .expect("the engine opened the reviewer's thread");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &worker,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    rig.wait_for("the merge-proposal brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("into stage `merge-proposal` (visit 1)"))
+    })
+    .await;
+
+    // The reviewer certifies the proposal; the run cannot move into `done`
+    // because the person has not spoken. The wait is the person's, so the wake
+    // is the conversation's — with the verdict that brought the run there and
+    // the pull request it is about.
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(certified["run"]["stage"], "merge-proposal", "{certified}");
+    assert_eq!(certified["transition"]["wokeChat"], true, "{certified}");
+    assert_eq!(
+        certified["transition"]["wokePerson"], true,
+        "the conversation that started the work is the one woken: {certified}"
+    );
+    rig.wait_for("the person's wake", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("waiting for the person's decision"))
+    })
+    .await;
+    let (prompt, env) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("waiting for the person's decision"))
+        .expect("the conversation's wake");
+    assert_eq!(
+        env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str),
+        Some(chat.as_str()),
+        "the wake landed in the conversation the person talks to: {env:?}"
+    );
+    assert!(
+        env.get(zeron_proto::McpServer::BOT_ID_ENV).is_some(),
+        "it is the bot's own conversation, not a thread of it: {env:?}"
+    );
+    assert!(
+        prompt.contains("waiting for the person's decision"),
+        "the bot the person talks to is told what is waiting: {prompt}"
+    );
+    assert!(
+        prompt.contains("the proposal matches what was reviewed"),
+        "the verdict travels with the wake: {prompt}"
+    );
+    assert!(
+        prompt.contains("https://github.com/acme/zeron/pull/1"),
+        "and the work's place: {prompt}"
+    );
+    assert!(
+        prompt.contains("no advance of yours will move it"),
+        "the bot is told the decision is not its own: {prompt}"
+    );
+    // The worker thread is not woken about a decision it cannot take: its own
+    // exception brief is for the steps it can still make.
+    assert!(
+        !rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("This is the exception path")),
+        "the worker was asked for the person's word: {:?}",
+        rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
+    );
+
+    // The person decides, from the app: the run finishes, and no thread is
+    // handed the decision again.
+    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
+    assert_eq!(rig.store().get(&run_id).expect("the run").stage, "done");
+}
+
+/// The other half of issue #353: a step the worker *can* take still wakes the
+/// worker. A `loopBack` walks the run into `fix`, which is the worker's stage,
+/// and an escalated verdict is not the worker's question — it is the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let worker = rig.tools_as(&worker_chat, None);
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let review_chat = run
+        .threads
+        .iter()
+        .find(|thread| thread.role == "reviewer")
+        .map(|thread| thread.chat_id.clone())
+        .expect("the engine opened the reviewer's thread");
+    let review = review_tools(&rig, &review_chat, &run_id);
+
+    // A `loopBack` is a round of work, and the round is the worker's: the fix
+    // brief lands in the thread that does the work.
+    let sent_back = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "the refusal does not say why" }),
+    )
+    .await;
+    assert_eq!(sent_back["run"]["stage"], "fix", "{sent_back}");
+    assert_eq!(sent_back["transition"]["wokeChat"], true, "{sent_back}");
+    assert_eq!(
+        sent_back["transition"]["wokePerson"], false,
+        "a round of work is the worker's: {sent_back}"
+    );
+    rig.wait_for("the fix brief in the worker", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            prompt.contains("into stage `fix` (visit 1)")
+                && env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str)
+                    == Some(worker_chat.as_str())
+        })
+    })
+    .await;
+
+    // The fix hands over again, the reviewer cannot judge it: the question is
+    // the person's, and the conversation is told.
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "the refusal names the reason now." }),
+    )
+    .await;
+    let escalated = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "escalate", "reason": "the criteria contradict each other" }),
+    )
+    .await;
+    assert_eq!(escalated["run"]["stage"], "review", "{escalated}");
+    assert_eq!(escalated["transition"]["wokeChat"], true, "{escalated}");
+    assert_eq!(escalated["transition"]["wokePerson"], true, "{escalated}");
+    rig.wait_for("the person's question", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            prompt.contains("the reviewer of stage `review` escalated")
+                && env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str)
+                    == Some(chat.as_str())
+        })
+    })
+    .await;
+    assert!(
+        !rig.runs().iter().any(|(prompt, _)| prompt
+            .contains("This is the exception path")
+            && prompt.contains("escalated")),
+        "the escalation was not also handed to the worker: {:?}",
+        rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
+    );
+}

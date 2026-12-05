@@ -2545,6 +2545,50 @@ impl WorkflowStore {
         Ok(Self::check_move(&given, to, clean_edge(edge)).is_ok())
     }
 
+    /// Whether a step the engine could not take is one only a person can take
+    /// (issue #353), which is what decides who hears about it: a `confirm`
+    /// workflow's last move, an exhausted loop, or a judgment that escalated.
+    ///
+    /// Everything else a refusal can be — a deliverable still owed, a fan-out
+    /// to join, a stage the template does not declare — is the run's own thread's
+    /// to answer. The answer is read from the ledger, so the wake and the record
+    /// name the same fact rather than two callers guessing differently.
+    pub fn awaits_the_person(
+        &self,
+        id: &str,
+        to: Option<&str>,
+        edge: Option<&str>,
+    ) -> Result<bool, String> {
+        let run = self
+            .get(id)
+            .ok_or_else(|| format!("no such workflow run: {id}"))?;
+        let template = template_of(&run);
+        // A judgment that escalated is the person's question, and the run stays
+        // where it is until they answer it.
+        if run
+            .unspent_verdict(&run.stage)
+            .is_some_and(|verdict| !verdict.verdict.allows_a_move())
+        {
+            return Ok(true);
+        }
+        if let Some(to) = to.map(str::trim).filter(|to| !to.is_empty()) {
+            // The last move's `confirm` gate (ADR 0058): the reviewer certifies
+            // the work, and finishing it is the person's word.
+            if self.awaiting_person(id, to, edge).unwrap_or(false) {
+                return Ok(true);
+            }
+            // An exhausted loop asks what to do instead of another round —
+            // that answer is not the worker's either.
+            if let Some(edge) = clean_edge(edge)
+                && let Some(limit) = template.loop_limit(&edge)
+                && run.loop_count(&edge) >= limit
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Write down that the run's own chat was woken about an exception (issue
     /// #301): the row is durable, so a restart does not say the same thing
     /// twice and a reader can see the run is waiting on somebody rather than
