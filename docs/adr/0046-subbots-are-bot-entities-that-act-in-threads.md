@@ -603,3 +603,12 @@ answer the same fold lifted, or to the worker. Any account that already has a
 role row keeps it — the migration is a no-op then — and a second open does
 nothing. The old fields stay on peers' rows and are ignored, so an upgraded
 device neither rewrites another's rows nor resurrects what it dropped.
+
+**The spec of record follows the code.** `ARCHITECTURE.md` is this repository's
+description of what the engine does, so the same change was made there: the
+section that had the binding on the bot's row (`Bot.roles`), the three-step
+resolution and the pane's per-template sections with an **Every workflow**
+fallback now describes one account-wide binding per role, `SetRoleBinding` /
+`ListRoleBindings`, the Workflow-roles section in Settings → Bots, the pane's two
+models, and the lift-once migration. A spec that still prescribed a removed
+layer would be the one place a contributor is told to rebuild it.
