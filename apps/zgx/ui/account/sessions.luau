@@ -289,25 +289,39 @@ function M.subbots(rows: { [string]: SubbotName })
 	subbot_names:set(rows)
 end
 
+-- The `worker` a bot's threads run when they name no other subbot (ADR 0046):
+-- every bot has it, it cannot be removed, and it is the bot's own identity.
+-- The engine says a thread runs it by the worker's id, `<botId>:worker`.
+M.WORKER_SUFFIX = ":worker"
+
 -- The subbot `id`, as a speaker: a thread that runs as it says so, its own
--- avatar seeded by its id (ds/speaker_card). `fallback` is the speaker a row
--- gets when the subbot is not known here — a row written by another device
--- whose subbots have not synced yet, or one since retired — so the card keeps
--- the bot's name rather than reading as "A bot".
+-- avatar seeded by its id (ds/speaker_card).
+--
+-- `fallback` is the speaker a row gets when the subbot is not known here — a
+-- row written by another device whose subbots have not synced yet, or one
+-- since retired — so the card still names who the work answers to rather than
+-- reading as "A bot". A **worker** is the one identity that never needs a row
+-- to be read: every bot has it by definition (ADR 0046 §2), so `<botId>:worker`
+-- is named `worker` at once, without waiting for its (usually absent) row.
 function M.subbot_speaker(id: string?, fallback: Speaker?): Speaker?
 	if not id or id == "" then
 		return fallback
 	end
 	local known = if subbot_names then subbot_names:get()[id] else nil
-	if known == nil or known.name == "" then
-		return fallback
+	if known ~= nil and known.name ~= "" then
+		return { kind = "bot", id = known.id, name = known.name }
 	end
-	return { kind = "bot", id = known.id, name = known.name }
+	if string.sub(id, -#M.WORKER_SUFFIX) == M.WORKER_SUFFIX then
+		return { kind = "bot", id = id, name = "worker" }
+	end
+	return fallback
 end
 
--- The speaker of a chat's own words (issue #385): the subbot it runs as when
--- it names one, else the bot whose chat it is. `nil` for a chat of nobody's —
--- the person's own, where no row is a speaker's.
+-- The speaker of a chat's own words (issue #385): the subbot it runs as —
+-- `implementer`, `reviewer`, `worker` — when it is a thread of one, else the
+-- bot whose chat it is. A thread that names no subbot runs its bot's `worker`,
+-- and says so; the bot's own conversations and a side chat are the bot
+-- speaking, and keep its name.
 function M.chat_speaker(bot: string?, subbot: string?): Speaker?
 	local fallback = M.bot_speaker(bot)
 	if subbot == nil or subbot == "" then

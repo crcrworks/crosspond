@@ -742,16 +742,50 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         // person talks to it in, "thread" for a worker it started. Issue
         // #180: a chat's workers nest under the chat here.)
         ("bot_kind", opt(c["botChatKind"].as_str())),
-        // Which identity the thread runs as (ADR 0046), when it is one more
-        // specific than its bot's implicit `worker`: a thread's transcript
-        // names that over the words (issue #385). Absent everywhere else.
-        ("subbot", opt(c["subbotId"].as_str())),
+        // Which identity the thread runs as (ADR 0046): a thread's words are
+        // named by it, never only by the bot it answers to (issue #385). A row
+        // that names no subbot is its bot's implicit `worker` — which every
+        // thread was before subbots existed — so the identity is spelled out
+        // here (`<botId>:worker`) rather than left as "the bot". A child that
+        // is nobody's bot thread (a side chat) has none.
+        ("subbot", thread_identity(c).as_deref().map_or(Value::Nil, Value::from)),
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         ("model", opt(c["config"]["model"].as_str())),
         // At work (or asking): since when, in Unix seconds.
         ("since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
     ]);
     rows.insert(id.to_owned(), Row { moved: moved(c), updated: updated as f64, marks: seen_marks(c), with, value });
+}
+
+/// The subbot a bot-owned chat's words belong to (ADR 0046, issue #385): the
+/// identity the row names, or — for a thread that names none — the bot's
+/// implicit `worker`, whose id is `<botId>:worker`.
+///
+/// `None` where the chat's words are not a thread's: the person's own chats, a
+/// side chat, a collaboration thread (whose entries name each member) and a
+/// bot's user-facing conversations, where the bot speaks in its own right.
+/// Those keep the bot's name; a worker thread says `worker`, because that is
+/// who ran it — the same identity the engine resolves the run as.
+pub(crate) fn thread_identity(chat: &Json) -> Option<String> {
+    if let Some(subbot) = chat["subbotId"].as_str().filter(|id| !id.is_empty()) {
+        return Some(subbot.to_owned());
+    }
+    let bot_id = chat["botId"].as_str().filter(|id| !id.is_empty())?;
+    // (What the chat is to its bot. Absent on rows written before the kind
+    // existed, where only a chat with a parent could be a thread.)
+    match chat["botChatKind"].as_str() {
+        Some("thread") => {}
+        Some(_) => return None,
+        None if chat["parentChatId"].as_str().is_some_and(|parent| !parent.is_empty()) => {}
+        None => return None,
+    }
+    // (A collaboration is a shared transcript the host invited members into:
+    // its entries say who spoke, and its fallback is the host bot, not a
+    // worker under it.)
+    if chat["childKind"].as_str() == Some("collaboration") || chat["childKind"].as_str() == Some("side") {
+        return None;
+    }
+    Some(zeron_proto::Subbot::worker_id(bot_id))
 }
 
 /// A top-level chat as scripts see it (side chats and a voice call's
@@ -808,9 +842,9 @@ fn top_row(
         // it — and "thread" for a worker it started. Absent on rows written
         // before the kind existed, which only a main conversation could be.)
         ("bot_kind", opt(c["botChatKind"].as_str())),
-        // (The subbot it runs as, when one more specific than the bot's
-        // `worker` was named at birth — ADR 0046, issue #385.)
-        ("subbot", opt(c["subbotId"].as_str())),
+        // (The identity it runs as, its `worker` spelled out for a thread that
+        // names no other — ADR 0046, issue #385.)
+        ("subbot", thread_identity(c).as_deref().map_or(Value::Nil, Value::from)),
         ("project", opt(project)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("branch", opt(c["branch"].as_str())),

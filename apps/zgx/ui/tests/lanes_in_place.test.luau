@@ -115,6 +115,19 @@ test("a lane of a thread running as a subbot names it, not the bot", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("a lane of a worker thread says worker, not the bot", function()
+	local app = open()
+	app:command("worker_lane")
+	app:frames(30)
+	-- A thread that names no other subbot runs its bot's `worker` (ADR 0046),
+	-- and its lane says that — never the bot, whose name would read as the
+	-- conversation itself speaking (issue #385).
+	expect(app:has('.message-bot-speech >> "worker"')).to_be(true)
+	expect(app:has('.message-bot-speech >> "Ada"')).to_be(false)
+	expect(app:tree()).never.to_contain("A bot")
+	expect(app:error()).to_be(nil)
+end)
+
 test("New side chat opens at once and is made by its first message, not before", function()
 	local app = open()
 	app:click('#session-lanes >> role:button "New side chat"')
