@@ -963,9 +963,9 @@ person.
   fanout, publishes` (`role` is ADR 0046 §5's role — never a subbot — and absent
   when a workflow names none; `publishes` is the forge steps the engine takes at
   that stage's gate — ADR 0061, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
-  `confirm` (the default) refuses the move into the terminal stage until the
-  person's own verdict is on the run, `auto` takes the reviewer's verdict on the
-  last judged stage. The bundled `development` is built in code
+  `auto` (the default) takes the reviewer's verdict on the last judged stage,
+  `confirm` refuses the move into the terminal stage until the person's own
+  verdict is on the run. The bundled `development` is built in code
   (`crates/engine/src/workflows.rs`) and is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
   terminal `done`, with the five counted edges — `implement-review`,
   `review-fix` (capped at 3, and `advance` refuses the fourth crossing — ADR
@@ -1084,16 +1084,17 @@ person.
   criteria and deliverables for the pull request, the reviewer's verdict for the
   review), so what lands on the forge is what the ledger holds, and the reviewer
   thread still cannot write to the checkout.
-- **Who says done is the template's, and `confirm` is the default.** A
-  `mergeMode: confirm` workflow (the bundled `development` — ADR 0058, issue
-  #298) refuses the move into its terminal stage until a verdict the person
-  recorded — one with no thread, so no agent chat wrote it — is unspent for the
-  stage being left; the reviewer's verdict certifies the proposal and is not the
-  finish, only the person's `advance` allows the move (their `loopBack` asks for
-  another round and their `escalate` keeps the run where it is). A
-  `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
-  every run did before the field existed. `template.mergeMode` is read back with
-  the rest of the template, so a caller sees which word it still owes.
+- **Who says done is the template's, and `auto` is the default.** A
+  `mergeMode: auto` workflow — the default, and the bundled `development` (issue
+  #379) — finishes on the reviewer's verdict on its last judged stage, which is
+  what every run did before the field existed. A template that declares
+  `mergeMode: confirm` refuses the move into its terminal stage until a verdict
+  the person recorded — one with no thread, so no agent chat wrote it — is
+  unspent for the stage being left; there the reviewer's verdict certifies the
+  proposal and is not the finish, and only the person's `advance` allows the
+  move (their `loopBack` asks for another round and their `escalate` keeps the
+  run where it is). `template.mergeMode` is read back with the rest of the
+  template, so a caller sees which word it still owes.
 - **Merging the pull request is that word already given** (ADR 0065, issue
   #354). `WorkflowStore::person_merge_pending` answers with the pull request a
   `confirm` run's last gate is waiting on — a `confirm` template at the stage

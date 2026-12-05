@@ -12,9 +12,11 @@
   separate subbot threads, and the judgment arrives as the reviewer's verdict
   (issue #240).
 - Amended by: [0058](0058-a-workflow-says-who-says-done.md) — a template
-  declares whether the last move waits for the person (`confirm`, the default)
-  or the reviewer's verdict is enough (`auto`), and `advance` keeps it (issue
-  #298).
+  declares whether the last move waits for the person (`confirm`) or the
+  reviewer's verdict is enough (`auto`), and `advance` keeps it (issue #298).
+- Amended by: [0068](0068-auto-is-the-default-merge-mode.md) — `auto` is the
+  default and the bundled `development`'s mode (issue #379); a template that
+  wants the person's word declares `confirm`.
 - Amended by: [0060](0060-the-engine-takes-the-declared-transition.md) — the
   template declares its transitions and the engine takes them, so the bot does
   its stage and not the walk (issue #301).
