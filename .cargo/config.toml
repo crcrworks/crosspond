@@ -1,6 +1,14 @@
 # Read by every build in this repository, apps/zgx's included (Cargo reads the
 # parents' config too).
 [env]
+# A workflow test's future keeps every local of a whole engine run in its state
+# machine, and a debug build polls it on the 2 MiB default test-thread stack:
+# `cargo test -p zeron-engine --test workflows` aborted with a stack overflow
+# until each heavy test spawned its own oversized thread (issue #344). Sized
+# here instead so `cargo test`/`cargo nextest` need no per-test plumbing and
+# local and CI runs agree. A `RUST_MIN_STACK` set in the environment still wins
+# (`force` stays off).
+RUST_MIN_STACK = "33554432"
 # transcribe.cpp (dictation, crates/voice) built for x86-64 CPUs with AVX2 and
 # FMA, never for the machine that builds it (ggml's default, `-march=native`).
 # 2.8× faster than its plain-SSE floor; CPUs without them are told so before
