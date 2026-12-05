@@ -648,14 +648,18 @@ fn a_refused_bot_binding_is_said_and_the_picker_reverts() {
         "no binding written: {:?}",
         calls.borrow()
     );
-    let tree = app.tree();
-    assert!(
-        tree.contains("The model wasn't changed"),
-        "the refusal is not said: {tree}"
-    );
+    // (The settings pane is tall enough that the whole tree, as `tree()` prints
+    // it, is past its line budget: the toast stands last of all, so this reads
+    // the texts themselves rather than the tree.)
+    let said = app
+        .texts()
+        .iter()
+        .any(|text| text.contains("The model wasn't changed"));
+    assert!(said, "the refusal is not said: {:#?}", app.texts());
     assert!(
         app.find("#panel-bot-info-model >> \"Opus 4.5\"").is_some(),
-        "the picker kept a model nothing stored: {tree}"
+        "the picker kept a model nothing stored: {}",
+        app.tree()
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

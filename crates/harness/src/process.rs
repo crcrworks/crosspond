@@ -542,11 +542,12 @@ mod proc_table {
     }
 }
 
-/// Whether the process `pid` is still running on this machine, as the
-/// process table sees it (`None` where no table can be read: Windows). A
-/// turn whose agent process is gone cannot finish, so the engine settles it
-/// rather than leaving the thread loading (issue #269). Blocking: one table
-/// read.
+/// Whether the process `pid` is still running on this machine (`None` where
+/// the platform cannot say: a bare non-unix, non-Windows build, or a handle
+/// Windows opens but cannot read an exit code from). A turn whose agent
+/// process is gone cannot finish, so the engine settles it rather than
+/// leaving the thread loading (issue #269). Blocking: one table read or
+/// process open.
 pub fn live(pid: u32) -> Option<bool> {
     #[cfg(unix)]
     {
@@ -562,7 +563,33 @@ pub fn live(pid: u32) -> Option<bool> {
         }
         Some(true)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: the handle is checked before use and closed once.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                // ERROR_ACCESS_DENIED: it is there, we cannot ask. Any other
+                // failure — ERROR_INVALID_PARAMETER for a pid nothing has —
+                // means gone.
+                return Some(
+                    std::io::Error::last_os_error().raw_os_error()
+                        == Some(ERROR_ACCESS_DENIED as i32),
+                );
+            }
+            let mut code = 0u32;
+            let read = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            // Exited-but-still-referenced processes answer with their real
+            // code, so a leftover handle does not keep a dead agent "live".
+            (read != 0).then(|| code == STILL_ACTIVE as u32)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         None

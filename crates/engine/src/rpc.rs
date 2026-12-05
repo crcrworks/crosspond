@@ -5014,14 +5014,23 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
-            methods::RECORD_WORKFLOW_ARTIFACT => self.record_workflow_artifact(params),
+            // A write that can drive the run to a stage's gate publishes forge
+            // steps first (issue #292): box the futures that may hold one, so
+            // the dispatcher's own frame stays small.
+            methods::RECORD_WORKFLOW_ARTIFACT => {
+                Box::pin(self.record_workflow_artifact(params)).await
+            }
             // A review thread's creation is a large future (chat, subbot row,
             // brief, ledger): box it so the dispatcher's own frame stays small.
             methods::START_WORKFLOW_REVIEW => Box::pin(self.start_workflow_review(params)).await,
-            methods::RECORD_WORKFLOW_VERDICT => self.record_workflow_verdict(params),
+            methods::RECORD_WORKFLOW_VERDICT => {
+                Box::pin(self.record_workflow_verdict(params)).await
+            }
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
-            methods::JOIN_WORKFLOW_FAN_OUT => self.join_workflow_fanout(params),
+            methods::JOIN_WORKFLOW_FAN_OUT => {
+                Box::pin(self.join_workflow_fanout(params)).await
+            }
             methods::ABANDON_WORKFLOW_FAN_OUT => self.abandon_workflow_fanout(params),
             methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(

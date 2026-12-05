@@ -524,3 +524,28 @@ and the subbot is still the only thing that acts: a workflow never names an
 identity, a subbot's model configuration still decides its model, and a shared
 subbot is still clamped to the bot it runs for. The binding lives with the bot
 and syncs with its row, so the pane and the run read one fact.
+
+## Amendment (2026-12-04): the account's subbot list is the subbots people made, and the worker lives in its bot's pane (issue #316)
+
+The 2026-12-04 amendment above put every bot's `worker` in Settings → Subbots,
+reasoning that a page claiming to list the account's subbots left out the
+identity every thread runs. Read in use, that made the page say the wrong thing:
+the list exists to show the subbots a person made, and a row per bot named
+`worker` — distinguishable only by a small "Follows X's model" note — reads as
+"there are many workers" and drowns them. The rows were never wrong; the surface
+was. **The account-wide list shows the subbots people made and no `worker`.**
+
+`ListSubbots` loses `workers`: a listing with no bot answers the stored rows
+that are identities of their own, and a `worker` row — the one a configuration
+writes — is never among them. A bot's own listing (`ListSubbots {botId}`) is
+unchanged: its `worker` is first, then its own subbots, then the shared ones, and
+that is the one place a worker is read and configured. Its card says what the
+engine refuses — no retire, no name field, no memory pick — while its model and
+read-only capability stay editable; it stands in the bot's own settings, after
+the Model group whose roles may name other subbots, rather than among the
+account's rows. An archived bot's worker row stays in storage — `ListSubbots
+{botId}` still names it first, and that listing is an RPC/MCP surface, since the
+app draws no pane for an archived bot — and the account's list shows neither.
+
+Nothing about the worker itself changes: it is still the implicit identity every
+bot has, still the fallback a role resolves to, still the bot's name and memory.

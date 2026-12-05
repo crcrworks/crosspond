@@ -279,12 +279,9 @@ end
 -- One subbot: what it is, its model, what it may remember, its capability and
 -- its name — and the way to retire it (kept as reference, starting no run).
 --
--- A bot's `worker` (issue #307) is the same row with what the engine allows
--- said plainly: it is the default every thread that names no subbot runs, its
--- name is reserved and its memory is its bot's — both refused by name — while
--- its model and its read-only capability are the person's to set. It cannot be
--- retired, so it has no button for it: nothing here offers what the engine
--- would refuse.
+-- Only the subbots a person made stand here (issue #316): a bot's `worker` is
+-- that bot's own identity, configured in the bot's own pane, so this page never
+-- holds a worker row and no row offers what the engine refuses for one.
 local function subbot_rows(s: subbots.Subbot): Node
 	local live = ui.computed(function(): subbots.Subbot
 		return subbots.get(s.id) or s
@@ -307,51 +304,22 @@ local function subbot_rows(s: subbots.Subbot): Node
 			label = function(): string
 				return live:get().name
 			end,
-			-- The one thing every row of this page says: it is not someone you
-			-- message, and the bot it answers for is who may use it. A `worker`
-			-- says the other thing a person needs: it is the default.
+			-- The one thing every row of this page says: whose it is, and what it
+			-- runs.
 			description = function(): string
 				local now = live:get()
 				local words = { scope = subbots.scope_label(now), model = subbots.describe(now) }
-				if now.worker then
-					return ui.t("settings.subbots.row.worker", words):get()
-				end
 				if now.done then
 					return ui.t("settings.subbots.row.retired", words):get()
 				end
 				return ui.t("settings.subbots.row.description", words):get()
 			end,
-			badge = ui.row {
-				items = "center",
-				gap = "$space.1",
-				shrink = 0,
-				-- (A `worker` is the default by definition, so its badge is
-				-- built once: the row it is goes and comes with the listing.)
-				(if s.worker
-					then ds.Badge {
-						id = `settings-subbots-default-{s.id}`,
-						ui.t("settings.subbots.worker.default"),
-						tone = "accent",
-						size = "sm",
-					}
-					else nil),
-				ds.Badge {
-					ui.t("settings.subbots.never"),
-					tone = "neutral",
-					size = "sm",
-				},
+			badge = ds.Badge {
+				ui.t("settings.subbots.never"),
+				tone = "neutral",
+				size = "sm",
 			},
-			-- What the engine refuses on a `worker` the page does not offer: it
-			-- cannot be retired (it is what a thread that names no subbot runs).
-			control = if s.worker
-				then ui.text {
-					id = `settings-subbots-cannot-retire-{s.id}`,
-					ui.t("settings.subbots.worker.not_retirable"),
-					shrink = 0,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-				}
-				else ds.Button {
+			control = ds.Button {
 				id = `settings-subbots-done-{s.id}`,
 				function(): string
 					return if live:get().done
@@ -402,18 +370,7 @@ local function subbot_rows(s: subbots.Subbot): Node
 		ds.Settings.Row {
 			label = ui.t("settings.subbots.memory.label"),
 			description = ui.t("settings.subbots.memory.description"),
-			-- A `worker` remembers with its bot, always: it *is* the bot, and the
-			-- engine refuses anything else by name — so the page says the fact
-			-- instead of offering a pick that would be refused.
-			control = if s.worker
-				then ui.text {
-					id = `settings-subbots-memory-{s.id}`,
-					ui.t("settings.subbots.worker.memory"),
-					shrink = 0,
-					text_size = "$font.size.sm",
-					color = "$text.secondary",
-				}
-				else memory_picker(s.id, s),
+			control = memory_picker(s.id, s),
 		},
 		ds.Settings.Row {
 			label = ui.t("settings.subbots.read_only.label"),
@@ -422,21 +379,9 @@ local function subbot_rows(s: subbots.Subbot): Node
 		},
 		ds.Settings.Row {
 			label = ui.t("settings.subbots.name.label"),
-			description = if s.worker
-				then ui.t("settings.subbots.worker.name_description")
-				else ui.t("settings.subbots.name.description"),
+			description = ui.t("settings.subbots.name.description"),
 			stacked = true,
-			-- The `worker`'s name is reserved — the engine refuses a rename by
-			-- name — so the row says it rather than offering a field.
-			control = if s.worker
-				then ui.text {
-					id = `settings-subbots-name-{s.id}`,
-					ui.t("settings.subbots.worker.name"),
-					w_full = true,
-					text_size = "$font.size.sm",
-					color = "$text.secondary",
-				}
-				else name_field(s.id),
+			control = name_field(s.id),
 		},
 	}
 end

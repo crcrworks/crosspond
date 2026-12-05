@@ -15,6 +15,9 @@
   declares whether the last move waits for the person (`confirm`, the default)
   or the reviewer's verdict is enough (`auto`), and `advance` keeps it (issue
   #298).
+- Amended by: [0060](0060-the-engine-takes-the-declared-transition.md) — the
+  template declares its transitions and the engine takes them, so the bot does
+  its stage and not the walk (issue #301).
 
 ## Context
 

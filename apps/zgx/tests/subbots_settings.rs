@@ -9,10 +9,10 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
 /// The rows `subbots.list` answers with after a write landed: the fixture's
-/// four, as the engine serialises them — each bot's `worker` first, then the
-/// identities with rows of their own.
+/// three, as the engine serialises them — the identities with rows of their
+/// own. A `worker` is not here: the account's list holds no worker (issue
+/// #316), and a bot's own listing is the bot pane's.
 const ROWS: &str = r#"{"subbots":[
-    {"id":"Ada:worker","name":"worker","scope":"own","ownerBotId":"Ada","deviceId":"mac","model":{"inheritParent":true},"memory":"inherit","readOnly":false},
     {"id":"s1","name":"implementer","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"own","readOnly":true},
     {"id":"s2","name":"Umi's reviewer","scope":"own","ownerBotId":"Umi","deviceId":"mac","model":{"inheritParent":false,"binding":{"harness":"pi","model":"plan"}},"memory":"inherit","readOnly":true},
     {"id":"s3","name":"draft","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"off","readOnly":false,"doneAt":"2026-12-01T00:00:00Z"}
@@ -102,70 +102,29 @@ fn the_page_lists_every_subbot_and_says_what_it_is() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Every bot's `worker` is first among the rows, said to be the default, and
-/// given only what the engine allows (issue #307): its model and read-only
-/// capability, never its name, its memory, or the way to retire it.
+/// Every bot's `worker` is that bot's own identity, read in the bot's own pane
+/// (#316): the account's list holds the subbots people made, and nothing of a
+/// worker — not its row, not the words only it needed, not a control that would
+/// offer what the engine refuses for one.
 #[test]
-fn the_worker_is_first_and_says_it_is_the_default() {
+fn the_page_holds_the_subbots_people_made_and_no_worker() {
     let (mut app, _calls) = page();
     let tree = app.tree();
-    assert!(tree.contains("worker"), "{tree}");
+    assert!(!tree.contains("Can't be retired"), "no worker's card: {tree}");
+    assert!(!tree.contains("Default"), "no worker's badge: {tree}");
     assert!(
-        tree.contains("The default: a thread that names no subbot runs it"),
-        "the worker says what it is: {tree}"
+        !tree.contains("The bot's \u{2014} the worker shares its bot's memory."),
+        "no worker's memory line: {tree}"
     );
-    assert!(tree.contains("Default"), "the worker is marked the default: {tree}");
-    // It stands above the identity rows it answers for.
-    let worker = app.bounds("#settings-subbots-model-Ada:worker");
-    let shared = app.bounds("#settings-subbots-model-s1");
-    assert!(worker.y < shared.y, "the worker is first: {worker:?} vs {shared:?}");
-    // What the engine would refuse is not offered: no retire, no memory pick,
-    // no name field — said instead of a control that would fail.
-    assert!(app.find("#settings-subbots-done-Ada:worker").is_none(), "no retire: {tree}");
-    assert!(
-        app.find("#settings-subbots-cannot-retire-Ada:worker").is_some(),
-        "it says it cannot be retired: {tree}"
-    );
-    assert!(tree.contains("Can't be retired"), "{tree}");
-    assert!(
-        app.find("#settings-subbots-memory-Ada:worker").is_some(),
-        "the memory says whose it is: {tree}"
-    );
-    assert!(
-        tree.contains("The bot's \u{2014} the worker shares its bot's memory."),
-        "the memory says whose it is: {tree}"
-    );
-    assert!(
-        tree.contains("worker \u{2014} the name is reserved"),
-        "the name is said, not offered: {tree}"
-    );
-    // Its model and read-only capability are the person's to set.
-    let (mut app2, calls) = page();
-    app2.click("#settings-subbots-read-only-Ada:worker >> role:switch");
-    app2.frames(20);
-    assert!(
-        waited(&mut app2, &calls, "subbots.configure", 1),
-        "the worker's capability was not written: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "subbots.configure");
-    assert_eq!(wrote[0]["subbot"], "Ada:worker");
-    assert_eq!(wrote[0]["readOnly"], "true");
-    open(&mut app2, "#settings-subbots-model-Ada:worker");
-    app2.click("#settings-subbots-model-Ada:worker >> role:tab \"Claude Code\"");
-    app2.frames(10);
-    app2.click("#settings-subbots-model-Ada:worker >> role:option ~\"Sonnet 5\"");
-    app2.frames(20);
-    assert!(
-        waited(&mut app2, &calls, "subbots.configure", 2),
-        "the worker's model was not written: {:?}",
-        calls.borrow()
-    );
-    let wrote = called(&calls, "subbots.configure");
-    assert_eq!(wrote[1]["subbot"], "Ada:worker");
-    assert_eq!(wrote[1]["model"], "sonnet-5");
+    assert!(app.find("#settings-subbots-model-Ada:worker").is_none(), "no worker row: {tree}");
+    assert!(app.find("#settings-subbots-cannot-retire-Ada:worker").is_none(), "{tree}");
+    assert!(app.find("#settings-subbots-read-only-Ada:worker").is_none(), "{tree}");
+    assert!(app.find("#settings-subbots-done-Ada:worker").is_none(), "{tree}");
+    // What a person made is all that stands: the fixture's three.
+    assert!(app.find("#settings-subbots-model-s1").is_some(), "{tree}");
+    assert!(app.find("#settings-subbots-model-s2").is_some(), "{tree}");
+    assert!(app.find("#settings-subbots-model-s3").is_some(), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
-    assert!(app2.error().is_none(), "{:?}", app2.error());
 }
 
 #[test]

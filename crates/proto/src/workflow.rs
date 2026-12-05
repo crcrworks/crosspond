@@ -253,6 +253,78 @@ impl MergeMode {
     }
 }
 
+/// What makes a declared transition fire (issue #301): the trigger the engine
+/// watches, so a template can say where the walk goes without the run's chat
+/// narrating each move.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransitionOn {
+    /// The stage's declared deliverables are all recorded: the engine moves the
+    /// run to [`WorkflowTransition::to`]. This is the handover edge, and it is
+    /// the only one an unjudged stage has.
+    #[default]
+    Deliverables,
+    /// The judged stage's verdict was `advance`.
+    Advance,
+    /// The judged stage's verdict was `loopBack`: the work goes back a round.
+    LoopBack,
+}
+
+impl TransitionOn {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TransitionOn::Deliverables => "deliverables",
+            TransitionOn::Advance => "advance",
+            TransitionOn::LoopBack => "loopBack",
+        }
+    }
+
+    /// The trigger a template's spelling names: `deliverables`, `advance` or
+    /// `loopBack` (case and a hyphen are forgiven, `loop-back` included). No
+    /// other spelling loads — an alias would let `on: fix` mean a loop its
+    /// author did not write, and the load error names the three words instead.
+    pub fn parse(text: &str) -> Option<TransitionOn> {
+        match text.trim().to_ascii_lowercase().replace('-', "").as_str() {
+            "deliverables" => Some(TransitionOn::Deliverables),
+            "advance" => Some(TransitionOn::Advance),
+            "loopback" => Some(TransitionOn::LoopBack),
+            _ => None,
+        }
+    }
+}
+
+/// One transition a template declares as data (issue #301): from a stage, on a
+/// trigger, to a stage. The engine executes it when the trigger happens — the
+/// run's chat is no longer the thing that carries the happy path — and it does
+/// not decide anything the template does not say.
+///
+/// A template that declares none is walked as templates were before this row
+/// existed: the bot reads its procedure and calls `advance` itself. So adding a
+/// transition is what hands a move to the engine, one edge at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowTransition {
+    /// The stage the run leaves.
+    pub from: String,
+    /// What fires it: the stage's deliverables, or the verdict a judged stage
+    /// was given.
+    pub on: TransitionOn,
+    /// The stage it lands on.
+    pub to: String,
+    /// The counted edge the crossing is, when the workflow counts it
+    /// (`review-fix`). One the template does not declare is refused at load, so
+    /// a typo cannot invent a key no limit watches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<String>,
+}
+
+impl WorkflowTransition {
+    /// The transition fired by `on` out of `from`, when this is it.
+    fn fires(&self, from: &str, on: TransitionOn) -> bool {
+        self.on == on && self.from.eq_ignore_ascii_case(from.trim())
+    }
+}
+
 /// One edge of the walk the machine counts. `limit` is the skill's documented
 /// cap for a loop (`review-fix` ×3), and it is a guard rather than a note:
 /// `advance` refuses a crossing that would pass it (ADR 0023). An edge crossed
@@ -298,6 +370,10 @@ pub struct WorkflowTemplate {
     pub merge_mode: MergeMode,
     /// The edges the machine counts, with the skill's documented limit.
     pub loops: Vec<WorkflowLoop>,
+    /// The transitions this template hands to the engine (issue #301): taken
+    /// when their trigger happens, not when a chat asks for them. A template
+    /// with none is walked by the run's chat, as every template was before.
+    pub transitions: Vec<WorkflowTransition>,
     /// What each stage hands over and whether its completion is judged.
     pub contracts: Vec<StageContract>,
 }
@@ -407,6 +483,32 @@ impl WorkflowTemplate {
             .collect()
     }
 
+    /// The transition this template declares out of `from` on `on`, when it
+    /// declares one: the engine's cue to move the run itself (issue #301).
+    pub fn transition(&self, from: &str, on: TransitionOn) -> Option<&WorkflowTransition> {
+        self.transitions.iter().find(|step| step.fires(from, on))
+    }
+
+    /// The stages a run may move to from `from`, as the template declares them:
+    /// the transitions' targets, or — for a template that declares none — every
+    /// other stage, which is how it was walked before.
+    pub fn next_stages(&self, from: &str) -> Vec<&str> {
+        let declared: Vec<&str> = self
+            .transitions
+            .iter()
+            .filter(|step| step.from.eq_ignore_ascii_case(from.trim()))
+            .map(|step| step.to.as_str())
+            .collect();
+        if !declared.is_empty() {
+            return declared;
+        }
+        self.stages
+            .iter()
+            .map(String::as_str)
+            .filter(|stage| !stage.eq_ignore_ascii_case(from.trim()))
+            .collect()
+    }
+
     /// Whether a run in `stage` is finished.
     pub fn is_finished(&self, stage: &str) -> bool {
         stage.eq_ignore_ascii_case(self.terminal.trim())
@@ -428,6 +530,19 @@ impl WorkflowTemplate {
                 "edge": looped.edge,
                 "limit": looped.limit,
             })).collect::<Vec<serde_json::Value>>(),
+            // Where the engine walks the run itself (issue #301): read back so
+            // a caller knows which moves it no longer has to make.
+            "transitions": self.transitions.iter().map(|step| {
+                let mut view = serde_json::json!({
+                    "from": step.from,
+                    "on": step.on.as_str(),
+                    "to": step.to,
+                });
+                if let Some(edge) = &step.edge {
+                    view["edge"] = serde_json::json!(edge);
+                }
+                view
+            }).collect::<Vec<serde_json::Value>>(),
             // What each stage hands over and whether it is judged (issue #87):
             // the same data `advance` enforces, so a caller reads the contract
             // rather than inferring it from a refusal.
@@ -1016,6 +1131,16 @@ pub struct WorkflowRun {
     /// request and the review exist rather than being told they do.
     #[serde(default)]
     pub publications: Vec<WorkflowPublication>,
+    /// The exception the engine put in the run's own chat and has not been
+    /// answered on yet (issue #301): a declared transition it could not take —
+    /// a loop cap, a `confirm` workflow waiting for the person, a forge step
+    /// that refused — or a verdict that escalated. `None` is the happy path,
+    /// where nobody had to be woken. It is also the guard against saying the
+    /// same thing twice: a stage with an attention row is one the parent
+    /// already heard about, and a move clears it so a later visit can raise
+    /// its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<WorkflowAttention>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1059,6 +1184,22 @@ pub struct WorkflowPublication {
     /// judgment the forge write stands on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
+/// Why the engine woke the run's own chat (issue #301): the parent leaves the
+/// happy path, so the one thing it is told about is the exception that stopped
+/// the machine. The row is the durable fact — a restart reads that the parent
+/// already heard it — and the message in the chat is the delivery.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowAttention {
+    /// The stage the run could not leave.
+    pub stage: String,
+    /// What the engine could not do, in the refusal's own words: the loop cap
+    /// it reached, the person's word a `confirm` workflow waits for, the forge
+    /// step that refused, or the verdict that escalated.
+    pub reason: String,
     pub at: DateTime<Utc>,
 }
 
@@ -1212,6 +1353,15 @@ impl WorkflowRun {
         })
     }
 
+    /// The exception the parent was woken about for `stage`, while it has not
+    /// been answered: what keeps one refusal from being said twice (issue
+    /// #301).
+    pub fn attention_at(&self, stage: &str) -> Option<&WorkflowAttention> {
+        self.attention
+            .as_ref()
+            .filter(|attention| attention.stage.eq_ignore_ascii_case(stage.trim()))
+    }
+
     /// The fan-out `chat_id` is a child of, when it is one — what makes a child
     /// session a child (a marker read back from the ledger, not a claim).
     pub fn fanout_of_child(&self, chat_id: &str) -> Option<&WorkflowFanOut> {
@@ -1275,6 +1425,7 @@ mod tests {
             threads: Vec::new(),
             fanouts: Vec::new(),
             publications: Vec::new(),
+            attention: None,
             template: None,
             created_at: now,
             updated_at: now,

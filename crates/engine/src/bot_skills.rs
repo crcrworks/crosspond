@@ -187,7 +187,7 @@ pub fn sync(
         let attached = bot.uses_skill(&name);
         let present = valid_shared_skill_id(&name) && library.get(&name).is_some();
         if !attached || !present {
-            if std::fs::remove_file(&path).is_ok() {
+            if unlink(&path).is_ok() {
                 tracing::info!(bot = %bot.id, skill = %name, "skill: detached");
             }
         }
@@ -282,7 +282,15 @@ fn link(target: PathBuf, path: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, path)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn link(target: PathBuf, path: &Path) -> std::io::Result<()> {
+    // A directory symlink. Creating one needs a privilege Windows grants only
+    // to elevated sessions or Developer Mode, so on a plain Windows profile
+    // this still reports the skill missing — as any link failure would.
+    std::os::windows::fs::symlink_dir(target, path)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn link(_target: PathBuf, _path: &Path) -> std::io::Result<()> {
     // The activation is a link, not a copy: a copy would drift from the
     // definition the library holds, and the next sync would not be able to
@@ -291,6 +299,24 @@ fn link(_target: PathBuf, _path: &Path) -> std::io::Result<()> {
         std::io::ErrorKind::Unsupported,
         "shared skills are linked, and linking needs symlinks on this platform",
     ))
+}
+
+/// Take a library link away: a plain unlink on unix; a directory removal on
+/// Windows, where a link to a folder is itself a directory entry and
+/// `remove_file` refuses it.
+#[cfg(unix)]
+fn unlink(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+#[cfg(windows)]
+fn unlink(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn unlink(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
 }
 
 #[cfg(test)]
@@ -344,7 +370,7 @@ mod tests {
         assert_eq!(listed[0].id, "review");
         assert_eq!(listed[0].name, "review");
         assert_eq!(listed[0].description, "Read a diff like a reviewer.");
-        assert!(listed[0].path.ends_with("review/SKILL.md"));
+        assert!(Path::new(&listed[0].path).ends_with("review/SKILL.md"));
         assert!(library.get("../escape").is_none(), "an id cannot climb out");
     }
 
@@ -463,6 +489,8 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&elsewhere, &path).unwrap();
 
         let outcome = sync(&store, &library, &bot("one", &["review"])).unwrap();
         assert_eq!(outcome.shadowed, vec!["review".to_string()]);

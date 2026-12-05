@@ -601,9 +601,9 @@ impl Tools {
         let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
         Ok(json!({
             "subbots": listed["subbots"],
-            "note": "A bot's `worker` is its own identity: it appears once it has been configured, \
-                     and the bot's listing puts it first. A retired subbot stays listed so old \
-                     threads still name it.",
+            "note": "A bot's `worker` is its own identity: a bot's listing puts it first, and the \
+                     listing with no bot is the subbots a person made, so no worker is among them. \
+                     A retired subbot stays listed so old threads still name it.",
         }))
     }
 

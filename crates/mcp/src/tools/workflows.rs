@@ -40,7 +40,8 @@ pub(super) const WORKFLOW_SKILL: &str = "workflow_skill";
 pub(super) const WORKFLOW_TEMPLATES: &str = "workflow_templates";
 /// Hand over a stage's declared deliverable (issue #87).
 pub(super) const WORKFLOW_ARTIFACT: &str = "workflow_artifact";
-/// Open the reviewer subbot's thread on this stage (ADR 0046 §7-9, issue #240).
+/// The reviewer subbot's thread on this stage (ADR 0046 §7-9, issue #240) —
+/// opened and briefed by the engine since issue #301, so this is a read.
 pub(super) const WORKFLOW_REVIEW: &str = "workflow_review";
 /// The reviewer thread's one write (ADR 0046 §8, issue #240).
 pub(super) const WORKFLOW_VERDICT: &str = "workflow_verdict";
@@ -75,7 +76,9 @@ const START_ONE_NOTE: &str = "This task has no workflow run. If you are followin
 const POSITION_NOTE: &str = "Your task's position: `stage`, `history` (what moved it), `loopsView` \
      (each loop edge against the workflow's documented limit), `criteria` (frozen — read them before \
      judging done) and `nextStages` (the stages this workflow declares). Read the procedure with \
-     `workflow_skill` and record every move with `advance`.";
+     `workflow_skill`. The engine takes the declared transitions itself: record the deliverable \
+     (`workflow_artifact`) and it moves the run, opens a judged stage's review and wakes you on the \
+     next stage — `advance` is for the exception, and for a decision the procedure leaves to you.";
 
 /// Where a workflow lives, said to a chat that holds none (issue #299).
 ///
@@ -90,18 +93,18 @@ const POSITION_NOTE: &str = "Your task's position: `stage`, `history` (what move
 /// something a turn can only do by ending.
 const ELSEWHERE_NOTE: &str = "No workflow run is walked here. A run belongs to a bot's task: the \
      bot's own conversation opens one with `start_task`, and the thread that task starts walks it \
-     (`advance` records a stage, `workflow_artifact` hands over the stage's deliverable, \
-     `workflow_review` opens the review). This chat is neither a bot's conversation nor a thread it \
-     started — a plain chat, or a shared collaboration thread, holds no task — so there is no \
-     position to read here and none can be started from it. Say this to the person and end your turn \
+     (`workflow_artifact` hands over the stage's deliverable and the engine takes the declared \
+     next step). This chat is neither a bot's conversation nor a thread it started — a plain chat, \
+     or a shared collaboration thread, holds no task — so there is no position to read here and none \
+     can be started from it. Say this to the person and end your turn \
      before doing the work a workflow would record: they can have their bot start the task. If they \
      later ask for the change in this chat anyway, it is plain work here — nothing records it, so \
      never report a stage, an artifact or a verdict as if a run existed.";
 
-const ACT_ON_VERDICT_NOTE: &str = "`advance` spends this verdict: `advance` with `edge: \"review-merge\"` \
-     (or `merge-done` from `merge-proposal`) when it allows the move, `edge: \"review-fix\"` when it \
-     says `loopBack` — and its reason is what the next round fixes. `escalate` moves nothing: say what \
-     needs the person's decision and ask. When the run's template is `mergeMode: confirm` (the \
+const ACT_ON_VERDICT_NOTE: &str = "The engine spends this verdict: `advance` moves the run to the \
+     stage the template declares (`merge-proposal`, or `done` from `merge-proposal`) and `loopBack` \
+     sends it back to `fix` — and its reason is what the next round fixes. `escalate` moves nothing \
+     and wakes this chat: say what needs the person's decision and ask. When the run's template is `mergeMode: confirm` (the \
      default), the move into the terminal stage also waits for the person's own `advance`, which is \
      recorded from the app (`RecordWorkflowVerdict`, `judge: \"person\"`) — you cannot record it from \
      here: the reviewer's pass certifies the work, it is not the finish, and a `loopBack` asks for \
@@ -389,9 +392,22 @@ impl Tools {
                 }),
             )
             .await?;
+        let run = reply.get("run").cloned().unwrap_or(reply.clone());
+        let note = reply
+            .get("note")
+            .and_then(Value::as_str)
+            .unwrap_or(
+                "Recorded. The machine keeps the position and counts the loop edge you named (a \
+                 capped edge is refused once its limit is reached: three `review-fix` rounds, then \
+                 the loop is exhausted); it does not judge the move — the template's \
+                 transitions do, and a refused step is recorded as the run's attention.",
+            )
+            .to_string();
         Ok(json!({
-            "run": reply.get("run").cloned().unwrap_or(reply),
-            "note": "Recorded. The machine keeps the position and counts the loop edge you named (a capped edge is refused once its limit is reached: three `review-fix` rounds, then the loop is exhausted); it does not judge the move — the skill does.",
+            "run": run,
+            "alreadyMoved": reply.get("alreadyMoved").cloned().unwrap_or(Value::Bool(false)),
+            "transition": reply.get("transition").cloned().unwrap_or(Value::Null),
+            "note": note,
         }))
     }
 
@@ -516,15 +532,31 @@ impl Tools {
                 }),
             )
             .await?;
+        let note = reply
+            .get("note")
+            .and_then(Value::as_str)
+            .unwrap_or(
+                "Handed over: the content is written to the run's own directory under this run, so \
+                 the next stage and the judging context read the artifact itself. A stage's \
+                 declared deliverable is recorded once — a second write of the same name on the \
+                 same stage is refused, because it is what crossed the boundary, not a scratchpad.",
+            )
+            .to_string();
         Ok(json!({
             "artifact": reply.get("artifact").cloned().unwrap_or(Value::Null),
             "run": reply.get("run").cloned().unwrap_or(Value::Null),
-            "note": "Handed over: the content is written to the run's own directory under this run, so the next stage and the judging context read the artifact itself. A stage's declared deliverable is recorded once — a second write of the same name on the same stage is refused, because it is what crossed the boundary, not a scratchpad. `workflow_state` → `owed` lists what this stage still owes.",
+            "transition": reply.get("transition").cloned().unwrap_or(Value::Null),
+            "note": note,
         }))
     }
 
-    /// Open the reviewer subbot's thread on the stage the run is in, and wait
-    /// for its verdict (ADR 0046 §7-9, issue #240).
+    /// The reviewer subbot's thread on the stage the run is in, and its verdict
+    /// (ADR 0046 §7-9, issue #240).
+    ///
+    /// The engine opens this thread itself when a judged stage's deliverables
+    /// are in (issue #301), so the ordinary path never reaches this tool: a bot
+    /// that calls it is asking after a review that is already reading, and gets
+    /// that thread back with a note rather than a second one.
     pub(super) async fn workflow_review(
         &self,
         args: WorkflowReviewArgs,
@@ -911,10 +943,27 @@ impl Tools {
             )
             .await?;
         let run = reply.get("run").cloned().unwrap_or(Value::Null);
+        let note = match reply.get("transition").and_then(|step| step.get("stage")) {
+            Some(stage) if !stage.is_null() => format!(
+                "Recorded, with this review thread and the subbot it runs as as the identity that \
+                 produced it. The engine took the step it allowed: the run is in `{}` now, and the \
+                 stage's own brief went to the chat that does the work. `advance` lets a judged \
+                 stage leave, `loopBack` sends it round again, `escalate` stops the walk for the \
+                 person to decide. The verdict is spent by the move it allowed — a later round is a \
+                 new review.",
+                stage.as_str().unwrap_or_default()
+            ),
+            _ => "Recorded, with this review thread and the subbot it runs as as the identity that \
+                  produced it. `advance` lets this stage leave, `loopBack` sends it round again, \
+                  `escalate` stops the walk for the person to decide. The verdict is spent by the \
+                  move it allowed — a later round is a new review."
+                .to_string(),
+        };
         Ok(json!({
             "verdict": reply.get("verdict").cloned().unwrap_or(Value::Null),
             "run": run,
-            "note": "Recorded, with this review thread and the subbot it runs as as the identity that produced it. `advance` lets this stage leave; `loopBack` sends it round again; `escalate` stops the walk for the person to decide. The verdict is spent by the move it allowed — a later round is a new review.",
+            "transition": reply.get("transition").cloned().unwrap_or(Value::Null),
+            "note": note,
         }))
     }
 }
