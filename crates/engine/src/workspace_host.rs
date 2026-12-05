@@ -239,6 +239,11 @@ struct WorkspaceHostInner {
     /// Chats whose row this host claimed for a command that outran their
     /// `createChat` ([`WorkspaceHost::claim_chat`]).
     claimed: Mutex<std::collections::HashSet<String>>,
+    /// The device's model registry, once the engine wires it: a bot's chat is
+    /// born with what its turns run, and a binding that pins no model is
+    /// answered by the registry's shared bot default
+    /// ([`crate::bots::effective_binding`]).
+    model_registry: Mutex<Option<crate::model_registry::ModelRegistry>>,
     /// Called with a device id whenever its presence heartbeat proves it alive —
     /// wired to `LinkCache::reset_cooldown` so a peer that comes back is dialed
     /// immediately instead of waiting out the failure backoff.
@@ -344,6 +349,16 @@ impl WeakWorkspaceHost {
 impl WorkspaceHost {
     pub(crate) fn downgrade(&self) -> WeakWorkspaceHost {
         WeakWorkspaceHost(Arc::downgrade(&self.inner))
+    }
+
+    /// Wire the device's model registry (engine assembly). A bot's chat is born
+    /// with what its turns run, and the shared bot default — which only the
+    /// registry holds — is what a binding that pins no model resolves to
+    /// ([`crate::bots::effective_binding`]).
+    pub fn set_model_registry(&self, registry: crate::model_registry::ModelRegistry) {
+        if let Ok(mut slot) = self.inner.model_registry.lock() {
+            *slot = Some(registry);
+        }
     }
 
     /// Load (or migrate, or init) the registry, upsert this device's row, start
@@ -469,6 +484,7 @@ impl WorkspaceHost {
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
                 claimed: Mutex::default(),
+                model_registry: Mutex::new(None),
                 peer_alive: Mutex::new(None),
                 presence_watch: Mutex::new(PresenceWatch::default()),
                 room_joined_at: std::sync::atomic::AtomicI64::new(0),
@@ -1450,8 +1466,27 @@ impl WorkspaceHost {
             (None, None) => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
+        // A bot's chat (its conversation, or a thread a spawn marks right
+        // after) is born with what its turns actually run: its binding,
+        // resolved through the device's shared bot default when the binding
+        // pins no model ([`crate::bots::effective_binding`]). Writing the raw
+        // binding left the row's model empty while every turn ran the default,
+        // and every reader of the row — the composer, a thread born from the
+        // chat, the thread ledger — showed `model: null` (issue #85's missing
+        // half).
         let config = match &claimed_by {
-            Some(bot) => Some(crate::bots::conversation_config(&bot.backend)),
+            Some(bot) => {
+                let default = self
+                    .inner
+                    .model_registry
+                    .lock()
+                    .ok()
+                    .and_then(|registry| {
+                        registry.as_ref().and_then(|registry| registry.bot_default())
+                    });
+                let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
+                Some(crate::bots::conversation_config(&binding))
+            }
             None => config,
         };
         let bot_id = claimed_by.as_ref().map(|bot| bot.id.clone());

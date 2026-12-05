@@ -7160,18 +7160,42 @@ impl DocHost {
         let Ok(Some(bot)) = workspace.bot(bot_id) else {
             return;
         };
-        // A chat the person talks to the bot in, not a thread it spawned:
-        // those inherit or are pinned from the registry, per spawn. Every one
-        // of a bot's user-facing chats follows the default (issue #180).
-        if !chat.is_bot_user_chat(bot.conversation_chat_id.as_deref())
-            || crate::bots::pins_model(&bot.backend)
-        {
-            return;
-        }
-        let Some(default) = self.model_registry().and_then(|registry| registry.bot_default()) else {
+        // A chat the person talks to the bot in follows the bot's binding and
+        // the shared bot default (issue #180). A thread it spawned is not that:
+        // it runs the model configuration of the subbot it was started as —
+        // resolved the same way, so a thread whose chat row pinned no model
+        // (one born before its subbot had one, or from a chat whose binding
+        // inherited) runs what it runs rather than falling back to the
+        // harness's own default. Whatever the thread's own pick pinned stays.
+        let default = self.model_registry().and_then(|registry| registry.bot_default());
+        let binding = if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) {
+            if crate::bots::pins_model(&bot.backend) {
+                return;
+            }
+            let Some(default) = default else {
+                return;
+            };
+            crate::bots::effective_binding(&bot.backend, Some(&default))
+        } else {
+            let Ok(rows) = workspace.read_subbots() else {
+                return;
+            };
+            let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref())
+            else {
+                return;
+            };
+            let Ok(binding) = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
+            else {
+                return;
+            };
+            if request.model.is_none() {
+                request.model = binding.model;
+            }
+            if request.reasoning.is_none() {
+                request.reasoning = binding.reasoning;
+            }
             return;
         };
-        let binding = crate::bots::effective_binding(&bot.backend, Some(&default));
         request.harness = Some(binding.harness);
         request.model = binding.model;
         request.reasoning = binding.reasoning;
