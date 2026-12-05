@@ -147,6 +147,14 @@ impl PublishStep {
         matches!(self, PublishStep::Merge)
     }
 
+    /// Whether this step's write is the *response to* a move rather than part
+    /// of leaving a stage (issue #377): `merge-pr` merges because the person
+    /// approved the proposal, so it belongs to the move their approval allows
+    /// and to no other.
+    pub fn acts_on_the_move(self) -> bool {
+        matches!(self, PublishStep::Merge)
+    }
+
     /// Every step, for a refusal that lists them.
     pub fn all() -> &'static [PublishStep] {
         &[
@@ -512,6 +520,23 @@ impl WorkflowTemplate {
         self.contract(stage)
             .map(|contract| contract.publishes.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// Whether a stage's declared `step` runs when the run leaves it by the
+    /// move `on` that lands on `to` (issue #377).
+    ///
+    /// Every step is part of leaving a stage — the evidence the next stage (or
+    /// the person) reads. The exception is the step that *acts on* a decision:
+    /// `merge-pr` merges the pull request because the proposal was approved, so
+    /// it runs on the move that decision allows, an `advance` into the terminal
+    /// stage, and never on a `loopBack` that sends the proposal back for another
+    /// round. A rejected proposal merges nothing, exactly as a rejected review
+    /// merges nothing.
+    pub fn publishes_on(&self, step: PublishStep, on: TransitionOn, to: &str) -> bool {
+        if !step.acts_on_the_move() {
+            return true;
+        }
+        on == TransitionOn::Advance && self.is_finished(to)
     }
 
     /// Whether this stage may fan out into independent children (issue #89).
@@ -1567,6 +1592,52 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(auto.merge_mode, MergeMode::Auto);
+    }
+
+    /// The step that acts on a decision belongs to the move the decision allows
+    /// (issue #377, review round 1): `merge-pr` runs on the `advance` into the
+    /// terminal stage, and not on a `loopBack` out of the proposal — a "no"
+    /// merges nothing. Every other step is part of leaving the stage, whichever
+    /// way it is left.
+    #[test]
+    fn only_the_step_that_acts_on_the_move_cares_which_move_it_is() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "development",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "merge-proposal", "fix", "done"],
+        }))
+        .unwrap();
+        for step in [PublishStep::Issue, PublishStep::PullRequest, PublishStep::Review] {
+            assert!(!step.acts_on_the_move(), "{step:?} is part of leaving a stage");
+            for (on, to) in [
+                (TransitionOn::Deliverables, "fix"),
+                (TransitionOn::Advance, "done"),
+                (TransitionOn::LoopBack, "fix"),
+            ] {
+                assert!(
+                    template.publishes_on(step, on, to),
+                    "{step:?} runs on {on:?} to {to}"
+                );
+            }
+        }
+        assert!(PublishStep::Merge.acts_on_the_move());
+        assert!(
+            template.publishes_on(PublishStep::Merge, TransitionOn::Advance, "done"),
+            "the person's approval is what merges"
+        );
+        assert!(
+            !template.publishes_on(PublishStep::Merge, TransitionOn::LoopBack, "fix"),
+            "a rejected proposal merges nothing"
+        );
+        assert!(
+            !template.publishes_on(PublishStep::Merge, TransitionOn::Advance, "fix"),
+            "only a move into the terminal stage is the approval"
+        );
+        assert!(
+            !template.publishes_on(PublishStep::Merge, TransitionOn::Deliverables, "done"),
+            "the approval is an advance, not a handover"
+        );
     }
 
     #[test]

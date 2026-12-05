@@ -389,6 +389,15 @@ stays here, and you fix what the refusal names on the branch, hand over a
 (a task that never became one) records the step as skipped and finishes, so the
 default policy costs nothing.
 
+**It merges on the approval, not on leaving the stage.** `merge-pr` is the one
+step that acts on the move rather than being part of it: it runs on the
+`advance` out of `merge-proposal` into the terminal stage, and not on the
+`loopBack` that sends the proposal back for another round. A rejected proposal
+merges nothing — the reviewer's `loopBack` and the person's alike — because the
+approval is what is being acted on, and a "no" is not one. So a `loopBack` here
+is a real refusal: the pull request stays open, the next round changes it, and
+the merge waits for an approval of the change that was actually made.
+
 ## 6. `done` — on the person's word
 
 The `development` workflow is `mergeMode: confirm`, and the engine keeps that
