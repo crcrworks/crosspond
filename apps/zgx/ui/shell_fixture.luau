@@ -1474,6 +1474,95 @@ ui.command {
 		ui.shared("chat.asks", {} :: { [string]: string }):set({ k1 = "approval" })
 	end,
 }
+-- A bot's conversation with a thread under a thread, and the reviewer under it
+-- asking (issue #382): a workflow opens its review thread under the implement
+-- thread (`open_review` in crates/engine/src/rpc/workflows.rs), so the ask is a
+-- grandchild's — which the conversation's own children do not carry, and which
+-- its row must still raise. `deep_ask` is the approval; `deep_question` the
+-- reviewer's question instead; `deep_cycle` names two chats as each other's
+-- parent (only a hand-written list can), which the walk must not loop over.
+-- The chat page says what an agent asks (`chat.asks`): an approval, a question.
+local ask_kinds = ui.shared("chat.asks", {} :: { [string]: string })
+local function deep_ask(kind: string?)
+	local at = NOW
+	local kids = (model :: any).children or {}
+	kids["bot-sora"] = {
+		{ id = "dfs", parent = "bot-sora", title = "Fix the invoice import", device = "mac", status = "done", updated = at - 600, created = at - 900, agent = "claude", child_kind = "subagent" },
+	}
+	kids["dfs"] = {
+		{ id = "dfsr", parent = "dfs", title = "Review · review · Fix the invoice import", device = "mac", status = "input", since = at - 30, updated = at - 30, created = at - 300, agent = "claude", child_kind = "subagent" },
+	}
+	;(model :: any).children = kids
+	local c = find("bot-sora")
+	if c then
+		c.status = "waiting"
+	end
+	publish()
+	ask_kinds:set(if kind then { dfsr = kind } else {})
+end
+ui.command {
+	id = "deep_approval",
+	title = "A reviewer under Sora's implement thread asks for approval",
+	run = function()
+		deep_ask("approval")
+	end,
+}
+ui.command {
+	id = "deep_question",
+	title = "A reviewer under Sora's implement thread asks a question",
+	run = function()
+		deep_ask("question")
+	end,
+}
+ui.command {
+	id = "deep_answered",
+	title = "The reviewer's ask is answered",
+	run = function()
+		ask_kinds:set({})
+	end,
+}
+-- A chat the person started under the implement thread (no `child_kind`), asking:
+-- a side chat of the person's, which raises nothing on the conversation above it
+-- at any depth, as a direct one doesn't.
+ui.command {
+	id = "deep_own_side",
+	title = "A side chat of Sora's implement thread asks for approval",
+	run = function()
+		deep_ask(nil)
+		local kids = (model :: any).children or {}
+		kids["dfs"] = {
+			{ id = "dfso", parent = "dfs", title = "My own side chat", device = "mac", status = "input", updated = NOW - 20, created = NOW - 60, agent = "claude" },
+		}
+		;(model :: any).children = kids
+		publish()
+		ask_kinds:set({ dfso = "approval" })
+	end,
+}
+ui.command {
+	id = "deep_cycle",
+	title = "Two chats name each other as parents, one asking under them",
+	run = function()
+		local at = NOW
+		local kids = (model :: any).children or {}
+		kids["bot-sora"] = {
+			{ id = "cyc1", parent = "bot-sora", title = "Overlap one", device = "mac", status = "working", updated = at - 20, created = at - 200, agent = "claude", child_kind = "subagent" },
+		}
+		kids["cyc1"] = {
+			{ id = "cyc2", parent = "cyc1", title = "Overlap two", device = "mac", status = "working", updated = at - 20, created = at - 100, agent = "claude", child_kind = "subagent" },
+		}
+		kids["cyc2"] = {
+			{ id = "cyc1", parent = "cyc2", title = "Overlap one", device = "mac", status = "working", updated = at - 20, created = at - 200, agent = "claude", child_kind = "subagent" },
+			{ id = "cyc3", parent = "cyc2", title = "Overlap three", device = "mac", status = "input", updated = at - 10, created = at - 50, agent = "claude", child_kind = "subagent" },
+		}
+		;(model :: any).children = kids
+		local c = find("bot-sora")
+		if c then
+			c.status = "working"
+		end
+		publish()
+		ask_kinds:set({ cyc3 = "approval" })
+	end,
+}
 -- Put to sleep for two hours and a minute (its corner: "3h").
 ui.command {
 	id = "sleep_a3",
@@ -2027,15 +2116,13 @@ ui.command {
 		publish()
 	end,
 }
--- The chat page says what an agent asks (`chat.asks`): an approval.
-local asks = ui.shared("chat.asks", {} :: { [string]: string })
 ui.command {
 	id = "ask",
 	title = "Write the docs asks for approval",
 	run = function()
 		find("a2").status = "input"
 		publish()
-		asks:set({ a2 = "approval" })
+		ask_kinds:set({ a2 = "approval" })
 	end,
 }
 -- A plugin narrowing the sidebar (`sidebar.filter`): to working sessions,

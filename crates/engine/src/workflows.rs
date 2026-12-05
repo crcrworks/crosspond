@@ -117,11 +117,11 @@ pub fn development_template() -> WorkflowTemplate {
             .iter()
             .map(|stage| stage.to_string())
             .collect(),
-        // Done is the person's word (issue #298): the reviewer certifies the
-        // proposal, and `advance` refuses the last move until a verdict the
-        // person recorded is on the run. A method that wants to finish on the
-        // reviewer's verdict says `mergeMode: auto` in its own YAML.
-        merge_mode: MergeMode::Confirm,
+        // Done follows the reviewer's verdict (issue #298, #379): `merge-proposal`
+        // is judged, and its `advance` is what ends the run. A method that wants
+        // the person's own word before the terminal stage declares
+        // `mergeMode: confirm`.
+        merge_mode: MergeMode::Auto,
         loops: vec![
             WorkflowLoop {
                 edge: "implement-review".to_string(),
@@ -205,12 +205,17 @@ pub fn development_template() -> WorkflowTemplate {
                 // Independent attempts at the same change, joined before it is
                 // handed over as one report.
                 fanout: true,
-                // The work has to exist where the reviewer's forge can see it
-                // before it is reviewed (issue #292): the engine pushes the
-                // branch and opens the pull request as this stage's gate, so
-                // the move into review happens on a published branch rather
-                // than on a local one.
-                publishes: vec![PublishDeclaration::skip(PublishStep::PullRequest)],
+                // What the person's forge holds before anything is reviewed
+                // (issues #292 and #362): the task is filed as an issue when
+                // the run starts — `publish-issue` on the **entry** stage is
+                // run by `StartWorkflow`, from the frozen criteria — and the
+                // work it produces is pushed as a pull request when this stage
+                // is left, so the move into review happens on a published
+                // branch with `Closes #<issue>` in its body.
+                publishes: vec![
+                    PublishDeclaration::skip(PublishStep::Issue),
+                    PublishDeclaration::skip(PublishStep::PullRequest),
+                ],
             },
             StageContract {
                 stage: "review".to_string(),
@@ -246,8 +251,17 @@ pub fn development_template() -> WorkflowTemplate {
                 // The proposal is one person's decision document, not a fan-out.
                 fanout: false,
                 // The proposal's certification is posted too, so the person's
-                // forge shows why the work is ready to merge.
-                publishes: vec![PublishDeclaration::skip(PublishStep::Review)],
+                // forge shows why the work is ready to merge — and the merge
+                // the person approves is what merges the pull request (issue
+                // #377): leaving this stage into `done` is the person's
+                // `advance`, so the engine takes the merge there rather than
+                // leaving a bot to run `gh pr merge` outside the ledger.
+                // `on_unavailable: skip`, so a run that never published a pull
+                // request (a task that never became one) still finishes.
+                publishes: vec![
+                    PublishDeclaration::skip(PublishStep::Review),
+                    PublishDeclaration::skip(PublishStep::Merge),
+                ],
             },
             StageContract {
                 stage: "done".to_string(),
@@ -338,10 +352,9 @@ struct RawTemplate {
     entry: Option<String>,
     terminal: Option<String>,
     stages: Vec<String>,
-    /// Who says done (issue #298): `confirm` (the default) waits for the
-    /// person's verdict before the terminal stage, `auto` takes the
-    /// reviewer's. Anything else is a load error rather than a silently
-    /// cautious run.
+    /// Who says done (issue #298): `confirm` waits for the person's verdict
+    /// before the terminal stage, `auto` (the default) takes the reviewer's.
+    /// Anything else is a load error rather than a silently changed run.
     merge_mode: Option<MergeMode>,
     loops: Vec<RawLoop>,
     contracts: Vec<RawContract>,
@@ -892,6 +905,25 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 ));
             }
         }
+        // `publish-issue` files the task, which is a thing a run has once
+        // (issue #362): declared on a stage after the entry stage it would run
+        // when the work is already under way, and a second issue beside the
+        // first is the duplicate the step exists to prevent. The entry stage is
+        // where `StartWorkflow` runs it.
+        if contract
+            .publishes
+            .iter()
+            .any(|declared| declared.step == PublishStep::Issue)
+            && !contract.stage.eq_ignore_ascii_case(template.entry.trim())
+        {
+            return Err(format!(
+                "`{id}` publishes `publish-issue` on `{}`, and that is not its entry stage \
+                 (`{}`): the issue is filed when the run starts, so the step belongs on the \
+                 stage the run is started in",
+                contract.stage,
+                template.entry.trim()
+            ));
+        }
         // A published step has to be one the run can take there (issue #292):
         // `post-review` writes the stage's verdict to the forge, so a stage
         // that declares no judgment has nothing to post and the run would
@@ -909,6 +941,31 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 contract.stage
             ));
         }
+    }
+    // `merge-pr` merges the pull request this run published (issue #377), so a
+    // template that declares it and never publishes one has a step that can
+    // only ever be skipped: the mistake is the template's, and the load error
+    // says so rather than leaving it to a gate that quietly does nothing.
+    let publishes_pull_request = template.contracts.iter().any(|contract| {
+        contract
+            .publishes
+            .iter()
+            .any(|declared| declared.step == PublishStep::PullRequest)
+    });
+    if !publishes_pull_request
+        && let Some(contract) = template.contracts.iter().find(|contract| {
+            contract
+                .publishes
+                .iter()
+                .any(|declared| declared.step == PublishStep::Merge)
+        })
+    {
+        return Err(format!(
+            "`{id}` publishes `merge-pr` on `{}` and never publishes a pull request: there is \
+             nothing to merge — declare `publish-pr` on the stage that opens one, or publish \
+             nothing",
+            contract.stage
+        ));
     }
     Ok(())
 }
@@ -1071,18 +1128,20 @@ impl WorkflowStore {
         self.latest(
             |run| {
                 run.chat_id.as_deref() == Some(chat_id)
-                    || run
-                        .threads
-                        .iter()
-                        .any(|thread| thread.chat_id == chat_id)
+                    || run.threads.iter().any(|thread| thread.chat_id == chat_id)
             },
             true,
         )
     }
 
-    fn latest(&self, matches: impl Fn(&WorkflowRun) -> bool, unfinished_first: bool) -> Option<WorkflowRun> {
+    fn latest(
+        &self,
+        matches: impl Fn(&WorkflowRun) -> bool,
+        unfinished_first: bool,
+    ) -> Option<WorkflowRun> {
         let runs = lock(&self.inner.state);
-        let mut candidates: Vec<&WorkflowRun> = runs.runs.iter().filter(|run| matches(run)).collect();
+        let mut candidates: Vec<&WorkflowRun> =
+            runs.runs.iter().filter(|run| matches(run)).collect();
         if unfinished_first {
             candidates.sort_by_key(|run| {
                 (
@@ -1312,12 +1371,7 @@ impl WorkflowStore {
     /// drain cuts the worktree. Stamping it here is what makes the reviewer,
     /// the fan-out children that name no checkout of their own and a revived
     /// turn read the checkout the work happened in, not the clone it came from.
-    pub fn set_cwd(
-        &self,
-        id: &str,
-        cwd: &str,
-        now: DateTime<Utc>,
-    ) -> Result<WorkflowRun, String> {
+    pub fn set_cwd(&self, id: &str, cwd: &str, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
         self.update(move |state| {
             let run = state
                 .runs
@@ -1514,16 +1568,9 @@ impl WorkflowStore {
             if let Some(value) = score.score
                 && value > 100
             {
-                return Err(format!(
-                    "`{criterion}` scores {value}: a score is 0-100"
-                ));
+                return Err(format!("`{criterion}` scores {value}: a score is 0-100"));
             }
-            let note: String = score
-                .note
-                .trim()
-                .chars()
-                .take(SCORE_NOTE_LIMIT)
-                .collect();
+            let note: String = score.note.trim().chars().take(SCORE_NOTE_LIMIT).collect();
             cleaned_scores.push(WorkflowScore {
                 criterion,
                 pass: score.pass,
@@ -1532,8 +1579,14 @@ impl WorkflowStore {
             });
         }
         let id = id.to_string();
-        let inputs: Vec<String> = inputs.iter().map(|input| input.trim().to_string()).collect();
-        let inputs: Vec<String> = inputs.into_iter().filter(|input| !input.is_empty()).collect();
+        let inputs: Vec<String> = inputs
+            .iter()
+            .map(|input| input.trim().to_string())
+            .collect();
+        let inputs: Vec<String> = inputs
+            .into_iter()
+            .filter(|input| !input.is_empty())
+            .collect();
         self.update(move |state| {
             let run = state
                 .runs
@@ -1870,13 +1923,17 @@ impl WorkflowStore {
             for child in &children {
                 let label = child.label.trim();
                 if label.is_empty() {
-                    return Err("every child of a fan-out needs a `label`: it is how the join \
+                    return Err(
+                        "every child of a fan-out needs a `label`: it is how the join \
                                 names it"
-                        .into());
+                            .into(),
+                    );
                 }
                 if label.chars().count() > 40 {
-                    return Err(format!("`{label}` is too long for a fan-out label: 40 characters \
-                                        at most"));
+                    return Err(format!(
+                        "`{label}` is too long for a fan-out label: 40 characters \
+                                        at most"
+                    ));
                 }
                 if labels.iter().any(|kept| kept.eq_ignore_ascii_case(label)) {
                     return Err(format!(
@@ -2004,7 +2061,13 @@ impl WorkflowStore {
         // optional, so a child that only says what it did stays valid.
         let findings: Vec<String> = findings
             .iter()
-            .map(|finding| finding.trim().chars().take(FINDING_LIMIT).collect::<String>())
+            .map(|finding| {
+                finding
+                    .trim()
+                    .chars()
+                    .take(FINDING_LIMIT)
+                    .collect::<String>()
+            })
             .filter(|finding| !finding.is_empty())
             .take(KEEP_FINDINGS)
             .collect();
@@ -2059,15 +2122,9 @@ impl WorkflowStore {
                     existing.at.to_rfc3339()
                 ));
             }
-            let file = content.as_ref().map(|_| {
-                format!(
-                    "{}/{}-s{}-{}.md",
-                    run.id,
-                    fanout.id,
-                    slot.slot,
-                    slot.label
-                )
-            });
+            let file = content
+                .as_ref()
+                .map(|_| format!("{}/{}-s{}-{}.md", run.id, fanout.id, slot.slot, slot.label));
             if let Some(file) = file.as_deref() {
                 let full = path.join(file);
                 if let Some(parent) = full.parent()
@@ -2088,7 +2145,10 @@ impl WorkflowStore {
                     ));
                 }
             }
-            let bytes = content.as_deref().map(|content| content.len() as u64).unwrap_or(0);
+            let bytes = content
+                .as_deref()
+                .map(|content| content.len() as u64)
+                .unwrap_or(0);
             let slot = &mut run.fanouts[index].children[slot_index];
             slot.outcome = Some(WorkflowChildOutcomeRow {
                 outcome,
@@ -2131,11 +2191,11 @@ impl WorkflowStore {
                 .iter_mut()
                 .find(|run| run.id == id)
                 .ok_or_else(|| format!("no such workflow run: {id}"))?;
-            let Some(index) = run
-                .fanouts
-                .iter()
-                .position(|fanout| fanout.open() && fanout.visit == run.visit_of(&run.stage) && fanout.stage.eq_ignore_ascii_case(&run.stage))
-            else {
+            let Some(index) = run.fanouts.iter().position(|fanout| {
+                fanout.open()
+                    && fanout.visit == run.visit_of(&run.stage)
+                    && fanout.stage.eq_ignore_ascii_case(&run.stage)
+            }) else {
                 return Err(format!(
                     "run {id} has no open fan-out in `{}`: start one with `workflow_fanout` \
                      action `start`",
@@ -2143,7 +2203,11 @@ impl WorkflowStore {
                 ));
             };
             let fanout = &run.fanouts[index];
-            let running: Vec<&str> = fanout.running().iter().map(|child| child.label.as_str()).collect();
+            let running: Vec<&str> = fanout
+                .running()
+                .iter()
+                .map(|child| child.label.as_str())
+                .collect();
             // A rule that is already satisfied does not wait for the rest: under
             // `any`/`quorum` the children still running are cancelled by the
             // join itself, so every child ends with an outcome on the record
@@ -2188,7 +2252,11 @@ impl WorkflowStore {
                     if failed.is_empty() {
                         "none failed".to_string()
                     } else {
-                        format!("{} did not: {}", if failed.len() == 1 { "one" } else { "some" }, failed.join(", "))
+                        format!(
+                            "{} did not: {}",
+                            if failed.len() == 1 { "one" } else { "some" },
+                            failed.join(", ")
+                        )
                     }
                 ));
             }
@@ -2251,11 +2319,11 @@ impl WorkflowStore {
                 .iter_mut()
                 .find(|run| run.id == id)
                 .ok_or_else(|| format!("no such workflow run: {id}"))?;
-            let Some(index) = run
-                .fanouts
-                .iter()
-                .position(|fanout| fanout.open() && fanout.visit == run.visit_of(&run.stage) && fanout.stage.eq_ignore_ascii_case(&run.stage))
-            else {
+            let Some(index) = run.fanouts.iter().position(|fanout| {
+                fanout.open()
+                    && fanout.visit == run.visit_of(&run.stage)
+                    && fanout.stage.eq_ignore_ascii_case(&run.stage)
+            }) else {
                 return Err(format!(
                     "run {id} has no open fan-out in `{}` to abandon",
                     run.stage
@@ -2324,7 +2392,11 @@ impl WorkflowStore {
     /// engine publishes a stage's declared forge steps **before** the move
     /// (issue #292), so it has to know that move would be accepted first, and
     /// a caller reads the same refusals either way.
-    fn check_move(run: &WorkflowRun, to: &str, edge: Option<String>) -> Result<PlannedMove, String> {
+    fn check_move(
+        run: &WorkflowRun,
+        to: &str,
+        edge: Option<String>,
+    ) -> Result<PlannedMove, String> {
         let id = run.id.as_str();
         let template = template_of(run);
         let Some(stage) = template.stage_name(&to) else {
@@ -2422,9 +2494,7 @@ impl WorkflowStore {
                 return Err(format!(
                     "the judgment of stage `{}` escalated ({}): {} — this waits for the \
                      person, and the run does not move on an escalated verdict",
-                    run.stage,
-                    verdict.id,
-                    verdict.reason
+                    run.stage, verdict.id, verdict.reason
                 ));
             }
             verdict_id = Some(verdict.id);
@@ -2779,6 +2849,39 @@ impl WorkflowStore {
         })
     }
 
+    /// Record a run's start-time forge steps on it (issue #362): one write for
+    /// the rows `publish_start` collected before the run existed, so a run is
+    /// never on disk without the issue it was filed as.
+    ///
+    /// Same bound and same order as [`WorkflowStore::record_publication`]: the
+    /// rows are old enough to be trimmed like any other, and the detail is cut
+    /// to what the ledger keeps.
+    pub fn record_publications(
+        &self,
+        id: &str,
+        rows: Vec<WorkflowPublication>,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            for mut row in rows {
+                row.detail = row.detail.trim().chars().take(500).collect();
+                run.publications.push(row);
+            }
+            if run.publications.len() > KEEP_PUBLICATIONS {
+                let excess = run.publications.len() - KEEP_PUBLICATIONS;
+                run.publications.drain(..excess);
+            }
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
     /// Apply a change under the ledger's one lock and write the whole state
     /// before the next caller sees it. A refused change and a failed write both
     /// leave the file and the in-memory rows as they were, so nobody is told a
@@ -2918,12 +3021,7 @@ fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRu
 
 /// Apply a checked move: the crossing is counted, the run stands in the new
 /// stage, and the step joins the history.
-fn apply_move(
-    run: &mut WorkflowRun,
-    plan: PlannedMove,
-    note: Option<String>,
-    now: DateTime<Utc>,
-) {
+fn apply_move(run: &mut WorkflowRun, plan: PlannedMove, note: Option<String>, now: DateTime<Utc>) {
     if let Some(edge) = &plan.edge {
         let count = run.loop_count(edge);
         run.loops.insert(edge.clone(), count.saturating_add(1));
@@ -3109,9 +3207,11 @@ mod tests {
             .freeze_criteria(&run.id, &["tests pass".into()], now)
             .unwrap();
         assert!(frozen.criteria_frozen());
-        assert!(store
+        assert!(
+            store
             .freeze_criteria(&run.id, &["other".into()], now)
-            .is_err());
+                .is_err()
+        );
     }
 
     #[test]
@@ -3127,7 +3227,9 @@ mod tests {
         assert_eq!(run.loop_count("review-fix"), 2);
         assert_eq!(run.stage, "fix");
         // A stage the workflow does not declare is refused by name.
-        let refused = store.advance(&run.id, "shipping", None, None, now).unwrap_err();
+        let refused = store
+            .advance(&run.id, "shipping", None, None, now)
+            .unwrap_err();
         assert!(refused.contains("is not a stage"), "{refused}");
         // The stage it is already in is not a move.
         assert!(store.advance(&run.id, "fix", None, None, now).is_err());
@@ -3177,7 +3279,10 @@ mod tests {
         let refused = store
             .advance(&run.id, "fix", Some("review-fix"), None, now)
             .unwrap_err();
-        assert!(refused.contains("may be crossed at most 3 times"), "{refused}");
+        assert!(
+            refused.contains("may be crossed at most 3 times"),
+            "{refused}"
+        );
         assert!(refused.contains("exhausted"), "{refused}");
         assert!(refused.contains("workflow_skill"), "{refused}");
         // The cap stops the loop, not the task: an uncapped edge still moves,
@@ -3197,7 +3302,10 @@ mod tests {
         let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
         let mut run = step(&store, &run, "review", Some("Implement-Review"), now);
         assert_eq!(run.loop_count("implement-review"), 1);
-        assert_eq!(run.history.last().unwrap().edge.as_deref(), Some("implement-review"));
+        assert_eq!(
+            run.history.last().unwrap().edge.as_deref(),
+            Some("implement-review")
+        );
         // Each round spelled the caller's way, stored the workflow's way: a
         // differently-cased edge is the same edge, so it is the one the cap
         // watches rather than a second key nothing limits.
@@ -3205,18 +3313,34 @@ mod tests {
             run = step(&store, &run, "fix", Some("Review-Fix"), now);
             assert_eq!(run.loop_count("review-fix"), round);
             assert!(!run.loops.contains_key("Review-Fix"), "{:?}", run.loops);
-            assert_eq!(run.history.last().unwrap().edge.as_deref(), Some("review-fix"));
+            assert_eq!(
+                run.history.last().unwrap().edge.as_deref(),
+                Some("review-fix")
+            );
             run = step(&store, &run, "review", Some("Fix-Review"), now);
         }
         // A fourth round: the verdict is recorded (the judge spelled the edge
         // the caller's way) and the cap still refuses the crossing.
         store
-            .record_verdict(&run.id, Verdict::LoopBack, "still open", &[], &[],  "judge-chat", Some("judge-chat"), Some("reviewer"), now)
+            .record_verdict(
+                &run.id,
+                Verdict::LoopBack,
+                "still open",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
             .unwrap();
         let refused = store
             .advance(&run.id, "fix", Some("REVIEW-FIX"), None, now)
             .unwrap_err();
-        assert!(refused.contains("may be crossed at most 3 times"), "{refused}");
+        assert!(
+            refused.contains("may be crossed at most 3 times"),
+            "{refused}"
+        );
         assert!(refused.contains("exhausted"), "{refused}");
         let unchanged = store.get(&run.id).unwrap();
         assert_eq!(unchanged.stage, "review");
@@ -3232,32 +3356,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        // `development` is `confirm` (ADR 0058, issue #298): the last move is
-        // the person's word, and the ledger refuses it until one is recorded.
+        // The bundled template is `auto` (issue #379): the reviewer's verdict is
+        // the last word, so the move into `done` goes through on its own.
         let run = at_the_merge_proposal(&store, now);
-        let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
-            .unwrap_err();
-        assert!(refused.contains("confirm"), "{refused}");
-        assert_eq!(store.get(&run.id).unwrap().stage, "merge-proposal");
-        store
-            .record_verdict(
-                &run.id,
-                Verdict::Advance,
-                "I merged it",
-                &[],
-                &[],
-                "person",
-                None,
-                None,
-                now,
-            )
-            .unwrap();
         let run = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert!(template_of(&run).is_finished(&run.stage));
-        let refused = store.advance(&run.id, "implement", None, None, now).unwrap_err();
+        let refused = store
+            .advance(&run.id, "implement", None, None, now)
+            .unwrap_err();
         assert!(refused.contains("does not move again"), "{refused}");
     }
 
@@ -3290,7 +3398,19 @@ mod tests {
     /// Walk the bundled workflow to `merge-proposal` with the reviewer's
     /// verdicts only: the state the last move is asked for from.
     fn at_the_merge_proposal(store: &WorkflowStore, now: DateTime<Utc>) -> WorkflowRun {
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        at_the_merge_proposal_of(store, development_template(), now)
+    }
+
+    /// The same walk on a template the test chooses: what the two merge modes
+    /// are compared on, one template apart.
+    fn at_the_merge_proposal_of(
+        store: &WorkflowStore,
+        template: WorkflowTemplate,
+        now: DateTime<Utc>,
+    ) -> WorkflowRun {
+        let mut new = new_run("chat:t1", "t1");
+        new.template = Some(template);
+        let run = store.start(new, now).unwrap();
         let run = hand_over(store, &run, now);
         let run = store
             .advance(&run.id, "review", Some("implement-review"), None, now)
@@ -3303,12 +3423,20 @@ mod tests {
         reviewed(store, &run, now)
     }
 
+    /// The bundled template with its mode spelled `confirm`: what a template
+    /// still asks for when the person must decide.
+    fn confirm_template() -> WorkflowTemplate {
+        let mut template = development_template();
+        template.merge_mode = MergeMode::Confirm;
+        template
+    }
+
     #[test]
     fn a_confirm_workflow_waits_for_the_person_and_takes_their_verdict() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = at_the_merge_proposal(&store, now);
+        let run = at_the_merge_proposal_of(&store, confirm_template(), now);
         assert_eq!(run.stage, "merge-proposal");
         // The reviewer passed the proposal; no person has spoken.
         let refused = store
@@ -3333,7 +3461,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            escalated.unspent_person_verdict("merge-proposal").map(|v| v.verdict),
+            escalated
+                .unspent_person_verdict("merge-proposal")
+                .map(|v| v.verdict),
             Some(Verdict::Escalate)
         );
         let refused = store
@@ -3357,7 +3487,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            looped_back.unspent_person_verdict("merge-proposal").map(|v| v.verdict),
+            looped_back
+                .unspent_person_verdict("merge-proposal")
+                .map(|v| v.verdict),
             Some(Verdict::LoopBack)
         );
         let refused = store
@@ -3386,25 +3518,31 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_workflow_finishes_on_the_reviewers_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        // The bundled template declares `auto` (issue #379), so nothing needs
+        // to be set for the reviewer's verdict to be the last word.
+        let run = at_the_merge_proposal(&store, now);
+        assert_eq!(run.stage, "merge-proposal");
+        assert_eq!(template_of(&run).merge_mode, MergeMode::Auto);
+        let done = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert_eq!(done.loop_count("merge-done"), 1);
+        assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
+    }
+
+    #[test]
     fn an_auto_workflow_finishes_on_the_reviewers_verdict() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
         let mut template = development_template();
         template.merge_mode = MergeMode::Auto;
-        let mut new = new_run("chat:t1", "t1");
-        new.template = Some(template);
-        let run = store.start(new, now).unwrap();
-        let run = hand_over(&store, &run, now);
-        let run = store
-            .advance(&run.id, "review", Some("implement-review"), None, now)
-            .unwrap();
-        let run = reviewed(&store, &run, now);
-        let run = store
-            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
-            .unwrap();
-        let run = hand_over(&store, &run, now);
-        let run = reviewed(&store, &run, now);
+        let run = at_the_merge_proposal_of(&store, template, now);
         // No person verdict: the reviewer's is what `auto` declared enough.
         let done = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
@@ -3444,7 +3582,10 @@ mod tests {
         let refused = store
             .start(new_run("another task entirely", "t1"), now)
             .unwrap_err();
-        assert!(refused.contains("this chat already walks a run"), "{refused}");
+        assert!(
+            refused.contains("this chat already walks a run"),
+            "{refused}"
+        );
         // The same task in another chat is a second position for one task too.
         let refused = store
             .start(new_run("the invoice work", "t2"), now)
@@ -3519,7 +3660,10 @@ mod tests {
         let mut new = new_run("chat:t1", "t1");
         new.workflow = "release-train".into();
         let refused = store.start(new, Utc::now()).unwrap_err();
-        assert!(refused.contains("no such workflow `release-train`"), "{refused}");
+        assert!(
+            refused.contains("no such workflow `release-train`"),
+            "{refused}"
+        );
         assert!(refused.contains("development"), "{refused}");
     }
 
@@ -3527,7 +3671,9 @@ mod tests {
     fn a_run_resolves_by_id_prefix_and_task() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
-        let run = store.start(new_run("the invoice work", "t1"), Utc::now()).unwrap();
+        let run = store
+            .start(new_run("the invoice work", "t1"), Utc::now())
+            .unwrap();
         assert_eq!(store.resolve("the invoice work").unwrap().id, run.id);
         assert_eq!(store.resolve(&run.id[..12]).unwrap().id, run.id);
         assert_eq!(store.resolve(&run.id).unwrap().id, run.id);
@@ -3628,12 +3774,13 @@ skill: procedure.md
             library.get("Arena").map(|entry| entry.template.id.as_str()),
             Some("arena")
         );
-        // A file that says nothing about the merge mode is `confirm` (ADR
-        // 0058): the cautious reading is what an unspecified template means.
-        assert_eq!(entry.template.merge_mode, MergeMode::Confirm);
+        // A file that says nothing about the merge mode is `auto` (ADR 0058,
+        // issue #379): the reviewer's verdict is enough, as it was before the
+        // field existed.
+        assert_eq!(entry.template.merge_mode, MergeMode::Auto);
         assert_eq!(
             entry.template.view()["mergeMode"],
-            serde_json::json!("confirm")
+            serde_json::json!("auto")
         );
         assert_eq!(library.ids(), ["development", "arena"]);
         // A caller naming something else is told what this bot offers.
@@ -3693,9 +3840,15 @@ skill: procedure.md
         assert_eq!(template.next_stages("draft"), vec!["audit".to_string()]);
         let rejected = library.rejection("mangled").expect("the unknown trigger");
         assert!(rejected.error.contains("whenever"), "{}", rejected.error);
-        assert!(rejected.error.contains("deliverables"), "{}", rejected.error);
+        assert!(
+            rejected.error.contains("deliverables"),
+            "{}",
+            rejected.error
+        );
         assert!(rejected.error.contains("advance"), "{}", rejected.error);
-        let rejected = library.rejection("unknown-edge").expect("the uncounted edge");
+        let rejected = library
+            .rejection("unknown-edge")
+            .expect("the uncounted edge");
         assert!(
             rejected.error.contains("draft-shipped"),
             "{}",
@@ -3705,8 +3858,9 @@ skill: procedure.md
 
     /// The merge mode is the template's, spelled in its YAML (ADR 0058, issue
     /// #298): `auto` finishes on the reviewer's verdict, an omitted field is
-    /// `confirm`, and an unknown word is a load error rather than a template
-    /// that silently means something else.
+    /// `auto` too (issue #379), an explicit `confirm` waits for the person, and
+    /// an unknown word is a load error rather than a template that silently
+    /// means something else.
     #[test]
     fn a_bot_home_template_declares_who_says_done() {
         let dir = tempfile::tempdir().unwrap();
@@ -3716,15 +3870,16 @@ skill: procedure.md
             std::fs::write(
                 workflows.join(name),
                 format!(
-                    "title: T\nentry: draft\nterminal: shipped\nmergeMode: {merge}\n\
+                    "title: T\nentry: draft\nterminal: shipped\n{merge}\n\
                      stages: [draft, shipped]\n"
                 ),
             )
             .unwrap();
         };
-        file("by-reviewer.yaml", "auto");
-        file("by-person.yaml", "confirm");
-        file("by-nobody.yaml", "sometimes");
+        file("by-reviewer.yaml", "mergeMode: auto");
+        file("by-person.yaml", "mergeMode: confirm");
+        file("unsaid.yaml", "");
+        file("by-nobody.yaml", "mergeMode: sometimes");
         let library = TemplateLibrary::for_bot_home(dir.path());
         assert_eq!(
             library.get("by-reviewer").unwrap().template.merge_mode,
@@ -3734,6 +3889,13 @@ skill: procedure.md
             library.get("by-person").unwrap().template.merge_mode,
             MergeMode::Confirm
         );
+        // A template that says nothing takes the reviewer's verdict (issue
+        // #379): `auto` is the default now. `confirm` is kept for the
+        // templates that declare it.
+        assert_eq!(
+            library.get("unsaid").unwrap().template.merge_mode,
+            MergeMode::Auto
+        );
         let rejected = library.rejection("by-nobody").expect("the unknown mode");
         assert!(
             rejected.error.contains("mergeMode") || rejected.error.contains("variant"),
@@ -3742,10 +3904,11 @@ skill: procedure.md
         );
     }
 
-    /// A template declares its forge steps by name, and the two ways of getting
-    /// that wrong are load errors: a step the engine does not take, and a
+    /// A template declares its forge steps by name, and each way of getting
+    /// that wrong is a load error: a step the engine does not take, a
     /// `post-review` on a stage that never declares a judgment — a review of
-    /// nothing (issue #292).
+    /// nothing (issue #292) — and a `publish-issue` anywhere but the entry
+    /// stage, which is the only place a run is filed from (issue #362).
     #[test]
     fn a_bot_home_template_declares_the_forge_steps_it_publishes() {
         let dir = tempfile::tempdir().unwrap();
@@ -3793,12 +3956,40 @@ skill: procedure.md
             ),
         );
         file(
+            "issue-late.yaml",
+            concat!(
+                "  - stage: review\n",
+                "    judged: true\n    publishes: [publish-issue]\n"
+            ),
+        );
+        file(
             "policy-typo.yaml",
             concat!(
                 "  - stage: draft\n",
                 "    publishes:\n",
                 "      - step: publish-pr\n",
                 "        on_unavailable: sometimes\n",
+            ),
+        );
+        // `merge-pr` merges the pull request the run published (issue #377): a
+        // template that declares only the merge has nothing to merge.
+        file(
+            "merge-nowhere.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    produces: [draft-report]\n",
+                "    publishes: [merge-pr]\n",
+            ),
+        );
+        file(
+            "merging.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    produces: [draft-report]\n",
+                "    publishes: [publish-pr]\n",
+                "  - stage: review\n",
+                "    judged: true\n",
+                "    publishes: [post-review, merge-pr]\n",
             ),
         );
         let library = TemplateLibrary::for_bot_home(dir.path());
@@ -3848,6 +4039,80 @@ skill: procedure.md
             judged.error.contains("declares no judgment"),
             "{}",
             judged.error
+        );
+        let late = library
+            .rejection("issue-late")
+            .expect("the issue step after the entry stage");
+        assert!(late.error.contains("publish-issue"), "{}", late.error);
+        assert!(late.error.contains("entry stage"), "{}", late.error);
+        // The gate that acts on the person's decision is declared where the
+        // pull request it merges is published (issue #377).
+        let merging = library
+            .get("merging")
+            .unwrap_or_else(|| panic!("the merge step: {:?}", library.rejected()));
+        assert_eq!(
+            merging.template.publishes("review"),
+            [
+                PublishDeclaration::skip(PublishStep::Review),
+                PublishDeclaration::skip(PublishStep::Merge)
+            ]
+        );
+        assert_eq!(
+            merging.template.view()["contracts"][1]["publishes"],
+            serde_json::json!([
+                { "step": "post-review", "onUnavailable": "skip" },
+                { "step": "merge-pr", "onUnavailable": "skip" },
+            ])
+        );
+        let nowhere = library
+            .rejection("merge-nowhere")
+            .expect("the merge with nothing to merge");
+        assert!(
+            nowhere.error.contains("never publishes a pull request"),
+            "{}",
+            nowhere.error
+        );
+        assert!(nowhere.error.contains("publish-pr"), "{}", nowhere.error);
+    }
+
+    /// The bundled `development` merges on the person's approval (issue #377):
+    /// `merge-proposal` declares `merge-pr` after its `post-review`, and the
+    /// policy is `skip` so a run with no pull request still finishes.
+    #[test]
+    fn the_bundled_development_merges_the_pull_request_the_person_approved() {
+        let template = development_template();
+        assert_eq!(
+            template.publishes("merge-proposal"),
+            [
+                PublishDeclaration::skip(PublishStep::Review),
+                PublishDeclaration::skip(PublishStep::Merge)
+            ]
+        );
+        // Nothing else merges: a stage that did would merge before anyone
+        // approved the proposal.
+        for stage in ["implement", "review", "fix", "done"] {
+            assert!(
+                !template
+                    .publishes(stage)
+                    .iter()
+                    .any(|declared| declared.step == PublishStep::Merge),
+                "`{stage}` declares a merge: {template:?}"
+            );
+        }
+        // The contract's exported view names it, so a reader sees the gate.
+        let view = template.view();
+        let proposal = view["contracts"]
+            .as_array()
+            .expect("the contracts")
+            .iter()
+            .find(|contract| contract["stage"] == "merge-proposal")
+            .expect("the proposal's contract");
+        assert_eq!(
+            proposal["publishes"],
+            serde_json::json!([
+                { "step": "post-review", "onUnavailable": "skip" },
+                { "step": "merge-pr", "onUnavailable": "skip" },
+            ])
         );
     }
 
@@ -4083,8 +4348,12 @@ skill: procedure.md
         // The engine's step is refused (the stage is judged and has no verdict),
         // and the reason is kept with the stage it happened in.
         let reason = "the loop `review-fix` is exhausted after 3 rounds";
-        let noted = store.note_attention(&run.id, &run.stage, reason, true, now).unwrap();
-        let attention = noted.attention_at("review").expect("the attention is recorded");
+        let noted = store
+            .note_attention(&run.id, &run.stage, reason, true, now)
+            .unwrap();
+        let attention = noted
+            .attention_at("review")
+            .expect("the attention is recorded");
         assert_eq!(attention.reason, reason);
         assert_eq!(attention.stage, "review");
         assert!(attention.for_person, "an exhausted loop is the person's to answer");
@@ -4148,7 +4417,9 @@ skill: procedure.md
         // The declared one is written to the run's directory, recorded, and read
         // back after a restart.
         let run = hand_over(&store, &run, now);
-        let artifact = run.artifact("implement", "implementation-report").expect("recorded");
+        let artifact = run
+            .artifact("implement", "implementation-report")
+            .expect("recorded");
         assert!(artifact.file.starts_with(&run.id), "{}", artifact.file);
         assert!(artifact.bytes > 0);
         assert_eq!(artifact.author, "t1");
@@ -4158,7 +4429,10 @@ skill: procedure.md
             .artifact("implement", "implementation-report")
             .expect("the deliverable survived the restart");
         let path = reopened.artifact_root().join(&artifact.file);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "the evidence, in full");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "the evidence, in full"
+        );
         // One deliverable per stage and name: a second hand-over is refused.
         let refused = store
             .record_artifact(
@@ -4195,7 +4469,17 @@ skill: procedure.md
         // The context that did the work cannot produce it — not by instruction,
         // by identity.
         let refused = store
-            .record_verdict(&run.id, Verdict::Advance, "looks good to me", &[], &[], "t1", Some("t1"), Some("reviewer"), now)
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "looks good to me",
+                &[],
+                &[],
+                "t1",
+                Some("t1"),
+                Some("reviewer"),
+                now,
+            )
             .unwrap_err();
         assert!(refused.contains("cannot judge it"), "{refused}");
         assert!(store.get(&run.id).unwrap().verdicts.is_empty());
@@ -4203,13 +4487,27 @@ skill: procedure.md
             .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
             .unwrap();
         let judged = store
-            .record_verdict(&run.id, Verdict::Advance, "every criterion checked", &[], &[],  "judge-chat", Some("judge-chat"), Some("reviewer"), now)
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                "every criterion checked",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
             .unwrap();
         let verdict = judged.verdicts.last().unwrap();
         assert_eq!(verdict.stage, "review");
         assert_eq!(verdict.judge, "judge-chat");
         assert_eq!(verdict.verdict, Verdict::Advance);
-        assert_eq!(verdict.inputs, ["implementation-report"], "the evidence it judged");
+        assert_eq!(
+            verdict.inputs,
+            ["implementation-report"],
+            "the evidence it judged"
+        );
         // The move spends it, and the step records which verdict allowed it.
         let moved = store
             .advance(&run.id, "fix", Some("review-fix"), None, now)
@@ -4258,7 +4556,10 @@ skill: procedure.md
             )
             .unwrap();
         let escalation = escalated.verdicts.last().unwrap().id.clone();
-        assert_eq!(escalated.verdicts.last().unwrap().verdict, Verdict::Escalate);
+        assert_eq!(
+            escalated.verdicts.last().unwrap().verdict,
+            Verdict::Escalate
+        );
         let refused = store
             .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
             .unwrap_err();
@@ -4283,7 +4584,9 @@ skill: procedure.md
             .unwrap();
         assert_eq!(answered.verdicts.len(), 2);
         assert_eq!(
-            answered.unspent_verdict("review").map(|verdict| verdict.id.as_str()),
+            answered
+                .unspent_verdict("review")
+                .map(|verdict| verdict.id.as_str()),
             answered.verdicts.last().map(|verdict| verdict.id.as_str()),
             "the person's answer is the one a move can be made on"
         );
@@ -4333,7 +4636,10 @@ skill: procedure.md
         assert_eq!(thread.chat_id, "judge-chat");
         assert_eq!(thread.subbot_id.as_deref(), Some("reviewer"));
         assert!(thread.sent_at.is_none());
-        assert_eq!(store.of_review("judge-chat").map(|run| run.id), Some(run.id.clone()));
+        assert_eq!(
+            store.of_review("judge-chat").map(|run| run.id),
+            Some(run.id.clone())
+        );
         assert!(store.of_review("t1").is_none());
         // Asking again for the same thread is the same thread, not a second
         // one.
@@ -4376,7 +4682,10 @@ skill: procedure.md
                 now,
             )
             .unwrap_err();
-        assert!(refused.contains("counts only from the run's `reviewer` thread"), "{refused}");
+        assert!(
+            refused.contains("counts only from the run's `reviewer` thread"),
+            "{refused}"
+        );
         // The work chat is refused by name, not merely "not the reviewer".
         let refused = store
             .record_verdict(
@@ -4539,7 +4848,11 @@ skill: procedure.md
             .unwrap();
         let cancelled = cancelled.outcome.as_ref().expect("cancelled by the join");
         assert_eq!(cancelled.outcome, ChildOutcome::Cancelled);
-        assert!(cancelled.reason.contains("still running"), "{:?}", cancelled.reason);
+        assert!(
+            cancelled.reason.contains("still running"),
+            "{:?}",
+            cancelled.reason
+        );
     }
 
     #[test]
@@ -4551,7 +4864,13 @@ skill: procedure.md
         // `implement` fans out; `done` does not. A fan-out is at least two
         // children, labelled apart.
         let refused = store
-            .begin_fanout(&run.id, two_children().into_iter().take(1).collect(), JoinRule::All, 0, now)
+            .begin_fanout(
+                &run.id,
+                two_children().into_iter().take(1).collect(),
+                JoinRule::All,
+                0,
+                now,
+            )
             .unwrap_err();
         assert!(refused.contains("at least two"), "{refused}");
         let mut same = two_children();
@@ -4570,7 +4889,12 @@ skill: procedure.md
             .unwrap_err();
         assert!(refused.contains("already has a fan-out"), "{refused}");
         assert_eq!(started.live_fanout().unwrap().children.len(), 2);
-        assert_eq!(store.child_of_chat("chat-verifier-a").map(|(_, child)| child.label), Some("verifier-a".into()));
+        assert_eq!(
+            store
+                .child_of_chat("chat-verifier-a")
+                .map(|(_, child)| child.label),
+            Some("verifier-a".into())
+        );
         store
             .record_child_outcome(
                 &run.id,
@@ -4625,12 +4949,18 @@ skill: procedure.md
         let mut first = two_children();
         first[0].label = "checker".into();
         first[1].label = "other".into();
-        store.begin_fanout(&run.id, first.clone(), JoinRule::All, 0, now).unwrap();
+        store
+            .begin_fanout(&run.id, first.clone(), JoinRule::All, 0, now)
+            .unwrap();
         // The round is given up on, and the stage moves to one that fans out
         // again with the same labels: a round of a loop is not a new vocabulary.
-        store.abandon_fanout(&run.id, "the round stalled", "t1", now).unwrap();
+        store
+            .abandon_fanout(&run.id, "the round stalled", "t1", now)
+            .unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
-        store.begin_fanout(&run.id, first, JoinRule::All, 0, now).unwrap();
+        store
+            .begin_fanout(&run.id, first, JoinRule::All, 0, now)
+            .unwrap();
         // The outcome belongs to this round's `checker`, not the abandoned one.
         let stored = store
             .record_child_outcome(
@@ -4656,7 +4986,10 @@ skill: procedure.md
         );
         let this_round = stored.live_fanout().expect("the second fan-out is open");
         assert_eq!(
-            this_round.children[0].outcome.as_ref().map(|outcome| outcome.outcome),
+            this_round.children[0]
+                .outcome
+                .as_ref()
+                .map(|outcome| outcome.outcome),
             Some(ChildOutcome::Cancelled)
         );
     }
@@ -4678,7 +5011,10 @@ skill: procedure.md
             .abandon_fanout(&run.id, "the verifiers hit a broken sandbox", "t1", now)
             .unwrap();
         let fanout = abandoned.fanouts.last().unwrap();
-        assert_eq!(fanout.abandoned.as_deref(), Some("the verifiers hit a broken sandbox"));
+        assert_eq!(
+            fanout.abandoned.as_deref(),
+            Some("the verifiers hit a broken sandbox")
+        );
         assert!(abandoned.live_fanout().is_none());
         // The stage may move now, but its deliverable is still owed.
         let refused = store
@@ -4719,7 +5055,8 @@ skill: procedure.md
                     "person",
                     None,
                     None,
-                    now,                )
+                    now,
+                )
                 .unwrap();
             let verdict = scored.verdicts.last().unwrap();
             assert_eq!(verdict.scores.len(), 2);
@@ -4818,7 +5155,10 @@ skill: procedure.md
             )
             .unwrap_err();
         assert!(refused.contains("tests pass"), "{refused}");
-        assert!(refused.contains("pass") && refused.contains("score"), "{refused}");
+        assert!(
+            refused.contains("pass") && refused.contains("score"),
+            "{refused}"
+        );
         let refused = store
             .record_verdict(
                 &run.id,
@@ -4857,6 +5197,9 @@ skill: procedure.md
             )
             .unwrap_err();
         assert!(refused.contains("criterion"), "{refused}");
-        assert!(store.get(&run.id).unwrap().verdicts.is_empty(), "nothing was recorded");
+        assert!(
+            store.get(&run.id).unwrap().verdicts.is_empty(),
+            "nothing was recorded"
+        );
     }
 }

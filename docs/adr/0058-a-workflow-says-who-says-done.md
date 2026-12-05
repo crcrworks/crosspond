@@ -7,6 +7,10 @@
 - Amends: [0021](0021-lightweight-workflows.md) §2 (the bundled procedure and
   its template), [0030](0030-a-workflow-is-a-file-in-the-bot-home.md) (a bot's
   YAML declares the same field)
+- Amended by: [0068](0068-auto-is-the-default-merge-mode.md) — the default and
+  the bundled `development` are `auto` now (issue #379); §2, §3 and §5 of this
+  ADR (the `confirm` gate, `auto`'s behaviour, the verdict as the terminal
+  artifact) stand as written.
 
 ## Context
 

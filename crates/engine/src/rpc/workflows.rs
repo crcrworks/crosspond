@@ -29,9 +29,9 @@ use serde_json::json;
 use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
 use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishStep, REVIEWER_ROLE, Verdict,
-    WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore,
-    WorkflowTemplate, WorkflowThread,
+    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
+    REVIEWER_ROLE, Verdict, WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun,
+    WorkflowScore, WorkflowTemplate, WorkflowThread,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -41,9 +41,38 @@ use crate::workflows::{self, NewChildSlot, NewRun, TemplateLibrary, TransitionOn
 
 use super::EngineRpc;
 
+/// Which move a stage's declared forge steps are being run for (issue #377).
+///
+/// It is not only the stage that decides: a step can be a write *about* leaving
+/// the stage — the evidence the next stage reads — or a write *because of* the
+/// move, and only the move knows which. `merge-pr` is the second kind, so this
+/// is what tells it "the person approved" from "the proposal was sent back".
+#[derive(Debug, Clone, Copy)]
+enum PublishGate<'a> {
+    /// The `confirm` stage the engine publishes early, while the move itself
+    /// waits for the person: the evidence they decide on goes out, and the step
+    /// that acts on the decision does not.
+    BeforeTheDecision,
+    /// The move itself: the trigger that fired it and the stage it lands on.
+    Move {
+        on: TransitionOn,
+        to: &'a str,
+    },
+}
+
 impl EngineRpc {
     /// `StartWorkflow {task?, chatId?, workflow?, criteria?, note?}` → the run.
-    pub(super) fn start_workflow(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    ///
+    /// The run's **entry** stage may declare forge steps too (issue #362): an
+    /// issue is filed when the task starts, not when a stage is left, so the
+    /// steps the entry stage declares run here — before the run is written. A
+    /// step the forge refuses refuses the start (the run is not opened, and the
+    /// refusal names it), and `on_unavailable: skip` records the omission as a
+    /// `publications` row on the new run and starts it anyway (ADR 0061).
+    pub(super) async fn start_workflow(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -87,14 +116,18 @@ impl EngineRpc {
         let store = self.workflow_store()?;
         // Read before `p.chat_id` is moved into the run.
         let run_cwd = self.starting_cwd(p.chat_id.as_deref());
-        let task_id = match p.task.as_deref().map(str::trim).filter(|task| !task.is_empty()) {
+        let task_id = match p
+            .task
+            .as_deref()
+            .map(str::trim)
+            .filter(|task| !task.is_empty())
+        {
             Some(task) => task.to_string(),
             None => match p.chat_id.as_deref() {
                 Some(chat) => WorkflowRun::task_of(chat),
                 None => {
                     return Err(RpcError::BadParams(
-                        "a workflow run needs a task: the task id, or the chatId walking it"
-                            .into(),
+                        "a workflow run needs a task: the task id, or the chatId walking it".into(),
                     ));
                 }
             },
@@ -119,9 +152,12 @@ impl EngineRpc {
                     .ok_or_else(|| RpcError::Failed(library.unknown(named)))?,
             )
         };
-        let run = store
-            .start(
-                NewRun {
+        let template = template.unwrap_or_else(workflows::development_template);
+        // What the entry stage declares runs before the run exists: the task's
+        // issue is filed from the words it is about to be started with, so a
+        // start the forge refuses leaves no half-open run behind.
+        let start_note = p.note.clone();
+        let started = NewRun {
                     task_id,
                     chat_id: p.chat_id,
                     // Where this run works is the turn's own working directory
@@ -132,13 +168,20 @@ impl EngineRpc {
                     // chat has.
                     cwd: run_cwd,
                     workflow: p.workflow.unwrap_or_default(),
-                    template,
+            template: Some(template.clone()),
                     criteria: p.criteria.unwrap_or_default(),
                     note: p.note,
-                },
-                Utc::now(),
-            )
-            .map_err(RpcError::Failed)?;
+        };
+        let publications =
+            Box::pin(self.publish_start(&template, &started, start_note.as_deref())).await?;
+        let run = store.start(started, Utc::now()).map_err(RpcError::Failed)?;
+        let run = if publications.is_empty() {
+            run
+        } else {
+            store
+                .record_publications(&run.id, publications, Utc::now())
+                .map_err(RpcError::Failed)?
+        };
         tracing::info!(run = %run.id, task = %run.task_id, workflow = %run.workflow,
             stage = %run.stage, "a workflow run was started");
         RpcReply::value(&json!({ "run": self.workflow_view(&run) }))
@@ -172,7 +215,12 @@ impl EngineRpc {
             return RpcReply::value(&json!({ "run": null }));
         };
         let p: Params = super::parse_params(params)?;
-        let found = self.workflow_lookup(&store, p.run.as_deref(), p.task.as_deref(), p.chat_id.as_deref())?;
+        let found = self.workflow_lookup(
+            &store,
+            p.run.as_deref(),
+            p.task.as_deref(),
+            p.chat_id.as_deref(),
+        )?;
         match found {
             Some(run) => {
                 let run = self.settle_merged_pull_request(&store, &run).await;
@@ -263,9 +311,23 @@ impl EngineRpc {
                 return Err(RpcError::Failed(refusal));
             }
         };
-        Box::pin(self.publish_stage(&store, &planned)).await?;
+        Box::pin(self.publish_stage(
+            &store,
+            &planned,
+            PublishGate::Move {
+                on: TransitionOn::Advance,
+                to: &p.stage,
+            },
+        ))
+        .await?;
         let advanced = store
-            .advance(&run.id, &p.stage, p.edge.as_deref(), p.note.as_deref(), Utc::now())
+            .advance(
+                &run.id,
+                &p.stage,
+                p.edge.as_deref(),
+                p.note.as_deref(),
+                Utc::now(),
+            )
             .map_err(RpcError::Failed)?;
         tracing::info!(run = %advanced.id, task = %advanced.task_id, stage = %advanced.stage,
             "a workflow run advanced");
@@ -360,7 +422,9 @@ impl EngineRpc {
             "a workflow deliverable was recorded");
         // The stage's evidence may be complete now, and the next step is the
         // engine's to take (issue #301) — the caller records, it does not walk.
-        let driven = self.drive(&store, &recorded, TransitionOn::Deliverables).await;
+        let driven = self
+            .drive(&store, &recorded, TransitionOn::Deliverables)
+            .await;
         let run = store.get(&recorded.id).unwrap_or(recorded);
         RpcReply::value(&json!({
             "run": self.workflow_view(&run),
@@ -534,7 +598,8 @@ impl EngineRpc {
                         subbot,
                     ),
                     None => {
-                        let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+                        let run =
+                            self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
                         (run, calling.to_string(), Some(calling.to_string()), subbot)
                     }
                 }
@@ -934,13 +999,28 @@ impl EngineRpc {
                 .awaiting_person(&run.id, &step.to, step.edge.as_deref())
                 .unwrap_or(false);
         if (planned.is_ok() || awaiting_person)
-            && let Err(refusal) = Box::pin(self.publish_stage(store, run)).await
+            && let Err(refusal) = Box::pin(self.publish_stage(
+                store,
+                run,
+                if awaiting_person {
+                    PublishGate::BeforeTheDecision
+                } else {
+                    PublishGate::Move { on, to: &step.to }
+                },
+            ))
+            .await
         {
             let from = run.clone();
             self.attention(store, &from, &refusal.to_string(), false, &mut driven);
             return driven;
         }
-        match store.advance(&run.id, &step.to, step.edge.as_deref(), Some(&note), Utc::now()) {
+        match store.advance(
+            &run.id,
+            &step.to,
+            step.edge.as_deref(),
+            Some(&note),
+            Utc::now(),
+        ) {
             Ok(moved) => {
                 tracing::info!(run = %moved.id, from = %run.stage, to = %moved.stage,
                     on = %on.as_str(), "the engine took a declared transition");
@@ -1424,7 +1504,10 @@ impl EngineRpc {
         thread: &WorkflowThread,
     ) -> Result<String, RpcError> {
         let prompt = self.review_brief(run);
-        let Some(request) = self.doc_host.request_from_chat_row(&thread.chat_id, &prompt) else {
+        let Some(request) = self
+            .doc_host
+            .request_from_chat_row(&thread.chat_id, &prompt)
+        else {
             return Err(RpcError::Failed(
                 "the review thread has no run configuration: nothing can be sent to it".into(),
             ));
@@ -1550,7 +1633,12 @@ impl EngineRpc {
             ));
         }
         let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
-        let join = match p.join.as_deref().map(str::trim).filter(|join| !join.is_empty()) {
+        let join = match p
+            .join
+            .as_deref()
+            .map(str::trim)
+            .filter(|join| !join.is_empty())
+        {
             Some(named) => JoinRule::parse(named).ok_or_else(|| {
                 RpcError::BadParams(format!(
                     "`{named}` is not a join rule: use all, any or quorum"
@@ -1563,7 +1651,11 @@ impl EngineRpc {
         // the briefs that never went out are sent (a crash between the row and
         // the send). Nothing is built twice.
         if let Some(existing) = run.live_fanout().cloned() {
-            for child in existing.children.iter().filter(|child| child.sent_at.is_none()) {
+            for child in existing
+                .children
+                .iter()
+                .filter(|child| child.sent_at.is_none())
+            {
                 self.send_child_brief(&run, &existing, child)?;
                 store
                     .mark_child_sent(&run.id, &child.id, Utc::now())
@@ -1635,7 +1727,9 @@ impl EngineRpc {
             .chat(&parent_chat_id)
             .map_err(|error| RpcError::Failed(error.to_string()))?
             .ok_or_else(|| {
-                RpcError::Failed(format!("chat {parent_chat_id} is gone: nothing to fan out from"))
+                RpcError::Failed(format!(
+                    "chat {parent_chat_id} is gone: nothing to fan out from"
+                ))
             })?;
         let inherited = parent.config.clone().unwrap_or(zeron_proto::ChatConfig {
             harness: zeron_proto::HarnessId::Mock,
@@ -1996,7 +2090,9 @@ impl EngineRpc {
         // A join can be the last thing the stage owes (issue #301): the engine
         // takes the step, and the fan-out's own deliverables were recorded
         // while the children ran.
-        let driven = self.drive(&store, &joined, TransitionOn::Deliverables).await;
+        let driven = self
+            .drive(&store, &joined, TransitionOn::Deliverables)
+            .await;
         let joined = store.get(&joined.id).unwrap_or(joined);
         RpcReply::value(&json!({
             "fanout": fanout,
@@ -2028,7 +2124,12 @@ impl EngineRpc {
         let abandoned = store
             .abandon_fanout(&run.id, &p.reason, &by, Utc::now())
             .map_err(RpcError::Failed)?;
-        let fanout = abandoned.fanouts.iter().rev().find(|fanout| fanout.abandoned.is_some()).map(fanout_view);
+        let fanout = abandoned
+            .fanouts
+            .iter()
+            .rev()
+            .find(|fanout| fanout.abandoned.is_some())
+            .map(fanout_view);
         tracing::info!(run = %abandoned.id, stage = %abandoned.stage, "a workflow fan-out was abandoned");
         RpcReply::value(&json!({
             "fanout": fanout,
@@ -2068,7 +2169,10 @@ impl EngineRpc {
 
     /// `GetWorkflowSkill {workflow?}` → the bundled procedure as data.
     /// `GetWorkflowSkill {workflow?, chatId?}` → the procedure as data.
-    pub(super) fn get_workflow_skill(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    pub(super) fn get_workflow_skill(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -2080,7 +2184,11 @@ impl EngineRpc {
             chat_id: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
-        let named = p.workflow.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        let named = p
+            .workflow
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
         let chat = super::bot_threads::calling_chat().or(p.chat_id);
         let library = self.template_library(chat.as_deref());
         let entry = match named {
@@ -2159,6 +2267,192 @@ impl EngineRpc {
             })
     }
 
+    /// Run the forge steps a run's **entry** stage declares, before the run is
+    /// written (issue #362).
+    ///
+    /// An issue is filed when the task starts, so the entry stage's steps
+    /// cannot wait for a move — there is no stage to leave yet. The rows come
+    /// back rather than being recorded here: the run they belong to is written
+    /// by the caller, which then records them on it under the same lock. A step
+    /// the forge refuses refuses the start, so a person is never told a task is
+    /// filed when the forge never took it.
+    async fn publish_start(
+        &self,
+        template: &WorkflowTemplate,
+        started: &NewRun,
+        note: Option<&str>,
+    ) -> Result<Vec<WorkflowPublication>, RpcError> {
+        // Only the steps that belong to a start run here: a pull request or a
+        // review is a stage's gate, and running one before the work exists
+        // would publish nothing worth reading.
+        let declarations: Vec<PublishDeclaration> = template
+            .publishes(&template.entry)
+            .iter()
+            .filter(|declared| declared.step.at_start())
+            .map(|declared| PublishDeclaration {
+                step: declared.step,
+                on_unavailable: declared.on_unavailable,
+            })
+            .collect();
+        if declarations.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The run as it will be written: what a step's text is composed from
+        // (the frozen criteria, the workflow, the checkout). The id is the
+        // store's to assign, so a placeholder that never reaches the ledger is
+        // enough — the text does not depend on it beyond naming the run.
+        let cwd = started
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(PathBuf::from);
+        let draft = WorkflowRun {
+            id: "workflow-start".to_string(),
+            task_id: started.task_id.clone(),
+            chat_id: started.chat_id.clone(),
+            cwd: started.cwd.clone(),
+            workflow: template.id.clone(),
+            template: Some(template.clone()),
+            stage: template.entry.clone(),
+            criteria: started.criteria.clone(),
+            criteria_frozen_at: Some(Utc::now()),
+            loops: Default::default(),
+            // The entry step the run will be written with: an issue's title
+            // comes from the criteria, and a start that named none has the
+            // caller's note to fall back on.
+            history: vec![zeron_proto::workflow::WorkflowStep {
+                from: None,
+                to: template.entry.clone(),
+                edge: None,
+                note: note
+                    .map(str::trim)
+                    .filter(|note| !note.is_empty())
+                    .map(str::to_string),
+                verdict: None,
+                at: Utc::now(),
+            }],
+            artifacts: Vec::new(),
+            verdicts: Vec::new(),
+            threads: Vec::new(),
+            fanouts: Vec::new(),
+            publications: Vec::new(),
+            attention: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let by = super::bot_threads::calling_chat().or_else(|| started.chat_id.clone());
+        let mut rows = Vec::new();
+        for declared in declarations {
+            let step = declared.step;
+            let (title, body) = match step {
+                PublishStep::Issue => crate::workflow_publish::issue_text(&draft, template),
+                PublishStep::PullRequest => {
+                    crate::workflow_publish::pull_request_text(&draft, template, &draft.stage)
+                }
+                // `post-review` posts the verdict the stage's move consumes,
+                // and a run that has not started has none: the template's own
+                // validation refuses it on stages that declare no judgment, and
+                // a start is not one of them. `merge-pr` merges a pull request
+                // a start has not published either.
+                PublishStep::Review | PublishStep::Merge => {
+                    (draft.task_id.clone(), String::new())
+                }
+            };
+            let request = PublishRequest {
+                step,
+                cwd: cwd.clone(),
+                run_id: draft.id.clone(),
+                workflow: draft.workflow.clone(),
+                stage: draft.stage.clone(),
+                visit: 1,
+                title,
+                body,
+                // The run's own words, which is where an existing reference
+                // lives (issue #362): the criteria the person stated and the
+                // note the start carried — never the composed text above.
+                references: {
+                    let mut references = started.criteria.clone();
+                    if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
+                        references.push(note.to_string());
+                    }
+                    references
+                },
+                pull_request: None,
+            };
+            let now = Utc::now();
+            let (row, failure) = match self.forge.publish(request).await {
+                Ok(receipt) => (
+                    WorkflowPublication {
+                        step,
+                        stage: draft.stage.clone(),
+                        visit: 1,
+                        published: true,
+                        skipped: false,
+                        url: Some(receipt.url),
+                        number: receipt.number,
+                        detail: receipt.detail,
+                        by: by.clone(),
+                        verdict: None,
+                        at: now,
+                    },
+                    None,
+                ),
+                Err(crate::workflow_publish::PublishFailure::Unavailable(reason))
+                    if declared.on_unavailable == PublishAvailability::Skip =>
+                {
+                    (
+                        WorkflowPublication {
+                            step,
+                            stage: draft.stage.clone(),
+                            visit: 1,
+                            published: false,
+                            skipped: true,
+                            url: None,
+                            number: None,
+                            detail: format!("skipped/no-repo: {reason}"),
+                            by: by.clone(),
+                            verdict: None,
+                            at: now,
+                        },
+                        None,
+                    )
+                }
+                Err(error) => {
+                    let error = error.to_string();
+                    (
+                        WorkflowPublication {
+                            step,
+                            stage: draft.stage.clone(),
+                            visit: 1,
+                            published: false,
+                            skipped: false,
+                            url: None,
+                            number: None,
+                            detail: error.clone(),
+                            by: by.clone(),
+                            verdict: None,
+                            at: now,
+                        },
+                        Some(error),
+                    )
+                }
+            };
+            rows.push(row);
+            if let Some(error) = failure {
+                tracing::warn!(step = step.as_str(), %error,
+                    "a workflow's start step was refused; the run was not started");
+                return Err(RpcError::Failed(format!(
+                    "`{}` on the entry stage `{}` was not published: {error} — the run was not \
+                     started, so nothing records a task the forge does not have",
+                    step.as_str(),
+                    draft.stage
+                )));
+            }
+        }
+        Ok(rows)
+    }
+
     /// Run the forge steps the stage the run is in declares, before the move
     /// they gate (issue #292).
     ///
@@ -2173,13 +2467,36 @@ impl EngineRpc {
     /// nowhere to publish to. What happens then is the template's word
     /// (`on_unavailable`, ADR 0061): `skip` (the default) records the omission
     /// and lets the stage move, `fail` refuses it like any other failed step.
+    ///
+    /// `gate` says which move these steps are being run for, because a step can
+    /// depend on it (issue #377). [`PublishGate::BeforeTheDecision`] is the
+    /// `confirm` stage the engine is publishing early, while the move itself
+    /// waits for the person: the steps that are the evidence they decide on run
+    /// (the certification posted to the pull request), and the step that *acts*
+    /// on the decision does not — `merge-pr` would otherwise merge what the
+    /// person has not approved. [`PublishGate::Move`] is the move itself, and
+    /// `merge-pr` runs only there, only on the `advance` into the terminal
+    /// stage: a `loopBack` that sends the proposal back for another round
+    /// merges nothing, because the person did not approve it.
     async fn publish_stage(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
+        gate: PublishGate<'_>,
     ) -> Result<(), RpcError> {
         let template = crate::workflows::template_of(run);
-        let declarations = template.publishes(&run.stage).to_vec();
+        // A start-time step is the run's to file, not the stage's to leave
+        // (issue #362): `StartWorkflow` already ran it, and running it again at
+        // a gate would file a second issue beside the first.
+        let declarations: Vec<PublishDeclaration> = template
+            .publishes(&run.stage)
+            .iter()
+            .filter(|declared| !declared.step.at_start())
+            .map(|declared| PublishDeclaration {
+                step: declared.step,
+                on_unavailable: declared.on_unavailable,
+            })
+            .collect();
         if declarations.is_empty() {
             return Ok(());
         }
@@ -2192,6 +2509,18 @@ impl EngineRpc {
         let mut current = run.clone();
         for declared in declarations {
             let step = declared.step;
+            // The step that carries out the decision waits for the gate the
+            // decision unblocks (issue #377): publishing the certification they
+            // read is not merging on an approval not given, and the approval is
+            // the move into the terminal stage — a `loopBack` out of the
+            // proposal is a "no", and a "no" merges nothing.
+            let allowed = match gate {
+                PublishGate::BeforeTheDecision => !step.waits_for_the_decision(),
+                PublishGate::Move { on, to } => template.publishes_on(step, on, to),
+            };
+            if !allowed {
+                continue;
+            }
             // A step already published at this stage visit is what a retried
             // move reads back rather than writing to the forge twice.
             if current.publication(&current.stage, visit, step).is_some() {
@@ -2218,6 +2547,7 @@ impl EngineRpc {
                         published: true,
                         skipped: false,
                         url: Some(receipt.url),
+                        number: receipt.number,
                         detail: receipt.detail,
                         by: by.clone(),
                         verdict,
@@ -2239,6 +2569,7 @@ impl EngineRpc {
                             published: false,
                             skipped: true,
                             url: None,
+                            number: None,
                             detail: format!("skipped/no-repo: {reason}"),
                             by: by.clone(),
                             verdict,
@@ -2257,6 +2588,7 @@ impl EngineRpc {
                             published: false,
                             skipped: false,
                             url: None,
+                            number: None,
                             detail: error.clone(),
                             by: by.clone(),
                             verdict,
@@ -2302,6 +2634,25 @@ impl EngineRpc {
             .filter(|cwd| !cwd.is_empty())
             .map(PathBuf::from);
         match step {
+            PublishStep::Issue => {
+                let (title, body) = crate::workflow_publish::issue_text(run, template);
+                Ok(PublishRequest {
+                    step,
+                    cwd,
+                    run_id: run.id.clone(),
+                    workflow: run.workflow.clone(),
+                    stage: run.stage.clone(),
+                    visit,
+                    title,
+                    body,
+                    // `publish-issue` never runs at a gate (it is the start's),
+                    // and a reference can only be adopted at start: the words
+                    // here are the run's, so a template that moved the step
+                    // would still read them rather than the engine's text.
+                    references: run.criteria.clone(),
+                    pull_request: None,
+                })
+            }
             PublishStep::PullRequest => {
                 let (title, body) =
                     crate::workflow_publish::pull_request_text(run, template, &run.stage);
@@ -2314,6 +2665,7 @@ impl EngineRpc {
                     visit,
                     title,
                     body,
+                    references: Vec::new(),
                     pull_request: None,
                 })
             }
@@ -2357,6 +2709,34 @@ impl EngineRpc {
                         run.stage
                     ),
                     body,
+                    references: Vec::new(),
+                    pull_request: pull_request.url.clone(),
+                })
+            }
+            PublishStep::Merge => {
+                // `merge-pr` merges what the run published (issue #377): the
+                // ledger's own URL, so what is merged is what was reviewed. A
+                // run that never published one has nowhere to merge, which the
+                // template's `on_unavailable` decides what to do about — the
+                // same rule `post-review` keeps.
+                let Some(pull_request) = run.published_pull_request() else {
+                    return Err(crate::workflow_publish::PublishFailure::Unavailable(
+                        "this run has no published pull request, so there is nothing to merge: \
+                         the stage that opens one declares `publish-pr` and runs it before this \
+                         gate"
+                            .into(),
+                    ));
+                };
+                Ok(PublishRequest {
+                    step,
+                    cwd,
+                    run_id: run.id.clone(),
+                    workflow: run.workflow.clone(),
+                    stage: run.stage.clone(),
+                    visit,
+                    title: format!("{}: merge `{}`", template.title, run.stage),
+                    body: crate::workflow_publish::merge_text(run, &run.stage),
+                    references: Vec::new(),
                     pull_request: pull_request.url.clone(),
                 })
             }
@@ -2641,6 +3021,14 @@ impl EngineRpc {
         }
         object.insert("contract".into(), contract);
         object.insert("owed".into(), json!(owed));
+        // The task's issue, when the run filed or adopted one (issue #362):
+        // its own field because it is the task's address in the person's forge,
+        // not one of many forge writes — a reader should not have to scan
+        // `publications` for it.
+        object.insert(
+            "issue".into(),
+            serde_json::to_value(run.published_issue()).unwrap_or(serde_json::Value::Null),
+        );
         object.insert(
             "unspentVerdict".into(),
             serde_json::to_value(run.unspent_verdict(&run.stage)).unwrap_or_default(),
@@ -2663,7 +3051,9 @@ impl EngineRpc {
         // discovering it in a refusal.
         object.insert(
             "fanout".into(),
-            run.live_fanout().map(fanout_view).unwrap_or(serde_json::Value::Null),
+            run.live_fanout()
+                .map(fanout_view)
+                .unwrap_or(serde_json::Value::Null),
         );
         object.insert("fanoutStages".into(), json!(template.fanout_stages()));
         object.insert(
@@ -2794,7 +3184,10 @@ impl Driven {
 /// the engine's own next step. A stage that declares nothing is complete as
 /// soon as it is entered, which is what makes a judged stage with no
 /// deliverable of its own open its review on entry.
-fn evidence_complete(template: &zeron_proto::workflow::WorkflowTemplate, run: &WorkflowRun) -> bool {
+fn evidence_complete(
+    template: &zeron_proto::workflow::WorkflowTemplate,
+    run: &WorkflowRun,
+) -> bool {
     template
         .produces(&run.stage)
         .iter()
@@ -2829,7 +3222,11 @@ fn stage_brief(
     // The judgment that sent the run here is the actionable part of the move: a
     // `loopBack` says what to fix, an `advance` says why the round passed.
     if template.is_judged(from)
-        && let Some(verdict) = run.verdicts.iter().rev().find(|verdict| verdict.stage == from)
+        && let Some(verdict) = run
+            .verdicts
+            .iter()
+            .rev()
+            .find(|verdict| verdict.stage == from)
     {
         prompt.push_str(&format!(
             "\nThe verdict on `{from}`: {} ({}).\n",
@@ -2909,7 +3306,10 @@ fn exception_brief(run: &WorkflowRun, reason: &str) -> String {
          edge the procedure names);\n\
          - tell the person what needs their word, and wait for it — an escalated verdict and a \
          capped loop wait for them, not for you.",
-        run.id, run.workflow, run.stage, run.visit_of(&run.stage)
+        run.id,
+        run.workflow,
+        run.stage,
+        run.visit_of(&run.stage)
     )
 }
 

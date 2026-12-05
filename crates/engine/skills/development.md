@@ -140,10 +140,14 @@ folder no project points at — do §0 first: a run started before its thread ha
 the project has no worktree to work in.
 
 1. `workflow_skill` (`development`) if you have not read this file in this task.
-2. `workflow_state` with `action: "start"`, the task's acceptance criteria copied
-   from the issue (one item per line, as the person stated them) and, optionally,
-   a `task` name. The engine writes the run at `implement` and **freezes** the
-   criteria.
+2. `workflow_state` with `action: "start"`, the task's acceptance criteria (one
+   item per line, as the person stated them) and, optionally, a `task` name. The
+   engine writes the run at `implement` and **freezes** the criteria — and, on
+   the bundled `development`, **files the issue** the work is done against (see
+   §2, *The engine files the issue*). If the person already has an issue, put
+   its number in the criteria or the start `note` (`#292`,
+   `crcrworks/crosspond#292`, or the full URL) and the engine adopts that issue
+   instead of opening one.
 3. If you started without them, `workflow_criteria` with `action: "set"` once.
    The engine accepts that write **once**: after it, the criteria are read-only,
    and a later `set` is refused on purpose. If the person changes the goal, that
@@ -196,11 +200,30 @@ Recording it is the handover: the engine moves the run to `review` on the
 `implement-review` edge and opens the review. This is not a formality — the next
 stage reads the artifact, and so does the judge.
 
-**The engine publishes for you.** `implement` declares `publish-pr`, so the
+**The engine files the issue.** `implement` is the run's entry stage, and the
+bundled `development` declares `publish-issue` there, so the engine files the
+task as an issue **when the run starts** — from the frozen criteria, before you
+do any work — and records its URL on the run. You do not run `gh issue create`,
+and you do not file a second issue for the same task: two issues for one run is
+exactly what the step exists to stop. Read it back from `workflow_state` → `issue`
+(or the first `publications` row, step `publish-issue`). A start the forge
+refuses is refused as a whole: the run is not opened, and the refusal names the
+step and the reason — fix that (a remote, `gh auth login`) and start again, do
+not start the run without it and file the issue by hand. A run with no forge
+(no folder, not a repository, a remote that is not GitHub) is not refused: the
+row says `skipped` and the run starts, because a task with no repository is a
+legitimate task. An issue the start adopted (one your criteria or `note` named)
+is adopted the same way, and the row says which reference it came from.
+
+**The engine publishes the pull request for you.** `implement` declares
+`publish-pr` too, so the
 move this handover triggers pushes the branch, opens (or adopts) the pull
-request and records its URL in the run before the stage moves. You do not run
-`gh pr create` and you do not report the URL as if you had: the ledger row is
-the fact, and it reads back in `workflow_state` → `publications`. A publish the
+request and records its URL in the run before the stage moves. When the run has
+an issue, the body the engine composes starts with `Closes #<n>`, so merging the
+pull request closes the task's issue — that link is the engine's, composed from
+the ledger row, and not something you add by hand or maintain across fix rounds.
+You do not run `gh pr create` and you do not report the URL as if you had: the
+ledger row is the fact, and it reads back in `workflow_state` → `publications`. A publish the
 forge refuses keeps the run in `implement` — the engine wakes this chat with
 the reason, so fix what it names (a branch, a remote, an `gh auth login`) and
 move the run yourself with `advance` to `review` on `implement-review`; the
@@ -329,7 +352,7 @@ commit before you hand over. The next judgment reads that report against the
 last one: a round that fixes nothing and says so honestly is better than one
 that reports progress it did not make.
 
-## 5. `merge-proposal` — hand over `merge-proposal`, then it is the person's word
+## 5. `merge-proposal` — hand over `merge-proposal`, then it is judged
 
 Write the proposal the person will actually decide on: what changed, why, what
 was verified (commands and their result), what remains uncertain, and the links
@@ -339,44 +362,82 @@ was verified (commands and their result), what remains uncertain, and the links
 - `content`: the proposal itself;
 - `summary`: one line.
 
-Do not merge anything yourself, and do not describe the proposal as already
-agreed. `merge-proposal` is judged too: recording the proposal is what opens its
-review, in the same reviewer thread, so it remembers the round it already read.
-On `advance` the reviewer has passed the proposal, but the run still does not
-move on its own: §6 is the person's word, and the engine waits for it. On
+Do not merge anything yourself unless the person asked you to, and do not
+describe the proposal as already agreed. `merge-proposal` is judged too:
+recording the proposal is what opens its review, in the same reviewer thread, so
+it remembers the round it already read. On `advance` the reviewer has passed the
+proposal, and on an `auto` template that is also the last move: the engine takes
+`merge-done` and the run is `done` (read it back with `workflow_state`). On
 `loopBack`, the proposal is not ready — the engine sends the run back to `fix`
 for another round through `review`, with `fix-report` and its own review — or,
 when the person's decision is what is missing, `escalate` is the honest verdict
 and the walk stops there.
 
-## 6. `done` — on the person's word
+**The engine merges the pull request on the move that finishes the run.**
+`merge-proposal` declares `merge-pr` after its `post-review`, so the pull request
+this run published is merged by the same step that walks the run out of this
+stage: on an `auto` template that is the reviewer's `advance`, and on a
+`confirm` one it is the person's. The step is the merge — recorded in
+`publications` with its URL and the verdict it stood on — so you do not run
+`gh pr merge` for it, and you do not report a merge you did not see in the
+ledger. It is idempotent: a pull request the person already merged themselves is
+the receipt, not a second merge, so either route ends the same way. A merge the
+forge refuses — a conflict above all — refuses the move, with the reason in
+`publications`, so the run stays here; fix what the refusal names on the branch,
+hand over a `fix-report` through the loop, and the retry merges. A run with no
+pull request (a task that never became one) records the step as skipped and
+finishes, so the default policy costs nothing.
 
-The `development` workflow is `mergeMode: confirm`, and the engine keeps that
-sentence: it does not move to `done` until a verdict the person recorded is on
-the run for `merge-proposal`. The reviewer's `advance` certifies the proposal;
-it does not say the task is finished. So ask the person to decide — that they
-merged it, or that the work is done — and the verdict is recorded from the app
+**It merges on the approval, not on leaving the stage.** `merge-pr` is the one
+step that acts on the move rather than being part of it: it runs on the
+`advance` out of `merge-proposal` into the terminal stage, and not on the
+`loopBack` that sends the proposal back for another round. A rejected proposal
+merges nothing — the reviewer's `loopBack` and the person's alike — because the
+approval is what is being acted on, and a "no" is not one. So a `loopBack` here
+is a real refusal: the pull request stays open, the next round changes it, and
+the merge waits for an approval of the change that was actually made.
+
+## 6. `done` — on the reviewer's verdict (`auto`), or the person's (`confirm`)
+
+The `development` workflow is `mergeMode: auto`, and the engine keeps that
+sentence: the reviewer's `advance` on `merge-proposal` moves the run to `done`
+without anyone else's word. The proposal is what the person reads to decide
+about the pull request, not a question you have to ask them again — so say what
+was proposed and where, and do not invent a wait the run is not in.
+
+A template that declares `mergeMode: confirm` keeps the person's word: the run
+does not move to `done` until a verdict the person recorded is on it for
+`merge-proposal`, because the reviewer's `advance` certifies the proposal without
+saying the task is finished. There, ask the person to decide — that they merged
+it, or that the work is done — and the verdict is recorded from the app
 (`RecordWorkflowVerdict`, which records it as `judge: "person"`); your own note,
 or a second reviewer verdict, is not that word, and waiting for it is not a step
-you can skip. When the person's verdict lands the engine takes the `merge-done`
-step itself. A template that says `mergeMode: auto` finishes on the reviewer's
-verdict alone — read the mode from `workflow_skill` rather than assuming this
-one, and never claim the run is done in either mode without what the mode names
-being on the run.
+you can skip. When it lands the engine takes the `merge-done` step itself.
+Always read the mode from `workflow_skill` rather than assuming this one, and
+never claim the run is done in either mode without what the mode names being on
+the run.
 
-**Merging the pull request is that word already given** (ADR 0065). When the
-person tells you to merge, or merges it themselves, the merge *is* their
-decision: the engine reads the pull request this run published, records their
-verdict on it, and takes the last step — you do not ask them a second time
-whether the task may be closed. So merge as they asked, say what you merged, and
-read the run back with `workflow_state`; it is in `done` when the forge says the
-merge landed, and until then it is still waiting on them. What you merge is what
-they approved: never take their "merge it" for the proposal they have not read,
-and never merge a `loopBack` decision's run — that answer is theirs too.
+**Merging the pull request is that word already given** (ADR 0065), on a
+`confirm` run. When the person tells you to merge, or merges it themselves, the
+merge *is* their decision: the engine reads the pull request this run published,
+records their verdict on it, and takes the last step — you do not ask them a
+second time whether the task may be closed. The merge itself is the engine's
+`merge-pr` step (§5), so the approval is the verdict and the merge follows from
+it: read the run back with `workflow_state` and say what the ledger says — it is
+in `done` with the pull request merged, or it is still here with the forge's
+reason recorded. What is merged is what they approved: never take their "merge
+it" for the proposal they have not read, and never carry a `loopBack` decision's
+run into `done` — that answer is theirs too.
+
+**Do not merge by hand, in either mode.** A bot that runs `gh pr merge` writes to
+the forge outside the ledger, and the step that was meant to merge is then
+reduced to a receipt: the decision and the merge are one fact only when the gate
+takes it. When the person tells you to merge, that instruction is their verdict —
+have it recorded, and read the run back; the merge follows from the ledger.
 
 `done` is terminal: the engine refuses any further advance, and the run stays as
 the record of how the task went — every artifact it handed over, every verdict
-it was given, and the person's word that ended it.
+it was given, and the word that ended it.
 
 ## Rules the engine enforces (so you do not have to)
 
@@ -409,14 +470,15 @@ it was given, and the person's word that ended it.
   `escalate` verdict stops the walk instead of allowing it. An `escalate` is a
   question to the person: their own verdict answers it, supersedes it, and is
   what the next move is made on.
-- The move into the terminal stage is the person's word when the template is
-  `mergeMode: confirm` (the default): the refusal names the stage it wants a
+- The move into the terminal stage is the reviewer's verdict on an `auto`
+  template (the default, and the bundled `development`): its `advance` on the
+  last judged stage finishes the run. When the template is `mergeMode: confirm`
+  the move is the person's word instead: the refusal names the stage it wants a
   person verdict for, and only the person's `advance` allows the move — their
   `loopBack` asks for another round, and their `escalate` keeps the run where it
   is. Merging the pull request the run published is that word: the engine reads
   it off the forge, records their verdict and takes the step, so nothing asks
-  them to say it twice (ADR 0065). A `mergeMode: auto` template finishes on the
-  reviewer's verdict, as every run did before the mode was declared.
+  them to say it twice (ADR 0065).
 - A verdict may carry `scores` — one row per acceptance criterion, each with the
   `criterion`, a `pass` or a 0-100 `score`, and a `note` — and a child report may
   carry a `status` (`pass`/`issues`/`blocked`) and `findings`. They are the
@@ -433,11 +495,24 @@ it was given, and the person's word that ended it.
 the order the template lists them, and a step the forge refuses refuses the
 move (`publish-pr`: the branch is pushed and the pull request opened, or adopted
 when one is already there — `implement` and `fix` both declare it, so a fix
-round's commits reach the pull request; `post-review`: the stage's unspent verdict
-is posted to that pull request as a `COMMENT` review). Each result is a
-`publications` row — step, stage, visit, whether it landed, the URL, the chat
-whose move ran it, and the verdict it carried. A step already published for
-this stage visit is not run again: a retried move reuses the URL.
+round's commits reach the pull request, with `Closes #<issue>` in the body when
+the run has an issue; `post-review`: the stage's unspent verdict is posted to
+that pull request as a `COMMENT` review; `merge-pr`: the pull request this run
+published is merged, `merge-proposal` declaring it so the person's approval is
+what merges it — a pull request already merged is left alone, and a merge the
+forge refuses refuses the move). The exception is the **entry** stage:
+what it declares runs when the run **starts**, not when it is left — that is
+where `publish-issue` files (or adopts) the task's issue, and a step the forge
+refuses there refuses the start, so no run is written without the issue it was
+meant to have. Each result is a `publications` row — step, stage, visit, whether
+it landed, the URL, the issue's number when it is one, the chat whose move ran
+it, and the verdict it carried. A step already published for this stage visit is
+not run again: a retried move reuses the URL. What the step acts on is the
+**move**, not only the stage: `merge-pr` runs on the move the decision allows
+(the person's `advance` out of a `confirm` stage into the terminal one, or an
+`auto` template's advance), and not on the `loopBack` that sends the proposal
+back for another round — publishing the certification the person reads is not
+merging on it, and a rejected proposal merges nothing.
 - A step can say what to do when there is nowhere to publish to
 (`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
 `skipped: true` in the ledger and the stage moves, `fail` refuses the move
