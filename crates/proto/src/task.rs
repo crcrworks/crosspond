@@ -144,6 +144,13 @@ pub struct Task {
     /// none to freeze) and on a workflow task that somehow carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub criteria_frozen_at: Option<DateTime<Utc>>,
+    /// Whether the status standing on this row is the run's word rather than the
+    /// bot's (issue #339): the engine put the task in `waitingUser` because the
+    /// run is waiting on the person — a `confirm` workflow's last move, an
+    /// escalated judgment — and only a wait it put there is a wait it takes back
+    /// when the run moves on. A status a caller set is left alone.
+    #[serde(default)]
+    pub run_waiting: bool,
     /// The threads doing this task's work, oldest first. Closing the task keeps
     /// them.
     #[serde(default)]
@@ -202,6 +209,7 @@ mod tests {
             workflow_run_id: Some("workflow-1".into()),
             criteria: vec!["the importer accepts the sample file".into()],
             criteria_frozen_at: Some(now),
+            run_waiting: false,
             threads: vec![TaskThread {
                 thread_id: "t-1".into(),
                 chat_id: "child".into(),

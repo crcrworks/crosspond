@@ -332,6 +332,50 @@ async fn steering_mode_is_selected_only_while_unconfigured() {
 }
 
 #[tokio::test]
+async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
+    // Issue #337: bots wrote `cd <cwd> && cat …` for commands that only read
+    // where the shell already started. The guidance rides a run's system
+    // prompt, so it has to reach the process on every launch (including a run
+    // with only Crosspond's MCP servers, whose args differ).
+    for zeron_mcp_only in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, tx, _) = controls();
+        drop(tx);
+        let mut req = request(dir.path(), "hello");
+        req.zeron_mcp_only = zeron_mcp_only;
+        let stream = harness()
+            .with_session_store(dir.path().join("index"))
+            .run(req, c)
+            .await
+            .unwrap();
+        let events: Vec<_> =
+            tokio::time::timeout(Duration::from_secs(5), stream.map(Result::unwrap).collect())
+                .await
+                .unwrap();
+        assert!(
+            events.iter().any(
+                |e| matches!(e, AgentEvent::Done { status, .. } if *status == DoneStatus::Completed)
+            ),
+            "{events:?}"
+        );
+        let appends: Vec<String> = serde_json::from_slice(
+            &std::fs::read(dir.path().join("system-prompt-appends.json"))
+                .expect("the fixture records every system-prompt append"),
+        )
+        .unwrap();
+        let note = appends
+            .iter()
+            .find(|note| note.contains("working directory"))
+            .unwrap_or_else(|| panic!("no working-directory note in {appends:?}"));
+        // Says where commands start and what to do instead …
+        assert!(note.contains("already start in this chat's working directory"), "{note}");
+        assert!(note.contains("`cd <that same directory> && …`"), "{note}");
+        // … without forbidding a real directory change.
+        assert!(note.contains("genuinely has to work in another directory"), "{note}");
+    }
+}
+
+#[tokio::test]
 async fn discovers_model_specific_thinking_and_extension_commands() {
     let h = harness();
     let models = h.models().await.unwrap();
