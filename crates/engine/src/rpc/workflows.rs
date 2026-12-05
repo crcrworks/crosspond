@@ -26,6 +26,8 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use serde_json::json;
+use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
+use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishStep, REVIEWER_ROLE, Verdict,
     WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore,
@@ -668,7 +670,13 @@ impl EngineRpc {
                     thread: existing,
                 });
             }
-            self.send_review_brief(run, &existing)?;
+            let message_id = self.send_review_brief(run, &existing)?;
+            // A new round of the same thread: the reviewer is one chat and
+            // one ledger thread across rounds — its memory of earlier
+            // findings is the point — so its first-class row goes back to
+            // queued with the new brief's message id rather than reporting
+            // the next verdict as the old round's result.
+            self.reopen_review_thread(run, &existing, &message_id);
             let run = store
                 .mark_thread_sent(&run.id, REVIEWER_ROLE, Utc::now())
                 .map_err(RpcError::Failed)?;
@@ -773,7 +781,16 @@ impl EngineRpc {
             .thread(REVIEWER_ROLE)
             .cloned()
             .ok_or_else(|| RpcError::Failed("the review thread was not recorded".into()))?;
-        self.send_review_brief(&assigned, &thread)?;
+        let message_id = self.send_review_brief(&assigned, &thread)?;
+        self.register_review_thread(
+            &assigned,
+            &parent,
+            &bot,
+            &subbot,
+            &binding,
+            &review_chat_id,
+            &message_id,
+        );
         let run = store
             .mark_thread_sent(&assigned.id, REVIEWER_ROLE, Utc::now())
             .map_err(RpcError::Failed)?;
@@ -981,13 +998,164 @@ impl EngineRpc {
         Ok(true)
     }
 
-    /// The brief a review thread is sent: the frozen criteria, the deliverables
-    /// it reads (with where their content lives), and the one call it makes.
-    fn send_review_brief(
+    /// Write the review thread into the same first-class ledger a spawned
+    /// thread lives in (issue #340): the row `ListBotThreads` answers with
+    /// and the task's thread list joins, parented to the chat that did the
+    /// work — that parent is the implement → review edge. The ledger's own
+    /// bookkeeping stays `begin_review`'s. The row is born sent: the brief
+    /// a thread's supervisor would send is the workflow's own
+    /// (`send_review_brief`), whose message id it carries, so the
+    /// supervisor only watches the turn's end and queues the
+    /// `[result for …]` turn the way it does for any thread. And the task
+    /// that holds the work holds the reviewer's chat too, so a task's
+    /// detail reads implementer and reviewer as its threads.
+    fn register_review_thread(
         &self,
         run: &WorkflowRun,
-        thread: &WorkflowThread,
-    ) -> Result<(), RpcError> {
+        parent: &zeron_proto::Chat,
+        bot: &zeron_proto::Bot,
+        subbot: &zeron_proto::Subbot,
+        binding: &zeron_proto::BotBinding,
+        review_chat_id: &str,
+        message_id: &str,
+    ) {
+        let Some(threads) = self.doc_host.bot_threads() else {
+            tracing::warn!(run = %run.id, review = %review_chat_id,
+                "no bot-threads ledger: the review thread runs unlisted");
+            return;
+        };
+        let now = Utc::now();
+        // Where it ran, recorded as a spawned thread's is: the space the
+        // work's chat stands in, and the run's own checkout for the folder
+        // (a review reads the work where it was done, not the chat row's
+        // home cwd — issue #297).
+        let workspace = parent
+            .space_id
+            .as_deref()
+            .and_then(|space_id| self.workspace.space(space_id).ok().flatten())
+            .map(|space| BotThreadWorkspace {
+                space_id: space.id.clone(),
+                name: space.display_name().to_string(),
+                path: run.cwd.clone().or_else(|| parent.cwd.clone()),
+            });
+        let thread = threads.insert(BotThread {
+            thread_id: crate::new_id(),
+            bot_id: bot.id.clone(),
+            parent_chat_id: parent.id.clone(),
+            parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent.id),
+            child_chat_id: review_chat_id.to_string(),
+            device_id: parent.device_id.clone(),
+            title: self.review_title(run),
+            brief: self.review_brief(run),
+            harness: binding.harness,
+            model: binding.model.clone(),
+            reasoning: binding.reasoning,
+            workspace,
+            subbot_id: (!subbot.is_worker()).then(|| subbot.id.clone()),
+            status: BotThreadStatus::Queued,
+            message_id: message_id.to_string(),
+            sent_at: Some(now),
+            created_at: now,
+            updated_at: now,
+            settled_at: None,
+            result_turn_id: None,
+        });
+        if let Some(tasks) = self.doc_host.tasks()
+            && let Err(error) = tasks.attach_thread(
+                &run.task_id,
+                TaskThread {
+                    thread_id: thread.thread_id.clone(),
+                    chat_id: review_chat_id.to_string(),
+                    added_at: now,
+                },
+                now,
+            )
+        {
+            // A run walking a chat with no task of its own (`chat:<id>`)
+            // has no container to attach to; the thread is listed either
+            // way, so the refusal is a note, not a failure.
+            tracing::debug!(run = %run.id, task = %run.task_id, %error,
+                "the review thread was not attached to a task");
+        }
+    }
+
+    /// A briefed-again round of a run's standing review thread: the row
+    /// goes back to queued under the new brief's message id — a row left
+    /// settled would either report the next verdict as the old round's
+    /// result or, with an old `created_at`, settle on the last turn's
+    /// outcome before the new one runs. The chat's own title names the
+    /// stage under review again too.
+    fn reopen_review_thread(&self, run: &WorkflowRun, thread: &WorkflowThread, message_id: &str) {
+        let title = self.review_title(run);
+        if let Err(error) = self.workspace.rename_chat(&thread.chat_id, &title) {
+            tracing::warn!(run = %run.id, review = %thread.chat_id, %error,
+                "the review thread's chat could not be retitled for its new stage");
+        }
+        let Some(threads) = self.doc_host.bot_threads() else {
+            return;
+        };
+        let Some(row) = threads.of_child(&thread.chat_id) else {
+            // A review thread made before it was listed — or one whose row
+            // was lost between the chat's and the row's writes — is listed on
+            // this round's brief rather than running unseen for the run's
+            // life.
+            let healed = run.chat_id.as_deref().and_then(|chat_id| {
+                let parent = self.workspace.chat(chat_id).ok().flatten()?;
+                let bot = self.review_bot(run).ok()?;
+                let subbot = self
+                    .resolve_subbot(&bot, thread.subbot_id.as_deref())
+                    .ok()?;
+                let binding = crate::subbots::binding(&subbot, &bot).ok()?;
+                Some((parent, bot, subbot, binding))
+            });
+            let Some((parent, bot, subbot, binding)) = healed else {
+                tracing::warn!(run = %run.id, review = %thread.chat_id,
+                    "the review thread's first-class row could not be written");
+                return;
+            };
+            self.register_review_thread(
+                run,
+                &parent,
+                &bot,
+                &subbot,
+                &binding,
+                &thread.chat_id,
+                message_id,
+            );
+            return;
+        };
+        let brief = self.review_brief(run);
+        let turn = crate::delegation::current_turn(&self.doc_host, &row.parent_chat_id);
+        let now = Utc::now();
+        threads.update_thread(&row.thread_id, |thread| {
+            thread.status = BotThreadStatus::Queued;
+            thread.message_id = message_id.to_string();
+            thread.parent_turn_id = turn;
+            thread.title = title;
+            thread.brief = brief;
+            thread.sent_at = Some(now);
+            thread.created_at = now;
+            thread.settled_at = None;
+            thread.result_turn_id = None;
+        });
+    }
+
+    /// The name the review thread's row and chat carry: the stage being
+    /// judged and the task the work is for — its title where the run walks
+    /// a real task, its id where it does not.
+    fn review_title(&self, run: &WorkflowRun) -> String {
+        let task = self
+            .doc_host
+            .tasks()
+            .and_then(|tasks| tasks.get(&run.task_id))
+            .map(|task| task.title)
+            .unwrap_or_else(|| run.task_id.clone());
+        format!("Review · {} · {}", run.stage, task)
+    }
+
+    /// The brief a review thread is sent: the frozen criteria, the deliverables
+    /// it reads (with where their content lives), and the one call it makes.
+    fn review_brief(&self, run: &WorkflowRun) -> String {
         let template = workflows::template_of(run);
         let root = self
             .doc_host
@@ -1055,21 +1223,34 @@ impl EngineRpc {
              the history) and the procedure with `workflow_skill`. Do not edit anything, do not \
              try to move the run, and do not record a verdict you did not reach by reading.",
         );
+        prompt
+    }
+
+    /// Queue the brief in the review thread's chat; the message id it goes
+    /// out under is what the thread's first-class row carries, so a restart
+    /// sends it once (issue #340).
+    fn send_review_brief(
+        &self,
+        run: &WorkflowRun,
+        thread: &WorkflowThread,
+    ) -> Result<String, RpcError> {
+        let prompt = self.review_brief(run);
         let Some(request) = self.doc_host.request_from_chat_row(&thread.chat_id, &prompt) else {
             return Err(RpcError::Failed(
                 "the review thread has no run configuration: nothing can be sent to it".into(),
             ));
         };
+        let message_id = crate::new_id();
         self.doc_host
             .queue_command(
                 &thread.chat_id,
                 super::SessionCommandPayload::Run {
                     request,
-                    message_id: crate::new_id(),
+                    message_id: message_id.clone(),
                 },
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
-        Ok(())
+        Ok(message_id)
     }
 
     /// Refuse a write from a run's review thread, by name: the thread exists to

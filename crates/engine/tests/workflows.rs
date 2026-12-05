@@ -1158,6 +1158,179 @@ fn review_tools(rig: &Rig, chat: &str, run_id: &str) -> Tools {
     )))
 }
 
+/// The reviewer is a first-class thread (issue #340): the same task/thread
+/// model the implementer has, not a chat only the workflow ledger knows. Its
+/// `bot-threads` row is parented to the chat that did the work — the
+/// implement → review edge — the task holds its chat beside the
+/// implementer's, and the conversation's own `ListBotThreads` answer carries
+/// it one level down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_review_thread_is_a_first_class_thread_of_the_task() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // A task walks the workflow in the thread it starts: the run's chat is
+    // that thread, a child of the conversation — so the reviewer it opens is
+    // a thread of a thread.
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let task_id = started["task"]["taskId"].as_str().expect("a task").to_string();
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    // The implementer hands its report over; the move into the judged stage
+    // is the engine's, and so is opening the reviewer.
+    let worker = rig.tools_as(&worker_chat, None);
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "review", "{run:?}");
+    let review_chat = run
+        .threads
+        .iter()
+        .find(|thread| thread.role == "reviewer")
+        .map(|thread| thread.chat_id.clone())
+        .expect("the engine opened the reviewer's thread");
+    assert_ne!(review_chat, worker_chat, "a context that did not do the work");
+
+    // The same row a spawned thread has: born sent, because the brief a
+    // supervisor would send is the workflow's own.
+    let threads = rig.core.doc_host.bot_threads().expect("the thread ledger");
+    let row = threads
+        .of_child(&review_chat)
+        .expect("the reviewer is listed as a first-class thread");
+    assert_eq!(row.parent_chat_id, worker_chat);
+    assert_eq!(row.bot_id, "ada");
+    assert_eq!(row.title, "Review · review · Fix the parser");
+    // The role's `worker` fallback reads as no subbot, like every thread
+    // written before subbots existed; the workflow ledger's own row is where
+    // the resolved identity is kept.
+    assert_eq!(row.subbot_id, None);
+    assert!(row.sent_at.is_some(), "born sent: the brief went out itself");
+    assert!(!row.message_id.is_empty());
+    assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Cancelled);
+    assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Failed);
+    let first_message = row.message_id.clone();
+    let first_created = row.created_at;
+
+    // The conversation's own list carries it: the reviewer is parented to
+    // the task's thread, so it arrives one level down — the list a task's
+    // threads and the archive both read.
+    assert!(
+        threads.of_parent(&chat).iter().all(|t| t.child_chat_id != review_chat),
+        "not the conversation's own child: the edge is implement → review"
+    );
+    assert_eq!(
+        threads.of_parent(&worker_chat).len(),
+        1,
+        "the edge the task's thread owns"
+    );
+    let listed = rig
+        .rpc(methods::LIST_BOT_THREADS, json!({ "chatId": chat }))
+        .await
+        .expect("listBotThreads");
+    let listed = listed["threads"].as_array().expect("the threads");
+    let chats: Vec<&str> = listed
+        .iter()
+        .filter_map(|thread| thread["childChatId"].as_str())
+        .collect();
+    assert!(chats.contains(&worker_chat.as_str()), "{listed:?}");
+    assert!(
+        chats.contains(&review_chat.as_str()),
+        "a thread of the task's thread is still the conversation's work: {listed:?}"
+    );
+    let reviewer = listed
+        .iter()
+        .find(|thread| thread["childChatId"] == review_chat.as_str())
+        .expect("the reviewer's row");
+    assert_eq!(reviewer["parentChatId"], worker_chat.as_str());
+
+    // And the task holds it: implementer and reviewer are one task's threads.
+    let tasks = rig.core.doc_host.tasks().expect("the task ledger");
+    let task = tasks.get(&task_id).expect("the task");
+    let held: Vec<&str> = task
+        .threads
+        .iter()
+        .map(|thread| thread.chat_id.as_str())
+        .collect();
+    assert_eq!(held, [worker_chat.as_str(), review_chat.as_str()]);
+    assert_eq!(
+        tasks.of_chat(&review_chat).map(|task| task.task_id),
+        Some(task_id.clone()),
+        "the reviewer's chat resolves to the task it reviews"
+    );
+
+    // A new round re-briefs the same thread (issue #240's continuity) and
+    // reopens the same first-class row under the new brief's message id —
+    // no second row, nothing reported twice.
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "loopBack",
+            "reason": "the parser rejects it but the message does not say why",
+            "inputs": ["implementation-report"],
+        }),
+    )
+    .await;
+    assert_eq!(rig.store().get(&run_id).expect("the run").stage, "fix");
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "fix-report",
+            "summary": "the refusal says why",
+            "content": "crates/engine/src/workflows.rs: the refusal names the stage it got.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "review", "{run:?}");
+    assert_eq!(
+        run.threads
+            .iter()
+            .filter(|thread| thread.role == "reviewer")
+            .count(),
+        1,
+        "one review thread, re-briefed"
+    );
+    let row = threads
+        .of_child(&review_chat)
+        .expect("the reviewer is still a first-class thread");
+    assert_ne!(row.message_id, first_message, "the new round's brief");
+    assert!(row.created_at >= first_created);
+    // No second row was written for the same chat.
+    assert_eq!(
+        threads
+            .of_parent(&worker_chat)
+            .iter()
+            .filter(|thread| thread.child_chat_id == review_chat)
+            .count(),
+        1
+    );
+}
+
 /// The reviewer's thread outlives its verdict (issue #240's review): the
 /// reviewer that checks the fix is the one that found the problem, and the
 /// proposal is read by that same context. A spent verdict does not retire the

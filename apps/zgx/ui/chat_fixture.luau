@@ -182,7 +182,7 @@ do
 	-- display now — and the right sidebar's archive lists all three.
 	ui.command {
 		id = "bot_threads",
-		title = "s2's bot started threads: two open, one settled",
+		title = "s2's bot started threads: three open, one settled",
 		run = function()
 			local bot_threads = require("@account/bot_threads")
 			local at = os.time()
@@ -236,6 +236,23 @@ do
 					created = at - 7200,
 					updated = at - 7000,
 					settled = at - 7000,
+				},
+				-- tk1's reviewer (issue #340): a thread of the thread doing
+				-- the task — its parent is the implementer's chat — which the
+				-- conversation's own list still carries one level down.
+				{
+					id = "btr1",
+					bot = "ada",
+					chat = "k9r",
+					parent = "k9",
+					turn = "t9",
+					title = "Review · review · Fix the invoice import",
+					brief = "Read the deliverables in full and judge whether the stage is complete.",
+					device = "mac",
+					status = "running",
+					created = at - 300,
+					updated = at - 20,
+					settled = 0,
 				},
 			})
 		end,
@@ -364,8 +381,9 @@ do
 			})
 		end,
 	}
-	-- s2's tasks (issue #117, ADR 0022): one walking a workflow with two of the
-	-- threads above doing it, one waiting on the person, and one already done
+	-- s2's tasks (issue #117, ADR 0022): one walking a workflow with its
+	-- threads doing it — the implementer and, judging its review stage, the
+	-- reviewer (issue #340) — one waiting on the person, and one already done
 	-- — which the chips do not carry.
 	ui.command {
 		id = "tasks",
@@ -382,9 +400,9 @@ do
 					status = "inProgress",
 					open = true,
 					workflow = "ship",
-					stage = "implement",
+					stage = "review",
 					criteria = { "Imports the sample file", "Keeps the totals the same" },
-					threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 } },
+					threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 }, { id = "btr1", chat = "k9r", added = at - 300 } },
 					created = at - 3600,
 					updated = at - 30,
 					closed = 0,

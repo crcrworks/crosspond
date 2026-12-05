@@ -83,7 +83,7 @@ test("the Tasks tab opens to the task, where it stands, and its threads under it
 	expect(app:has('role:tab "Fold Tasks"')).to_be(true)
 	-- The task's row: its title, and the stage its workflow walks.
 	expect(shown(app, "Open task Fix the invoice import")).to_be(true)
-	expect(app:has('#composer-task-tk1 >> ~"implement"')).to_be(true)
+	expect(app:has('#composer-task-tk1 >> ~"review"')).to_be(true)
 	-- Its threads, one quiet row each, under it.
 	expect(shown(app, "Open thread Audit the parser's fuzz targets")).to_be(true)
 	expect(app:has('role:button "Open thread Check the release notes"')).to_be(true)
@@ -180,6 +180,39 @@ test("a task's row opens its detail in the right sidepane, a thread's row its ch
 	app:click('role:button "Open thread Audit the parser\'s fuzz targets"')
 	app:frames(30)
 	expect(app:state("calls")).to_contain("open_lane:s2:subagent:k9")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a workflow task's rows are the implementer's thread and its reviewer's", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("bot_threads")
+	app:command("tasks")
+	app:frames(30)
+	app:click('role:button "Open Tasks"')
+	app:frames(30)
+	-- The reviewer stands beside the threads that did the work (issue #340):
+	-- a thread of the task's own thread, not a session only the run's ledger
+	-- knows — and its row opens its transcript like any thread's.
+	expect(shown(app, "Open thread Audit the parser's fuzz targets")).to_be(true)
+	expect(shown(app, "Open thread Review · review · Fix the invoice import")).to_be(true)
+	app:click('role:button "Open thread Review · review · Fix the invoice import"')
+	app:frames(30)
+	expect(app:state("calls")).to_contain("open_lane:s2:subagent:k9r")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a task's detail lists the reviewer's thread beside the implementer's", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Fix the invoice import"')
+	app:frames(30)
+	-- Under the one task: the chat that did the work and the reviewer's own.
+	expect(app:has("#bot-info-thread-bt1")).to_be(true)
+	expect(app:has("#bot-info-thread-btr1")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -417,7 +450,7 @@ test("a task's metadata stands in from the card's edge with its title, and stays
 	local meta = must(app, "#panel-bot-info-task", "#panel-bot-info-task-meta")
 	expect(meta.x < title.x).to_be(true)
 	expect(meta.x >= card.x).to_be(true)
-	for _, name in { "Workflow", "ship", "Stage", "implement", "Started", "Last activity" } do
+	for _, name in { "Workflow", "ship", "Stage", "review", "Started", "Last activity" } do
 		expect(must(app, "#panel-bot-info-task-meta", name).x).to_be(title.x)
 	end
 	-- At the narrow sidepane width the detail keeps to, nothing reaches past
