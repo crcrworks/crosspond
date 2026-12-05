@@ -6,19 +6,18 @@
 -- with how many of its messages wait unread and the background mark that
 -- counts its running threads. What state it is in is its corner's glyph
 -- alone (issue #249): the word beside it said what the glyph already showed, twice over, and took the
--- width the name and the handle need.
+-- width the name needs.
 --
--- One line tall, as an activity row is (issue #22): its `@handle` rides
--- beside its name rather than under it, and its content sits across the
--- row's middle rather than at its top.
+-- One line tall, as an activity row is (issue #22): its content sits across
+-- the row's middle rather than at its top.
 --
--- Its name and its handle are one unit (issue #104): the handle sits
--- directly after the name, with the row's small gap and nothing else, and
--- only then does the row's free width open toward the trailing indicators
--- (where it runs, its state, its running threads, its corner). The unit
--- gives up its width before they do — the name fades as it overflows, then
--- the handle is clipped rather than laid under them — so nothing trailing
--- ever moves the handle away from the name or draws over it.
+-- Its name is its whole identity (issue #349): the `@handle` that rode
+-- directly after it said the same bot again — the name a person was given
+-- and the handle it was made from — and took the width the name needs. What
+-- the row gives way with is its name alone: it fades as the row narrows,
+-- before any trailing indicator (where it runs, its state, its running
+-- threads, its corner) gives up a point, so nothing trailing ever draws
+-- over it.
 --
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool?,
 --            on_new_chat = fn? }
@@ -70,7 +69,6 @@
 
 local Avatar = require("@self/avatar")
 local ContextMenu = require("@self/context_menu")
-local FadeText = require("@self/fade_text")
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button")
 local SessionRow = require("@self/session_row")
@@ -82,6 +80,8 @@ local M = {}
 export type Bot = {
 	id: string,
 	name: string,
+	-- (Its handle is still the bot's — the name it is addressed by elsewhere —
+	-- but its row no longer says it (issue #349).)
 	handle: string,
 	conversation: string?,
 	device: string?,
@@ -237,43 +237,18 @@ function M.BotRow(props: Props): Node
 			w_full = true,
 			items = "center",
 			gap = "$zeron.space.tight",
-			-- (Its identity, as one unit: its name and, directly beside it,
-			-- its handle (issue #104). It is what gives way as the row
-			-- narrows — its name fades first, then the handle is clipped at
-			-- this box's edge — and what the trailing indicators never
-			-- touch: the row's free width opens after it, in the spacer
-			-- below, not between the name and the handle.)
-			ui.row {
-				shrink = 1,
-				min_w = 0,
-				overflow = "hidden",
-				items = "center",
-				gap = "$zeron.space.tight",
-				-- (Its name, faded where it is cut: the width it can take is
-				-- what the handle leaves, and no more.)
-				SessionRow.label(name, strong),
-				if compact
-					then nil
-					-- (Its handle beside its name rather than under it: the
-					-- second line was mostly the name again, lowercased, and
-					-- cost the row a whole line of height. It keeps its own
-					-- width: the name is what fades.)
-					else FadeText {
-						function(): string
-							return `@{bot().handle}`
-						end,
-						shrink = 0,
-						text_size = "$font.size.xs",
-						color = "$text.tertiary",
-					},
-			},
-			-- (The row's free width, between the identity and what trails
-			-- it: the running threads and the corner keep the row's far
-			-- edge, so where they are never moves the handle.)
+			-- (Its name, as the row's whole identity (issue #349): the
+			-- handle that stood beside it took the width the name needs,
+			-- and the bot's name is what the row is for. It fades where it
+			-- is cut, before any of the marks after it gives up a point.)
+			SessionRow.label(name, strong),
+			-- (The row's free width, between the name and what trails it:
+			-- the running threads and the corner keep the row's far edge,
+			-- so where they are never moves the name.)
 			ui.div { grow = 1, min_w = 0 },
-			-- (What trails its identity, held at its own width: the row
-			-- narrows the name and the handle before it takes any of
-			-- these, so none of them is drawn over the words.)
+			-- (What trails its name, held at its own width: the row
+			-- narrows the name before it takes any of these, so none of
+			-- them is drawn over the words.)
 			ui.row {
 				shrink = 0,
 				items = "center",
@@ -344,8 +319,8 @@ function M.BotRow(props: Props): Node
 		end,
 		lead = M.avatar(bot().id, bot().name),
 		words = words,
-		-- (One line, as an activity row: the handle rides beside the name
-		-- instead of under it, so the row no longer needs a second line.)
+		-- (One line, as an activity row: its name alone, with what trails it
+		-- at the row's far edge.)
 		h = function(): number
 			return SessionRow.SLOT
 		end,

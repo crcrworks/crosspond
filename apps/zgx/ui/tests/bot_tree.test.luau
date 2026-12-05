@@ -295,10 +295,12 @@ test("a row's words and marks cross its middle, so no row's text sits above anot
 	-- too, and the numeral rides it.)
 	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
 	expect(badge.y + badge.h / 2).to_be(box(app, "#bot-chat-bot-umi-2").y + 15)
-	-- (And the bot's own words ride its row's middle.)
+	-- (And the bot's own words ride its row's middle: its name, which is its
+	-- whole identity — its row says no `@handle` beside it (issue #349).)
 	local branch = box(app, "#bot-branch-nova")
-	local handle = box(app, '#bot-branch-nova >> ~"@nova"')
-	expect(handle.y + handle.h / 2).to_be(branch.y + 15)
+	expect(app:has('#bot-branch-nova >> ~"@nova"')).to_be(false)
+	local name_ = box(app, '#bot-branch-nova >> ~"Nova"')
+	expect(name_.y + name_.h / 2).to_be(branch.y + 15)
 	expect(app:error()).to_be(nil)
 end)
 
