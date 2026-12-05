@@ -933,6 +933,9 @@ person.
   row's path once, if the drain got there first (ADR 0060, issue #317).
   The run's threads run in it (the reviewer's, and every fan-out child that
   names no checkout of its own) and a turn revived after a restart lands in it.
+  That checkout is the artifact under review (ADR 0062, issue #343): the
+  procedure never detaches it or writes another commit over it, and a baseline
+  comparison runs in a second, throwaway worktree — never by moving this one.
   `template` is the copy the run froze at birth (ADR 0030): every later write
   validates against it, so editing the YAML does not move a run in flight, and a
   row without one reads as the bundled `development`. `crates/engine/src/workflows.rs` keeps them in
