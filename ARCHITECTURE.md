@@ -391,7 +391,12 @@ to the bot, not to the person it answered: a turn's handing out is drawn on
 the reply's own foot (`answers` names the entry the reply answers), never on
 the prompt, the wake or the mail that opened the turn — and a bot that wrote
 twice in one turn keeps them under its first reply. A thread whose turn has
-no reply in the transcript has none.
+no reply in the transcript has none. A run's reviewer is the one thread whose
+row names a turn that is not its parent's (ADR 0065): it is parented to the
+chat that did the work — the implement → review edge — and its
+`chipChatId`/`chipTurnId` put the chip on the conversation turn that started
+the task and handed the stage out, so a review opened by the engine shows in
+the bot's own transcript as any thread the bot started does.
 
 ### A bot's conversation owns the right sidebar (ADR 0016)
 In a bot's context — its own conversation, or a thread it started, both rows
@@ -1089,7 +1094,26 @@ person.
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.
-- **The person takes that word in the app** (ADR 0065, issue #341). A `confirm`
+- **Merging the pull request is that word already given** (ADR 0065, issue
+  #354). `WorkflowStore::person_merge_pending` answers with the pull request a
+  `confirm` run's last gate is waiting on — a `confirm` template at the stage
+  whose declared `advance` ends it, every other condition of that move met, no
+  person verdict unspent (their `loopBack` is an answer of its own and is never
+  overwritten), and the URL the run published at its `publish-pr` gate — and
+  `EngineRpc::settle_merged_pull_request` asks the forge whether it was merged
+  (`ForgePublisher::pull_request_merged`, `GitHubForge` reading the pull
+  request's `state` with one `gh pr view`, cached like every other read).
+  Merged: the engine records the person's `advance` itself (`judge: "person"`,
+  no thread) and drives the template's declared last step once. Not merged, or
+  unreadable (the trait's default is `Unavailable`): nothing is written, and the
+  run keeps waiting for the person.
+  The check runs where the wait is noticed — `GetWorkflowState`, and an
+  `AdvanceWorkflow` whose preview refuses the last move — so a merge that
+  landed while nothing was running settles on the next read rather than needing
+  a poller. The task follows the run (ADR 0064, #339): the settlement's move is
+  the ordinary one, and the settlement reconciles the task on the run it ends
+  as well, so a merged run leaves its task `done` rather than `inProgress`.
+- **The person takes that word in the app** (ADR 0066, issue #341). A `confirm`
   run whose declared transition leads into its terminal stage and whose stage
   holds the reviewer's own judgment — a certification, or the question it
   escalated — is one the pane's task detail asks about: it shows the proposal

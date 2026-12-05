@@ -42,6 +42,9 @@ struct RecordingForge {
     /// Reasons the next writes find nowhere to publish to (ADR 0061), in the
     /// same order: the gate's `on_unavailable` decides what that means.
     unavailable: Mutex<Vec<String>>,
+    /// The pull request URLs the person has merged (issue #354): what
+    /// `pull_request_merged` answers `true` for.
+    merged: Mutex<Vec<String>>,
     counter: Mutex<u32>,
 }
 
@@ -59,6 +62,12 @@ impl RecordingForge {
     /// checkout does.
     fn unavailable_next(&self, reason: &str) {
         self.unavailable.lock().unwrap().push(reason.to_string());
+    }
+
+    /// The person merged `url` on the forge (issue #354): the read the engine
+    /// makes of a `confirm` run's published pull request answers `true` for it.
+    fn merge(&self, url: &str) {
+        self.merged.lock().unwrap().push(url.to_string());
     }
 }
 
@@ -91,6 +100,10 @@ impl ForgePublisher for RecordingForge {
             detail: format!("scripted {}", request.step.as_str()),
             url,
         })
+    }
+
+    async fn pull_request_merged(&self, url: &str) -> Result<bool, PublishFailure> {
+        Ok(self.merged.lock().unwrap().iter().any(|merged| merged == url))
     }
 }
 
@@ -1173,6 +1186,15 @@ fn review_tools(rig: &Rig, chat: &str, run_id: &str) -> Tools {
 async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    // The conversation turn that asks for the task: the task's `parentTurnId`
+    // is this message, and that is where its threads' chips stand (issue #352).
+    let asking = "m-ask-352";
+    rig.core
+        .doc_host
+        .open(&chat)
+        .expect("the conversation")
+        .write_user_message(asking, "fix the parser, please", 0)
+        .expect("the prompt");
     // A task walks the workflow in the thread it starts: the run's chat is
     // that thread, a child of the conversation — so the reviewer it opens is
     // a thread of a thread.
@@ -1233,6 +1255,24 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     assert_eq!(row.subbot_id, None);
     assert!(row.sent_at.is_some(), "born sent: the brief went out itself");
     assert!(!row.message_id.is_empty());
+    // Where its chip stands (issue #352): the conversation turn that started
+    // the task — not the implementer chat's own turn, which no message of the
+    // conversation's transcript holds, so no chip could be drawn there.
+    let task = rig
+        .core
+        .doc_host
+        .tasks()
+        .expect("the task ledger")
+        .get(&task_id)
+        .expect("the task");
+    assert_eq!(task.parent_chat_id, chat);
+    assert_eq!(task.parent_turn_id.as_deref(), Some(asking));
+    assert_eq!(row.chip_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.chip_turn_id.as_deref(), Some(asking));
+    assert_ne!(
+        row.chip_turn_id, Some(row.parent_turn_id.clone()),
+        "the chip's turn is the conversation's, not the implementer chat's"
+    );
     assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Cancelled);
     assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Failed);
     let first_message = row.message_id.clone();
@@ -1325,6 +1365,10 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         .expect("the reviewer is still a first-class thread");
     assert_ne!(row.message_id, first_message, "the new round's brief");
     assert!(row.created_at >= first_created);
+    // (The new round's chip stands where the row's did: the task's starting
+    // turn has not moved.)
+    assert_eq!(row.chip_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.chip_turn_id.as_deref(), Some(asking));
     // No second row was written for the same chat.
     assert_eq!(
         threads
@@ -4080,6 +4124,256 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
         rows[0].verdict.as_deref(),
         Some(reviewer_verdict.as_str()),
         "the person's verdict never becomes the stage's review: {rows:?}"
+    );
+}
+
+/// Issue #354: merging the pull request in a `confirm` workflow settles the run
+/// itself. In the #349 dogfooding the bot merged PR #350 on the person's
+/// instruction and was then asked a second time whether it could close the task,
+/// because `mergeMode: confirm` still waited for a separate person verdict.
+///
+/// Merging is the person's word already given: the run published the pull
+/// request, the person merged it, and the last gate was only waiting to be told
+/// they had. The forge is the record of that — so the read that notices the wait
+/// (`workflow_state`) asks the forge about the pull request the run published,
+/// records the person's own verdict when it is merged, and drives the template's
+/// declared last step. A pull request that is not merged writes nothing, and a
+/// person who asked for another round is never overwritten by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_again() {
+    let rig = Rig::new();
+    let _chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the merged pull request settles the run"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let tools = rig.tools_as(&worker_chat, None);
+
+    // Walk to the person's gate: implement, review, the proposal, and the
+    // reviewer's certification of it.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(
+        certified["run"]["stage"], "merge-proposal",
+        "the person's word is still missing: {certified}"
+    );
+    let pull_request = rig
+        .store()
+        .get(&run_id)
+        .expect("the run")
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published its pull request");
+
+    // The pull request is still open: the read changes nothing, and the run
+    // waits for the person exactly as it did.
+    let waiting = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(waiting["run"]["stage"], "merge-proposal", "{waiting}");
+    assert_eq!(
+        rig.tasks().get(&task_id).expect("the task").status,
+        zeron_proto::TaskStatus::WaitingUser,
+        "the task says who the wait is for (ADR 0064, #339)"
+    );
+    assert!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .unspent_person_verdict("merge-proposal")
+            .is_none(),
+        "an open pull request records no person verdict"
+    );
+    assert!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .attention
+            .is_some(),
+        "the run records the exception it is waiting on"
+    );
+
+    // The person merges it on the forge. The next read settles the run: the
+    // person's own verdict is on the ledger, and the template's `merge-done`
+    // step has been taken — no second question, and no second review posted.
+    rig.forge.merge(&pull_request);
+    let reviews_before = rig
+        .forge
+        .requests()
+        .iter()
+        .filter(|request| request.step == PublishStep::Review)
+        .count();
+    let settled = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        settled["run"]["stage"], "done",
+        "the merged pull request finished the run: {settled}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    let verdict = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|verdict| verdict.stage == "merge-proposal" && verdict.is_person())
+        .expect("the person's own verdict");
+    assert!(
+        verdict.reason.contains(&pull_request),
+        "the verdict names the merge it stands on: {verdict:?}"
+    );
+    assert_eq!(
+        run.history.last().map(|step| step.edge.as_deref()),
+        Some(Some("merge-done")),
+        "the template's last step is what moved it: {run:?}"
+    );
+    assert_eq!(
+        rig.forge
+            .requests()
+            .iter()
+            .filter(|request| request.step == PublishStep::Review)
+            .count(),
+        reviews_before,
+        "settling posts no review the reviewer did not write"
+    );
+    // The task follows the run (ADR 0064, #339): the settlement's move is the
+    // ordinary one, so the task closes with it — the same fact the person's own
+    // verdict produces, reached without asking them twice.
+    let task = rig.tasks().get(&task_id).expect("the task");
+    assert_eq!(
+        task.status,
+        zeron_proto::TaskStatus::Done,
+        "the merged pull request closed the task with the run: {task:?}"
+    );
+    assert!(!task.run_waiting, "nothing is waiting: {task:?}");
+
+    // Once, not once per read: the run is finished and stays finished.
+    let again = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(again["run"]["stage"], "done", "{again}");
+    assert_eq!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .verdicts
+            .iter()
+            .filter(|verdict| verdict.stage == "merge-proposal" && verdict.is_person())
+            .count(),
+        1,
+        "a second read records no second verdict"
+    );
+}
+
+/// A person who asked for another round is the person's word too (issue #354):
+/// their `loopBack` on `merge-proposal` is an answer, so a merged pull request
+/// must not overwrite it with a settlement they did not give.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_loop_back_is_not_overwritten_by_a_merge() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["another round is the answer"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    let pull_request = rig
+        .store()
+        .get(&run_id)
+        .expect("the run")
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published its pull request");
+
+    // The person asks for another round, and the pull request ends up merged
+    // anyway (they merged it elsewhere, or it was merged as it stood). The
+    // answer on the run is theirs: the engine records no verdict over it.
+    rig_verdict(&rig, &run_id, "loopBack", "not yet: one more round").await;
+    rig.forge.merge(&pull_request);
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        state["run"]["stage"], "fix",
+        "the person's loopBack moved the run to fix and stays the answer: {state}"
+    );
+    assert_eq!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .verdicts
+            .iter()
+            .filter(|verdict| verdict.stage == "merge-proposal" && verdict.is_person())
+            .count(),
+        1,
+        "no settlement verdict is added over the person's own"
     );
 }
 

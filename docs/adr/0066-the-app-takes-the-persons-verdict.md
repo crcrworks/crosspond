@@ -1,4 +1,4 @@
-# ADR 0065: The person's verdict is taken in the app, on the task's own detail
+# ADR 0066: The person's verdict is taken in the app, on the task's own detail
 
 - Status: Accepted (implemented: `sessions.tasks` carrying a task's run,
   `sessions.workflow_verdict`, the decision section of the task detail,
@@ -84,6 +84,12 @@ same failure ADR 0058 was written to end, moved one step later.
 - A `confirm` run is finished from the app: the reviewer certifies, the engine
   waits, the person decides, and the declared transition moves the run. The
   manual IPC call the dogfood needed is no longer the only path.
+- The card is one way to give that word, not the only one. Merging the pull
+  request is the same answer already given (ADR 0065, issue #354): the engine
+  records the person's `advance` itself where it finds the work merged, so a
+  person who finishes on the forge never has to say it twice here. The card
+  stays for the runs they merge nowhere — a `loopBack`, an escalate, or a
+  finish whose pull request is not on the forge.
 - The application now writes verdicts, so the app's connection is a judging
   identity in the ledger. It is the narrowest one available — no thread, no
   chat, one field of `judge` — and the engine's gate is unchanged: it accepts
