@@ -1148,6 +1148,27 @@ async fn a_thread_without_a_project_inherits_its_parents_project() {
     // A non-git project has no worktree to make; the folder is the point.
     assert_eq!(spawned["workspace"]["path"], project_path.as_str());
 
+    // Its prompt says where it works even though the bot does not *link* that
+    // project — it inherited it (ADR 0012) — and does not claim the home is
+    // its working folder (issue #357).
+    rig.wait_for("the inherited-project thread ran", |rig| {
+        rig.ran_containing("fix the parser") == 1
+    })
+    .await;
+    let prompt = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("This is a thread a bot started."))
+        .expect("the thread's prompt");
+    assert!(
+        prompt.contains(&format!("You were started in the project pond (`{project_path}`)")),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("your home is your working folder"),
+        "an inherited project is still not the home: {prompt}"
+    );
+
     // A named project still wins over the inherited one.
     let other = dir.path().join("site");
     std::fs::create_dir_all(&other).unwrap();
