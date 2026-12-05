@@ -74,8 +74,9 @@ pub struct StageContract {
 ///
 /// The steps are the writes a reader of the task needs: the task has to exist
 /// as an issue before the work is filed against it, the work has to exist where
-/// the forge can see it, and the verdict has to land there rather than only in
-/// this engine's ledger. A template declares them per stage, so which forge
+/// the forge can see it, the verdict has to land there rather than only in this
+/// engine's ledger, and the merge the person approved has to actually happen
+/// (issue #377). A template declares them per stage, so which forge
 /// writes happen, and at which stage's gate, is data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PublishStep {
@@ -95,6 +96,13 @@ pub enum PublishStep {
     /// ledger holds, with the thread it came from.
     #[serde(rename = "post-review")]
     Review,
+    /// Merge the pull request this run published (issue #377): the stage that
+    /// declares it is the one the person's word moves into the terminal stage,
+    /// so approving the merge proposal is what merges it. Idempotent — a pull
+    /// request that is already merged is the receipt, not a second merge — and
+    /// a forge that refuses the merge refuses the move.
+    #[serde(rename = "merge-pr")]
+    Merge,
 }
 
 impl PublishStep {
@@ -104,6 +112,7 @@ impl PublishStep {
             PublishStep::Issue => "publish-issue",
             PublishStep::PullRequest => "publish-pr",
             PublishStep::Review => "post-review",
+            PublishStep::Merge => "merge-pr",
         }
     }
 
@@ -113,6 +122,7 @@ impl PublishStep {
             "publish-issue" => Some(PublishStep::Issue),
             "publish-pr" => Some(PublishStep::PullRequest),
             "post-review" => Some(PublishStep::Review),
+            "merge-pr" => Some(PublishStep::Merge),
             _ => None,
         }
     }
@@ -125,12 +135,25 @@ impl PublishStep {
         matches!(self, PublishStep::Issue)
     }
 
+    /// Whether this step carries out the decision it was gated on rather than
+    /// publishing the evidence for it (issue #377).
+    ///
+    /// A `confirm` stage's forge steps run once before the person's verdict, so
+    /// the certification they decide on is on the forge (issue #338) — but
+    /// `merge-pr` is the decision itself, and running it there would merge what
+    /// the person has not approved. It runs only at the gate the ledger accepts,
+    /// on the move the decision allows.
+    pub fn waits_for_the_decision(self) -> bool {
+        matches!(self, PublishStep::Merge)
+    }
+
     /// Every step, for a refusal that lists them.
     pub fn all() -> &'static [PublishStep] {
         &[
             PublishStep::Issue,
             PublishStep::PullRequest,
             PublishStep::Review,
+            PublishStep::Merge,
         ]
     }
 }
@@ -1180,7 +1203,8 @@ pub struct WorkflowRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowPublication {
-    /// The declared step (`publish-issue`, `publish-pr`, `post-review`).
+    /// The declared step (`publish-issue`, `publish-pr`, `post-review`,
+    /// `merge-pr`).
     pub step: PublishStep,
     /// The stage whose gate it ran at.
     pub stage: String,

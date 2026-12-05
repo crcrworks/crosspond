@@ -251,8 +251,17 @@ pub fn development_template() -> WorkflowTemplate {
                 // The proposal is one person's decision document, not a fan-out.
                 fanout: false,
                 // The proposal's certification is posted too, so the person's
-                // forge shows why the work is ready to merge.
-                publishes: vec![PublishDeclaration::skip(PublishStep::Review)],
+                // forge shows why the work is ready to merge — and the merge
+                // the person approves is what merges the pull request (issue
+                // #377): leaving this stage into `done` is the person's
+                // `advance`, so the engine takes the merge there rather than
+                // leaving a bot to run `gh pr merge` outside the ledger.
+                // `on_unavailable: skip`, so a run that never published a pull
+                // request (a task that never became one) still finishes.
+                publishes: vec![
+                    PublishDeclaration::skip(PublishStep::Review),
+                    PublishDeclaration::skip(PublishStep::Merge),
+                ],
             },
             StageContract {
                 stage: "done".to_string(),
@@ -933,6 +942,31 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 contract.stage
             ));
         }
+    }
+    // `merge-pr` merges the pull request this run published (issue #377), so a
+    // template that declares it and never publishes one has a step that can
+    // only ever be skipped: the mistake is the template's, and the load error
+    // says so rather than leaving it to a gate that quietly does nothing.
+    let publishes_pull_request = template.contracts.iter().any(|contract| {
+        contract
+            .publishes
+            .iter()
+            .any(|declared| declared.step == PublishStep::PullRequest)
+    });
+    if !publishes_pull_request
+        && let Some(contract) = template.contracts.iter().find(|contract| {
+            contract
+                .publishes
+                .iter()
+                .any(|declared| declared.step == PublishStep::Merge)
+        })
+    {
+        return Err(format!(
+            "`{id}` publishes `merge-pr` on `{}` and never publishes a pull request: there is \
+             nothing to merge — declare `publish-pr` on the stage that opens one, or publish \
+             nothing",
+            contract.stage
+        ));
     }
     Ok(())
 }
@@ -3920,6 +3954,27 @@ skill: procedure.md
                 "        on_unavailable: sometimes\n",
             ),
         );
+        // `merge-pr` merges the pull request the run published (issue #377): a
+        // template that declares only the merge has nothing to merge.
+        file(
+            "merge-nowhere.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    produces: [draft-report]\n",
+                "    publishes: [merge-pr]\n",
+            ),
+        );
+        file(
+            "merging.yaml",
+            concat!(
+                "  - stage: draft\n",
+                "    produces: [draft-report]\n",
+                "    publishes: [publish-pr]\n",
+                "  - stage: review\n",
+                "    judged: true\n",
+                "    publishes: [post-review, merge-pr]\n",
+            ),
+        );
         let library = TemplateLibrary::for_bot_home(dir.path());
         let publishing = library
             .get("publishing")
@@ -3973,6 +4028,75 @@ skill: procedure.md
             .expect("the issue step after the entry stage");
         assert!(late.error.contains("publish-issue"), "{}", late.error);
         assert!(late.error.contains("entry stage"), "{}", late.error);
+        // The gate that acts on the person's decision is declared where the
+        // pull request it merges is published (issue #377).
+        let merging = library
+            .get("merging")
+            .unwrap_or_else(|| panic!("the merge step: {:?}", library.rejected()));
+        assert_eq!(
+            merging.template.publishes("review"),
+            [
+                PublishDeclaration::skip(PublishStep::Review),
+                PublishDeclaration::skip(PublishStep::Merge)
+            ]
+        );
+        assert_eq!(
+            merging.template.view()["contracts"][1]["publishes"],
+            serde_json::json!([
+                { "step": "post-review", "onUnavailable": "skip" },
+                { "step": "merge-pr", "onUnavailable": "skip" },
+            ])
+        );
+        let nowhere = library
+            .rejection("merge-nowhere")
+            .expect("the merge with nothing to merge");
+        assert!(
+            nowhere.error.contains("never publishes a pull request"),
+            "{}",
+            nowhere.error
+        );
+        assert!(nowhere.error.contains("publish-pr"), "{}", nowhere.error);
+    }
+
+    /// The bundled `development` merges on the person's approval (issue #377):
+    /// `merge-proposal` declares `merge-pr` after its `post-review`, and the
+    /// policy is `skip` so a run with no pull request still finishes.
+    #[test]
+    fn the_bundled_development_merges_the_pull_request_the_person_approved() {
+        let template = development_template();
+        assert_eq!(
+            template.publishes("merge-proposal"),
+            [
+                PublishDeclaration::skip(PublishStep::Review),
+                PublishDeclaration::skip(PublishStep::Merge)
+            ]
+        );
+        // Nothing else merges: a stage that did would merge before anyone
+        // approved the proposal.
+        for stage in ["implement", "review", "fix", "done"] {
+            assert!(
+                !template
+                    .publishes(stage)
+                    .iter()
+                    .any(|declared| declared.step == PublishStep::Merge),
+                "`{stage}` declares a merge: {template:?}"
+            );
+        }
+        // The contract's exported view names it, so a reader sees the gate.
+        let view = template.view();
+        let proposal = view["contracts"]
+            .as_array()
+            .expect("the contracts")
+            .iter()
+            .find(|contract| contract["stage"] == "merge-proposal")
+            .expect("the proposal's contract");
+        assert_eq!(
+            proposal["publishes"],
+            serde_json::json!([
+                { "step": "post-review", "onUnavailable": "skip" },
+                { "step": "merge-pr", "onUnavailable": "skip" },
+            ])
+        );
     }
 
     /// A file that does not load is kept with its reason and never offered: the

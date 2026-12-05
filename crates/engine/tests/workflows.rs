@@ -47,6 +47,10 @@ struct RecordingForge {
     /// The pull request URLs the person has merged (issue #354): what
     /// `pull_request_merged` answers `true` for.
     merged: Mutex<Vec<String>>,
+    /// The pull request URLs a `merge-pr` step was asked to merge (issue #377),
+    /// in the order the gates asked. The step is idempotent at the forge, so a
+    /// URL appears here once however many gates ask.
+    merges: Mutex<Vec<String>>,
     counter: Mutex<u32>,
 }
 
@@ -70,6 +74,12 @@ impl RecordingForge {
     /// makes of a `confirm` run's published pull request answers `true` for it.
     fn merge(&self, url: &str) {
         self.merged.lock().unwrap().push(url.to_string());
+    }
+
+    /// The pull requests the `merge-pr` gate asked this forge to merge (issue
+    /// #377), oldest first.
+    fn merges(&self) -> Vec<String> {
+        self.merges.lock().unwrap().clone()
     }
 }
 
@@ -164,6 +174,17 @@ impl ForgePublisher for RecordingForge {
                 "{}/#pullrequestreview-{n}",
                 request.pull_request.clone().unwrap_or_default()
             ),
+            zeron_proto::workflow::PublishStep::Merge => {
+                let url = request.pull_request.clone().unwrap_or_default();
+                // Idempotent at the forge (issue #377), and this scripted one
+                // behaves the same way: a pull request it was already told
+                // about is a receipt, not a second merge.
+                let mut merges = self.merges.lock().unwrap();
+                if !merges.contains(&url) {
+                    merges.push(url.clone());
+                }
+                url
+            }
         };
         Ok(PublishReceipt {
             detail: format!("scripted {}", request.step.as_str()),
@@ -5829,4 +5850,406 @@ async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons()
         "the escalation was not also handed to the worker: {:?}",
         rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
     );
+}
+/// The merge the person approves is merged by the engine (issue #377): the
+/// bundled `development` declares `merge-pr` on `merge-proposal`, so the move
+/// into `done` — which `mergeMode: confirm` only takes on the person's own
+/// `advance` — is what merges the pull request. The run then reads `merged`,
+/// with the ledger row saying which pull request and whose move did it.
+///
+/// The reviewer's certification does not merge anything: on a `confirm` stage
+/// the gate publishes before the decision (issue #338), and `merge-pr` is the
+/// decision itself. It would otherwise merge what the person has not approved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_approval_merges_the_pull_request_and_only_then() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the approved pull request is merged"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // Walk to the person's gate: implement, review, the proposal, and the
+    // reviewer's certification of it.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+
+    // The exported contract names the step, with the policy the bundled
+    // template gives it: a run with nowhere to merge still finishes.
+    let contract = &proposing["run"]["contract"]["publishes"];
+    assert_eq!(
+        contract
+            .as_array()
+            .expect("the declared steps")
+            .iter()
+            .map(|declared| declared["step"].as_str().unwrap_or_default())
+            .collect::<Vec<&str>>(),
+        ["post-review", "merge-pr"],
+        "{contract}"
+    );
+    assert_eq!(contract[1]["onUnavailable"], "skip", "{contract}");
+
+    let pull_request = rig
+        .store()
+        .get(&run_id)
+        .expect("the run")
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published its pull request");
+
+    // The reviewer certifies the proposal. That posts the certification and
+    // merges nothing: the person has not decided.
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(
+        certified["run"]["stage"], "merge-proposal",
+        "the person's word is still missing: {certified}"
+    );
+    assert!(
+        rig.forge.merges().is_empty(),
+        "a certification is not a merge: {:?}",
+        rig.forge.merges()
+    );
+
+    // The person approves. The same engine step that moves the run merges the
+    // pull request the ledger recorded, and the run finishes on the merge.
+    let approved = rig_verdict(&rig, &run_id, "advance", "approved: merge it").await;
+    assert_eq!(approved["run"]["stage"], "done", "{approved}");
+    assert_eq!(
+        rig.forge.merges(),
+        [pull_request.clone()],
+        "the pull request the run published is the one merged"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    let row = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublishStep::Merge)
+        .expect("the merge's publication row");
+    assert!(row.published, "{row:?}");
+    assert_eq!(row.stage, "merge-proposal");
+    assert_eq!(row.url.as_deref(), Some(pull_request.as_str()));
+    assert_eq!(
+        row.detail, "scripted merge-pr",
+        "the row's receipt: {row:?}"
+    );
+    assert!(
+        row.by.is_none(),
+        "the person's verdict came from the app, which has no chat to name: {row:?}"
+    );
+    let _ = &chat;
+
+    // Once: the run is finished and a later read merges nothing again.
+    let again = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(again["run"]["stage"], "done", "{again}");
+    assert_eq!(rig.forge.merges(), [pull_request], "one merge, not two");
+}
+
+/// A merge the forge refuses refuses the move (issue #377): a conflict leaves
+/// the run in `merge-proposal` with the reason recorded, rather than recording
+/// a finished task on an unmerged pull request. The person's verdict is still
+/// on the run, so the gate is retried by moving again once the conflict is
+/// resolved — and the retry publishes nothing twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_merge_keeps_the_run_in_the_proposal_and_is_retryable() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["a refused merge is not a finished task"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+
+    // The person approves, and the forge refuses the merge it asks for.
+    rig.forge
+        .refuse_next("GitHub says the pull request has a merge conflict");
+    let refused_move = rig
+        .rpc(
+            methods::RECORD_WORKFLOW_VERDICT,
+            json!({
+                "run": run_id,
+                "verdict": "advance",
+                "reason": "approved: merge it",
+                "judge": "person",
+            }),
+        )
+        .await
+        .expect("the verdict is recorded");
+    assert_eq!(
+        refused_move["run"]["stage"], "merge-proposal",
+        "a refused merge does not finish the run: {refused_move}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    let refused_row = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublishStep::Merge)
+        .expect("the refusal is recorded");
+    assert!(!refused_row.published, "{refused_row:?}");
+    assert!(
+        refused_row.detail.contains("merge conflict"),
+        "the reason the forge gave: {refused_row:?}"
+    );
+    assert!(
+        run.attention.is_some(),
+        "the run records the exception it is waiting on: {run:?}"
+    );
+    assert!(
+        rig.forge.merges().is_empty(),
+        "the scripted forge merged nothing: {:?}",
+        rig.forge.merges()
+    );
+
+    // The person's verdict is unspent, so the move is available again once the
+    // conflict is resolved: the retry merges the same pull request and the run
+    // finishes. Nothing else is published a second time.
+    let pull_request = run
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the published pull request");
+    let reviews_before = rig
+        .forge
+        .requests()
+        .iter()
+        .filter(|request| request.step == PublishStep::Review)
+        .count();
+    let moved = call(
+        &tools,
+        "advance",
+        json!({ "stage": "done", "edge": "merge-done" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "done", "{moved}");
+    assert_eq!(rig.forge.merges(), [pull_request], "the retry merged it");
+    assert_eq!(
+        rig.forge
+            .requests()
+            .iter()
+            .filter(|request| request.step == PublishStep::Review)
+            .count(),
+        reviews_before,
+        "the retry posted no second review"
+    );
+}
+
+/// An `auto` template that declares `merge-pr` merges on the reviewer's
+/// verdict, because that verdict is the move (issue #377): the step is not a
+/// `confirm` special case — it is the gate that runs when the stage is left,
+/// whichever word leaves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_template_that_declares_merge_pr_merges_on_the_reviewers_verdict() {
+    const AUTO_MERGE: &str = "\
+title: Auto Merge
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages:
+  - draft
+  - review
+  - shipped
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+    publishes: [publish-pr]
+  - stage: review
+    judged: true
+    publishes: [post-review, merge-pr]
+    produces: []
+  - stage: shipped
+transitions:
+  - from: draft
+    on: deliverables
+    to: review
+  - from: review
+    on: advance
+    to: shipped
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "auto-merge", AUTO_MERGE, "# Auto Merge\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "auto-merge", "criteria": ["it merges itself"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    // The declared transition took the draft into review by itself; the run
+    // has to have its review thread opened, which `review` is judged by.
+    let reviewing = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing:?}");
+    let review_chat = reviewing["run"]["threads"][0]["chatId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a review chat: {reviewing}"))
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let finished = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the draft is sound" }),
+    )
+    .await;
+    assert_eq!(finished["run"]["stage"], "shipped", "{finished}");
+    assert_eq!(
+        rig.forge.merges(),
+        ["https://github.com/acme/zeron/pull/1"],
+        "the reviewer's word left the stage, so its gate merged the pull request"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::Merge && row.published),
+        "the merge is on the ledger: {run:?}"
+    );
+}
+
+/// A run with nowhere to merge is not a run that cannot finish (issue #377):
+/// the bundled `development` declares `merge-pr` with the default `skip`, so a
+/// task with no pull request still moves on the person's verdict — and the
+/// ledger row says the merge did not happen, and why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_with_nothing_to_merge_records_the_skip_and_finishes() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["a run without a repository still finishes"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    // The whole walk has nowhere to publish, as a task started outside a
+    // repository does: each gate records its omission and lets the stage move.
+    rig.forge.unavailable_next("this run names no checkout");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "an investigation, no repository" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    rig.forge.unavailable_next("this run names no checkout");
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the investigation answers the question" }),
+    )
+    .await;
+    rig.forge.unavailable_next("this run names no checkout");
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "nothing to merge: the answer is in" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    rig.forge.unavailable_next("this run names no checkout");
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal is sound" }),
+    )
+    .await;
+
+    // The person approves: the `confirm` gate moves the run, the merge step
+    // finds no pull request, and the default policy skips it.
+    let finished = rig_verdict(&rig, &run_id, "advance", "the answer is the deliverable").await;
+    assert_eq!(
+        finished["run"]["stage"], "done",
+        "a run with no forge finishes: {finished}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    let row = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublishStep::Merge)
+        .expect("the merge's row");
+    assert!(!row.published, "{row:?}");
+    assert!(row.skipped, "{row:?}");
+    assert!(
+        row.detail.contains("skipped/no-repo"),
+        "the ledger says why nothing was merged: {row:?}"
+    );
+    assert!(row.url.is_none(), "{row:?}");
 }
