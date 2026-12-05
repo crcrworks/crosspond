@@ -750,6 +750,56 @@ ui.command {
 }
 
 local which = ui.state("test_bot_pane_session", "z1")
+-- (A `confirm` run whose person gave a word and whose engine could not take the
+-- step it asks for: the move is refused *after* the verdict is recorded — the
+-- fourth crossing of a capped `review-fix`, say — so the run stays at its
+-- proposal with the person's own verdict unspent and the ledger's refusal on
+-- it (issue #341 review).)
+local function seed_refused(verdict: string, reason: string, refusal: string)
+	local rows = {}
+	for _, t in tasks.of("z1") do
+		local row = table.clone(t)
+		if row.id == "tk8" and row.run ~= nil then
+			local run = table.clone(row.run)
+			run.decision = {
+				id = "verdict-tk8-person",
+				verdict = verdict,
+				reason = reason,
+				judge = "person",
+				person = true,
+				at = os.time(),
+			}
+			run.attention = { stage = "merge-proposal", reason = refusal, at = os.time() }
+			row.run = run
+		end
+		table.insert(rows, row)
+	end
+	tasks.seed("z1", rows)
+	which:set("z1")
+end
+
+ui.command {
+	id = "test.bot_pane_refused_loopBack",
+	title = "The person asked for a round the engine refused",
+	run = function()
+		seed_refused(
+			"loopBack",
+			"The person asked for another round.",
+			"`review-fix` may be crossed at most 3 times and this run has crossed it 3: the loop is exhausted"
+		)
+	end,
+}
+ui.command {
+	id = "test.bot_pane_refused_advance",
+	title = "The person said it is done and the engine refused",
+	run = function()
+		seed_refused(
+			"advance",
+			"The person confirmed the work is done.",
+			"the forge refused the merge step: the pull request is not mergeable"
+		)
+	end,
+}
 -- (As the shell passes it: a state of the id, which the panel follows.)
 local session = ui.computed(function(): string
 	return which:get()

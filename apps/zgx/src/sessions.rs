@@ -2989,13 +2989,21 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
         ("loopBack", Value::from(loop_back)),
         ("escalate", Value::from(true)),
     ]);
-    // The proposal the person decides on: the last forge write that landed a
-    // pull request, whichever stage visit produced it.
+    // The proposal the person decides on: the pull request this run published,
+    // read the way the engine reads it (`published_pull_request`) — a
+    // `publish-pr` row that landed, not merely the last row with an address. A
+    // review's own row is a `post-review` one, and its URL is the review's
+    // anchor (`…#pullrequestreview-…`), which is the same page but not the
+    // proposal (issue #341 review).
     let published = run["publications"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["published"].as_bool().unwrap_or(false) && !row["url"].is_null())
+        .filter(|row| {
+            row["published"].as_bool().unwrap_or(false)
+                && row["step"].as_str() == Some("publish-pr")
+                && !row["url"].is_null()
+        })
         .next_back()
         .map(|row| {
             Value::record([
@@ -3265,13 +3273,33 @@ mod tests {
         // (A template that declares no `advance` out of this stage offers no
         // move into its terminal stage, whatever `nextStages` lists.)
         let mut no_advance = run.clone();
-        no_advance["template"]["transitions"] = json!([
+        no_advance["template"]["transitions"] = json!( [
             { "from": "merge-proposal", "on": "loopBack", "to": "fix", "edge": "review-fix" }
         ]);
         let view = super::task_run(&no_advance, &secs);
         assert_eq!(read(&view, "decisions")["advance"], json!(false));
         assert_eq!(read(&view, "decisions")["loopBack"], json!(true));
         assert_eq!(read(&view, "decisions")["escalate"], json!(true));
+
+        // (The proposal is the pull request, read as the engine reads it: a
+        // review's own publication lands later and its URL is the review's
+        // anchor, so the last row with an address is not the proposal (issue
+        // #341 review).)
+        let mut reviewed = run.clone();
+        reviewed["publications"] = json!([
+            { "step": "publish-pr", "published": true, "url": "https://example.test/pull/1", "detail": "opened" },
+            { "step": "post-review", "published": true, "url": "https://example.test/pull/1#pullrequestreview-9", "detail": "posted" }
+        ]);
+        let view = super::task_run(&reviewed, &secs);
+        assert_eq!(read(&view, "proposal")["url"], json!("https://example.test/pull/1"));
+        assert_eq!(read(&view, "proposal")["step"], json!("publish-pr"));
+        // (A review posted with no pull request ever published leaves no
+        // proposal to open.)
+        let mut review_only = run.clone();
+        review_only["publications"] = json!([
+            { "step": "post-review", "published": true, "url": "https://example.test/pull/1#pullrequestreview-9", "detail": "posted" }
+        ]);
+        assert_eq!(read(&super::task_run(&review_only, &secs), "proposal"), json!(null));
 
         // (A plain task, a finished run and no run at all draw nothing: there is
         // no decision to offer.)

@@ -1420,16 +1420,28 @@ local function certification(c: TasksStore.Verdict): Node
 	)
 end
 
+-- The person's own word in the section's words, one per verdict the ledger
+-- takes. All three come back: a `loopBack` said back as "You said it is done"
+-- is the same mistake as the reviewer's word attributed to them (issue #341
+-- review).
+local function your_word(verdict: string): string
+	if verdict == "escalate" then
+		return "panel.bot_info.task.decision.you_undecided"
+	elseif verdict == "loopBack" then
+		return "panel.bot_info.task.decision.you_loopBack"
+	end
+	return "panel.bot_info.task.decision.you_advance"
+end
+
 -- The person's own word already on the run, while no move spent it: what
--- "Leave undecided" leaves behind, said as theirs rather than read back as the
--- reviewer's certification (issue #341 review).
+-- "Leave undecided" leaves behind, and the round they asked for that the engine
+-- could not take, said as theirs rather than read back as the reviewer's
+-- certification (issue #341 review).
 local function own_decision(d: TasksStore.Verdict): Node
 	return judgement(
 		"panel-bot-info-task-decided",
 		function(): string
-			return locale.s(if d.verdict == "escalate"
-				then "panel.bot_info.task.decision.you_undecided"
-				else "panel.bot_info.task.decision.you_advance")
+			return locale.s(your_word(d.verdict))
 		end,
 		d
 	)
@@ -1503,10 +1515,18 @@ local function decision(chat: string?, found: State<TasksStore.Task?>): Node
 						return ""
 					end
 					-- (The person's own answer comes first: once they have said
-					-- something, the question is what they want to change about
-					-- it, whatever the reviewer's word was.)
+					-- something, the question is about that, whatever the
+					-- reviewer's word was. Only an escalation leaves this
+					-- undecided — a round they asked for, or a done they said,
+					-- that the run has not moved on is a move the engine did not
+					-- take, not a silence (issue #341 review).)
 					if now.decision ~= nil then
-						return locale.s("panel.bot_info.task.decision.ask_undecided")
+						if now.decision.verdict == "escalate" then
+							return locale.s("panel.bot_info.task.decision.ask_undecided")
+						elseif now.decision.verdict == "loopBack" then
+							return locale.s("panel.bot_info.task.decision.ask_loopBack")
+						end
+						return locale.s("panel.bot_info.task.decision.ask_advance")
 					elseif now.certification ~= nil and now.certification.verdict == "escalate" then
 						return locale.s("panel.bot_info.task.decision.ask_escalated")
 					end
@@ -2482,6 +2502,13 @@ function M.Pane(props: Props): Node
 				return threads_of(now)
 			end)
 			local criteria = now.criteria or {}
+			-- (Whether the person's decision section draws: the detail's rules are
+			-- laid out around it, so one rule closes the card where it does not
+			-- (issue #341 review).)
+			local function decisions_shown(): boolean
+				local n = found:get()
+				return n ~= nil and n.run ~= nil and awaiting_person(n.run)
+			end
 			local rows: { Node } = {}
 			for i, line in criteria do
 				table.insert(rows, ui.row {
@@ -2586,10 +2613,7 @@ function M.Pane(props: Props): Node
 					if #criteria > 0 then ui.column { w_full = true, px = CARD_PAD, pb = "$space.2", table.unpack(rows) } else nil,
 					rule(),
 				}),
-				ui.show(function(): boolean
-					local n = found:get()
-					return n ~= nil and n.run ~= nil and awaiting_person(n.run)
-				end, ui.presence(function(): string
+				ui.show(decisions_shown, ui.presence(function(): string
 					-- (The run as the section last drew it: a decision reads the
 					-- list again, and the section is built anew for what came
 					-- back — a component mounts once, and the word it first drew
@@ -2605,7 +2629,11 @@ function M.Pane(props: Props): Node
 				end, function(): Node
 					return decision(chat:peek(), found)
 				end)),
-				rule(),
+				-- (The rule that closes the decision section draws only with it: the
+				-- criteria section's own rule already stands above, so a hidden
+				-- section would otherwise leave two hairlines stacked where the
+				-- rest of the card draws one (issue #341 review).)
+				ui.show(decisions_shown, rule()),
 				heading("panel-bot-info-task-threads", locale.s("panel.bot_info.task.threads"), function(): string
 					return tostring(#threads:get())
 				end),

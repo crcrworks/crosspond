@@ -676,3 +676,52 @@ test("an escalate the person already gave is still their word after a re-open, a
 	expect(app:has('role:button "Open task Merge the ledger rewrite"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+-- (The other two words the ledger takes, read back the same way (issue #341
+-- review): a person's `loopBack` was drawn as "You said it is done" and asked
+-- back as "You left this undecided", which is only the escalation's wording. A
+-- `loopBack` (or an `advance`) the engine could not take stays unspent on the
+-- run, so this is the day-2 state of "Another round" — and with the loop cap
+-- reached, the refusal's own words stand under it.)
+test("a person's own loopBack is read back as theirs, and the engine's refusal as its own", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:command("test.bot_pane_refused_loopBack")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Merge the ledger rewrite"')
+	app:frames(30)
+	-- (The person's own word, under the label their word has — not "You said it
+	-- is done", and not a question about leaving it undecided.)
+	expect(app:has("#panel-bot-info-task-decided")).to_be(true)
+	expect(app:has('#panel-bot-info-task-decided >> ~"You asked for another round"')).to_be(true)
+	expect(app:has('#panel-bot-info-task-decided >> ~"You said it is done"')).to_be(false)
+	expect(app:has('#panel-bot-info-task-decided >> ~"The person asked for another round."')).to_be(true)
+	-- (The question follows their word: what they asked for stands or does not.)
+	expect(app:has('#panel-bot-info-task-decide-ask >> ~"You asked for another round"')).to_be(true)
+	expect(app:has('#panel-bot-info-task-decide-ask >> ~"You left this undecided"')).to_be(false)
+	-- (What the engine could not do, in its own words, under that.)
+	expect(app:has('#panel-bot-info-task-decide-why >> ~"review-fix` may be crossed at most 3 times"')).to_be(true)
+	-- (And the answers are still theirs to give: the section did not disappear
+	-- because the move was refused.)
+	expect(app:has("#panel-bot-info-task-decide-advance")).to_be(true)
+	expect(app:has("#panel-bot-info-task-decide-loop")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a person's own done the engine did not take is drawn as done, not as an open question", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:command("test.bot_pane_refused_advance")
+	app:resize(460, 900)
+	app:frames(30)
+	app:click('role:button "Open task Merge the ledger rewrite"')
+	app:frames(30)
+	-- (The same three-way read from the other end: an `advance` that stands is
+	-- theirs, and the question asks whether it still does — not "you left this
+	-- undecided", which is only an escalation's wording.)
+	expect(app:has('#panel-bot-info-task-decided >> ~"You said it is done"')).to_be(true)
+	expect(app:has('#panel-bot-info-task-decide-ask >> ~"You said it is done"')).to_be(true)
+	expect(app:has('#panel-bot-info-task-decide-ask >> ~"You left this undecided"')).to_be(false)
+	-- (And the refusal that kept it standing is the engine's, in its words.)
+	expect(app:has('#panel-bot-info-task-decide-why >> ~"not mergeable"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
