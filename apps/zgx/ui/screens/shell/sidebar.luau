@@ -300,12 +300,19 @@ local ASKED: { [string]: string } = { approval = "approval", question = "input" 
 -- A chat whose subagent asks to be allowed something: that's the person's to
 -- give, and the subagent's own chat isn't listed, so its parent says so. So
 -- does one at rest for a question (at work, it answers what it can itself).
+--
+-- At every level below the chat, not only its own children: a workflow's review
+-- thread is opened under the implement thread that did the work (`open_review`
+-- in crates/engine/src/rpc/workflows.rs), so it is a grandchild of the bot's
+-- conversation, and an approval it waits on is the conversation's to raise
+-- (issue #382). `sessions.descendants` is the walk the tray makes (#374): each
+-- chat once, a cycle in the parents ending it.
 local function asked_under(c: sessions.Chat, asked: { [string]: string }): string?
 	if next(asked) == nil then
 		return nil
 	end
 	local found: string? = nil
-	for _, child in sessions.children(c.id) do
+	for _, child in sessions.descendants(c.id) do
 		local ask = asked[child.id]
 		if child.child_kind == "subagent" and ask then
 			if ask == "approval" then
@@ -498,7 +505,10 @@ local bots = ui.computed(function(): { any }
 			return {
 				id = c.id,
 				title = c.title,
-				status = (ASKED[asked[c.id] or ""] or c.status) :: any,
+				-- (What it asks of you beats what it does, and what a thread under
+				-- it asks is its to raise — at every level below it, as the Chat
+				-- section's rows do (issue #382).)
+				status = (ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status) :: any,
 				-- (How many of its messages the person has not read: the
 				-- engine's count on the chat row, issue #161.)
 				unread = c.unread or 0,
