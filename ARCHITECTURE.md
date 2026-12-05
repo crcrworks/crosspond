@@ -1056,7 +1056,8 @@ person.
   criteria/`note` already name), `publish-pr` (push the branch, open or adopt
   its pull request, with `Closes #<issue>` when the run has an issue),
   `post-review` (post the stage's unspent verdict to that pull request as a
-  `COMMENT` review) and `merge-pr` (merge the pull request the run published);
+  `COMMENT` review) and `merge-pr` (merge the pull request the run published — ADR 0069, issue
+  #377);
   the bundled `development` declares the issue and the pull request on
   `implement`, the pull request again on `fix` (a fix round's commits go on the
   pull request the first gate opened, so the second review certifies what the

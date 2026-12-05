@@ -1,4 +1,4 @@
-# ADR 0067: The engine merges the pull request the person approved
+# ADR 0069: The engine merges the pull request the person approved
 
 - Status: Accepted (implemented: `PublishStep::Merge`, `GitHubForge`'s
   `merge_pull_request`, `GitHubCli::merge`, `EngineRpc::publish_stage`)
