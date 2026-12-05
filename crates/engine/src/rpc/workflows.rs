@@ -145,7 +145,19 @@ impl EngineRpc {
     }
 
     /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when none).
-    pub(super) fn get_workflow_state(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    ///
+    /// A read, with one write it can bring about: a `confirm` run waiting for the
+    /// person whose published pull request the person has merged is settled here
+    /// (issue #354). The read is where the wait is noticed — `workflow_state` is
+    /// what the run's own chat, the conversation that asked the person and the
+    /// app all read — so a merge that happened while nothing was running is
+    /// found the next time anybody looks. Nothing else about the read changes,
+    /// and the write is the ledger's own: the person's verdict, recorded exactly
+    /// as the app would record it.
+    pub(super) async fn get_workflow_state(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -162,7 +174,10 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         let found = self.workflow_lookup(&store, p.run.as_deref(), p.task.as_deref(), p.chat_id.as_deref())?;
         match found {
-            Some(run) => RpcReply::value(&json!({ "run": self.workflow_view(&run) })),
+            Some(run) => {
+                let run = self.settle_merged_pull_request(&store, &run).await;
+                RpcReply::value(&json!({ "run": self.workflow_view(&run) }))
+            }
             None => RpcReply::value(&json!({ "run": null })),
         }
     }
@@ -217,9 +232,31 @@ impl EngineRpc {
         // What the move would do, before anything is written to a forge: a move
         // that will be refused must not leave a pull request behind. `advance`
         // checks again under the lock and that answer is what moves the run.
-        let planned = store
-            .preview_advance(&run.id, &p.stage, p.edge.as_deref())
-            .map_err(RpcError::Failed)?;
+        //
+        // The one refusal that is not an error is the `confirm` gate, when the
+        // pull request the run published has already been merged (issue #354):
+        // then the move is the person's word, already given, and the settlement
+        // below records it — the same write `RecordWorkflowVerdict` makes.
+        let planned = match store.preview_advance(&run.id, &p.stage, p.edge.as_deref()) {
+            Ok(planned) => planned,
+            Err(refusal) => {
+                let settled = self.settle_merged_pull_request(&store, &run).await;
+                if !settled.stage.eq_ignore_ascii_case(run.stage.trim()) {
+                    let mut driven = Driven::default();
+                    driven.from = Some(run.stage.clone());
+                    driven.stage = Some(settled.stage.clone());
+                    return RpcReply::value(&json!({
+                        "run": self.workflow_view(&settled),
+                        "transition": driven.view(),
+                        "note": "The pull request this run published was merged, and that is the \
+                                 person's decision: the run was settled on it instead of asking them \
+                                 a second time to close the task. Read the run for the stage it is \
+                                 in now.",
+                    }));
+                }
+                return Err(RpcError::Failed(refusal));
+            }
+        };
         Box::pin(self.publish_stage(&store, &planned)).await?;
         let advanced = store
             .advance(&run.id, &p.stage, p.edge.as_deref(), p.note.as_deref(), Utc::now())
@@ -2242,6 +2279,84 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed("the workflow ledger is not wired here".into()))
     }
 
+    /// Settle a `confirm` run whose pull request the person merged (issue #354).
+    ///
+    /// A `confirm` workflow's last gate waits for a verdict the person recorded
+    /// (ADR 0058). "I merged it" is that verdict already given: the person did
+    /// the thing the run was waiting to be allowed to record, so asking them a
+    /// second time whether the task may be closed is one question too many.
+    /// The engine cannot read consent out of prose, but it can read the forge.
+    ///
+    /// The ledger decides *what* to ask ([`WorkflowStore::person_merge_pending`]:
+    /// a `confirm` template at the stage whose declared advance ends it, every
+    /// other condition of that move met, a published pull request, and no
+    /// person verdict already unspent — their `loopBack` is an answer of its
+    /// own and is never overwritten by this). The forge answers whether that
+    /// pull request is merged. When it is, the engine records the person's
+    /// `advance` (`judge: "person"`, no thread, ADR 0058 §2's structural half)
+    /// and drives the declared `merge-done` step once. When it is not, nothing
+    /// is written: the run keeps waiting for the person's own word.
+    ///
+    /// Returns the run as it stands after the check, which is the run the
+    /// caller was already going to answer with — a settlement that could not be
+    /// made (a forge that cannot be asked, a ledger that refused) leaves it
+    /// exactly where it was, and the refusal is logged rather than raised: this
+    /// is an additional way the run can settle, never a new way for a read to
+    /// fail.
+    async fn settle_merged_pull_request(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
+        let pending = match store.person_merge_pending(&run.id) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return run.clone(),
+            Err(error) => {
+                tracing::warn!(run = %run.id, %error, "a confirm run's pending merge was not read");
+                return run.clone();
+            }
+        };
+        match self.forge.pull_request_merged(&pending.url).await {
+            Ok(true) => {}
+            Ok(false) => return run.clone(),
+            Err(error) => {
+                // The forge could not be asked: the person's own verdict is
+                // still the way this run finishes, so nothing is written and
+                // nothing is raised.
+                tracing::debug!(run = %run.id, url = %pending.url, %error,
+                    "a confirm run's pull request was not readable; the person's word still ends it");
+                return run.clone();
+            }
+        }
+        let reason = format!(
+            "the pull request {} this run published was merged: merging it is the person's \
+             decision, so the run is settled rather than asked to close it a second time",
+            pending.url
+        );
+        let recorded = match store.record_verdict(
+            &run.id,
+            Verdict::Advance,
+            &reason,
+            &[],
+            &[],
+            "person",
+            None,
+            None,
+            Utc::now(),
+        ) {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(run = %run.id, %error,
+                    "a merged pull request could not settle its confirm run");
+                return run.clone();
+            }
+        };
+        tracing::info!(run = %recorded.id, url = %pending.url, stage = %pending.stage,
+            "a merged pull request settled a confirm workflow run");
+        // The declared move is the template's, exactly as the person's hand-made
+        // verdict would take it — and once: a drive that cannot move the run
+        // (a deliverable still owed, a forge step that refused) records the
+        // exception it always records rather than retrying here.
+        self.drive(store, &recorded, TransitionOn::Advance).await;
+        store.get(&recorded.id).unwrap_or(recorded)
+    }
+
     /// The run a read names: by id/prefix/task, or (for an agent) the caller's
     /// own chat. `None` when the caller named nothing and its chat has no run.
     fn workflow_lookup(
@@ -2725,8 +2840,10 @@ fn person_brief(run: &WorkflowRun, reason: &str) -> String {
         "\nThis is not the worker's to take and no advance of yours will move it: the engine \
          only counts the person's own verdict, recorded from the app (`judge: \"person\"`). \
          Ask the person in your own words what they want — merge it, ask for another round, or \
-         stop the task — and do not call `advance` for them. Read the run with `workflow_state` \
-         when the decision lands.",
+         stop the task — and do not call `advance` for them. Merging the pull request *is* their \
+         answer (ADR 0064): when they tell you to merge, do it, and read the run with \
+         `workflow_state` — the engine records their verdict off the forge and the run is `done`, \
+         so never ask them again whether the task may be closed.",
     );
     prompt
 }

@@ -352,6 +352,25 @@ impl ForgePublisher for GitHubForge {
             PublishStep::Review => self.post_review(&request).await,
         }
     }
+
+    /// Whether the person merged the pull request the run published (issue
+    /// #354): asked of GitHub by URL, which is the address the ledger recorded
+    /// at the stage's `publish-pr` gate.
+    ///
+    /// A read that cannot be made — no `gh`, no sign-in, a rate limit, a pull
+    /// request that is gone — is `Failed` rather than a silent `false`: the
+    /// caller waits for the person's verdict either way, and the refusal it
+    /// records says why the forge could not be asked instead of pretending the
+    /// merge was not there.
+    async fn pull_request_merged(&self, url: &str) -> Result<bool, PublishFailure> {
+        let detail = self
+            .resolver
+            .github
+            .detail(url, true)
+            .await
+            .map_err(|error| PublishFailure::Failed(format!("{url} could not be read: {error}")))?;
+        Ok(detail.state.eq_ignore_ascii_case("merged"))
+    }
 }
 
 #[cfg(test)]

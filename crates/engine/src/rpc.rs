@@ -5005,7 +5005,7 @@ impl RpcService for EngineRpc {
             methods::UPDATE_COMMITMENT => self.update_commitment(params),
             methods::CLOSE_COMMITMENT => self.close_commitment(params),
             methods::START_WORKFLOW => self.start_workflow(params),
-            methods::GET_WORKFLOW_STATE => self.get_workflow_state(params),
+            methods::GET_WORKFLOW_STATE => Box::pin(self.get_workflow_state(params)).await,
             // Publishing at a stage's gate makes this a large future (the
             // forge call, the composed text, the ledger write): box it so the
             // dispatcher's own frame stays small.

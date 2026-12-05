@@ -2545,6 +2545,62 @@ impl WorkflowStore {
         Ok(Self::check_move(&given, to, clean_edge(edge)).is_ok())
     }
 
+    /// The pull request a `confirm` run's last gate is waiting for the person
+    /// about, when merging it is the person's word already given (issue #354).
+    ///
+    /// A `confirm` workflow's last move waits for a verdict the person
+    /// recorded (ADR 0058), and "I merged the pull request" *is* that verdict —
+    /// asking them again whether the task may be closed is the second question
+    /// this answers. The engine cannot read a decision out of prose, but it can
+    /// read the forge: the pull request this run published is merged, or it is
+    /// not.
+    ///
+    /// `None` unless that is the whole of what the run waits for: a `confirm`
+    /// template, on the stage whose declared `advance` ends it, no person
+    /// verdict already unspent (their `loopBack` is an answer of its own), every
+    /// other condition of the move met, and a published pull request to look at.
+    /// The caller asks the forge one question from this answer — was `url`
+    /// merged — and records the person's verdict only when it was.
+    pub fn person_merge_pending(&self, id: &str) -> Result<Option<PersonMerge>, String> {
+        let run = self
+            .get(id)
+            .ok_or_else(|| format!("no such workflow run: {id}"))?;
+        let template = template_of(&run);
+        if template.merge_mode != MergeMode::Confirm || template.is_finished(&run.stage) {
+            return Ok(None);
+        }
+        // The move the person's word would allow, exactly as the template
+        // declares it: the last gate is the one that ends the run.
+        let Some(step) = template
+            .transition(&run.stage, TransitionOn::Advance)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if !template.is_finished(&step.to) {
+            return Ok(None);
+        }
+        if run.unspent_person_verdict(&run.stage).is_some() {
+            return Ok(None);
+        }
+        let given = person_word(&run, &run.stage, Utc::now());
+        if Self::check_move(&given, &step.to, step.edge.clone()).is_err() {
+            return Ok(None);
+        }
+        let Some(url) = run
+            .published_pull_request()
+            .and_then(|row| row.url.clone())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PersonMerge {
+            url,
+            stage: run.stage.clone(),
+            to: step.to.clone(),
+            edge: step.edge.clone(),
+        }))
+    }
+
     /// Whether a step the engine could not take is one only a person can take
     /// (issue #353), which is what decides who hears about it: a `confirm`
     /// workflow's last move, an exhausted loop, or a judgment that escalated.
@@ -2807,6 +2863,20 @@ fn clean_edge(edge: Option<&str>) -> Option<String> {
     edge.map(str::trim)
         .filter(|edge| !edge.is_empty())
         .map(str::to_string)
+}
+
+/// The last gate a `confirm` run stands at, and the pull request the person's
+/// own merge would settle it with (issue #354): what the caller asks the forge
+/// about, and what it records the person's verdict for when the forge says yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonMerge {
+    /// The pull request this run published.
+    pub url: String,
+    /// The stage the run is in (`merge-proposal` in the bundled template).
+    pub stage: String,
+    /// The stage the person's word moves it to, and the edge that crosses it.
+    pub to: String,
+    pub edge: Option<String>,
 }
 
 /// A move `advance` would accept: what the checks settled, before anything is
