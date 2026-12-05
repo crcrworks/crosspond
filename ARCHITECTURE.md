@@ -1286,6 +1286,18 @@ container of one unit of work, which a sidepane lists per bot (#38).
   research, an investigation, a one-off — with no stages and no frozen goal. An
   workflow this bot does not offer and a workflow task with no criteria are
   refused by name before any thread exists.
+- **A run's position is its task's status (ADR 0064, #339).** A workflow task's
+  `status` is never left to whoever happens to be awake: `TaskStore::reconcile_run`
+  reads the run the task walks and writes the status that agrees with it — a run
+  at its template's terminal stage closes the task `done`, a run waiting on a
+  step only the person can take (`WorkflowAttention.forPerson`) stands it
+  `waitingUser`, and the engine's own `waitingUser` is taken back when the run
+  moves on (`Task.runWaiting`). The reconcile runs at every step the engine takes,
+  after a hand-driven `advance`, and once at boot over every open workflow task
+  (`reconcile_open_tasks`), so the restart is the same answer as the move. Two
+  statuses are never touched: a closed task (a task closed while its run is
+  mid-stage is #247's case, not a status to flip) and a `waitingUser` the bot
+  itself stated.
 - **Shown where the work is (ADR 0029, #117).** The app draws these rows twice:
   as chips over the composer's pill — the task first, with its workflow's stage
   or its status, its open threads beside it — and as a Tasks card at the top of

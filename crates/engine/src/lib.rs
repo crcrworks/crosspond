@@ -643,6 +643,17 @@ impl EngineCore {
         // supervisor: a task runs nothing, its threads do.
         let tasks = tasks::TaskStore::open(profile.store_root());
         doc_host.set_tasks(tasks);
+        // A run that reached its terminal stage while the engine was down — or
+        // before this rule existed — is read back into its task once (issue
+        // #339). Nothing else reconciles them: no supervisor drives a task, and
+        // the sidepane must not keep showing finished workflow work as active.
+        if let (Some(tasks), Some(workflows)) = (doc_host.tasks(), doc_host.workflows()) {
+            match tasks.reconcile_open_tasks(&workflows, chrono::Utc::now()) {
+                Ok(0) => {}
+                Ok(moved) => tracing::info!(moved, "tasks reconciled with their runs on boot"),
+                Err(err) => tracing::error!(error = %err, "task reconciliation failed on boot"),
+            }
+        }
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());

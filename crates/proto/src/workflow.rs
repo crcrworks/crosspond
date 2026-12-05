@@ -1200,6 +1200,12 @@ pub struct WorkflowAttention {
     /// it reached, the person's word a `confirm` workflow waits for, the forge
     /// step that refused, or the verdict that escalated.
     pub reason: String,
+    /// Whether the step only a person can take (issue #353): a `confirm`
+    /// workflow's last word, an escalated judgment, an exhausted loop. The
+    /// task this run belongs to stands `waitingUser` for as long as such a row
+    /// is unspent (issue #339), so whose wait it is has to be on the record.
+    #[serde(default)]
+    pub for_person: bool,
     pub at: DateTime<Utc>,
 }
 
