@@ -1051,18 +1051,34 @@ person.
   where it is and waits for the person, who records their own verdict through
   the app's connection with `judge: "person"`.
 - **A stage declares its forge steps, and the engine runs them at the gate.**
-  `publishes` (ADR 0061, issue #292; issue #362) lists `publish-issue` (file the
-  run's task as an issue, or adopt the one its criteria/`note` already name),
-  `publish-pr` (push the branch, open or adopt its pull request, with
-  `Closes #<issue>` when the run has an issue) and `post-review` (post the
-  stage's unspent verdict to that pull request as a `COMMENT` review); the
-  bundled `development` declares the issue and the pull request on `implement`,
-  the pull request again on `fix` (a fix round's commits go on the pull request
-  the first gate opened, so the second review certifies what the forge holds),
-  and the review on `review` and `merge-proposal`, and a bot's YAML spells the
-  same names — an unknown step, `post-review` on a stage that is not judged, or
+  `publishes` (ADR 0061, issue #292; issue #362; issue #377) lists
+  `publish-issue` (file the run's task as an issue, or adopt the one its
+  criteria/`note` already name), `publish-pr` (push the branch, open or adopt
+  its pull request, with `Closes #<issue>` when the run has an issue),
+  `post-review` (post the stage's unspent verdict to that pull request as a
+  `COMMENT` review) and `merge-pr` (merge the pull request the run published);
+  the bundled `development` declares the issue and the pull request on
+  `implement`, the pull request again on `fix` (a fix round's commits go on the
+  pull request the first gate opened, so the second review certifies what the
+  forge holds), the review on `review` and `merge-proposal`, and `merge-pr` on
+  `merge-proposal` after that review, so the person's `advance` — the move that
+  leaves the stage for `done` — is what merges it. A bot's YAML spells the same
+  names — an unknown step, `post-review` on a stage that is not judged,
   `publish-issue` on a stage that is not the entry stage (a run is filed once,
-  when it starts), is a load error. `AdvanceWorkflow` is `async` for
+  when it starts), or `merge-pr` on a template that never publishes a pull
+  request, is a load error. `merge-pr` is idempotent at the forge
+  (`GitHubCli::merge` reads the state first: an already-merged pull request is a
+  receipt, which is how it coexists with the merge settlement below), a merge
+  the forge refuses refuses the move with the reason (`publications` records the
+  attempt), and a run that published no pull request has nowhere to merge —
+  `Unavailable`, which the declaration's `on_unavailable: skip` forgives. What
+  it acts on is the **move**, not only the stage: it runs on the move the
+  decision allows (the person's `advance` out of a `confirm` stage into the
+  terminal one, or an `auto` template's advance) and never on the `loopBack`
+  that sends the proposal back for another round — a rejected proposal merges
+  nothing. It also does not run at a `confirm` stage's early publication: while
+  the run only waits for the person, the evidence they decide on is published
+  (`post-review`) and `merge-pr` is not. `AdvanceWorkflow` is `async` for
   this reason: it checks the move (`preview_advance`, the same `check_move`
   `advance` runs), publishes the leaving stage's steps, then moves — so a move
   that will be refused writes nothing to a forge, and a step the forge refuses
@@ -1073,7 +1089,7 @@ person.
   that is not a Git repository, a remote that names no GitHub repository (a local
   path, no remote, another host: `gh` here is pinned to github.com, and the
   classification is made before the pull request is looked up), no pull request
-  to review — is the one refusal the template can forgive: each declaration
+  to review or merge — is the one refusal the template can forgive: each declaration
   carries `on_unavailable: skip|fail`, `skip` when it is omitted, and `skip`
   records the omission and lets the stage move (a repo-less run is a legitimate
   run, ADR 0061). Each result is a `WorkflowPublication` row (`step,
