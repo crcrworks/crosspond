@@ -74,6 +74,21 @@ fn no_mcp_arg(version: Option<semver::Version>) -> Option<String> {
     (version? >= NO_MCP_SINCE).then(|| "--no-mcp".to_owned())
 }
 
+/// Appended to every run's system prompt (`--append-system-prompt`): Pi's
+/// `bash` tool starts each command in the run's working directory, so a
+/// command that only reads or writes there needs no `cd` in front of it.
+///
+/// Bots kept writing `cd <cwd> && cat …` into their transcripts even though
+/// the shell already started there (issue #337): the prefix buries the
+/// command the person came to read and costs tokens. The note states the
+/// fact and forbids nothing — a command that genuinely works in another
+/// directory still changes into it.
+const BASH_CWD_NOTE: &str = "\
+Shell commands already start in this chat's working directory. Read and write files with the \
+path alone (`cat src/main.rs`, `sed -n '1,80p' NOTES.md`, an absolute path) instead of writing \
+`cd <that same directory> && …` first: the `cd` repeats where the command already runs and hides \
+the command itself. Use `cd` only when a command genuinely has to work in another directory.";
+
 impl PiHarness {
     pub fn new() -> Self {
         Self::default()
@@ -427,6 +442,10 @@ impl Harness for PiHarness {
                 .and_then(|exe| crate::executable::binary_version(&exe));
             args.extend(no_mcp_arg(version));
         }
+        // Every run's shell starts in `request.cwd`, so the model is told not
+        // to walk into it again (issue #337).
+        args.push("--append-system-prompt".to_owned());
+        args.push(BASH_CWD_NOTE.to_owned());
         let process = self.spawn(
             Path::new(&request.cwd),
             &args,
