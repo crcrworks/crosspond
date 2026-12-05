@@ -39,6 +39,10 @@ local pictures = ReplyImages.for_session(function(): any
 end)
 -- The pictures sent with its messages: on another device, read from there.
 local sessions = require("@account/sessions")
+-- The subbot identities a thread's words are named by (issue #385), read once
+-- as the page mounts: a thread shows its speaker at once, and a page that has
+-- seeded its own rows keeps them.
+local subbots = require("@account/subbots")
 local sent_pictures = ReplyImages.for_attachments(function(): any
 	local s = store.session:get()
 	if not s or s.state == "missing" then
@@ -182,6 +186,10 @@ local function Session(id: Id?): Node
 			end)
 		end
 	end)
+	-- The subbot identities a thread's speaker is named by (issue #385): read
+	-- once as the page mounts, so a thread that runs as an implementer or a
+	-- reviewer shows that name from its first frame. (A fixture's rows stand.)
+	pcall(subbots.ensure)
 	-- A chat still being read, for long enough to say so (`SKELETON_AFTER`):
 	-- before then nothing shows at all. One kept on this device comes in a
 	-- frame or two from its copy here (the engine reads it first, whatever
@@ -347,10 +355,13 @@ local function Session(id: Id?): Node
 						session = shared.shown,
 						-- The bot whose own conversation this is (issue #55):
 						-- its replies are speaker cards, and the machinery that
-						-- wakes it is a seam, not something the person said.
+						-- wakes it is a seam, not something the person said. A
+						-- thread that runs as a subbot names it instead (issue
+						-- #385): its words are the implementer's or the
+						-- reviewer's, never only the bot it answers to.
 						speaker = function(): T.Speaker?
 							local s = store.session:get()
-							return sessions.bot_speaker(if s then s.bot else nil)
+							return sessions.chat_speaker(if s then s.bot else nil, if s then s.subbot else nil)
 						end,
 						-- A row that names its own speaker (a collaboration
 						-- thread's member, issue #159): named and given a handle

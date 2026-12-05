@@ -7527,6 +7527,12 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
                     && chat["parentChatId"].as_str().is_some_and(|p| !p.is_empty()),
             ),
         ),
+        // The subbot this chat runs as (ADR 0046), when one more specific than
+        // the bot's implicit `worker` was named at birth: a thread's transcript
+        // names that identity over the words it wrote, never only the bot it
+        // answers to (issue #385). Absent everywhere else, where `bot` is the
+        // whole answer.
+        ("subbot", s(&chat["subbotId"])),
         ("effort", s(&config["reasoning"])),
         ("fast", Value::Bool(fast)),
         ("options", options),
@@ -8878,6 +8884,40 @@ mod tests {
             json!({ "id": "c", "deviceId": "mac", "parentChatId": "ada-chat", "config": { "harness": "pi" } }),
         );
         assert!(!is_thread(&chats), "an ordinary child is nobody's thread");
+    }
+
+    /// A thread that runs as a subbot says which one (issue #385): its
+    /// transcript names that identity over its words, never only the bot it
+    /// answers to. A thread that names none — the bot's own conversation, a
+    /// side chat, and every thread running the implicit `worker` — carries
+    /// none, so the bot's name is the whole answer.
+    #[test]
+    fn a_thread_says_the_subbot_it_runs_as() {
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let subbot = |chats: &Chats| {
+            session_value(chats, &open, false)
+                .field("subbot")
+                .map(text)
+                .filter(|s| !s.is_empty())
+        };
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "parentChatId": "ada-chat",
+                    "subbotId": "rev-1", "config": { "harness": "pi" } }),
+        );
+        assert_eq!(subbot(&chats).as_deref(), Some("rev-1"));
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "parentChatId": "ada-chat",
+                    "config": { "harness": "pi" } }),
+        );
+        assert_eq!(subbot(&chats), None, "a thread running the worker says no subbot");
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "config": { "harness": "pi" } }),
+        );
+        assert_eq!(subbot(&chats), None, "the bot's own conversation says no subbot");
     }
 
     /// A new chat shows the agent and model it was sent with from its first
