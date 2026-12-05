@@ -1551,6 +1551,130 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     );
 }
 
+/// A loop back re-briefs the implementer's thread, and its first-class row goes
+/// back to running with it (issue #375): the engine's stage brief is a new turn
+/// in a chat whose last one settled the row `completed`, and a row left settled
+/// draws the thread as **Done** in the task list while its chat works on the
+/// fix. The row is reopened under the new turn's message id — the same way the
+/// reviewer's row is — so the supervisor settles it with the fix round's result
+/// and not the old round's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_looped_back_run_reopens_the_implementers_thread() {
+    use zeron_proto::bot_thread::BotThreadStatus;
+
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    // The implementer's first turn ends: implement → review is the engine's,
+    // and the thread supervisor settles the row on that turn's outcome.
+    let worker = rig.tools_as(&worker_chat, None);
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "review", "{run:?}");
+    let review_chat = run
+        .threads
+        .iter()
+        .find(|thread| thread.role == "reviewer")
+        .map(|thread| thread.chat_id.clone())
+        .expect("the engine opened the reviewer's thread");
+    let threads = rig.core.doc_host.bot_threads().expect("the thread ledger");
+    // The implementer's row settles on its own turn, as any thread's does.
+    threads
+        .of_child(&worker_chat)
+        .expect("the implementer is a thread");
+    rig.wait_for("the implementer's row settled", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&worker_chat))
+            .is_some_and(|row| row.status == BotThreadStatus::Completed)
+    })
+    .await;
+    let settled = threads.of_child(&worker_chat).expect("the row");
+    assert!(settled.settled_at.is_some(), "it was settled: {settled:?}");
+    let settled_message = settled.message_id.clone();
+
+    // (The engine is held from here: the fix round's turn is queued, not run,
+    // so what the row says while the thread is briefed is what is checked —
+    // the run would otherwise finish the fix before the read.)
+    rig.core.doc_host.hold_work();
+
+    // The reviewer sends it back: review → fix is the loop, and the engine
+    // briefs the implementer's thread with the fix stage.
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "loopBack",
+            "reason": "the refusal does not say which stage it got",
+            "inputs": ["implementation-report"],
+        }),
+    )
+    .await;
+    let moved = rig.store().get(&run_id).expect("the run");
+    assert_eq!(moved.stage, "fix", "{moved:?}");
+
+    // Not Done: the row is back to work under the new brief's message id, with
+    // the old round's settle and result spent.
+    let row = threads
+        .of_child(&worker_chat)
+        .expect("the implementer is still a first-class thread");
+    assert!(
+        !row.status.is_settled(),
+        "a looped-back thread is not Done: {row:?}"
+    );
+    assert_ne!(row.message_id, settled_message, "the fix round's brief");
+    assert!(
+        row.settled_at.is_none(),
+        "the old round's settle is spent: {row:?}"
+    );
+    assert!(
+        row.result_turn_id.is_none(),
+        "the old round's result is not the fix round's: {row:?}"
+    );
+    // And the task list reads it as work in flight, not as done work.
+    let listed = rig
+        .rpc(methods::LIST_BOT_THREADS, json!({ "chatId": chat }))
+        .await
+        .expect("listBotThreads");
+    let listed = listed["threads"].as_array().expect("the threads");
+    let implementer = listed
+        .iter()
+        .find(|thread| thread["childChatId"] == worker_chat.as_str())
+        .expect("the implementer's row");
+    assert_ne!(
+        implementer["status"], "completed",
+        "the task list must not draw a working thread as Done: {implementer}"
+    );
+}
+
 /// The reviewer's thread outlives its verdict (issue #240's review): the
 /// reviewer that checks the fix is the one that found the problem, and the
 /// proposal is read by that same context. A spent verdict does not retire the

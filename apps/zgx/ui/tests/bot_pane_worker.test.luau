@@ -8,8 +8,9 @@
 -- whether they may write — stays a control, and the memory line says whose
 -- memory it shares.
 --
--- On ui/bot_pane_fixture.luau: Ada carries a configured worker (its row seeded
--- as one) beside the two subbots its roles may bind.
+-- On ui/bot_pane_fixture.luau: Ada carries a configured worker — its row is
+-- what the bot's own listing answers (`subbots.list {bot}`), not a row of the
+-- account's — beside the two subbots its roles may bind.
 
 test("a bot's pane reads its worker, and says what the engine refuses on one", function()
 	local app = mount("bot_pane_fixture.luau")
@@ -56,5 +57,46 @@ test("the worker's model and read-only switch write that worker, and nothing els
 	app:click("#panel-bot-info-worker-read-only >> role:switch")
 	app:frames(20)
 	expect(app:state("test_bot_pane_calls")).to_contain("configure:Ada:worker:readOnly=true")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a worker already configured shows, and what its card writes stays after the listing is read again", function()
+	local app = mount("bot_pane_fixture.luau")
+	app:resize(460, 1500)
+	app:frames(30)
+	app:click("#panel-bot-info-gear")
+	app:frames(30)
+	-- (The bug #371: the account's list holds no worker, so a pane that read
+	-- only that list showed nothing configured at all — the group said the
+	-- inherited model and the switch stood off.)
+	app:click("#panel-bot-info-group-worker")
+	app:frames(20)
+	expect(app:tree("#panel-bot-info-group-worker")).to_contain("Follows Ada's model")
+	app:click("#panel-bot-info-group-worker")
+	app:frames(20)
+	-- A model picked: the write lands, and the card reads it back — the listing
+	-- that follows the write answers with the row as written, so the group says
+	-- the model it now runs rather than the inherited one.
+	app:click("#panel-bot-info-worker-model >> role:button")
+	app:frames(20)
+	app:click('#panel-bot-info-worker-model >> role:option ~"Sonnet 5"')
+	app:frames(20)
+	app:click("#panel-bot-info-group-worker")
+	app:frames(20)
+	expect(app:tree("#panel-bot-info-group-worker")).to_contain("sonnet-5")
+	expect(app:tree("#panel-bot-info-group-worker")).never.to_contain("Follows Ada's model")
+	app:click("#panel-bot-info-group-worker")
+	app:frames(20)
+	-- Read-only: off on this row as the listing answers it, then on — and it
+	-- stays on after the write's re-read, which is where a card that lost its
+	-- worker (the bug) would fall back to off.
+	local switch = "#panel-bot-info-worker-read-only >> role:switch"
+	expect(app:tree(switch)).to_contain("unchecked")
+	app:click(switch)
+	app:frames(20)
+	expect(app:tree(switch)).never.to_contain("unchecked")
+	expect(app:state("test_bot_pane_calls")).to_contain("configure:Ada:worker:readOnly=true")
+	app:frames(20)
+	expect(app:tree(switch)).never.to_contain("unchecked")
 	expect(app:error()).to_be(nil)
 end)
