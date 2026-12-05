@@ -103,6 +103,18 @@ test("a collaboration thread in a lane names every member, never \"A bot\"", fun
 	expect(app:error()).to_be(nil)
 end)
 
+test("a lane of a thread running as a subbot names it, not the bot", function()
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	-- The thread's own identity over its words (issue #385): the reviewer,
+	-- never the bot whose thread it is.
+	expect(app:has('.message-bot-speech >> "Ada\'s reviewer"')).to_be(true)
+	expect(app:has('.message-bot-speech >> "Ada"')).to_be(false)
+	expect(app:tree()).never.to_contain("A bot")
+	expect(app:error()).to_be(nil)
+end)
+
 test("New side chat opens at once and is made by its first message, not before", function()
 	local app = open()
 	app:click('#session-lanes >> role:button "New side chat"')

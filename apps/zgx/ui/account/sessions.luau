@@ -102,6 +102,12 @@ export type Chat = {
 	-- Nothing has been said in it yet (its row has no `lastMessageAt`): the
 	-- chat a bot's `+` opens instead of making another empty one (issue #212).
 	empty: boolean?,
+	-- The subbot this chat runs as, when it is one more specific than its bot's
+	-- implicit `worker` (ADR 0046, issue #385): a workflow's implementer, its
+	-- reviewer, or a subbot a thread was started as. Nil everywhere else — a
+	-- bot's own conversation, a side chat, and every thread that runs the
+	-- `worker`, which *is* the bot.
+	subbot: string?,
 }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
@@ -120,6 +126,9 @@ export type Child = {
 	-- Started by a Crosspond chat (through Crosspond's tools), as a subagent or a
 	-- side chat: "subagent" | "side"; nil for one the person started.
 	child_kind: string?,
+	-- The subbot it runs as, when that is more specific than its bot's
+	-- `worker` (issue #385): who its words are, in the tray and in its lane.
+	subbot: string?,
 	harness_name: string?,
 	model: string?,
 	-- At work (or asking): since when, in Unix seconds.
@@ -260,6 +269,51 @@ function M.bot_speaker(id: string?): Speaker?
 		return nil
 	end
 	return M.speaker_by_id(id)
+end
+
+-- The subbot identities (`@account/subbots`), registered here rather than
+-- required: that store reads this one, so requiring it back would be a cycle.
+-- A subbot is a bot entity that acts in threads (ADR 0046) and never speaks in
+-- the person's chats, so only what a transcript names it by is kept: its id
+-- and its name.
+export type SubbotName = { id: string, name: string }
+local subbot_names: State<{ [string]: SubbotName }>? = nil
+
+-- What names a subbot in a transcript (`@account/subbots` calls this as its
+-- rows arrive): a thread that runs as one names it over its words instead of
+-- the bot it answers to (issue #385).
+function M.subbots(rows: { [string]: SubbotName })
+	if subbot_names == nil then
+		subbot_names = ui.shared("sessions.subbot_names", {} :: { [string]: SubbotName })
+	end
+	subbot_names:set(rows)
+end
+
+-- The subbot `id`, as a speaker: a thread that runs as it says so, its own
+-- avatar seeded by its id (ds/speaker_card). `fallback` is the speaker a row
+-- gets when the subbot is not known here — a row written by another device
+-- whose subbots have not synced yet, or one since retired — so the card keeps
+-- the bot's name rather than reading as "A bot".
+function M.subbot_speaker(id: string?, fallback: Speaker?): Speaker?
+	if not id or id == "" then
+		return fallback
+	end
+	local known = if subbot_names then subbot_names:get()[id] else nil
+	if known == nil or known.name == "" then
+		return fallback
+	end
+	return { kind = "bot", id = known.id, name = known.name }
+end
+
+-- The speaker of a chat's own words (issue #385): the subbot it runs as when
+-- it names one, else the bot whose chat it is. `nil` for a chat of nobody's —
+-- the person's own, where no row is a speaker's.
+function M.chat_speaker(bot: string?, subbot: string?): Speaker?
+	local fallback = M.bot_speaker(bot)
+	if subbot == nil or subbot == "" then
+		return fallback
+	end
+	return M.subbot_speaker(subbot, fallback)
 end
 
 local function quietly(): (any) -> ()

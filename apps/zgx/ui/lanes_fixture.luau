@@ -228,6 +228,13 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 		if id == "side-a" then
 			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", effort = "medium", access = "edits", project = "p1", device = "d", branch = "feature", cwd = "/proj/.zeron/worktrees/feature", running = false, steers = true, context_tokens = 52000, context_window = 200000 })
 		end
+		-- (A thread that runs as a subbot (ADR 0046, issue #385): its own
+		-- identity over its words, not the bot whose thread it is. `s11` is a
+		-- reviewer subbot of this profile.)
+		if id == "sub-rev" then
+			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "s11", bot_thread = true, device = "d", cwd = "/proj", running = false })
+			lanes.view(slot).messages:set({ { id = "rv1", role = "assistant", text = "The criteria hold." } } :: any)
+		end
 		-- (A collaboration thread (issue #159), as the engine publishes it: a
 		-- member's turn, the invitation and the addressed turns that woke it
 		-- carry their own names, but an answer's entry names its speaker by id
@@ -245,6 +252,13 @@ end
 -- A collaboration thread of the parent, waiting in its lanes (issue #184):
 -- the host and a member are bots of this profile, and the thread is listed
 -- among the parent's children as the engine lists it.
+-- A thread's lane that runs as a reviewer subbot (issue #385).
+ui.command { id = "subbot_lane", title = "A reviewer subbot's thread opens", run = function()
+	require("@account/subbots").seed({
+		{ id = "s11", name = "Ada's reviewer", scope = "own", owner = "bot-ada", device = "d", model = { inherit = true }, memory = "own", readOnly = true, done = false, worker = false },
+	})
+	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-rev", title = "Review · review · the pond fix" })
+end }
 ui.command { id = "collab_thread", title = "A collaboration thread waits in the lanes", run = function()
 	bots = {
 		{ id = "bot-ada", name = "Ada", handle = "ada", device = "d", here = true, conversation = "chat-1" },

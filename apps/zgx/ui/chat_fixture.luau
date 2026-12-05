@@ -86,6 +86,37 @@ local TRANSCRIPTS: { [string]: { any } } = {
 			blocks = { { id = "x2:t", kind = "text", text = "Hi! What shall we work on?" } },
 		},
 	},
+	-- A thread of Ada's that runs no subbot (its implicit `worker`, which is
+	-- the bot): its words are the bot's, as every thread that names none.
+	z2 = {
+		{ id = "y1", role = "user", text = "Add the release-note test", at = "9:02 AM", copy = "Add the release-note test", ms = 1700000000000 },
+		{
+			id = "y2",
+			role = "assistant",
+			text = "The release-note test is in.",
+			model = "Opus",
+			at = "9:31 AM",
+			copy = "The release-note test is in.",
+			ms = 1700000600000,
+			answers = "y1",
+			blocks = { { id = "y2:t", kind = "text", text = "The release-note test is in." } },
+		},
+	},
+	-- A reviewer subbot's thread: its own words under its own name.
+	z3 = {
+		{ id = "r1", role = "user", text = "Judge the invoice import against the criteria", at = "10:02 AM", copy = "Judge the invoice import against the criteria", ms = 1700000400000 },
+		{
+			id = "r2",
+			role = "assistant",
+			text = "The import reads every line and the criteria hold.",
+			model = "Opus",
+			at = "10:09 AM",
+			copy = "The import reads every line and the criteria hold.",
+			ms = 1700000600000,
+			answers = "r1",
+			blocks = { { id = "r2:t", kind = "text", text = "The import reads every line and the criteria hold." } },
+		},
+	},
 }
 local META: { [string]: any } = {
 	s1 = { title = "Long chat", project = "atlas", model = "opus", effort = "high", access = "full", plan = false },
@@ -98,6 +129,9 @@ local META: { [string]: any } = {
 	-- not the conversation, so it runs its own chat config and its picker is an
 	-- ordinary chat's (issue #33). The host says which it is (`bot_thread`).
 	z2 = { title = "Ada's thread", project = "atlas", agent = "claude-code", harness = "claude-code", model = "opus", effort = "high", bot = "Ada", bot_thread = true, access = "edits", plan = false },
+	-- A thread Ada started that runs as one of its subbots (ADR 0046, issue
+	-- #385): its words are the subbot's, and its transcript says so.
+	z3 = { title = "Review · review · Fix the invoice import", project = "atlas", agent = "claude-code", harness = "claude-code", model = "opus", effort = "high", bot = "Ada", subbot = "s11", bot_thread = true, access = "edits", plan = false },
 }
 
 -- What the page asked of the host, in order (`calls`).
@@ -1847,6 +1881,24 @@ ui.command { id = "learn_icons", title = "Hear of the registry icons", run = fun
 	agent_icons:set(ICONS)
 end }
 
+-- The subbots a thread may run as (ADR 0046, issue #385): the reviewer
+-- subbot `z3` runs as, seeded so its transcript names it. The account's list
+-- holds the subbots people made; a `worker` is never among them (issue #316).
+require("@account/subbots").seed(({
+	{
+		id = "s11",
+		name = "Ada's reviewer",
+		scope = "own",
+		owner = "Ada",
+		device = "mac",
+		model = { inherit = true },
+		memory = "own",
+		readOnly = true,
+		done = false,
+		worker = false,
+	},
+}) :: any)
+
 -- The shell's sessions: one project, two chats, this computer.
 local function seed()
 	local chats: { any } = {}
@@ -3144,7 +3196,7 @@ ui.command {
 		require("@app/screens/chat/shared").mention_chat("s1")
 	end,
 }
-for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "r1", "z1", "z2" } do
+for _, id in { "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "r1", "z1", "z2", "z3" } do
 	ui.command {
 		id = `go_{id}`,
 		title = `Open {id}`,

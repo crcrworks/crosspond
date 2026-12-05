@@ -166,10 +166,33 @@ function M.load()
 		return
 	end
 	promise:after(function(answer: any)
-		M.now:set({ state = "ready", rows = rows_of(answer) })
+		local rows = rows_of(answer)
+		M.now:set({ state = "ready", rows = rows })
+		M.publish_names(rows)
 	end, function()
 		M.now:set({ state = "failed", rows = M.now:peek().rows })
 	end)
+end
+
+-- Read the rows once, unless they are already here: a transcript asks for
+-- them as it mounts (a thread that runs as a subbot names it over its words,
+-- issue #385), and a page that seeded its own rows must not be read over.
+function M.ensure()
+	if M.now:peek().state == "looking" then
+		M.load()
+	end
+end
+
+-- What a transcript names a subbot by, handed to the sessions store (issue
+-- #385): a thread that runs as a subbot says so over its words, and the
+-- transcript's speaker comes from there. (The store keeps only id and name:
+-- nothing else of a subbot belongs in a transcript.)
+function M.publish_names(rows: { Subbot })
+	local names: { [string]: sessions.SubbotName } = {}
+	for _, s in rows do
+		names[s.id] = { id = s.id, name = s.name }
+	end
+	sessions.subbots(names)
 end
 
 -- The rows one bot may run, its `worker` first (`subbots.list {bot}`, issue
@@ -486,6 +509,7 @@ end
 -- (A fixture's: the rows it was given, and no engine behind them.)
 function M.seed(rows: { Subbot })
 	M.now:set({ state = "ready", rows = rows })
+	M.publish_names(rows)
 end
 
 return M

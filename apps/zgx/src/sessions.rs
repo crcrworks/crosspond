@@ -742,6 +742,10 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         // person talks to it in, "thread" for a worker it started. Issue
         // #180: a chat's workers nest under the chat here.)
         ("bot_kind", opt(c["botChatKind"].as_str())),
+        // Which identity the thread runs as (ADR 0046), when it is one more
+        // specific than its bot's implicit `worker`: a thread's transcript
+        // names that over the words (issue #385). Absent everywhere else.
+        ("subbot", opt(c["subbotId"].as_str())),
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         ("model", opt(c["config"]["model"].as_str())),
         // At work (or asking): since when, in Unix seconds.
@@ -804,6 +808,9 @@ fn top_row(
         // it — and "thread" for a worker it started. Absent on rows written
         // before the kind existed, which only a main conversation could be.)
         ("bot_kind", opt(c["botChatKind"].as_str())),
+        // (The subbot it runs as, when one more specific than the bot's
+        // `worker` was named at birth — ADR 0046, issue #385.)
+        ("subbot", opt(c["subbotId"].as_str())),
         ("project", opt(project)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("branch", opt(c["branch"].as_str())),
