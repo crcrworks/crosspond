@@ -1,4 +1,4 @@
-# ADR 0063: A run files its issue when it starts
+# ADR 0067: A run files its issue when it starts
 
 - Status: Accepted (implemented: `PublishStep::Issue`, `issue_text`,
   `GitHubForge::publish_issue`, `StartWorkflow`'s start-time gate,
