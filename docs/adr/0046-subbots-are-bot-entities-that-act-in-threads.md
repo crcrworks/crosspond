@@ -556,6 +556,12 @@ account's rows. An archived bot's worker row stays in storage — `ListSubbots
 {botId}` still names it first, and that listing is an RPC/MCP surface, since the
 app draws no pane for an archived bot — and the account's list shows neither.
 
+> **Superseded on its surface by the 2026-12-05 amendment below (issue #365):**
+> a card of its own after the Model group became the Model card's second half —
+> **Worker**, after **Bot** — and the role rows that group named are gone. What
+> still holds: a worker is read in its own bot's settings, its model and
+> read-only capability are editable, and the account's list shows none.
+
 Nothing about the worker itself changes: it is still the implicit identity every
 bot has, still the fallback a role resolves to, still the bot's name and memory.
 
