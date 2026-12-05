@@ -902,7 +902,7 @@ next look, typed `refs` to what it depends on, and how its last wake went.
   The app's own connection reads all of them — the surface a later sidepane will
   show as "who is waiting on what".
 
-### A task's stage: the skill walks, the engine only records (ADR 0021, ADR 0030)
+### A task's stage: the skill does the work, the engine takes the declared step (ADR 0021, ADR 0030, ADR 0060)
 
 A bot building something already follows a procedure in prose. Issue #43 sketched
 the heavy form for it — a YAML workflow compiler and a transition graph — which
@@ -911,7 +911,9 @@ skill** (`crates/engine/skills/development.md`: implement → review → fix, th
 rounds at most, then a merge proposal, then done), and the engine keeps only the
 **machine layer**: which stage a task is in, how many times each loop edge ran,
 and the acceptance criteria it started with. Nothing in the engine decides a
-move.
+judgment: a move is the template's declared transition (ADR 0060 below), and a
+verdict, a cap and the person's merge word stay with the reviewer and the
+person.
 
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
   (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, cwd?, workflow,
@@ -1036,6 +1038,29 @@ move.
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.
+- **The engine takes the declared transition** (ADR 0060, issue #301). The
+  template declares `transitions: [{from, on, to, edge?}]` with three triggers —
+  `deliverables` (the stage handed over everything its contract produces),
+  `advance` (its judgment passed) and `loopBack` — and the engine executes the
+  one a write fires: `workflow_artifact`, `workflow_verdict` and a fan-out join
+  each record their row and then step the run, so the bot's context holds the
+  work and not the walk. A judged stage whose evidence is complete gets its
+  reviewer thread opened and briefed by the engine, and a transition that lands
+  the run in a stage wakes that run's own chat with it — the stage, the visit,
+  the verdict that sent it there and what it hands over — once, not once per
+  boot. The reply carries `transition: {stage, from, edge, reviewOpened,
+  wokeChat, waiting}`, so a caller reads the position instead of asking again. A
+  step the ledger refuses (a capped loop, the `confirm` merge that waits for the
+  person, an escalated verdict) is recorded as the run's `attention` in
+  `workflows.json` rather than failing the write that made it possible, and
+  `advance` clears it when the run finally moves; an `advance` for a step the
+  engine already took is answered with the run and `alreadyMoved`, as long as it
+  names the edge that was crossed. The `deliverables` trigger is the stage's
+  whole handover: a stage owes two deliverables until the second is recorded, and
+  nothing is waiting or woken in between. Transitions are validated at load —
+  declared stages, a counted edge, one next stage per trigger, no `deliverables`
+  step out of a judged stage (its verdict moves it) — and a template that
+  declares none is walked by its bot, as every template was before the field.
 - **Criteria freeze with the run.** `criteria` is written once — at start, or by
   `workflow_criteria` if the run began without them — and a later write is
   refused ("read-only"). The engine cannot check a criterion; it only keeps the
