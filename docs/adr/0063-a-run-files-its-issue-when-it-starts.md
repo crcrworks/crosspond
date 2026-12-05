@@ -54,17 +54,30 @@ that appeared only once the implementation was done, so:
    start `note` — exactly as `pull_request_text` and `review_text` are composed
    from the ledger.
 
-3. **An issue the run already names is adopted, not duplicated.** The step
-   reads the run's own words for a reference — `https://github.com/o/r/issues/N`,
-   `o/r#N`, or a bare `#N` — and adopts that issue when it is **open** and in the
-   run's own repository. The restriction is not tidiness: a pull request's
-   `Closes #n` closes an issue in the repository the pull request is merged
-   into, so adopting an issue filed elsewhere would claim a link the merge does
-   not make, and the pull request body is composed by this engine with no
-   `owner/repo` to qualify it. A reference to a closed issue is a **refusal**,
-   not an adoption: filing the work against an issue nobody will read loses it.
-   Anything else — including a number glued to a word (`abc#1`, a Git ref) — is
-   not a reference this step acts on, and the step files a new issue.
+3. **An issue the run already names is adopted, not duplicated — and only the
+   run's own words are read.** `PublishRequest.references` is the run's
+   statement (the frozen criteria and the start `note`); `title`/`body` are the
+   engine's *composition* for the forge, and adoption never reads them. The
+   split is the fix for a bug the first implementation shipped: `issue_text`
+   ended every body with a provenance footer naming `#362`, the step scanned the
+   body it had just composed, and a bare `#362` there is a well-formed reference
+   — so any run in a repository with an open #362 adopted that issue and filed
+   nothing, and the pull request then said `Closes #362`, closing someone
+   else's work. The engine's own words are not the run's, and no composed text
+   may be mistaken for a statement. The footer now says `crosspond issue 362`
+   (no `#`), which is readable provenance and cannot parse as a reference; but
+   the structural fix is the field split, not the wording, and both landed.
+
+   A reference is adopted when it is **open** and in the run's own repository:
+   `https://github.com/o/r/issues/N`, `o/r#N`, or a bare `#N`. The restriction
+   is not tidiness: a pull request's `Closes #n` closes an issue in the
+   repository the pull request is merged into, so adopting an issue filed
+   elsewhere would claim a link the merge does not make, and the pull request
+   body is composed by this engine with no `owner/repo` to qualify it. A
+   reference to a closed issue is a **refusal**, not an adoption: filing the
+   work against an issue nobody will read loses it. Anything else — including a
+   number glued to a word (`abc#1`, a Git ref) — is not a reference this step
+   acts on, and the step files a new issue.
 
 4. **`publish-pr` links the pull request to the issue.** `pull_request_text`
    starts the body with `Closes #<n>` when `run.published_issue_number()` is
@@ -107,3 +120,12 @@ that appeared only once the implementation was done, so:
 - A template that publishes nothing at start is still valid: the step is
   additive, and `publish-issue` outside the entry stage is refused by name
   rather than silently ignored.
+- **Review round 1 (same issue).** The first version read its own composed
+  body for a reference and shipped a test double that hid it (the double looked
+  at the first `#` only, which is a Markdown heading). Fixed by splitting
+  `references` from `title`/`body`, rewording the footer, and replacing the
+  double with one at least as strict as the forge: it reads `references`, scans
+  every `#`, and asserts the engine's composed text never reaches the scan.
+  `a_composed_issue_body_is_never_read_as_a_reference` fails against the old
+  behaviour, and the integration suite (`the_engines_composed_issue_text_is_never_adopted_as_a_reference`)
+  covers the real composition end to end.

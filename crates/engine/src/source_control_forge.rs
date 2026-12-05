@@ -263,7 +263,8 @@ impl GitHubForge {
     ) -> Result<PublishReceipt, PublishFailure> {
         let Some(cwd) = request.cwd.as_deref() else {
             return Err(PublishFailure::Unavailable(
-                "this run names no checkout, so there is no repository to file an issue in: a                  task started with no working folder has no forge address"
+                "this run names no checkout, so there is no repository to file an issue in: a \
+                 task started with no working folder has no forge address"
                     .into(),
             ));
         };
@@ -274,9 +275,12 @@ impl GitHubForge {
             PublishFailure::Unavailable(format!("the checkout could not be read: {error}"))
         })?;
         let (owner, repository) = github_repository(&source)?;
-        // An issue the run already names is the one it works on. `adopted` is
-        // the reference the run's own text carried, if any.
-        let referenced = referenced_issue(&source, &[request.title.clone(), request.body.clone()]);
+        // An issue the run already names is the one it works on, and only the
+        // run's own words count (`request.references`): the engine's composed
+        // title and body are not the run's, and reading them is what made the
+        // first version adopt its own provenance footer (issue #362, review
+        // round 1).
+        let referenced = referenced_issue(&source, &request.references);
         if let Some((number, adopted_from)) = referenced {
             let endpoint = format!("repos/{owner}/{repository}/issues/{number}");
             let output = self
@@ -305,8 +309,9 @@ impl GitHubForge {
                 .unwrap_or_default();
             if !state.eq_ignore_ascii_case("open") {
                 return Err(PublishFailure::Failed(format!(
-                    "the issue this run names (`{adopted_from}`) is `{state}`, not open: adopt one                      the work can be filed against, or drop the reference and let the engine file \
-                     a new one"
+                    "the issue this run names (`{adopted_from}`) is `{state}`, not open: adopt \
+                     one the work can be filed against, or drop the reference and let the \
+                     engine file a new one"
                 )));
             }
             let url = issue_url(&value).unwrap_or_else(|| {
@@ -591,6 +596,7 @@ mod tests {
 
     use super::*;
     use crate::source_control::{ProcessOutput, ProcessRunError};
+    use crate::workflows::development_template;
 
     const PR: &str = "https://github.com/acme/zeron/pull/7";
     const ISSUE: &str = "https://github.com/acme/zeron/issues/9";
@@ -761,6 +767,7 @@ mod tests {
             visit: 1,
             title: "Publish the work".into(),
             body: "Closes #292.".into(),
+            references: Vec::new(),
             pull_request: None,
         }
     }
@@ -957,7 +964,7 @@ mod tests {
     /// because the pull request that closes it is opened there.
     #[tokio::test]
     async fn a_publish_issue_adopts_the_issue_the_run_already_names() {
-        for (spelling, body) in [
+        for (spelling, words) in [
             ("a bare number", "Closes #292.\n"),
             ("the short form", "Part of acme/zeron#292.\n"),
             ("the short form in a list", "- acme/zeron#292\n"),
@@ -973,7 +980,9 @@ mod tests {
 
             let mut issue = request(PublishStep::Issue);
             issue.title = "The rate limiter drops requests".into();
-            issue.body = body.into();
+            // The run's own words are what adoption reads: the engine's body is
+            // its composition, and its provenance is not a reference.
+            issue.references = vec![words.to_string()];
             let receipt = forge
                 .publish(issue)
                 .await
@@ -1001,6 +1010,80 @@ mod tests {
         }
     }
 
+    /// The engine's own composed text is never a reference (issue #362, review
+    /// round 1): the first version ended every issue body with a provenance
+    /// footer naming `#362`, and adoption read that as a bare reference — so a
+    /// run in any repository with an open #362 adopted it and filed nothing.
+    /// The fix reads `request.references` (the run's words) and not the composed
+    /// title/body, and this test is the one that would have caught it: the body
+    /// is produced by the real `issue_text`, not hand-written.
+    #[tokio::test]
+    async fn a_composed_issue_body_is_never_read_as_a_reference() {
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+        let mut run = crate::workflow_publish::started_run(
+            &["the rate limiter drops requests", "the drop is logged"],
+            None,
+        );
+        let (title, body) = crate::workflow_publish::issue_text(&run, &development_template());
+        // The body carries a number of its own (the engine's provenance), and
+        // the test says so rather than assuming it: what must not happen is
+        // *adopting* it.
+        assert!(
+            body.contains("362"),
+            "the footer still names the engine's issue: {body}"
+        );
+        assert!(
+            !body.contains("#362"),
+            "the footer names it without a bare reference: {body}"
+        );
+
+        let mut issue = request(PublishStep::Issue);
+        issue.title = title;
+        issue.body = body;
+        issue.references = run.criteria.clone();
+        let receipt = forge.publish(issue).await.expect("an issue is filed");
+        assert_eq!(
+            receipt.url, ISSUE,
+            "the composed body is not the run's words: a new issue is filed"
+        );
+        assert_eq!(receipt.number, Some(9));
+        assert!(!receipt.detail.contains("adopted"), "{}", receipt.detail);
+        let ran = runner.ran();
+        assert!(
+            !ran.iter().any(|call| call.contains("issues/362")),
+            "the footer was not read back as an issue: {ran:?}"
+        );
+
+        // The two guarantees are independent, so each is checked on its own:
+        // even a composed body that *does* carry a bare reference (an older
+        // footer, a template's own prose) is not adopted, because adoption
+        // reads the run's words and never the engine's text.
+        let mut issue = request(PublishStep::Issue);
+        issue.title = "The rate limiter drops requests".into();
+        issue.body = "a footer that names #362".into();
+        issue.references = Vec::new();
+        let receipt = forge.publish(issue).await.expect("an issue is filed");
+        assert_eq!(
+            receipt.number,
+            Some(9),
+            "the engine's own text is never the run's reference"
+        );
+
+        // And the run's own words still adopt, even while the composed body
+        // carries a number of its own.
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+        run.criteria = vec!["implement #292".into(), "the tests are green".into()];
+        let (title, body) = crate::workflow_publish::issue_text(&run, &development_template());
+        let mut issue = request(PublishStep::Issue);
+        issue.title = title;
+        issue.body = body;
+        issue.references = run.criteria.clone();
+        let receipt = forge.publish(issue).await.expect("the run's issue is adopted");
+        assert_eq!(receipt.number, Some(292));
+    }
+
     /// A number that names another repository is not adopted: the pull request
     /// is opened here, so its `Closes` would close nothing.
     #[tokio::test]
@@ -1010,7 +1093,7 @@ mod tests {
 
         let mut issue = request(PublishStep::Issue);
         issue.title = "Port the parser".into();
-        issue.body = "Upstream is other/thing#12, and this is our work.\n".into();
+        issue.references = vec!["Upstream is other/thing#12, and this is our work.\n".into()];
         let receipt = forge.publish(issue).await.expect("an issue is filed");
         assert_eq!(receipt.url, ISSUE, "a new issue, not someone else's");
         assert_eq!(receipt.number, Some(9));
@@ -1032,7 +1115,7 @@ mod tests {
         let forge = GitHubForge::with_runner(runner);
 
         let mut issue = request(PublishStep::Issue);
-        issue.body = "Closes #292.\n".into();
+        issue.references = vec!["Closes #292.\n".into()];
         let error = forge
             .publish(issue)
             .await

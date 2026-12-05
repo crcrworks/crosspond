@@ -2143,6 +2143,16 @@ impl EngineRpc {
                 visit: 1,
                 title,
                 body,
+                // The run's own words, which is where an existing reference
+                // lives (issue #362): the criteria the person stated and the
+                // note the start carried — never the composed text above.
+                references: {
+                    let mut references = started.criteria.clone();
+                    if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
+                        references.push(note.to_string());
+                    }
+                    references
+                },
                 pull_request: None,
             };
             let now = Utc::now();
@@ -2386,6 +2396,11 @@ impl EngineRpc {
                     visit,
                     title,
                     body,
+                    // `publish-issue` never runs at a gate (it is the start's),
+                    // and a reference can only be adopted at start: the words
+                    // here are the run's, so a template that moved the step
+                    // would still read them rather than the engine's text.
+                    references: run.criteria.clone(),
                     pull_request: None,
                 })
             }
@@ -2401,6 +2416,7 @@ impl EngineRpc {
                     visit,
                     title,
                     body,
+                    references: Vec::new(),
                     pull_request: None,
                 })
             }
@@ -2444,6 +2460,7 @@ impl EngineRpc {
                         run.stage
                     ),
                     body,
+                    references: Vec::new(),
                     pull_request: pull_request.url.clone(),
                 })
             }

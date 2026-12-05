@@ -77,19 +77,55 @@ impl ForgePublisher for RecordingForge {
         // The issue the run is filed as is one per run, as the pull request is
         // one per branch: a retried start adopts it rather than filing twice,
         // exactly as `GitHubForge` does (issue #362). A reference in the run's
-        // own text is the issue it works on, so the scripted forge adopts what
-        // the text names instead of filing beside it.
+        // own words is the issue it works on, so the scripted forge adopts what
+        // the run named instead of filing beside it.
+        //
+        // It reads `request.references` — never the composed title/body — and
+        // scans *every* `#`, which is what the real forge does. The first
+        // version of this double looked at `text.find('#')` (the first hash
+        // only, which is a Markdown heading in the composed body) and so filed
+        // an issue where `GitHubForge` adopted its own provenance footer: the
+        // double has to be at least as strict as the real thing to catch that
+        // (issue #362, review round 1).
         if request.step == zeron_proto::workflow::PublishStep::Issue {
-            let named = [&request.title, &request.body]
-                .into_iter()
-                .find_map(|text| {
-                    let index = text.find('#')?;
-                    let digits: String = text[index + 1..]
+            // The engine's own composition must never reach the adoption scan:
+            // if it does, a provenance footer naming an issue number becomes a
+            // "reference" and the run adopts it instead of filing (issue #362,
+            // review round 1). Guarding it here means a regression fails the
+            // whole integration suite, not only the forge's unit tests.
+            for reference in &request.references {
+                assert!(
+                    !reference.contains("Published by crosspond's engine"),
+                    "the engine's composed text reached the adoption scan: {reference}"
+                );
+            }
+            let named = request.references.iter().find_map(|text| {
+                text.match_indices('#').find_map(|(index, _)| {
+                    let before = &text[..index];
+                    // A bare reference, or `acme/zeron#N`: what the real forge
+                    // adopts. A hash glued to another word is a Git ref.
+                    let named = if before.is_empty()
+                        || before.ends_with(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ','))
+                    {
+                        ""
+                    } else {
+                        before
+                            .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ','))
+                            .next()
+                            .unwrap_or_default()
+                    };
+                    if !named.is_empty() && !named.eq_ignore_ascii_case("acme/zeron") {
+                        return None;
+                    }
+                    text[index + 1..]
                         .chars()
                         .take_while(char::is_ascii_digit)
-                        .collect();
-                    digits.parse::<u64>().ok()
-                });
+                        .collect::<String>()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|number| *number != 0)
+                })
+            });
             let (number, detail) = match named {
                 Some(number) => (
                     number,
@@ -4448,6 +4484,81 @@ async fn a_run_adopts_the_issue_its_criteria_already_name() {
             .filter(|request| request.step == PublishStep::Issue)
             .count(),
         1
+    );
+}
+
+/// The engine's own composed text is never what a run "already names" (issue
+/// #362, review round 1). The first version put `(issue #362)` in every issue
+/// body's footer; the forge scanned the body it was handed, matched that bare
+/// reference, and adopted #362 instead of filing — in crosspond itself, and in
+/// any repository with an open #362. The composed text and the run's words are
+/// separate fields now, and this test is the end-to-end one that would have
+/// caught the bug: the body is the real composition, the references are the
+/// run's own criteria, and nothing the engine wrote is up for adoption.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_engines_composed_issue_text_is_never_adopted_as_a_reference() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the limiter survives a burst", "the drop is logged"],
+        }),
+    )
+    .await;
+    let issue = &started["run"]["issue"];
+    assert_eq!(
+        issue["number"], 9,
+        "a run that names no issue files one, even though the engine's own text
+         carries a number: {issue}"
+    );
+
+    let request = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::Issue)
+        .expect("the issue step");
+    // The run's words are the criteria and nothing else: the engine's
+    // provenance footer is not one of them.
+    assert_eq!(
+        request.references,
+        vec![
+            "the limiter survives a burst".to_string(),
+            "the drop is logged".to_string()
+        ],
+        "the adoption scan reads only what the run said"
+    );
+    assert!(
+        request.body.contains("crosspond issue 362"),
+        "the footer still names its provenance, without a bare reference: {}",
+        request.body
+    );
+    assert!(
+        !request.body.contains("#362"),
+        "the composed body carries no `#N` for an adoption scan to find: {}",
+        request.body
+    );
+    // And the pull request closes the run's own issue, not the engine's.
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the issue is ours" }),
+    )
+    .await;
+    let pull = rig
+        .forge
+        .requests()
+        .into_iter()
+        .find(|request| request.step == PublishStep::PullRequest)
+        .expect("the pull request");
+    assert!(
+        pull.body.starts_with("Closes #9\n"),
+        "the link names the issue the run filed: {}",
+        pull.body
     );
 }
 

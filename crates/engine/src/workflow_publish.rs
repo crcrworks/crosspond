@@ -46,6 +46,13 @@ pub struct PublishRequest {
     pub title: String,
     /// The pull request's body, or the review's body: the composed text.
     pub body: String,
+    /// The run's **own words** for a `publish-issue`, never the engine's
+    /// composition of them (issue #362, review round 1): the frozen criteria
+    /// and the start `note`, which is where a person's existing reference
+    /// lives. `title`/`body` are what the engine wrote *for* the forge and may
+    /// carry provenance the run never said, so adoption reads this and nothing
+    /// else — the engine's own words are not a reference.
+    pub references: Vec<String>,
     /// The pull request a `post-review` writes to, when the run published one.
     pub pull_request: Option<String>,
 }
@@ -242,10 +249,16 @@ pub fn issue_text(run: &WorkflowRun, template: &WorkflowTemplate) -> (String, St
             body.push_str(&format!("- {criterion}\n"));
         }
     }
+    // The provenance footer names no `#N` (issue #362, review round 1): the
+    // body this function composes is what the step hands the forge, and a
+    // reference in it is indistinguishable from one the *run* wrote — the
+    // first version ended `(issue #362)`, which the adoption scan read as a
+    // bare reference and adopted, filing nothing. The engine's own words are
+    // not the run's, so nothing the engine composed may look like a reference.
     body.push_str(&format!(
         "\nThe pull request this run publishes closes this issue, and the reviewer's verdicts \
          are posted there as reviews.\n\n_Published by crosspond's engine when the run started \
-         (issue #362); the `{}` template declares `publish-issue` on `{}`._\n",
+         (crosspond issue 362); the `{}` template declares `publish-issue` on `{}`._\n",
         template.id, template.entry
     ));
     (title, body)
@@ -319,46 +332,54 @@ pub fn review_text(
     body
 }
 
+/// A run started with `criteria` and (optionally) a `note`, in `implement`.
+///
+/// Test support, shared with the forge's tests: the point of issue #362's fix
+/// is that the *composed* text and the *run's* words are different things, so a
+/// test that checks the forge has to hand it a run composed by `issue_text`
+/// rather than a hand-written body.
+#[cfg(test)]
+pub(crate) fn started_run(criteria: &[&str], note: Option<&str>) -> WorkflowRun {
+    use zeron_proto::workflow::WorkflowStep;
+
+    let now = chrono::Utc::now();
+    WorkflowRun {
+        id: "workflow-1".into(),
+        task_id: "chat:ada".into(),
+        chat_id: Some("ada".into()),
+        cwd: None,
+        workflow: "development".into(),
+        template: None,
+        stage: "implement".into(),
+        criteria: criteria.iter().map(|c| c.to_string()).collect(),
+        criteria_frozen_at: Some(now),
+        loops: Default::default(),
+        history: vec![WorkflowStep {
+            from: None,
+            to: "implement".into(),
+            edge: None,
+            note: note.map(str::to_string),
+            verdict: None,
+            at: now,
+        }],
+        artifacts: Vec::new(),
+        verdicts: Vec::new(),
+        threads: Vec::new(),
+        fanouts: Vec::new(),
+        publications: Vec::new(),
+        attention: None,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
 
     use super::*;
     use crate::workflows::development_template;
-    use zeron_proto::workflow::{PublishStep, WorkflowPublication, WorkflowStep};
-
-    /// A run started with `criteria` and (optionally) a `note`, in `implement`.
-    fn started(criteria: &[&str], note: Option<&str>) -> WorkflowRun {
-        let now = Utc::now();
-        WorkflowRun {
-            id: "workflow-1".into(),
-            task_id: "chat:ada".into(),
-            chat_id: Some("ada".into()),
-            cwd: None,
-            workflow: "development".into(),
-            template: None,
-            stage: "implement".into(),
-            criteria: criteria.iter().map(|c| c.to_string()).collect(),
-            criteria_frozen_at: Some(now),
-            loops: Default::default(),
-            history: vec![WorkflowStep {
-                from: None,
-                to: "implement".into(),
-                edge: None,
-                note: note.map(str::to_string),
-                verdict: None,
-                at: now,
-            }],
-            artifacts: Vec::new(),
-            verdicts: Vec::new(),
-            threads: Vec::new(),
-            fanouts: Vec::new(),
-            publications: Vec::new(),
-            attention: None,
-            created_at: now,
-            updated_at: now,
-        }
-    }
+    use zeron_proto::workflow::{PublishStep, WorkflowPublication};
 
     fn issue_row(number: u64) -> WorkflowPublication {
         WorkflowPublication {
@@ -380,7 +401,7 @@ mod tests {
     /// person agreed, in the order they agreed them, titled by the first.
     #[test]
     fn the_issue_text_is_the_runs_frozen_criteria() {
-        let run = started(
+        let run = started_run(
             &["the rate limiter drops requests", "the drop is logged"],
             None,
         );
@@ -397,7 +418,7 @@ mod tests {
     /// with, and to the workflow's title when it has neither.
     #[test]
     fn an_issue_with_no_criteria_takes_its_title_from_the_note() {
-        let run = started(&[], Some("wire the rate limiter"));
+        let run = started_run(&[], Some("wire the rate limiter"));
         let (title, body) = issue_text(&run, &development_template());
         assert_eq!(title, "wire the rate limiter");
         assert!(
@@ -405,7 +426,7 @@ mod tests {
             "{body}"
         );
 
-        let bare = started(&[], None);
+        let bare = started_run(&[], None);
         let (title, _) = issue_text(&bare, &development_template());
         assert_eq!(title, "Development: chat:ada");
     }
@@ -415,7 +436,7 @@ mod tests {
     /// nothing about an issue when the run has none.
     #[test]
     fn the_pull_request_closes_the_issue_the_run_filed() {
-        let mut run = started(&["the gate holds"], None);
+        let mut run = started_run(&["the gate holds"], None);
         let (_, without) = pull_request_text(&run, &development_template(), "implement");
         assert!(!without.contains("Closes #"), "{without}");
 
@@ -430,7 +451,7 @@ mod tests {
     /// nothing, so its pull request closes nothing.
     #[test]
     fn a_skipped_issue_row_links_no_pull_request() {
-        let mut run = started(&["the gate holds"], None);
+        let mut run = started_run(&["the gate holds"], None);
         let mut row = issue_row(9);
         row.published = false;
         row.skipped = true;
