@@ -116,6 +116,34 @@ impl EngineRpc {
         crate::bots::conversation_config(binding)
     }
 
+    /// What a bot's **user-facing chat** runs, resolved for a row being born:
+    /// the bot's own binding through the device's shared bot default when it
+    /// pins no model (issue #85).
+    ///
+    /// Not the worker's binding. The worker is what a *thread* the bot starts
+    /// runs (ADR 0026, ADR 0046 §2); a chat the person talks to the bot in —
+    /// its conversation, an additional `+` chat — runs the bot's own binding.
+    /// Using the worker here had a `SetBotBinding {mock-1}` rewrite the
+    /// conversation's row to the worker's `mock-narrow`, and gave an unpinned
+    /// bot's `+` chat a row that disagreed with its turn.
+    ///
+    /// A chat's row is written once, from a binding, so a binding that pins no
+    /// model left the row's model empty while its turns ran the shared
+    /// default — every reader of the row showed `model: null`. Resolving here
+    /// gives the row what the turn runs.
+    pub(super) fn conversation_binding_for(&self, bot: &Bot) -> BotBinding {
+        crate::bots::effective_binding(&bot.backend, self.bot_default_binding().as_ref())
+    }
+
+    /// The device's shared bot default, when the person set one (issue #85):
+    /// what a binding that pins no model resolves to, above the harness's own
+    /// default.
+    pub(super) fn bot_default_binding(&self) -> Option<BotBinding> {
+        self.doc_host
+            .model_registry()
+            .and_then(|registry| registry.bot_default())
+    }
+
     /// `WatchBots`: every bot row, current value first.
     pub(super) fn watch_bots(&self) -> RpcReply {
         RpcReply::Stream(super::watch_stream(self.workspace.watch_bots()))
@@ -217,10 +245,13 @@ impl EngineRpc {
         // The bot row is the source of truth for its conversation's backend: a
         // chat that exists already (made by a client before the bot's row
         // landed, or on another device) is pointed at the same binding, so the
-        // next turn there runs what the bot says it runs.
+        // next turn there runs what the bot says it runs — resolved through the
+        // shared bot default, so the row carries the model the turn actually
+        // runs rather than an empty one.
         if !self.sessions.turn_in_flight(chat_id) {
+            let config = Self::conversation_config(&self.conversation_binding_for(bot));
             self.workspace
-                .set_chat_config(chat_id, &Self::conversation_config(&bot.backend))
+                .set_chat_config(chat_id, &config)
                 .map_err(failed)?;
         }
         self.adopt_home_cwd(chat_id, bot)?;
@@ -757,13 +788,14 @@ impl EngineRpc {
             Some(chat_id) => chat_id.to_string(),
             None => {
                 let chat_id = crate::new_id();
+                let config = Self::conversation_config(&self.conversation_binding_for(&bot));
                 self.workspace
                     .create_chat_hosted(
                         &chat_id,
                         None,
                         Some(&bot.device_id),
                         Some(&bot.device_id),
-                        Some(Self::conversation_config(&bot.backend)),
+                        Some(config),
                         None,
                         None,
                         None,
@@ -839,13 +871,14 @@ impl EngineRpc {
             }
             return RpcReply::value(&serde_json::json!({ "chatId": chat_id }));
         }
+        let config = Self::conversation_config(&self.conversation_binding_for(&bot));
         self.workspace
             .create_chat_hosted(
                 &chat_id,
                 None,
                 Some(&bot.device_id),
                 Some(&bot.device_id),
-                Some(Self::conversation_config(&bot.backend)),
+                Some(config),
                 Some(crate::bots::BotStore::home_cwd(&bot.id)),
                 None,
                 None,
@@ -1055,16 +1088,25 @@ impl EngineRpc {
         self.workspace
             .set_bot_backend(&bot.id, &p.backend)
             .map_err(failed)?;
+        let bot = self
+            .workspace
+            .bot(&bot.id)
+            .map_err(failed)?
+            .unwrap_or(bot);
         // The bot's conversation runs the bot's backend: a change lands on the
         // chat rows too, so the next turn in any of them is the new one. Every
         // chat the person talks to the bot in inherits its binding — its main
-        // conversation and the additional ones alike (issue #180).
+        // conversation and the additional ones alike (issue #180) — resolved
+        // through the shared bot default, so a bot handed back to "no model
+        // pinned" has rows that carry the default again rather than an empty
+        // model.
+        let config = Self::conversation_config(&self.conversation_binding_for(&bot));
         for chat_id in self.bot_user_chat_ids(&bot)? {
             if self.sessions.turn_in_flight(&chat_id) {
                 continue;
             }
             self.workspace
-                .set_chat_config(&chat_id, &Self::conversation_config(&p.backend))
+                .set_chat_config(&chat_id, &config)
                 .map_err(failed)?;
         }
         let updated = self.workspace.bot(&bot.id).map_err(failed)?;

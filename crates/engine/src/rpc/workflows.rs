@@ -765,7 +765,10 @@ impl EngineRpc {
             None
         };
         let subbot = self.resolve_subbot(&bot, subbot.or(role_subbot.as_deref()))?;
-        let binding = crate::subbots::binding(&subbot, &bot)
+        // Resolved through the device's shared bot default when it pins no
+        // model, so the review chat's row says what its turns run (issue #85).
+        let default = self.bot_default_binding();
+        let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
@@ -1241,7 +1244,8 @@ impl EngineRpc {
                 let subbot = self
                     .resolve_subbot(&bot, thread.subbot_id.as_deref())
                     .ok()?;
-                let binding = crate::subbots::binding(&subbot, &bot).ok()?;
+                let default = self.bot_default_binding();
+                let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).ok()?;
                 Some((parent, bot, subbot, binding))
             });
             let Some((parent, bot, subbot, binding)) = healed else {

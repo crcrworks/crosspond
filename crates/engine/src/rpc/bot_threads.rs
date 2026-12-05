@@ -460,8 +460,13 @@ impl EngineRpc {
         };
         // What it runs (ADR 0046): the subbot's model configuration decides —
         // the parent's binding when it inherits (the `worker`, and every subbot
-        // nobody configured), its own when it does not.
-        let binding = crate::subbots::binding(&subbot, &bot).map_err(failed)?;
+        // nobody configured), its own when it does not. Resolved through the
+        // device's shared bot default when it pins no model, so the child's
+        // row and the thread ledger carry the model the turn will run rather
+        // than `null` (issue #85).
+        let default = self.bot_default_binding();
+        let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
+            .map_err(failed)?;
         let child_chat_id = crate::new_id();
         // The child is the bot's: that binding is the child's config, its folder
         // is the project's checkout (the named one, else the parent's — the

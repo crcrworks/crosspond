@@ -207,6 +207,26 @@ pub fn binding(subbot: &Subbot, bot: &Bot) -> Result<BotBinding, EngineError> {
     })
 }
 
+/// [`binding`](Self::binding) for a row being born: what the subbot *would* run,
+/// resolved through the device's shared bot default when its binding pins no
+/// model (issue #85).
+///
+/// The distinction from [`binding`] is what a chat row needs rather than what a
+/// turn needs. A turn re-resolves the bot's binding on every dispatch
+/// (`DocHost::harness_for_turn`), so a row with an empty model still ran the
+/// default; but the row is written once, and every reader of it — a new chat's
+/// composer, a thread born from it, the thread ledger's `model` — showed
+/// `null` while the turn ran something else. Resolving here, at birth, keeps
+/// the ledger and the composer saying what the thread actually runs.
+pub fn worker_binding(
+    subbot: &Subbot,
+    bot: &Bot,
+    default: Option<&BotBinding>,
+) -> Result<BotBinding, EngineError> {
+    let binding = binding(subbot, bot)?;
+    Ok(crate::bots::effective_binding(&binding, default))
+}
+
 /// The folder a run of this subbot works in when it works in no project: the
 /// worker's home is the parent bot's, every other subbot's is its own.
 pub fn home_cwd(subbot: &Subbot, bot: &Bot) -> String {
