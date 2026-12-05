@@ -352,7 +352,7 @@ commit before you hand over. The next judgment reads that report against the
 last one: a round that fixes nothing and says so honestly is better than one
 that reports progress it did not make.
 
-## 5. `merge-proposal` — hand over `merge-proposal`, then it is the person's word
+## 5. `merge-proposal` — hand over `merge-proposal`, then it is judged
 
 Write the proposal the person will actually decide on: what changed, why, what
 was verified (commands and their result), what remains uncertain, and the links
@@ -362,44 +362,51 @@ was verified (commands and their result), what remains uncertain, and the links
 - `content`: the proposal itself;
 - `summary`: one line.
 
-Do not merge anything yourself, and do not describe the proposal as already
-agreed. `merge-proposal` is judged too: recording the proposal is what opens its
-review, in the same reviewer thread, so it remembers the round it already read.
-On `advance` the reviewer has passed the proposal, but the run still does not
-move on its own: §6 is the person's word, and the engine waits for it. On
+Do not merge anything yourself unless the person asked you to, and do not
+describe the proposal as already agreed. `merge-proposal` is judged too:
+recording the proposal is what opens its review, in the same reviewer thread, so
+it remembers the round it already read. On `advance` the reviewer has passed the
+proposal, and on an `auto` template that is also the last move: the engine takes
+`merge-done` and the run is `done` (read it back with `workflow_state`). On
 `loopBack`, the proposal is not ready — the engine sends the run back to `fix`
 for another round through `review`, with `fix-report` and its own review — or,
 when the person's decision is what is missing, `escalate` is the honest verdict
 and the walk stops there.
 
-## 6. `done` — on the person's word
+## 6. `done` — on the reviewer's verdict (`auto`), or the person's (`confirm`)
 
-The `development` workflow is `mergeMode: confirm`, and the engine keeps that
-sentence: it does not move to `done` until a verdict the person recorded is on
-the run for `merge-proposal`. The reviewer's `advance` certifies the proposal;
-it does not say the task is finished. So ask the person to decide — that they
-merged it, or that the work is done — and the verdict is recorded from the app
+The `development` workflow is `mergeMode: auto`, and the engine keeps that
+sentence: the reviewer's `advance` on `merge-proposal` moves the run to `done`
+without anyone else's word. The proposal is what the person reads to decide
+about the pull request, not a question you have to ask them again — so say what
+was proposed and where, and do not invent a wait the run is not in.
+
+A template that declares `mergeMode: confirm` keeps the person's word: the run
+does not move to `done` until a verdict the person recorded is on it for
+`merge-proposal`, because the reviewer's `advance` certifies the proposal without
+saying the task is finished. There, ask the person to decide — that they merged
+it, or that the work is done — and the verdict is recorded from the app
 (`RecordWorkflowVerdict`, which records it as `judge: "person"`); your own note,
 or a second reviewer verdict, is not that word, and waiting for it is not a step
-you can skip. When the person's verdict lands the engine takes the `merge-done`
-step itself. A template that says `mergeMode: auto` finishes on the reviewer's
-verdict alone — read the mode from `workflow_skill` rather than assuming this
-one, and never claim the run is done in either mode without what the mode names
-being on the run.
+you can skip. When it lands the engine takes the `merge-done` step itself.
+Always read the mode from `workflow_skill` rather than assuming this one, and
+never claim the run is done in either mode without what the mode names being on
+the run.
 
-**Merging the pull request is that word already given** (ADR 0065). When the
-person tells you to merge, or merges it themselves, the merge *is* their
-decision: the engine reads the pull request this run published, records their
-verdict on it, and takes the last step — you do not ask them a second time
-whether the task may be closed. So merge as they asked, say what you merged, and
-read the run back with `workflow_state`; it is in `done` when the forge says the
-merge landed, and until then it is still waiting on them. What you merge is what
-they approved: never take their "merge it" for the proposal they have not read,
-and never merge a `loopBack` decision's run — that answer is theirs too.
+**Merging the pull request is that word already given** (ADR 0065), on a
+`confirm` run. When the person tells you to merge, or merges it themselves, the
+merge *is* their decision: the engine reads the pull request this run published,
+records their verdict on it, and takes the last step — you do not ask them a
+second time whether the task may be closed. So merge as they asked, say what you
+merged, and read the run back with `workflow_state`; it is in `done` when the
+forge says the merge landed, and until then it is still waiting on them. What
+you merge is what they approved: never take their "merge it" for the proposal
+they have not read, and never merge a `loopBack` decision's run — that answer is
+theirs too.
 
 `done` is terminal: the engine refuses any further advance, and the run stays as
 the record of how the task went — every artifact it handed over, every verdict
-it was given, and the person's word that ended it.
+it was given, and the word that ended it.
 
 ## Rules the engine enforces (so you do not have to)
 
@@ -432,14 +439,15 @@ it was given, and the person's word that ended it.
   `escalate` verdict stops the walk instead of allowing it. An `escalate` is a
   question to the person: their own verdict answers it, supersedes it, and is
   what the next move is made on.
-- The move into the terminal stage is the person's word when the template is
-  `mergeMode: confirm` (the default): the refusal names the stage it wants a
+- The move into the terminal stage is the reviewer's verdict on an `auto`
+  template (the default, and the bundled `development`): its `advance` on the
+  last judged stage finishes the run. When the template is `mergeMode: confirm`
+  the move is the person's word instead: the refusal names the stage it wants a
   person verdict for, and only the person's `advance` allows the move — their
   `loopBack` asks for another round, and their `escalate` keeps the run where it
   is. Merging the pull request the run published is that word: the engine reads
   it off the forge, records their verdict and takes the step, so nothing asks
-  them to say it twice (ADR 0065). A `mergeMode: auto` template finishes on the
-  reviewer's verdict, as every run did before the mode was declared.
+  them to say it twice (ADR 0065).
 - A verdict may carry `scores` — one row per acceptance criterion, each with the
   `criterion`, a `pass` or a 0-100 `score`, and a `note` — and a child report may
   carry a `status` (`pass`/`issues`/`blocked`) and `findings`. They are the

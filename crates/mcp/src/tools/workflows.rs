@@ -104,13 +104,15 @@ const ELSEWHERE_NOTE: &str = "No workflow run is walked here. A run belongs to a
 const ACT_ON_VERDICT_NOTE: &str = "The engine spends this verdict: `advance` moves the run to the \
      stage the template declares (`merge-proposal`, or `done` from `merge-proposal`) and `loopBack` \
      sends it back to `fix` — and its reason is what the next round fixes. `escalate` moves nothing \
-     and wakes this chat: say what needs the person's decision and ask. When the run's template is `mergeMode: confirm` (the \
-     default), the move into the terminal stage also waits for the person's own `advance`, which is \
-     recorded from the app (`RecordWorkflowVerdict`, `judge: \"person\"`) — you cannot record it from \
-     here: the reviewer's pass certifies the work, it is not the finish, and a `loopBack` asks for \
-     another round. Merging the pull request the run published is that word: the engine reads the \
-     merge off the forge, records their verdict and takes the last step, so when they tell you to \
-     merge, do it and read the run back instead of asking them to confirm the same thing twice.";
+     and wakes this chat: say what needs the person's decision and ask. On an `auto` template (the \
+     default) the reviewer's `advance` on the last judged stage is the finish. When the run's \
+     template says `mergeMode: confirm`, the move into the terminal stage also waits for the \
+     person's own `advance`, which is recorded from the app (`RecordWorkflowVerdict`, `judge: \
+     \"person\"`) — you cannot record it from here: the reviewer's pass certifies the work, it is not \
+     the finish, and a `loopBack` asks for another round. Merging the pull request the run published \
+     is that word: the engine reads the merge off the forge, records their verdict and takes the last \
+     step, so when they tell you to merge, do it and read the run back instead of asking them to \
+     confirm the same thing twice.";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]

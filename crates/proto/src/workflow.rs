@@ -256,13 +256,13 @@ impl PublishAvailability {
 pub enum MergeMode {
     /// The move into the terminal stage waits for a verdict the person
     /// recorded: a reviewer certifies the work, it does not say the work is
-    /// finished. This is the default, so a template that says nothing says the
-    /// cautious thing.
-    #[default]
+    /// finished. A template declares this when it wants the cautious reading.
     Confirm,
     /// The reviewer's verdict on the last judged stage is the merge word too: a
     /// run walks to the terminal stage on it, as every run did before the mode
-    /// was declared.
+    /// was declared. This is the default, so a template that says nothing says
+    /// what the reviewer's judgment already said.
+    #[default]
     Auto,
 }
 
@@ -385,9 +385,10 @@ pub struct WorkflowTemplate {
     pub stages: Vec<String>,
     /// Who says the last word (issue #298): a `confirm` workflow refuses the
     /// move into its terminal stage until the person's own verdict is
-    /// recorded, and an `auto` one takes the reviewer's. Defaults to
-    /// `confirm`, which is what a template written before the field existed
-    /// means.
+    /// recorded, and an `auto` one takes the reviewer's. Defaults to `auto`,
+    /// which is what a template that says nothing means and what every run did
+    /// before the field existed; `confirm` is kept for a template that declares
+    /// it.
     #[serde(default)]
     pub merge_mode: MergeMode,
     /// The edges the machine counts, with the skill's documented limit.
@@ -1522,9 +1523,10 @@ mod tests {
     }
 
     #[test]
-    fn a_template_that_says_nothing_waits_for_the_person() {
-        // Issue #298: `confirm` is the default, so an older row and a YAML
-        // without the field both mean the last move is the person's.
+    fn a_template_that_says_nothing_finishes_on_the_reviewers_verdict() {
+        // Issue #298: `auto` is the default, so a YAML without the field — and
+        // a row written before it existed — takes the reviewer's word. A
+        // template that wants the person to decide declares `confirm`.
         let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
             "id": "development",
             "entry": "implement",
@@ -1532,17 +1534,18 @@ mod tests {
             "stages": ["implement", "done"],
         }))
         .unwrap();
-        assert_eq!(template.merge_mode, MergeMode::Confirm);
-        assert_eq!(template.view()["mergeMode"], "confirm");
-        let auto: WorkflowTemplate = serde_json::from_value(serde_json::json!({
-            "id": "quick",
+        assert_eq!(template.merge_mode, MergeMode::Auto);
+        assert_eq!(template.view()["mergeMode"], "auto");
+        let confirm: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "cautious",
             "entry": "implement",
             "terminal": "done",
             "stages": ["implement", "done"],
-            "mergeMode": "auto",
+            "mergeMode": "confirm",
         }))
         .unwrap();
-        assert_eq!(auto.merge_mode, MergeMode::Auto);
+        assert_eq!(confirm.merge_mode, MergeMode::Confirm);
+        assert_eq!(confirm.view()["mergeMode"], "confirm");
     }
 
     #[test]

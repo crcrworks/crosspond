@@ -358,6 +358,24 @@ impl Rig {
         std::fs::write(dir.join(format!("{id}.md")), skill).unwrap();
     }
 
+    /// Write the bundled `development` template into the bot's own
+    /// `workflows/` with `mergeMode: confirm` (issue #379): a bot's file shadows
+    /// the bundled template of the same id, so a test about the person's gate
+    /// walks a template that declares it. Everything else is the bundled
+    /// template, unchanged.
+    fn write_confirm_development(&self, bot: &str) {
+        let mut template = zeron_engine::workflows::development_template();
+        template.merge_mode = zeron_proto::workflow::MergeMode::Confirm;
+        let mut value = serde_json::to_value(&template).expect("the template as data");
+        value.as_object_mut().expect("an object").remove("id");
+        self.write_template(
+            bot,
+            "development",
+            &serde_json::to_string_pretty(&value).expect("the template as YAML"),
+            zeron_engine::workflows::DEVELOPMENT_SKILL,
+        );
+    }
+
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
         zeron_rpc::memory_client(self.core.rpc_service())
             .call(method, params)
@@ -1684,6 +1702,7 @@ async fn a_looped_back_run_reopens_the_implementers_thread() {
 async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
     let tools = rig.tools(&chat);
     let started = call(
         &tools,
@@ -2315,18 +2334,86 @@ async fn a_bot_written_judged_stage_is_reviewed_without_naming_the_reviewer_role
         json!({ "verdict": "advance", "reason": "the audit found nothing" }),
     )
     .await;
-    // A YAML that says nothing about the merge mode is `confirm` (ADR 0058):
-    // the reviewer's verdict is not the person's, and the person records theirs
-    // through the app's connection.
+    // A YAML that says nothing about the merge mode is `auto` (issue #379):
+    // the reviewer's verdict is the last word, and no person verdict is needed.
+    assert_eq!(
+        audited["run"]["template"]["mergeMode"], "auto",
+        "an omitted mergeMode is `auto`: {audited}"
+    );
+    let done = call(&tools, "advance", json!({ "stage": "done" })).await;
+    assert_eq!(done["run"]["stage"], "done");
+    assert_eq!(done["run"]["finished"], true, "{done}");
+    assert!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .verdicts
+            .iter()
+            .all(|verdict| !verdict.is_person()),
+        "the reviewer's verdict finished the run, with no person verdict on it"
+    );
+}
+
+/// The same walk on a template that declares `mergeMode: confirm` (issue #379):
+/// the reviewer's verdict certifies `merge-proposal` and the last move waits for
+/// the person's own `advance`, which the app records.
+const CAUTIOUS_YAML: &str = "\
+title: Cautious
+entry: draft
+terminal: done
+mergeMode: confirm
+stages:
+  - draft
+  - jury
+  - done
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+  - stage: jury
+    judged: true
+  - stage: done
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_template_that_declares_confirm_still_waits_for_the_person() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "cautious", CAUTIOUS_YAML, "# Cautious\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "cautious", "criteria": ["the draft is complete"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["template"]["mergeMode"], "confirm", "{started}");
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    let moved = call(&tools, "advance", json!({ "stage": "jury" })).await;
+    assert_eq!(moved["run"]["stage"], "jury", "{moved}");
+    let judged = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect("the jury's review");
+    let review_chat = judged["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the draft is complete" }),
+    )
+    .await;
     let refused = refused(&tools, "advance", json!({ "stage": "done" })).await;
     assert!(refused.contains("confirm"), "{refused}");
-    assert_eq!(
-        rig.rpc(methods::GET_WORKFLOW_STATE, json!({ "run": run_id }))
-            .await
-            .expect("workflowState")["run"]["stage"],
-        "bench",
-        "a refused last move leaves the run where it was"
-    );
     rig_verdict(&rig, &run_id, "advance", "ship it").await;
     let done = call(&tools, "advance", json!({ "stage": "done" })).await;
     assert_eq!(done["run"]["stage"], "done");
@@ -2386,6 +2473,84 @@ async fn an_auto_workflow_finishes_without_a_person_verdict() {
             .as_array()
             .is_some_and(Vec::is_empty),
         "a person's verdict was not needed: {state}"
+    );
+}
+
+/// Issue #379: the bundled `development` template is `mergeMode: auto`, so the
+/// reviewer's `advance` on `merge-proposal` is the last word — the run reaches
+/// `done` on it, with no person verdict anywhere on the ledger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the change is right"] }),
+    )
+    .await;
+    assert_eq!(
+        started["run"]["template"]["mergeMode"], "auto",
+        "the bundled template says `auto`: {started}"
+    );
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // implement → review is the engine's, on the deliverable.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+
+    // The proposal is handed over, its review opened, and the reviewer's pass
+    // finishes the run: no person is asked, because `auto` does not.
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(
+        certified["run"]["stage"], "done",
+        "the reviewer's verdict finished the run: {certified}"
+    );
+    assert_eq!(certified["run"]["finished"], true, "{certified}");
+    assert_eq!(certified["transition"]["stage"], "done", "{certified}");
+    assert_eq!(
+        certified["transition"]["waiting"],
+        json!(null),
+        "nothing waited for the person: {certified}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.verdicts.iter().all(|verdict| !verdict.is_person()),
+        "no person verdict is on the run: {run:?}"
+    );
+    assert_eq!(
+        run.history.last().map(|step| step.edge.as_deref()),
+        Some(Some("merge-done")),
+        "the template's declared last step moved it: {run:?}"
     );
 }
 
@@ -2849,6 +3014,7 @@ const ARENA_YAML: &str = "\
 title: Arena
 entry: draft
 terminal: shipped
+mergeMode: confirm
 stages:
   - draft
   - duel
@@ -2984,6 +3150,7 @@ async fn a_run_reaching_its_terminal_stage_closes_the_task_that_walks_it() {
 async fn a_run_waiting_on_the_person_stands_the_task_waiting_user() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
     let started = rig
         .rpc(
             methods::START_TASK,
@@ -4462,6 +4629,9 @@ async fn a_stage_publishes_its_declared_forge_steps_at_its_gate() {
 async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_person_decides() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    // The bundled `development` is `auto` (issue #379); this test is about the
+    // `confirm` wait, so the template says so in the bot's own file.
+    rig.write_confirm_development("ada");
     let tools = rig.tools(&chat);
     let started = call(
         &tools,
@@ -4615,6 +4785,7 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
 async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_again() {
     let rig = Rig::new();
     let _chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
     let started = rig
         .rpc(
             methods::START_TASK,
@@ -4781,6 +4952,7 @@ async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_a
 async fn a_persons_loop_back_is_not_overwritten_by_a_merge() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
     let tools = rig.tools(&chat);
     let started = call(
         &tools,
@@ -5604,6 +5776,7 @@ async fn a_plain_chat_is_told_where_a_workflow_lives_and_starts_none() {
 async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
     let started = rig
         .rpc(
             methods::START_TASK,

@@ -117,11 +117,11 @@ pub fn development_template() -> WorkflowTemplate {
             .iter()
             .map(|stage| stage.to_string())
             .collect(),
-        // Done is the person's word (issue #298): the reviewer certifies the
-        // proposal, and `advance` refuses the last move until a verdict the
-        // person recorded is on the run. A method that wants to finish on the
-        // reviewer's verdict says `mergeMode: auto` in its own YAML.
-        merge_mode: MergeMode::Confirm,
+        // Done follows the reviewer's verdict (issue #298, #379): `merge-proposal`
+        // is judged, and its `advance` is what ends the run. A method that wants
+        // the person's own word before the terminal stage declares
+        // `mergeMode: confirm`.
+        merge_mode: MergeMode::Auto,
         loops: vec![
             WorkflowLoop {
                 edge: "implement-review".to_string(),
@@ -343,10 +343,9 @@ struct RawTemplate {
     entry: Option<String>,
     terminal: Option<String>,
     stages: Vec<String>,
-    /// Who says done (issue #298): `confirm` (the default) waits for the
-    /// person's verdict before the terminal stage, `auto` takes the
-    /// reviewer's. Anything else is a load error rather than a silently
-    /// cautious run.
+    /// Who says done (issue #298): `confirm` waits for the person's verdict
+    /// before the terminal stage, `auto` (the default) takes the reviewer's.
+    /// Anything else is a load error rather than a silently changed run.
     merge_mode: Option<MergeMode>,
     loops: Vec<RawLoop>,
     contracts: Vec<RawContract>,
@@ -3323,27 +3322,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        // `development` is `confirm` (ADR 0058, issue #298): the last move is
-        // the person's word, and the ledger refuses it until one is recorded.
+        // The bundled template is `auto` (issue #379): the reviewer's verdict is
+        // the last word, so the move into `done` goes through on its own.
         let run = at_the_merge_proposal(&store, now);
-        let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
-            .unwrap_err();
-        assert!(refused.contains("confirm"), "{refused}");
-        assert_eq!(store.get(&run.id).unwrap().stage, "merge-proposal");
-        store
-            .record_verdict(
-                &run.id,
-                Verdict::Advance,
-                "I merged it",
-                &[],
-                &[],
-                "person",
-                None,
-                None,
-                now,
-            )
-            .unwrap();
         let run = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
@@ -3383,7 +3364,19 @@ mod tests {
     /// Walk the bundled workflow to `merge-proposal` with the reviewer's
     /// verdicts only: the state the last move is asked for from.
     fn at_the_merge_proposal(store: &WorkflowStore, now: DateTime<Utc>) -> WorkflowRun {
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        at_the_merge_proposal_of(store, development_template(), now)
+    }
+
+    /// The same walk on a template the test chooses: what the two merge modes
+    /// are compared on, one template apart.
+    fn at_the_merge_proposal_of(
+        store: &WorkflowStore,
+        template: WorkflowTemplate,
+        now: DateTime<Utc>,
+    ) -> WorkflowRun {
+        let mut new = new_run("chat:t1", "t1");
+        new.template = Some(template);
+        let run = store.start(new, now).unwrap();
         let run = hand_over(store, &run, now);
         let run = store
             .advance(&run.id, "review", Some("implement-review"), None, now)
@@ -3396,12 +3389,20 @@ mod tests {
         reviewed(store, &run, now)
     }
 
+    /// The bundled template with its mode spelled `confirm`: what a template
+    /// still asks for when the person must decide.
+    fn confirm_template() -> WorkflowTemplate {
+        let mut template = development_template();
+        template.merge_mode = MergeMode::Confirm;
+        template
+    }
+
     #[test]
     fn a_confirm_workflow_waits_for_the_person_and_takes_their_verdict() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = at_the_merge_proposal(&store, now);
+        let run = at_the_merge_proposal_of(&store, confirm_template(), now);
         assert_eq!(run.stage, "merge-proposal");
         // The reviewer passed the proposal; no person has spoken.
         let refused = store
@@ -3483,25 +3484,31 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_workflow_finishes_on_the_reviewers_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        // The bundled template declares `auto` (issue #379), so nothing needs
+        // to be set for the reviewer's verdict to be the last word.
+        let run = at_the_merge_proposal(&store, now);
+        assert_eq!(run.stage, "merge-proposal");
+        assert_eq!(template_of(&run).merge_mode, MergeMode::Auto);
+        let done = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert_eq!(done.loop_count("merge-done"), 1);
+        assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
+    }
+
+    #[test]
     fn an_auto_workflow_finishes_on_the_reviewers_verdict() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
         let mut template = development_template();
         template.merge_mode = MergeMode::Auto;
-        let mut new = new_run("chat:t1", "t1");
-        new.template = Some(template);
-        let run = store.start(new, now).unwrap();
-        let run = hand_over(&store, &run, now);
-        let run = store
-            .advance(&run.id, "review", Some("implement-review"), None, now)
-            .unwrap();
-        let run = reviewed(&store, &run, now);
-        let run = store
-            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
-            .unwrap();
-        let run = hand_over(&store, &run, now);
-        let run = reviewed(&store, &run, now);
+        let run = at_the_merge_proposal_of(&store, template, now);
         // No person verdict: the reviewer's is what `auto` declared enough.
         let done = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
@@ -3733,12 +3740,13 @@ skill: procedure.md
             library.get("Arena").map(|entry| entry.template.id.as_str()),
             Some("arena")
         );
-        // A file that says nothing about the merge mode is `confirm` (ADR
-        // 0058): the cautious reading is what an unspecified template means.
-        assert_eq!(entry.template.merge_mode, MergeMode::Confirm);
+        // A file that says nothing about the merge mode is `auto` (ADR 0058,
+        // issue #379): the reviewer's verdict is enough, as it was before the
+        // field existed.
+        assert_eq!(entry.template.merge_mode, MergeMode::Auto);
         assert_eq!(
             entry.template.view()["mergeMode"],
-            serde_json::json!("confirm")
+            serde_json::json!("auto")
         );
         assert_eq!(library.ids(), ["development", "arena"]);
         // A caller naming something else is told what this bot offers.
@@ -3816,8 +3824,9 @@ skill: procedure.md
 
     /// The merge mode is the template's, spelled in its YAML (ADR 0058, issue
     /// #298): `auto` finishes on the reviewer's verdict, an omitted field is
-    /// `confirm`, and an unknown word is a load error rather than a template
-    /// that silently means something else.
+    /// `auto` too (issue #379), an explicit `confirm` waits for the person, and
+    /// an unknown word is a load error rather than a template that silently
+    /// means something else.
     #[test]
     fn a_bot_home_template_declares_who_says_done() {
         let dir = tempfile::tempdir().unwrap();
@@ -3827,15 +3836,16 @@ skill: procedure.md
             std::fs::write(
                 workflows.join(name),
                 format!(
-                    "title: T\nentry: draft\nterminal: shipped\nmergeMode: {merge}\n\
+                    "title: T\nentry: draft\nterminal: shipped\n{merge}\n\
                      stages: [draft, shipped]\n"
                 ),
             )
             .unwrap();
         };
-        file("by-reviewer.yaml", "auto");
-        file("by-person.yaml", "confirm");
-        file("by-nobody.yaml", "sometimes");
+        file("by-reviewer.yaml", "mergeMode: auto");
+        file("by-person.yaml", "mergeMode: confirm");
+        file("unsaid.yaml", "");
+        file("by-nobody.yaml", "mergeMode: sometimes");
         let library = TemplateLibrary::for_bot_home(dir.path());
         assert_eq!(
             library.get("by-reviewer").unwrap().template.merge_mode,
@@ -3844,6 +3854,13 @@ skill: procedure.md
         assert_eq!(
             library.get("by-person").unwrap().template.merge_mode,
             MergeMode::Confirm
+        );
+        // A template that says nothing takes the reviewer's verdict (issue
+        // #379): `auto` is the default now. `confirm` is kept for the
+        // templates that declare it.
+        assert_eq!(
+            library.get("unsaid").unwrap().template.merge_mode,
+            MergeMode::Auto
         );
         let rejected = library.rejection("by-nobody").expect("the unknown mode");
         assert!(
