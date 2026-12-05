@@ -1046,13 +1046,12 @@ impl EngineRpc {
     /// — for a step only a person can take (issue #353) — the conversation that
     /// started the work.
     fn push_prompt_to(&self, chat_id: &str, prompt: &str) -> Result<bool, RpcError> {
-        let chat_id = chat_id.to_string();
-        let Some(request) = self.doc_host.request_from_chat_row(&chat_id, prompt) else {
+        let Some(request) = self.doc_host.request_from_chat_row(chat_id, prompt) else {
             return Ok(false);
         };
         self.doc_host
             .queue_command(
-                &chat_id,
+                chat_id,
                 super::SessionCommandPayload::Run {
                     request,
                     message_id: crate::new_id(),
