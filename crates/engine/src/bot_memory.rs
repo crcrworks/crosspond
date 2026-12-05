@@ -586,7 +586,11 @@ mod tests {
         assert!(hits[0].snippet.contains("~/dev/pond"), "{}", hits[0].snippet);
         assert_eq!(
             hits[0].file,
-            dir.path().join("ada/memory/pond.md").to_string_lossy()
+            dir.path()
+                .join("ada")
+                .join("memory")
+                .join("pond.md")
+                .to_string_lossy()
         );
 
         // Every bot's, when nobody is named.
