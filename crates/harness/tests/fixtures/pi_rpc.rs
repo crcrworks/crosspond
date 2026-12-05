@@ -63,6 +63,18 @@ fn main() {
     if !args.iter().any(|a| a == "--no-session") {
         std::fs::write("pi.pid", std::process::id().to_string()).unwrap();
     }
+    // Every system-prompt append the harness passes, in order: the run tests
+    // assert on them (`--append-system-prompt` is repeatable).
+    let appended: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| *a == "--append-system-prompt")
+        .filter_map(|(i, _)| args.get(i + 1).map(String::as_str))
+        .collect();
+    if !appended.is_empty() {
+        std::fs::write("system-prompt-appends.json", serde_json::to_vec(&appended).unwrap())
+            .unwrap();
+    }
     let queue = Arc::new(Mutex::new(std::collections::VecDeque::<String>::new()));
     let active = Arc::new(AtomicBool::new(false));
     let abort = Arc::new(AtomicBool::new(false));
