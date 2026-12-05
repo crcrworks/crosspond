@@ -1051,18 +1051,25 @@ person.
   where it is and waits for the person, who records their own verdict through
   the app's connection with `judge: "person"`.
 - **A stage declares its forge steps, and the engine runs them at the gate.**
-  `publishes` (ADR 0061, issue #292) lists `publish-pr` (push the branch, open or
-  adopt its pull request) and `post-review` (post the stage's unspent verdict to
-  that pull request as a `COMMENT` review); the bundled `development` declares
-  the first on `implement` and on `fix` (a fix round's commits go on the pull
-  request the first gate opened, so the second review certifies what the forge
-  holds), the second on `review` and `merge-proposal`, and a bot's YAML spells the
-  same two names — an unknown step, or `post-review` on a
-  stage that is not judged, is a load error. `AdvanceWorkflow` is `async` for
+  `publishes` (ADR 0061, issue #292; issue #362) lists `publish-issue` (file the
+  run's task as an issue, or adopt the one its criteria/`note` already name),
+  `publish-pr` (push the branch, open or adopt its pull request, with
+  `Closes #<issue>` when the run has an issue) and `post-review` (post the
+  stage's unspent verdict to that pull request as a `COMMENT` review); the
+  bundled `development` declares the issue and the pull request on `implement`,
+  the pull request again on `fix` (a fix round's commits go on the pull request
+  the first gate opened, so the second review certifies what the forge holds),
+  and the review on `review` and `merge-proposal`, and a bot's YAML spells the
+  same names — an unknown step, `post-review` on a stage that is not judged, or
+  `publish-issue` on a stage that is not the entry stage (a run is filed once,
+  when it starts), is a load error. `AdvanceWorkflow` is `async` for
   this reason: it checks the move (`preview_advance`, the same `check_move`
   `advance` runs), publishes the leaving stage's steps, then moves — so a move
   that will be refused writes nothing to a forge, and a step the forge refuses
-  refuses the move. A run with nowhere to publish to — no checkout, a checkout
+  refuses the move. `StartWorkflow` is `async` for the same reason on the other
+  end: the **entry** stage's start-time steps (`publish-issue`) run before the
+  run is written, so a start the forge refuses leaves no run behind, and the
+  rows are recorded on the run the moment it exists. A run with nowhere to publish to — no checkout, a checkout
   that is not a Git repository, a remote that names no GitHub repository (a local
   path, no remote, another host: `gh` here is pinned to github.com, and the
   classification is made before the pull request is looked up), no pull request
@@ -1070,7 +1077,7 @@ person.
   carries `on_unavailable: skip|fail`, `skip` when it is omitted, and `skip`
   records the omission and lets the stage move (a repo-less run is a legitimate
   run, ADR 0061). Each result is a `WorkflowPublication` row (`step,
-  stage, visit, published, skipped, url?, detail, by?, verdict?, at`) in
+  stage, visit, published, skipped, url?, number?, detail, by?, verdict?, at`) in
   `run.publications`, and a successful `(stage, visit, step)` is read back rather
   than run again, so a retried move adopts the pull request already there instead
   of opening a second one — and the push happens before the adoption, so the

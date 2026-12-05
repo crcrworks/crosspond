@@ -61,24 +61,33 @@ pub struct StageContract {
     /// Whether this stage may fan out into independent child executions
     /// (issue #89).
     pub fanout: bool,
-    /// The forge steps the engine takes when the stage is left (issue #292):
+    /// The forge steps the engine takes for this stage (issue #292, #362):
     /// declared here rather than remembered by the skill, so publication is
-    /// part of the workflow's contract and not a habit.
+    /// part of the workflow's contract and not a habit. A step declared on the
+    /// **entry** stage runs when the run starts (the issue a task is filed
+    /// as); every other stage's steps run when it is left.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub publishes: Vec<PublishDeclaration>,
 }
 
-/// One thing the engine does at a forge when a stage is left (issue #292).
+/// One thing the engine does at a forge for a stage (issue #292, #362).
 ///
-/// The two steps are the two the reviewer's own reading needs: the work has to
-/// exist where the forge can see it, and the verdict has to land there rather
-/// than only in this engine's ledger. A template declares them per stage, so
-/// which forge writes happen, and at which stage's gate, is data.
+/// The steps are the writes a reader of the task needs: the task has to exist
+/// as an issue before the work is filed against it, the work has to exist where
+/// the forge can see it, and the verdict has to land there rather than only in
+/// this engine's ledger. A template declares them per stage, so which forge
+/// writes happen, and at which stage's gate, is data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PublishStep {
+    /// File the run's own words as an issue, or adopt the issue they already
+    /// name (issue #362): the **entry** stage declares it, so the task has an
+    /// address in the person's forge before anything is implemented.
+    #[serde(rename = "publish-issue")]
+    Issue,
     /// Push the work's branch and open its pull request: the implementer's
     /// stage declares it, so the move into review happens on a published
-    /// branch, not on a local one.
+    /// branch, not on a local one. When the run published an issue, the pull
+    /// request closes it (`Closes #n`).
     #[serde(rename = "publish-pr")]
     PullRequest,
     /// Post the reviewer's verdict to that pull request as a review: the
@@ -92,6 +101,7 @@ impl PublishStep {
     /// The step as a template spells it.
     pub fn as_str(self) -> &'static str {
         match self {
+            PublishStep::Issue => "publish-issue",
             PublishStep::PullRequest => "publish-pr",
             PublishStep::Review => "post-review",
         }
@@ -100,15 +110,28 @@ impl PublishStep {
     /// The step a caller named, when it is one the engine knows.
     pub fn named(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "publish-issue" => Some(PublishStep::Issue),
             "publish-pr" => Some(PublishStep::PullRequest),
             "post-review" => Some(PublishStep::Review),
             _ => None,
         }
     }
 
+    /// Whether this step belongs to a run's **start** rather than to a stage
+    /// being left (issue #362): the issue a task is filed as exists before the
+    /// work does, so the entry stage runs it out of `StartWorkflow`; every
+    /// other step runs at its stage's gate.
+    pub fn at_start(self) -> bool {
+        matches!(self, PublishStep::Issue)
+    }
+
     /// Every step, for a refusal that lists them.
     pub fn all() -> &'static [PublishStep] {
-        &[PublishStep::PullRequest, PublishStep::Review]
+        &[
+            PublishStep::Issue,
+            PublishStep::PullRequest,
+            PublishStep::Review,
+        ]
     }
 }
 
@@ -159,17 +182,16 @@ impl<'de> Deserialize<'de> for PublishDeclaration {
             Name(PublishStep),
             Declared {
                 step: PublishStep,
-                #[serde(
-                    default,
-                    rename = "on_unavailable",
-                    alias = "onUnavailable"
-                )]
+                #[serde(default, rename = "on_unavailable", alias = "onUnavailable")]
                 on_unavailable: PublishAvailability,
             },
         }
         Ok(match Written::deserialize(deserializer)? {
             Written::Name(step) => PublishDeclaration::skip(step),
-            Written::Declared { step, on_unavailable } => PublishDeclaration {
+            Written::Declared {
+                step,
+                on_unavailable,
+            } => PublishDeclaration {
                 step,
                 on_unavailable,
             },
@@ -1017,12 +1039,18 @@ pub struct WorkflowFanOut {
 impl WorkflowFanOut {
     /// The children that produced the work the join waits for.
     pub fn succeeded(&self) -> usize {
-        self.children.iter().filter(|child| child.succeeded()).count()
+        self.children
+            .iter()
+            .filter(|child| child.succeeded())
+            .count()
     }
 
     /// The children still running: the ones a refusal names as missing.
     pub fn running(&self) -> Vec<&WorkflowChild> {
-        self.children.iter().filter(|child| child.running()).collect()
+        self.children
+            .iter()
+            .filter(|child| child.running())
+            .collect()
     }
 
     /// The children that stopped without the work (failed or cancelled).
@@ -1054,9 +1082,7 @@ impl WorkflowFanOut {
 
     /// The child `chat_id` is running, when it is one of these.
     pub fn child_of_chat(&self, chat_id: &str) -> Option<&WorkflowChild> {
-        self.children
-            .iter()
-            .find(|child| child.chat_id == chat_id)
+        self.children.iter().find(|child| child.chat_id == chat_id)
     }
 }
 
@@ -1154,7 +1180,7 @@ pub struct WorkflowRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowPublication {
-    /// The declared step (`publish-pr`, `post-review`).
+    /// The declared step (`publish-issue`, `publish-pr`, `post-review`).
     pub step: PublishStep,
     /// The stage whose gate it ran at.
     pub stage: String,
@@ -1170,10 +1196,14 @@ pub struct WorkflowPublication {
     /// how the ledger says the forge write did not happen and why.
     #[serde(default)]
     pub skipped: bool,
-    /// What the forge answered, when it took it: the pull request's or the
-    /// review's URL. `None` for a refusal.
+    /// What the forge answered, when it took it: the pull request's, the
+    /// review's or the issue's URL. `None` for a refusal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The issue number a `publish-issue` filed or adopted (issue #362): what a
+    /// `publish-pr` composes `Closes #n` from. `None` for every other step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
     /// One line for a reader: what was written where, or why nothing was.
     pub detail: String,
     /// The chat whose move ran the step: the implementer's turn, or the
@@ -1250,10 +1280,7 @@ impl WorkflowRun {
     /// The deliverable `stage` handed over under `name` in its current visit.
     pub fn owed_artifact(&self, stage: &str, name: &str) -> Option<&WorkflowArtifact> {
         let visit = self.visit_of(stage);
-        self.artifacts
-            .iter()
-            .rev()
-            .find(|artifact| {
+        self.artifacts.iter().rev().find(|artifact| {
                 artifact.stage.eq_ignore_ascii_case(stage)
                     && artifact.name == name
                     && artifact.visit == visit
@@ -1261,8 +1288,13 @@ impl WorkflowRun {
     }
 
     /// The deliverables recorded for one stage.
-    pub fn artifacts_of<'a>(&'a self, stage: &'a str) -> impl Iterator<Item = &'a WorkflowArtifact> {
-        self.artifacts.iter().filter(move |artifact| artifact.stage == stage)
+    pub fn artifacts_of<'a>(
+        &'a self,
+        stage: &'a str,
+    ) -> impl Iterator<Item = &'a WorkflowArtifact> {
+        self.artifacts
+            .iter()
+            .filter(move |artifact| artifact.stage == stage)
     }
 
     /// The verdict a move out of `stage` may still be made on: the newest
@@ -1313,13 +1345,8 @@ impl WorkflowRun {
     /// a later `escalate` is the word that stands.
     pub fn unspent_person_verdict(&self, stage: &str) -> Option<&WorkflowVerdict> {
         let spent = self.spent_verdicts();
-        self.verdicts
-            .iter()
-            .rev()
-            .find(|verdict| {
-                verdict.stage == stage
-                    && verdict.is_person()
-                    && !spent.contains(&verdict.id.as_str())
+        self.verdicts.iter().rev().find(|verdict| {
+            verdict.stage == stage && verdict.is_person() && !spent.contains(&verdict.id.as_str())
             })
     }
 
@@ -1353,9 +1380,26 @@ impl WorkflowRun {
     /// The pull request this run published, when it published one: the address
     /// a `post-review` writes the verdict to.
     pub fn published_pull_request(&self) -> Option<&WorkflowPublication> {
-        self.publications.iter().rev().find(|row| {
-            row.published && row.step == PublishStep::PullRequest && row.url.is_some()
-        })
+        self.publications
+            .iter()
+            .rev()
+            .find(|row| row.published && row.step == PublishStep::PullRequest && row.url.is_some())
+    }
+
+    /// The issue this run filed or adopted, when it published one (issue
+    /// #362): the task's address in the person's forge, and what a
+    /// `publish-pr` composes `Closes #n` from.
+    pub fn published_issue(&self) -> Option<&WorkflowPublication> {
+        self.publications
+            .iter()
+            .rev()
+            .find(|row| row.published && row.step == PublishStep::Issue && row.url.is_some())
+    }
+
+    /// The issue number this run published, when it did: the number the pull
+    /// request's `Closes #n` names.
+    pub fn published_issue_number(&self) -> Option<u64> {
+        self.published_issue().and_then(|row| row.number)
     }
 
     /// The thread filling `role`, when the run has one.
@@ -1368,9 +1412,7 @@ impl WorkflowRun {
     /// The thread `chat_id` is, when it is one of the run's: what makes a
     /// reviewer's session a reviewer rather than a claim.
     pub fn thread_of_chat(&self, chat_id: &str) -> Option<&WorkflowThread> {
-        self.threads
-            .iter()
-            .find(|thread| thread.chat_id == chat_id)
+        self.threads.iter().find(|thread| thread.chat_id == chat_id)
     }
 
     /// The fan-out the run is collecting children for right now: the open one
@@ -1379,9 +1421,7 @@ impl WorkflowRun {
     pub fn live_fanout(&self) -> Option<&WorkflowFanOut> {
         let visit = self.visit_of(&self.stage);
         self.fanouts.iter().rev().find(|fanout| {
-            fanout.open()
-                && fanout.visit == visit
-                && fanout.stage.eq_ignore_ascii_case(&self.stage)
+            fanout.open() && fanout.visit == visit && fanout.stage.eq_ignore_ascii_case(&self.stage)
         })
     }
 
@@ -1405,11 +1445,10 @@ impl WorkflowRun {
 
     /// The child `chat_id` is running, with the fan-out that built it.
     pub fn child_of_chat(&self, chat_id: &str) -> Option<(&WorkflowFanOut, &WorkflowChild)> {
-        self.fanouts.iter().rev().find_map(|fanout| {
-            fanout
-                .child_of_chat(chat_id)
-                .map(|child| (fanout, child))
-        })
+        self.fanouts
+            .iter()
+            .rev()
+            .find_map(|fanout| fanout.child_of_chat(chat_id).map(|child| (fanout, child)))
     }
 
     /// One line for a log or a list: `implement · review-fix ×2`.
@@ -1536,7 +1575,8 @@ mod tests {
             at: now,
         });
         assert_eq!(
-            row.unspent_person_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            row.unspent_person_verdict("merge-proposal")
+                .map(|verdict| verdict.id.as_str()),
             Some("verdict-person")
         );
         // Spent by the move it allowed, like any other verdict.
@@ -1573,7 +1613,8 @@ mod tests {
             at: now,
         });
         assert_eq!(
-            row.published_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            row.published_verdict("merge-proposal")
+                .map(|verdict| verdict.id.as_str()),
             Some("verdict-reviewer")
         );
         row.verdicts.push(WorkflowVerdict {
@@ -1589,21 +1630,27 @@ mod tests {
             at: now,
         });
         assert_eq!(
-            row.unspent_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            row.unspent_verdict("merge-proposal")
+                .map(|verdict| verdict.id.as_str()),
             Some("verdict-person"),
             "the newest verdict is the one a move consumes"
         );
         assert_eq!(
-            row.published_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            row.published_verdict("merge-proposal")
+                .map(|verdict| verdict.id.as_str()),
             Some("verdict-reviewer"),
             "but the publication names the reviewer's certification"
         );
         // With no reviewer verdict — a stage the person judged themselves — the
         // person's own verdict is what the forge review records.
         let mut alone = row.clone();
-        alone.verdicts.retain(|verdict| verdict.id != "verdict-reviewer");
+        alone
+            .verdicts
+            .retain(|verdict| verdict.id != "verdict-reviewer");
         assert_eq!(
-            alone.published_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            alone
+                .published_verdict("merge-proposal")
+                .map(|verdict| verdict.id.as_str()),
             Some("verdict-person")
         );
     }
@@ -1667,7 +1714,8 @@ mod tests {
             at: now,
         });
         assert_eq!(
-            row.unspent_verdict("review").map(|verdict| verdict.id.as_str()),
+            row.unspent_verdict("review")
+                .map(|verdict| verdict.id.as_str()),
             Some("verdict-1")
         );
         // The person answers the escalation: their verdict is the one a move
@@ -1685,7 +1733,8 @@ mod tests {
             at: now,
         });
         assert_eq!(
-            row.unspent_verdict("review").map(|verdict| verdict.id.as_str()),
+            row.unspent_verdict("review")
+                .map(|verdict| verdict.id.as_str()),
             Some("verdict-2"),
             "the person's answer supersedes the escalation it answers"
         );
@@ -1717,7 +1766,10 @@ mod tests {
         });
         assert!(row.artifact("implement", "implementation-report").is_some());
         assert!(row.artifact("review", "implementation-report").is_none());
-        assert!(row.owed_artifact("implement", "implementation-report").is_some());
+        assert!(
+            row.owed_artifact("implement", "implementation-report")
+                .is_some()
+        );
         assert_eq!(row.artifacts_of("implement").count(), 1);
         assert_eq!(row.artifacts_of("review").count(), 0);
         // A second visit owes its own: the first round's report is history, not
@@ -1731,10 +1783,15 @@ mod tests {
             at: now,
         });
         assert_eq!(row.visit_of("implement"), 2);
-        assert!(row.owed_artifact("implement", "implementation-report").is_none(),
-            "the second round hands its own over");
-        assert!(row.artifact("implement", "implementation-report").is_some(),
-            "what the first round handed over is still readable");
+        assert!(
+            row.owed_artifact("implement", "implementation-report")
+                .is_none(),
+            "the second round hands its own over"
+        );
+        assert!(
+            row.artifact("implement", "implementation-report").is_some(),
+            "what the first round handed over is still readable"
+        );
     }
 
     #[test]
@@ -1800,11 +1857,17 @@ mod tests {
         );
         assert_eq!(collected.succeeded(), 1);
         assert_eq!(collected.running().len(), 1, "verifier-b is still out");
-        assert_eq!(collected.failed().len(), 1, "verifier-c failed, and says so");
+        assert_eq!(
+            collected.failed().len(),
+            1,
+            "verifier-c failed, and says so"
+        );
         assert!(!collected.satisfied(), "all needs the one still running");
         assert!(collected.open());
         assert_eq!(
-            collected.child_of_chat("chat-verifier-b").map(|child| child.slot),
+            collected
+                .child_of_chat("chat-verifier-b")
+                .map(|child| child.slot),
             Some(2)
         );
         // `any` and `quorum` can be satisfied while a child still runs: the
@@ -1915,7 +1978,11 @@ mod tests {
         let value = serde_json::to_value(&verdict).unwrap();
         assert_eq!(value["scores"][0]["criterion"], "tests pass");
         assert_eq!(value["scores"][0]["pass"], true);
-        assert_eq!(value["scores"][0].get("score"), None, "an absent grade is not a null");
+        assert_eq!(
+            value["scores"][0].get("score"),
+            None,
+            "an absent grade is not a null"
+        );
         assert_eq!(value["scores"][1]["score"], 40);
         let back: WorkflowVerdict = serde_json::from_value(value).unwrap();
         assert_eq!(back, verdict);
@@ -1932,7 +1999,10 @@ mod tests {
         };
         let value = serde_json::to_value(&outcome).unwrap();
         assert_eq!(value["status"], "issues");
-        assert_eq!(value["findings"], serde_json::json!(["the guard has no test"]));
+        assert_eq!(
+            value["findings"],
+            serde_json::json!(["the guard has no test"])
+        );
         let back: WorkflowChildOutcomeRow = serde_json::from_value(value).unwrap();
         assert_eq!(back, outcome);
         assert_eq!(ChildStatus::parse("PASS"), Some(ChildStatus::Pass));

@@ -4909,6 +4909,7 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             visit: 1,
             title: "the parser and its tests".into(),
             body: "**`review` verdict: `advance`**".into(),
+            references: Vec::new(),
             pull_request: Some(PR.into()),
         }
     }

@@ -140,10 +140,14 @@ folder no project points at — do §0 first: a run started before its thread ha
 the project has no worktree to work in.
 
 1. `workflow_skill` (`development`) if you have not read this file in this task.
-2. `workflow_state` with `action: "start"`, the task's acceptance criteria copied
-   from the issue (one item per line, as the person stated them) and, optionally,
-   a `task` name. The engine writes the run at `implement` and **freezes** the
-   criteria.
+2. `workflow_state` with `action: "start"`, the task's acceptance criteria (one
+   item per line, as the person stated them) and, optionally, a `task` name. The
+   engine writes the run at `implement` and **freezes** the criteria — and, on
+   the bundled `development`, **files the issue** the work is done against (see
+   §2, *The engine files the issue*). If the person already has an issue, put
+   its number in the criteria or the start `note` (`#292`,
+   `crcrworks/crosspond#292`, or the full URL) and the engine adopts that issue
+   instead of opening one.
 3. If you started without them, `workflow_criteria` with `action: "set"` once.
    The engine accepts that write **once**: after it, the criteria are read-only,
    and a later `set` is refused on purpose. If the person changes the goal, that
@@ -196,11 +200,30 @@ Recording it is the handover: the engine moves the run to `review` on the
 `implement-review` edge and opens the review. This is not a formality — the next
 stage reads the artifact, and so does the judge.
 
-**The engine publishes for you.** `implement` declares `publish-pr`, so the
+**The engine files the issue.** `implement` is the run's entry stage, and the
+bundled `development` declares `publish-issue` there, so the engine files the
+task as an issue **when the run starts** — from the frozen criteria, before you
+do any work — and records its URL on the run. You do not run `gh issue create`,
+and you do not file a second issue for the same task: two issues for one run is
+exactly what the step exists to stop. Read it back from `workflow_state` → `issue`
+(or the first `publications` row, step `publish-issue`). A start the forge
+refuses is refused as a whole: the run is not opened, and the refusal names the
+step and the reason — fix that (a remote, `gh auth login`) and start again, do
+not start the run without it and file the issue by hand. A run with no forge
+(no folder, not a repository, a remote that is not GitHub) is not refused: the
+row says `skipped` and the run starts, because a task with no repository is a
+legitimate task. An issue the start adopted (one your criteria or `note` named)
+is adopted the same way, and the row says which reference it came from.
+
+**The engine publishes the pull request for you.** `implement` declares
+`publish-pr` too, so the
 move this handover triggers pushes the branch, opens (or adopts) the pull
-request and records its URL in the run before the stage moves. You do not run
-`gh pr create` and you do not report the URL as if you had: the ledger row is
-the fact, and it reads back in `workflow_state` → `publications`. A publish the
+request and records its URL in the run before the stage moves. When the run has
+an issue, the body the engine composes starts with `Closes #<n>`, so merging the
+pull request closes the task's issue — that link is the engine's, composed from
+the ledger row, and not something you add by hand or maintain across fix rounds.
+You do not run `gh pr create` and you do not report the URL as if you had: the
+ledger row is the fact, and it reads back in `workflow_state` → `publications`. A publish the
 forge refuses keeps the run in `implement` — the engine wakes this chat with
 the reason, so fix what it names (a branch, a remote, an `gh auth login`) and
 move the run yourself with `advance` to `review` on `implement-review`; the
@@ -433,11 +456,16 @@ it was given, and the person's word that ended it.
 the order the template lists them, and a step the forge refuses refuses the
 move (`publish-pr`: the branch is pushed and the pull request opened, or adopted
 when one is already there — `implement` and `fix` both declare it, so a fix
-round's commits reach the pull request; `post-review`: the stage's unspent verdict
-is posted to that pull request as a `COMMENT` review). Each result is a
-`publications` row — step, stage, visit, whether it landed, the URL, the chat
-whose move ran it, and the verdict it carried. A step already published for
-this stage visit is not run again: a retried move reuses the URL.
+round's commits reach the pull request, with `Closes #<issue>` in the body when
+the run has an issue; `post-review`: the stage's unspent verdict is posted to
+that pull request as a `COMMENT` review). The exception is the **entry** stage:
+what it declares runs when the run **starts**, not when it is left — that is
+where `publish-issue` files (or adopts) the task's issue, and a step the forge
+refuses there refuses the start, so no run is written without the issue it was
+meant to have. Each result is a `publications` row — step, stage, visit, whether
+it landed, the URL, the issue's number when it is one, the chat whose move ran
+it, and the verdict it carried. A step already published for this stage visit is
+not run again: a retried move reuses the URL.
 - A step can say what to do when there is nowhere to publish to
 (`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
 `skipped: true` in the ledger and the stage moves, `fail` refuses the move
