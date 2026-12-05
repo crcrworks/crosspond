@@ -1062,12 +1062,12 @@ mod tests {
         assert_eq!(
             list_text(&snapshot),
             "\
-SERVICE   ACCOUNT   AGENT NAME       STATUS         KEPT         ID
+SERVICE   ACCOUNT   AGENT NAME       STATUS         KEPT             ID
 Linear    Work      linear_work      connected      Crosspond Vault  linear
-          Personal  linear_personal  error          this device  linear-2
+          Personal  linear_personal  error          this device      linear-2
           token expired
-Context7  -         context7         off            this device  context7
-Files     -         files            not signed in  this device  files
+Context7  -         context7         off            this device      context7
+Files     -         files            not signed in  this device      files
 
 Add with `zeron mcp add <id>`:
   notion  Notion: Notion things.
