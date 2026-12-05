@@ -241,7 +241,13 @@ impl EngineRpc {
             Ok(planned) => planned,
             Err(refusal) => {
                 let settled = self.settle_merged_pull_request(&store, &run).await;
-                if !settled.stage.eq_ignore_ascii_case(run.stage.trim()) {
+                // Only the move the settlement actually made answers here: a
+                // caller that asked for some other stage is owed the refusal it
+                // was really given, not a success-shaped reply about a step it
+                // did not name.
+                if !settled.stage.eq_ignore_ascii_case(run.stage.trim())
+                    && settled.stage.eq_ignore_ascii_case(p.stage.trim())
+                {
                     let mut driven = Driven::default();
                     driven.from = Some(run.stage.clone());
                     driven.stage = Some(settled.stage.clone());
@@ -271,6 +277,7 @@ impl EngineRpc {
         let from = run.stage.clone();
         self.enter_stage(&store, &advanced, &from, false, &mut driven);
         let advanced = store.get(&advanced.id).unwrap_or(advanced);
+        self.settle_task(&advanced);
         RpcReply::value(&json!({
             "run": self.workflow_view(&advanced),
             "transition": driven.view(),
@@ -934,6 +941,11 @@ impl EngineRpc {
                 driven.edge = step.edge.clone();
                 driven.stage = Some(moved.stage.clone());
                 self.enter_stage(store, &moved, &run.stage, true, &mut driven);
+                // The task the run walks follows it (issue #339): a run that
+                // just reached its terminal stage closes its task here, at the
+                // step that made it so.
+                let settled = store.get(&moved.id).unwrap_or(moved);
+                self.settle_task(&settled);
             }
             Err(refusal) => {
                 let from = run.clone();
@@ -1012,9 +1024,17 @@ impl EngineRpc {
         if run.attention_at(&run.stage).is_some() {
             return;
         }
-        if let Err(error) = store.note_attention(&run.id, &run.stage, reason, Utc::now()) {
+        if let Err(error) = store.note_attention(&run.id, &run.stage, reason, for_person, Utc::now())
+        {
             tracing::warn!(run = %run.id, error = %error, "the run's attention was not recorded");
             return;
+        }
+        // The task the run walks says so too (issue #339): a wait that only the
+        // person can end is not work in flight, and the sidepane must not draw
+        // it as such. Read back rather than patched here, so the row the
+        // reconcile reads is the one on disk.
+        if let Some(noted) = store.get(&run.id) {
+            self.settle_task(&noted);
         }
         let woke = match (for_person, self.stating_chat(run)) {
             // The chat that started the work is the run's own: there is no
@@ -2279,8 +2299,7 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed("the workflow ledger is not wired here".into()))
     }
 
-    /// Settle a `confirm` run whose pull request the person merged (issue #354).
-    ///
+    /// Settle a `confirm` run whose pull request the person merged (issue #354).    ///
     /// A `confirm` workflow's last gate waits for a verdict the person recorded
     /// (ADR 0058). "I merged it" is that verdict already given: the person did
     /// the thing the run was waiting to be allowed to record, so asking them a
@@ -2354,7 +2373,38 @@ impl EngineRpc {
         // (a deliverable still owed, a forge step that refused) records the
         // exception it always records rather than retrying here.
         self.drive(store, &recorded, TransitionOn::Advance).await;
-        store.get(&recorded.id).unwrap_or(recorded)
+        let settled = store.get(&recorded.id).unwrap_or(recorded);
+        // The task follows its run (issue #339): the settlement's `drive` has
+        // already reconciled it on main, for the move it took; this call is the
+        // belt-and-braces for a move the drive could not take (a deliverable
+        // still owed), where the run stays in `merge-proposal` and the person's
+        // verdict is on it — the task then reads waiting-user, as it does for any
+        // run waiting on the person.
+        self.settle_task(&settled);
+        settled
+    }
+
+    /// Bring the task a run walks in line with where the run now stands (issue
+    /// #339). Called after every step the engine takes and after a hand-driven
+    /// `advance`, so a run reaching its terminal stage closes its task and a run
+    /// waiting on the person says so — no agent has to be awake to report it.
+    ///
+    /// A ledger that cannot write is logged and not thrown at the caller: the
+    /// run has already moved, and refusing the reply would tell a bot its step
+    /// failed when the step is on the record. The boot reconcile reads the same
+    /// rows again, so a missed write is retried rather than lost.
+    fn settle_task(&self, run: &WorkflowRun) {
+        let Some(tasks) = self.doc_host.tasks() else {
+            return;
+        };
+        match tasks.reconcile_run(run, crate::tasks::standing_of(run), Utc::now()) {
+            Ok(Some(task)) => tracing::info!(run = %run.id, task = %task.task_id,
+                stage = %run.stage, status = task.status.as_str(),
+                "a task's status followed its run"),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(run = %run.id, error = %error,
+                "the task's status did not follow its run"),
+        }
     }
 
     /// The run a read names: by id/prefix/task, or (for an agent) the caller's
@@ -2841,7 +2891,7 @@ fn person_brief(run: &WorkflowRun, reason: &str) -> String {
          only counts the person's own verdict, recorded from the app (`judge: \"person\"`). \
          Ask the person in your own words what they want — merge it, ask for another round, or \
          stop the task — and do not call `advance` for them. Merging the pull request *is* their \
-         answer (ADR 0064): when they tell you to merge, do it, and read the run with \
+         answer (ADR 0065): when they tell you to merge, do it, and read the run with \
          `workflow_state` — the engine records their verdict off the forge and the run is `done`, \
          so never ask them again whether the task may be closed.",
     );

@@ -239,6 +239,61 @@ async fn real_pi_mock_lifecycle() {
     );
 }
 
+#[tokio::test]
+#[ignore = "requires Pi >= 0.85.1 installed; uses only a local mock provider"]
+async fn real_pi_model_is_told_the_shell_starts_in_the_chats_directory() {
+    // Issue #337: the note rides `--append-system-prompt`, so the proof is the
+    // system prompt the provider — a real Pi, in this directory — was handed,
+    // not the arguments Crosspond meant to pass.
+    let (dir, harness) = isolated_pi();
+    let cwd = dir.path();
+    let controls = RunControls {
+        realtime: None,
+        execution_lease: None,
+        steering: mpsc::channel(8).1,
+        interrupt: CancellationToken::new(),
+        request_input: Box::new(|_| oneshot::channel().1),
+        turn: Default::default(),
+    };
+    let request = RunRequest {
+        reply_to: None,
+        prompt: "sysprompt".into(),
+        harness: None,
+        model: Some("zeron-probe/mock".into()),
+        reasoning: None,
+        model_options: Default::default(),
+        cwd: cwd.display().to_string(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        auto_approve: true,
+        access: Default::default(),
+        plan: false,
+        code_mode: false,
+        zeron_mcp_only: false,
+        resume: None,
+        attachments: vec![],
+        worktree: None,
+        mcp: None,
+        env: Default::default(),
+        extra_mcp: Vec::new(),
+    };
+    let events: Vec<_> = tokio::time::timeout(
+        Duration::from_secs(20),
+        harness.run(request, controls).await.unwrap().map(Result::unwrap).collect(),
+    )
+    .await
+    .expect("native Pi run must settle");
+    assert!(
+        events.iter().any(
+            |e| matches!(e, AgentEvent::Done { status, .. } if *status == DoneStatus::Completed)
+        ),
+        "{events:?}"
+    );
+    let seen = std::fs::read_to_string(cwd.join("probe-system-prompt.txt")).unwrap();
+    assert!(seen.contains("already start in this chat's working directory"), "{seen}");
+    assert!(seen.contains("`cd <that same directory> && …`"), "{seen}");
+    assert!(seen.contains("Use `cd` only when a command genuinely has to work in another directory"), "{seen}");
+}
+
 async fn wait_probe_lines(path: &std::path::Path, count: usize) -> Vec<serde_json::Value> {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {

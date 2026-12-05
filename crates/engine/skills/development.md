@@ -348,7 +348,7 @@ verdict alone — read the mode from `workflow_skill` rather than assuming this
 one, and never claim the run is done in either mode without what the mode names
 being on the run.
 
-**Merging the pull request is that word already given** (ADR 0064). When the
+**Merging the pull request is that word already given** (ADR 0065). When the
 person tells you to merge, or merges it themselves, the merge *is* their
 decision: the engine reads the pull request this run published, records their
 verdict on it, and takes the last step — you do not ask them a second time
@@ -399,7 +399,7 @@ it was given, and the person's word that ended it.
   `loopBack` asks for another round, and their `escalate` keeps the run where it
   is. Merging the pull request the run published is that word: the engine reads
   it off the forge, records their verdict and takes the step, so nothing asks
-  them to say it twice (ADR 0064). A `mergeMode: auto` template finishes on the
+  them to say it twice (ADR 0065). A `mergeMode: auto` template finishes on the
   reviewer's verdict, as every run did before the mode was declared.
 - A verdict may carry `scores` — one row per acceptance criterion, each with the
   `criterion`, a `pass` or a 0-100 `score`, and a `note` — and a child report may

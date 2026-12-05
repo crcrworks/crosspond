@@ -31,11 +31,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishAvailability, PublishDeclaration,
     PublishStep, REVIEWER_ROLE, Verdict,
     WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication,
-    WorkflowRun, WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
+    WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 
 /// How many stage transitions one run's history keeps (the audit trail a
@@ -2649,11 +2650,16 @@ impl WorkflowStore {
     /// #301): the row is durable, so a restart does not say the same thing
     /// twice and a reader can see the run is waiting on somebody rather than
     /// stalled. The refusal is kept in its own words.
+    ///
+    /// `for_person` says whose wait it is: a step only the person can take is
+    /// one the task stands `waitingUser` for (issue #339), and the row is what
+    /// a restart reads to say so again.
     pub fn note_attention(
         &self,
         id: &str,
         stage: &str,
         reason: &str,
+        for_person: bool,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
         let id = id.to_string();
@@ -2668,6 +2674,7 @@ impl WorkflowStore {
             run.attention = Some(WorkflowAttention {
                 stage,
                 reason,
+                for_person,
                 at: now,
             });
             run.updated_at = now;
@@ -4076,10 +4083,11 @@ skill: procedure.md
         // The engine's step is refused (the stage is judged and has no verdict),
         // and the reason is kept with the stage it happened in.
         let reason = "the loop `review-fix` is exhausted after 3 rounds";
-        let noted = store.note_attention(&run.id, &run.stage, reason, now).unwrap();
+        let noted = store.note_attention(&run.id, &run.stage, reason, true, now).unwrap();
         let attention = noted.attention_at("review").expect("the attention is recorded");
         assert_eq!(attention.reason, reason);
         assert_eq!(attention.stage, "review");
+        assert!(attention.for_person, "an exhausted loop is the person's to answer");
         // It is a row in `workflows.json`, not a wake: reading the ledger again
         // in a new process finds it.
         let reopened = WorkflowStore::open(dir.path());
@@ -4094,7 +4102,9 @@ skill: procedure.md
         // Someone retries with an over-long reason: it is trimmed to the size a
         // row may hold rather than written whole.
         let long = "x".repeat(4_000);
-        let noted = store.note_attention(&run.id, "review", &format!("  {long}  "), now).unwrap();
+        let noted = store
+            .note_attention(&run.id, "review", &format!("  {long}  "), false, now)
+            .unwrap();
         let attention = noted.attention_at("review").expect("recorded");
         assert_eq!(attention.reason.len(), 2_000);
         assert!(!attention.reason.starts_with(' '), "the reason is trimmed");
@@ -4106,7 +4116,11 @@ skill: procedure.md
             "a run that moved is not still waiting: {run:?}"
         );
         // A page that is not a run is refused by name, not by panic.
-        assert!(store.note_attention("workflow-nope", "review", reason, now).is_err());
+        assert!(
+            store
+                .note_attention("workflow-nope", "review", reason, true, now)
+                .is_err()
+        );
     }
 
     #[test]

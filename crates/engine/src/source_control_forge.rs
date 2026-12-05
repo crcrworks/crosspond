@@ -362,14 +362,17 @@ impl ForgePublisher for GitHubForge {
     /// caller waits for the person's verdict either way, and the refusal it
     /// records says why the forge could not be asked instead of pretending the
     /// merge was not there.
+    ///
+    /// The read is GitHub's `state` field alone and the answer is cached like
+    /// the rest of source control's reads (issue #354 review): a `confirm` run
+    /// waiting on the person is read by every `workflow_state`, and the pull
+    /// request board has no reason to cost each of them four more `gh` calls.
     async fn pull_request_merged(&self, url: &str) -> Result<bool, PublishFailure> {
-        let detail = self
-            .resolver
+        self.resolver
             .github
-            .detail(url, true)
+            .merged(url, false)
             .await
-            .map_err(|error| PublishFailure::Failed(format!("{url} could not be read: {error}")))?;
-        Ok(detail.state.eq_ignore_ascii_case("merged"))
+            .map_err(|error| PublishFailure::Failed(format!("{url} could not be read: {error}")))
     }
 }
 
@@ -399,6 +402,9 @@ mod tests {
         /// How the checkout's remote reads: `None` is a checkout with no remote
         /// at all.
         remote_url: Option<String>,
+        /// The `state` `gh pr view` answers for a pull request (issue #354):
+        /// `MERGED` is the person's decision the settlement reads.
+        pull_request_state: String,
     }
 
     impl Default for ScriptedForge {
@@ -408,6 +414,7 @@ mod tests {
                 listed: "[]".into(),
                 remote_head: String::new(),
                 remote_url: Some(GITHUB_REMOTE.into()),
+                pull_request_state: "OPEN".into(),
             }
         }
     }
@@ -485,6 +492,13 @@ mod tests {
                 ("gh", ["repo", "view", ..]) => {
                     success(br#"{"defaultBranchRef":{"name":"main"}}"#.to_vec())
                 }
+                // The merge read (issue #354): `state` alone, which is all the
+                // settlement asks of the forge.
+                ("gh", ["pr", "view", url, "--json", "state"]) => {
+                    assert!(url.starts_with("https://github.com/"), "{url}");
+                    success(format!(r#"{{"state":"{}"}}"#, self.pull_request_state))
+                }
+                // The adoption path's own look at the pull request it found.
                 ("gh", ["pr", "view", ..]) => success(b"{}".to_vec()),
                 ("gh", ["config", "get", ..]) => failure(),
                 ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
@@ -683,5 +697,56 @@ mod tests {
                 "{case}: the forge is never asked: {ran:?}"
             );
         }
+    }
+
+    /// The pull request's `state` is what the person's merge reads (issue
+    /// #354): `gh pr view` answers `MERGED` once it landed, and the answer is
+    /// the one the settlement acts on. Anything else — open, closed unmerged —
+    /// is not a decision to finish, so the run keeps waiting.
+    #[tokio::test]
+    async fn a_pull_request_the_person_merged_reads_as_merged() {
+        for (state, merged) in [("MERGED", true), ("OPEN", false), ("CLOSED", false)] {
+            let runner = Arc::new(ScriptedForge {
+                listed: listed_pull_request(),
+                pull_request_state: state.into(),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner.clone());
+            assert_eq!(
+                forge
+                    .pull_request_merged(PR)
+                    .await
+                    .expect("the forge is asked"),
+                merged,
+                "{state} is merged={merged}"
+            );
+            let ran = runner.ran();
+            assert!(
+                ran.iter().any(|call| call.starts_with("gh pr view")),
+                "the answer comes from the pull request itself: {ran:?}"
+            );
+        }
+    }
+
+    /// A forge that cannot answer leaves the run waiting (issue #354): the
+    /// trait's default is `Unavailable`, which is the same "cannot read it" a
+    /// non-GitHub provider or a signed-out `gh` produces.
+    #[tokio::test]
+    async fn a_forge_that_cannot_read_the_pull_request_says_so() {
+        struct Blind;
+        #[async_trait]
+        impl ForgePublisher for Blind {
+            async fn publish(
+                &self,
+                _request: PublishRequest,
+            ) -> Result<PublishReceipt, PublishFailure> {
+                Err(PublishFailure::Unavailable("no forge".into()))
+            }
+        }
+        let error = Blind
+            .pull_request_merged(PR)
+            .await
+            .expect_err("a forge that cannot read it says so");
+        assert!(error.is_unavailable(), "{error}");
     }
 }

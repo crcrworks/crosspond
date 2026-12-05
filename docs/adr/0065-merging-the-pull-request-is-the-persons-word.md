@@ -1,13 +1,16 @@
-# ADR 0064: Merging the pull request is the person's word
+# ADR 0065: Merging the pull request is the person's word
 
 - Status: Accepted (implemented: `ForgePublisher::pull_request_merged`,
-  `WorkflowStore::person_merge_pending`, `EngineRpc::settle_merged_pull_request`)
+  `GitHubCli::merged`, `WorkflowStore::person_merge_pending`,
+  `EngineRpc::settle_merged_pull_request`)
 - Date: 2026-12-06
 - Issue: [#354](https://github.com/crcrworks/crosspond/issues/354)
 - Builds on: [0058](0058-a-workflow-says-who-says-done.md) (`confirm` waits for
   the person's verdict), [0061](0061-a-workflow-declares-its-forge-steps.md)
   (the run publishes its own pull request), [0063](0063-a-person-facing-step-wakes-the-conversation-that-started-the-work.md)
-  (the person is asked by the conversation that started the work)
+  (the person is asked by the conversation that started the work),
+  [0064](0064-a-runs-position-is-its-tasks-status.md) (a task's status follows
+  its run)
 
 ## Context
 
@@ -68,11 +71,15 @@ GitHub says whether it was merged.
    This is an additional way a `confirm` run can settle, never a new way for a
    read to fail.
 
-5. **The task's status is not this decision's work.** A run reaching `done`
-   leaves its task `inProgress` (issue #339), and the same reconciliation would
-   apply to a run settled here; #339 owns what a terminal stage does to its task,
-   for every way a run finishes. This ADR settles the *run*, which is what the
-   #354 report was about.
+5. **The task follows the run, as it does for every way a run finishes.** A run
+   settled here reaches its terminal stage through the same `drive` /
+   `advance` any other move goes through, so the task reconciliation of ADR 0064
+   (#339) closes the task with it: `done` for the task when the run is `done`,
+   `waitingUser` when it is waiting on the person. The settlement calls that
+   reconciliation on the run it ends as well, so a run whose last move could not
+   be taken still leaves its task saying it waits on the person rather than
+   `inProgress`. Nothing here is a second rule about task status; it is the one
+   rule, reached by one more path.
 
 ## Consequences
 
@@ -80,10 +87,17 @@ GitHub says whether it was merged.
   the run, and an agent's own `advance` still cannot supply it. What changes is
   that one way of giving it is now read off the forge instead of asked for a
   second time in the app.
+- The task closes with the run (ADR 0064 §2): the settlement ends the run through
+  the ordinary move, so the person sees the task finished without an agent having
+  to report it.
 - The procedure's §6 changes with it: it now says that merging is the word, and
   what to ask for when the person wants the run closed without a merge.
 - A `mergeMode: confirm` run that publishes no pull request (nowhere to publish
   to, `on_unavailable: skip`) is unaffected: the pending check finds no URL and
   the person's verdict is the only path, as before.
-- Reading a merged pull request is one `gh` call at a read that only happens
-  while the run is waiting for its last word, not on every `workflow_state`.
+- Reading a merged pull request is one `gh pr view --json state` — the single
+  field the question needs, not the board's full detail read (checks, review
+  threads, viewer identity: four more calls) — and it only happens while the run
+  is waiting for its last word, not on every `workflow_state`. The answer is
+  cached the way every other read is (five minutes), so a task sheet that reads
+  the run repeatedly asks GitHub once.

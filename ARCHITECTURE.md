@@ -1089,23 +1089,25 @@ person.
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.
-- **Merging the pull request is that word already given** (ADR 0064, issue
+- **Merging the pull request is that word already given** (ADR 0065, issue
   #354). `WorkflowStore::person_merge_pending` answers with the pull request a
   `confirm` run's last gate is waiting on — a `confirm` template at the stage
   whose declared `advance` ends it, every other condition of that move met, no
   person verdict unspent (their `loopBack` is an answer of its own and is never
   overwritten), and the URL the run published at its `publish-pr` gate — and
   `EngineRpc::settle_merged_pull_request` asks the forge whether it was merged
-  (`ForgePublisher::pull_request_merged`, `GitHubForge` reading
-  `ChangeRequestDetail.state`). Merged: the engine records the person's
-  `advance` itself (`judge: "person"`, no thread) and drives the template's
-  declared last step once. Not merged, or unreadable (the trait's default is
-  `Unavailable`): nothing is written, and the run keeps waiting for the person.
+  (`ForgePublisher::pull_request_merged`, `GitHubForge` reading the pull
+  request's `state` with one `gh pr view`, cached like every other read).
+  Merged: the engine records the person's `advance` itself (`judge: "person"`,
+  no thread) and drives the template's declared last step once. Not merged, or
+  unreadable (the trait's default is `Unavailable`): nothing is written, and the
+  run keeps waiting for the person.
   The check runs where the wait is noticed — `GetWorkflowState`, and an
   `AdvanceWorkflow` whose preview refuses the last move — so a merge that
   landed while nothing was running settles on the next read rather than needing
-  a poller. The task's own status is not settled here: #339 owns what a terminal
-  stage does to its task.
+  a poller. The task follows the run (ADR 0064, #339): the settlement's move is
+  the ordinary one, and the settlement reconciles the task on the run it ends
+  as well, so a merged run leaves its task `done` rather than `inProgress`.
 - **The engine takes the declared transition** (ADR 0060, issue #301). The
   template declares `transitions: [{from, on, to, edge?}]` with three triggers —
   `deliverables` (the stage handed over everything its contract produces),
@@ -1303,6 +1305,18 @@ container of one unit of work, which a sidepane lists per bot (#38).
   research, an investigation, a one-off — with no stages and no frozen goal. An
   workflow this bot does not offer and a workflow task with no criteria are
   refused by name before any thread exists.
+- **A run's position is its task's status (ADR 0064, #339).** A workflow task's
+  `status` is never left to whoever happens to be awake: `TaskStore::reconcile_run`
+  reads the run the task walks and writes the status that agrees with it — a run
+  at its template's terminal stage closes the task `done`, a run waiting on a
+  step only the person can take (`WorkflowAttention.forPerson`) stands it
+  `waitingUser`, and the engine's own `waitingUser` is taken back when the run
+  moves on (`Task.runWaiting`). The reconcile runs at every step the engine takes,
+  after a hand-driven `advance`, and once at boot over every open workflow task
+  (`reconcile_open_tasks`), so the restart is the same answer as the move. Two
+  statuses are never touched: a closed task (a task closed while its run is
+  mid-stage is #247's case, not a status to flip) and a `waitingUser` the bot
+  itself stated.
 - **Shown where the work is (ADR 0029, #117).** The app draws these rows twice:
   as chips over the composer's pill — the task first, with its workflow's stage
   or its status, its open threads beside it — and as a Tasks card at the top of
@@ -1565,6 +1579,7 @@ Engine async runtime is **tokio** throughout:
   - **Native drivers:** Claude Code (`claude` stream-json), Codex (`codex app-server` JSON-RPC), Cursor (pinned `@cursor/sdk` shim), OpenCode (`opencode serve` HTTP/SSE), Pi (JSONL RPC), Muse Code (`muse serve` MSP JSON-RPC).
   - **Shared ACP driver (`AcpHarness`):** Devin (`devin acp`), Grok (`grok agent stdio`), Hermes (`hermes acp`), fx (`fx acp`), Antigravity (`agy_acp_server`).
   - Explicit user-triggered CLI installation (`crates/harness/README.md`).
+  - **What a run's own shell already does is the harness's to say:** a launch may append a sentence to the run's system prompt where the harness knows something the model would otherwise work around — Claude Code is told when to call `wait_on_background` (`--append-system-prompt`), and every Pi run is told its `bash` tool already starts in the chat's working directory, so a command that reads or writes there takes the path alone instead of `cd <that directory> && …` (ADR 0064). The bot prompt (`BotStore::assemble`) stays harness-blind, and nothing in the transcript changes.
 - **Repos, worktrees & diffs:** `git` subprocess operations, managed worktrees under `~/.zeron/worktrees`, filesystem watchers (`notify`) + periodic repair, bounded checkout diffs (3 MiB cap, sha256) published to workspace registry summaries and diff sidecars, workspace search via `fff-search`.
 - **Terminals (`crates/engine/src/terminals/`):** `portable-pty` sessions (1 MB replay buffer, detach ≠ close, Job Objects on Windows), plus direct WebRTC peer-to-peer links (`zeron-term-link`) for remote terminals with seamless relay fallback and numbered/acknowledged input.
 - **Plugin host & MCP server:** Ed25519 signature verification, snapshot staging, headless plugin services (`service.luau`), guardrails (`zeron-plugin-guard`), and Zeron's MCP server (`crates/mcp`) exposing chat, device, plugin, template, theme, visual, and command tools to agents. The surface is filtered per identity (`zeron_mcp::offered`) and, for a harness that drops an oversized declaration instead of surfacing it, compacted to a per-declaration budget — same tools, same schemas, fewer words (ADR 0029).
