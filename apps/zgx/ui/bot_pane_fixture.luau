@@ -29,6 +29,24 @@ local function note(text: string)
 	local said = calls:peek()
 	calls:set(if said == "" then text else `{said},{text}`)
 end
+-- Ada's `worker`, as its own listing answers it (issue #371): the account's
+-- list holds no worker (the engine leaves it out), so the pane reads it here,
+-- through `subbots.bot_request` — the call's stand-in, as `roles_request` is
+-- for the templates' fold. A write lands on this row, so what the card reads
+-- back is the write it made, not the fixture's first guess. (The row is the
+-- engine's wire shape — `ownerBotId`, `model.inheritParent` and `binding` — as
+-- `ListSubbots` answers it, since the store maps it like any other.)
+local WORKER: any = {
+	id = "Ada:worker",
+	name = "worker",
+	scope = "own",
+	ownerBotId = "Ada",
+	deviceId = "mac",
+	model = { inheritParent = true },
+	memory = "inherit",
+	readOnly = false,
+}
+
 ui.actions {
 	["chat.open_lane"] = function(arg: any)
 		local id = if type(arg) == "table" and type(arg.id) == "string" then arg.id else ""
@@ -36,7 +54,9 @@ ui.actions {
 	end,
 	-- A worker's own writes (issue #316): noted with what the card sent
 	-- (`configure:<subbot id>:<field>=<value>` for the fields it names), so a
-	-- test reads the call, not the control.
+	-- test reads the call, not the control. The worker's row is written too, as
+	-- `WatchBots`' listing would bring it back (#371) — a write that landed
+	-- shows in the card, one the engine refused does not.
 	["subbots.configure"] = function(arg: any)
 		local subbot = if type(arg) == "table" and type(arg.subbot) == "string" then arg.subbot else ""
 		local said = {}
@@ -47,6 +67,18 @@ ui.actions {
 			end
 		end
 		note(`configure:{subbot}:{table.concat(said, ":")}`)
+		if subbot == WORKER.id and type(arg) == "table" then
+			if arg.readOnly ~= nil then
+				WORKER.readOnly = arg.readOnly == "true"
+			end
+			-- (A model named with `modelInherit` false is the row's own; one
+			-- inheriting is the bot's, as the engine keeps it.)
+			if arg.modelInherit ~= nil then
+				WORKER.model = if arg.modelInherit == "false"
+					then { inheritParent = false, binding = { harness = arg.harness, model = arg.model, reasoning = arg.reasoning } }
+					else { inheritParent = true }
+			end
+		end
 	end,
 	-- A role's subbot at one level (issues #241 and #310): noted
 	-- (`role:<template or every>:<role>:<subbot id>`), then the bot's row written
@@ -108,6 +140,16 @@ local function answer(value: any): any
 	}
 end
 local HOME = "/Users/ada"
+-- The rows `subbots.list { bot = … }` answers with (issue #371): Ada's own
+-- `worker` first, then — nothing else, since the account's list is where the
+-- subbots people made are read. `LoadBot`'s stand-in, and the row a write to
+-- the worker lands on, so the card reads back what it wrote.
+subbots.bot_request = function(bot: string): any
+	if bot == "Ada" then
+		return answer({ subbots = { WORKER } })
+	end
+	return answer({ subbots = {} })
+end
 -- The roles Ada's workflow templates name (issues #307 and #310), as the
 -- engine's fold answers them: the bundled `development`, and one YAML of Ada's
 -- own that names `reviewer` too — one word, two workflows, so the pane must keep
@@ -309,8 +351,8 @@ chat_store.catalog:set(({
 	},
 }) :: any)
 -- The account's subbots (issue #241): a shared `implementer` Ada's row binds,
--- one of Ada's own it may bind instead, and Ada's `worker` — the fallback
--- every role runs while nothing is bound, never a choice beside itself.
+-- and one of Ada's own it may bind instead — never a `worker`, which the
+-- account's list leaves out and the bot's own listing answers (#371).
 subbots.seed(({
 	{
 		id = "s10",
@@ -334,18 +376,6 @@ subbots.seed(({
 		readOnly = true,
 		done = false,
 		worker = false,
-	},
-	{
-		id = "Ada:worker",
-		name = "worker",
-		scope = "own",
-		owner = "Ada",
-		device = "mac",
-		model = { inherit = true },
-		memory = "inherit",
-		readOnly = false,
-		done = false,
-		worker = true,
 	},
 }) :: any)
 
