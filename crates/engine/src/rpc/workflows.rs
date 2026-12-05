@@ -1105,20 +1105,60 @@ impl EngineRpc {
     /// Queue a prompt in one chat, as its next turn: the run's own thread or
     /// — for a step only a person can take (issue #353) — the conversation that
     /// started the work.
+    ///
+    /// A chat that is a bot's thread goes back to `queued` under the turn's
+    /// message id (issue #375): a loop back is a new turn in a thread whose
+    /// last one settled it `completed`, and a row left settled reads as Done
+    /// in the task list while its chat is working. Reopened the way
+    /// `reopen_review_thread` reopens the reviewer's row, the supervisor
+    /// watches the new turn and settles it with that turn's result rather than
+    /// reporting the old round's.
     fn push_prompt_to(&self, chat_id: &str, prompt: &str) -> Result<bool, RpcError> {
         let Some(request) = self.doc_host.request_from_chat_row(chat_id, prompt) else {
             return Ok(false);
         };
+        let message_id = crate::new_id();
         self.doc_host
             .queue_command(
                 chat_id,
                 super::SessionCommandPayload::Run {
                     request,
-                    message_id: crate::new_id(),
+                    message_id: message_id.clone(),
                 },
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
+        self.reopen_briefed_thread(chat_id, &message_id);
         Ok(true)
+    }
+
+    /// A thread the engine is briefing again: its first-class row goes back to
+    /// queued under the new turn's message id (issue #375). Only a settled row
+    /// moves — a thread that never settled is already being watched — and a
+    /// chat that is no thread at all (the bot's own conversation) has no row
+    /// to reopen.
+    fn reopen_briefed_thread(&self, chat_id: &str, message_id: &str) {
+        let Some(threads) = self.doc_host.bot_threads() else {
+            return;
+        };
+        let Some(row) = threads.of_child(chat_id) else {
+            return;
+        };
+        if row.is_open() {
+            return;
+        }
+        let now = Utc::now();
+        threads.update_thread(&row.thread_id, |thread| {
+            thread.status = BotThreadStatus::Queued;
+            thread.message_id = message_id.to_string();
+            thread.sent_at = Some(now);
+            // (The outcome that settles the new turn is the one after this
+            // row's birth: `status_of` compares against `created_at`.)
+            thread.created_at = now;
+            thread.settled_at = None;
+            thread.result_turn_id = None;
+        });
+        tracing::info!(thread = %row.thread_id, chat = %chat_id,
+            "a briefed thread's row went back to queued");
     }
 
     /// Where the transcript draws a run's threads' chips (issue #352): the
