@@ -3609,6 +3609,159 @@ async fn a_stage_publishes_its_declared_forge_steps_at_its_gate() {
     assert!(request.body.contains("the guard is tested now"), "{}", request.body);
 }
 
+/// Issue #338: on a `confirm` workflow the reviewer's certification of
+/// `merge-proposal` reaches the person's forge *before* the merge decision, and
+/// the person's own `advance` is never posted as though the reviewer wrote it.
+///
+/// The two facts are separate (ADR 0058): the reviewer thread's `advance`
+/// certifies the stage, and the person's `advance` answers the merge gate. The
+/// engine used to refuse the last move at its preview — the person had not
+/// decided — and publish nothing, then publish the person's decision note as
+/// the `merge-proposal` review once it finally moved. Now the stage's declared
+/// gate runs as soon as the reviewer certifies it, carrying the reviewer's
+/// verdict, and the person's later move reads the row back instead of writing a
+/// second, relabelled review.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_person_decides() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the proposal is certified before the decision"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // Walk to `merge-proposal`: the implementation is published and reviewed,
+    // the reviewer's pass lands the run in the proposal stage.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+
+    // The reviewer certifies the proposal. The run cannot move into `done` — the
+    // bundled template is `confirm` and the person has not spoken — but the
+    // stage's `post-review` still goes out, because that certification is what
+    // the person is being asked to read and decide on.
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(
+        certified["run"]["stage"], "merge-proposal",
+        "the person's word is still missing: {certified}"
+    );
+    assert!(
+        certified["transition"]["waiting"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("confirm"),
+        "the run records the confirm wait: {certified}"
+    );
+    let published = rig.forge.requests().pop().expect("the proposal's review");
+    assert_eq!(published.step, PublishStep::Review);
+    assert_eq!(published.stage, "merge-proposal");
+    assert!(
+        published
+            .body
+            .contains("the proposal matches what was reviewed"),
+        "the forge holds the reviewer's certification, not a decision note: {}",
+        published.body
+    );
+    assert!(
+        !published.body.contains("I merged"),
+        "nothing the person said is in the phase before they decide: {}",
+        published.body
+    );
+    let reviewer_verdict = rig
+        .store()
+        .get(&run_id)
+        .expect("the run")
+        .verdicts
+        .last()
+        .expect("the reviewer's verdict")
+        .id
+        .clone();
+    let run = rig.store().get(&run_id).expect("the run");
+    let row = run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublishStep::Review && row.stage == "merge-proposal")
+        .expect("the proposal's publication row");
+    assert!(row.published, "{row:?}");
+    assert_eq!(
+        row.verdict.as_deref(),
+        Some(reviewer_verdict.as_str()),
+        "the row names the reviewer's verdict, not a later person verdict: {row:?}"
+    );
+
+    // The person decides. The move now goes through, and the review step is not
+    // run a second time: the row at this stage visit is the certification the
+    // proposal already published.
+    let before = rig
+        .forge
+        .requests()
+        .iter()
+        .filter(|request| request.step == PublishStep::Review && request.stage == "merge-proposal")
+        .count();
+    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(
+        run.stage, "done",
+        "the person's word finished the run: {run:?}"
+    );
+    assert_eq!(
+        rig.forge
+            .requests()
+            .iter()
+            .filter(
+                |request| request.step == PublishStep::Review && request.stage == "merge-proposal"
+            )
+            .count(),
+        before,
+        "the person's decision posted no second review"
+    );
+    let rows: Vec<&zeron_proto::workflow::WorkflowPublication> = run
+        .publications
+        .iter()
+        .filter(|row| {
+            row.step == PublishStep::Review && row.stage == "merge-proposal" && row.published
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "one certification per stage visit: {run:?}");
+    assert_eq!(
+        rows[0].verdict.as_deref(),
+        Some(reviewer_verdict.as_str()),
+        "the person's verdict never becomes the stage's review: {rows:?}"
+    );
+}
+
 /// A run with nowhere to publish to is a legitimate run (issue #292, ADR 0061):
 /// the gate does not silently retire every non-repository task. `publish-pr`
 /// is skipped, the omission is a ledger row saying so (`skipped/no-repo`), and

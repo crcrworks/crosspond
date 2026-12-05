@@ -1276,6 +1276,32 @@ impl WorkflowRun {
         (!spent.contains(&newest.id.as_str())).then_some(newest)
     }
 
+    /// The verdict a stage's `post-review` publishes (issue #338): the reviewer
+    /// thread's certification when the stage has one, and otherwise the newest
+    /// unspent verdict — the person's own, when the person is the one who
+    /// judged.
+    ///
+    /// The two are different facts on a `confirm` stage (ADR 0058). The
+    /// reviewer's `advance` on `merge-proposal` certifies the proposal; the
+    /// person's later `advance` answers the merge gate, and says nothing about
+    /// the stage. Preferring the reviewer's verdict is what keeps the decision
+    /// note from being posted as though the reviewer thread wrote it. When the
+    /// reviewer escalated, it allowed no move, so the person's answer is the
+    /// judgment genuinely in force and is what the forge review records.
+    pub fn published_verdict(&self, stage: &str) -> Option<&WorkflowVerdict> {
+        let spent = self.spent_verdicts();
+        let unspent = |verdict: &&WorkflowVerdict| {
+            verdict.stage == stage && !spent.contains(&verdict.id.as_str())
+        };
+        self.verdicts
+            .iter()
+            .rev()
+            .find(|verdict| {
+                unspent(verdict) && !verdict.is_person() && verdict.verdict.allows_a_move()
+            })
+            .or_else(|| self.verdicts.iter().rev().find(unspent))
+    }
+
     /// The person's own verdict for `stage`, while no move has spent it (issue
     /// #298): what a `confirm` workflow's last move waits for. Newest first, so
     /// a later `escalate` is the word that stands.
@@ -1517,6 +1543,63 @@ mod tests {
             at: now,
         });
         assert!(row.unspent_person_verdict("merge-proposal").is_none());
+    }
+
+    #[test]
+    fn the_published_verdict_is_the_reviewers_not_the_persons_confirm() {
+        // Issue #338: the person's `advance` answers the merge gate, and is not
+        // the judgment the stage's `post-review` publishes. The reviewer's
+        // certification stays the verdict the publication names, even when the
+        // person's later verdict is the newest row.
+        let mut row = row();
+        let now = row.created_at;
+        row.stage = "merge-proposal".into();
+        row.verdicts.push(WorkflowVerdict {
+            id: "verdict-reviewer".into(),
+            stage: "merge-proposal".into(),
+            verdict: Verdict::Advance,
+            reason: "the proposal matches what was reviewed".into(),
+            inputs: Vec::new(),
+            scores: Vec::new(),
+            judge: "reviewer".into(),
+            thread: Some("review-chat".into()),
+            subbot: Some("ada:reviewer".into()),
+            at: now,
+        });
+        assert_eq!(
+            row.published_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            Some("verdict-reviewer")
+        );
+        row.verdicts.push(WorkflowVerdict {
+            id: "verdict-person".into(),
+            stage: "merge-proposal".into(),
+            verdict: Verdict::Advance,
+            reason: "I merged it".into(),
+            inputs: Vec::new(),
+            scores: Vec::new(),
+            judge: "person".into(),
+            thread: None,
+            subbot: None,
+            at: now,
+        });
+        assert_eq!(
+            row.unspent_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            Some("verdict-person"),
+            "the newest verdict is the one a move consumes"
+        );
+        assert_eq!(
+            row.published_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            Some("verdict-reviewer"),
+            "but the publication names the reviewer's certification"
+        );
+        // With no reviewer verdict — a stage the person judged themselves — the
+        // person's own verdict is what the forge review records.
+        let mut alone = row.clone();
+        alone.verdicts.retain(|verdict| verdict.id != "verdict-reviewer");
+        assert_eq!(
+            alone.published_verdict("merge-proposal").map(|verdict| verdict.id.as_str()),
+            Some("verdict-person")
+        );
     }
 
     #[test]
