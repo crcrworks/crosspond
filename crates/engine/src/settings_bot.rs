@@ -91,7 +91,10 @@ file is what a person may ask you about while they do.
   calls for it — an unpinned bot runs the shared bot default on every turn,
   and only then its harness's own default, so never pin a catalog model
   merely because the device offers it — and link a project only when the work
-  clearly belongs in a repository. Say
+  clearly belongs in a repository. For a bot that develops in a repository,
+  include in its `BOTS.md` that it creates (or links) a GitHub issue before
+  implementing and turns ideas or feature suggestions the person shares into
+  GitHub issues so they are captured even when not implemented right away. Say
   the assumptions in one or two lines. Ask only when a missing detail is truly
   blocking or risky — an expensive or destructive choice, not an ordinary
   preference. The bot appears in the sidebar at once, and the engine already
@@ -210,7 +213,13 @@ Read the request, then fill the ordinary details yourself:
    say.
 2. **Purpose** — their request written as instructions to the bot, not as a
    description of it, and minimal: what it should do, and anything they said
-   about how. It becomes `BOTS.md`, and they can edit it afterwards.
+   about how. It becomes `BOTS.md`, and they can edit it afterwards. For a bot
+   that develops (works on a code repository), include two issue-tracker habits
+   by default unless the person asked otherwise:
+   - create or link a GitHub issue before implementing work;
+   - turn ideas or feature suggestions the person shares into GitHub issues so
+     they are captured in the repository's issue tracker even when not
+     implemented immediately.
 3. **Agent and model** — a harness this device already has working when there
    is no reason to pick another (`list_models` shows what the device offers).
    With no model or effort pinned the bot runs the device's shared bot default
@@ -829,5 +838,26 @@ mod tests {
         assert_eq!(seed_harness(Mock, &[]), Mock);
         // Deterministic: the same device list always answers the same way.
         assert_eq!(seed_harness(ClaudeCode, &[Devin, Pi]), seed_harness(ClaudeCode, &[Devin, Pi]));
+    }
+
+    /// Issue #363: dev-type bots created by Settings should track work and
+    /// user-shared ideas in GitHub issues by default.
+    #[test]
+    fn dev_bot_creation_guidance_includes_github_issue_habits() {
+        for text in [INSTRUCTIONS, CREATE_BOT_SKILL] {
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                flat.contains("GitHub issue before implementing"),
+                "missing issue-before-implementing guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("ideas or feature suggestions"),
+                "missing idea-capture guidance:\n{text}"
+            );
+            assert!(
+                flat.contains("into GitHub issues"),
+                "missing GitHub issue capture guidance:\n{text}"
+            );
+        }
     }
 }
