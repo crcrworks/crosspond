@@ -1480,7 +1480,10 @@ async fn a_looped_back_run_reopens_the_implementers_thread() {
         "a looped-back thread is not Done: {row:?}"
     );
     assert_ne!(row.message_id, settled_message, "the fix round's brief");
-    assert!(row.settled_at.is_none(), "the old round's settle is spent: {row:?}");
+    assert!(
+        row.settled_at.is_none(),
+        "the old round's settle is spent: {row:?}"
+    );
     assert!(
         row.result_turn_id.is_none(),
         "the old round's result is not the fix round's: {row:?}"
