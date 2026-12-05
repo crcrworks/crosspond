@@ -1223,9 +1223,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // gave: `advance` finishes the task, `loopBack` asks the work for another
     // round, and `escalate` leaves the run undecided.
     //
-    // A verdict that ended the run closes the task it belongs to: `done` is
-    // the person saying so, and the container is what the pane's lists and the
-    // composer's chip read.
+    // The task's own status is not written here: the engine follows the run
+    // it walks (issue #339), so the step the verdict lets it take closes the
+    // task, and a second write from the app would argue with that reading.
     host.async_action("sessions.workflow_verdict", move |args| {
         async move {
             let run = args.field("run").map(text).unwrap_or_default();
@@ -1236,22 +1236,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             }
             let params = json!({ "run": run, "verdict": verdict, "reason": reason });
             let answer = engine::get().call("RecordWorkflowVerdict", params).await?;
-            let finished = answer["run"]["finished"].as_bool().unwrap_or(false);
-            if finished
-                && let Some(task) = answer["run"]["taskId"].as_str().filter(|task| !task.is_empty())
-                && let Err(error) = engine::get()
-                    .call("SetTaskStatus", json!({ "task": task, "status": "done" }))
-                    .await
-            {
-                // (The verdict is on the run either way: the ledger is the
-                // record, the status is what the app draws.)
-                eprintln!(
-                    "zeron-zgx: sessions: the finished run's task {task} was not closed: {error}"
-                );
-            }
             Ok(Value::record([
                 ("stage", Value::from(answer["run"]["stage"].as_str().unwrap_or_default())),
-                ("finished", Value::from(finished)),
+                ("finished", Value::from(answer["run"]["finished"].as_bool().unwrap_or(false))),
             ]))
         }
     });

@@ -74,7 +74,10 @@ same failure ADR 0058 was written to end, moved one step later.
 6. **The buttons are the answer, not the merge.** `advance` records the
    person's word that the work is done and the engine takes the declared
    `merge-done` step; nothing here merges a pull request, and the ledger keeps
-   the proposal's address rather than a merge commit (ADR 0058 §5 stands).
+   the proposal's address rather than a merge commit (ADR 0058 §5 stands). The
+   app does not write the task's status: the engine follows the run it walks
+   (ADR 0064, #339), so the move the verdict lets it take is what closes the
+   task, and a second write from the app would argue with that reading.
 
 ## Consequences
 
