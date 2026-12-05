@@ -373,6 +373,30 @@ for another round through `review`, with `fix-report` and its own review — or,
 when the person's decision is what is missing, `escalate` is the honest verdict
 and the walk stops there.
 
+**The engine merges the pull request on the move that finishes the run.**
+`merge-proposal` declares `merge-pr` after its `post-review`, so the pull request
+this run published is merged by the same step that walks the run out of this
+stage: on an `auto` template that is the reviewer's `advance`, and on a
+`confirm` one it is the person's. The step is the merge — recorded in
+`publications` with its URL and the verdict it stood on — so you do not run
+`gh pr merge` for it, and you do not report a merge you did not see in the
+ledger. It is idempotent: a pull request the person already merged themselves is
+the receipt, not a second merge, so either route ends the same way. A merge the
+forge refuses — a conflict above all — refuses the move, with the reason in
+`publications`, so the run stays here; fix what the refusal names on the branch,
+hand over a `fix-report` through the loop, and the retry merges. A run with no
+pull request (a task that never became one) records the step as skipped and
+finishes, so the default policy costs nothing.
+
+**It merges on the approval, not on leaving the stage.** `merge-pr` is the one
+step that acts on the move rather than being part of it: it runs on the
+`advance` out of `merge-proposal` into the terminal stage, and not on the
+`loopBack` that sends the proposal back for another round. A rejected proposal
+merges nothing — the reviewer's `loopBack` and the person's alike — because the
+approval is what is being acted on, and a "no" is not one. So a `loopBack` here
+is a real refusal: the pull request stays open, the next round changes it, and
+the merge waits for an approval of the change that was actually made.
+
 ## 6. `done` — on the reviewer's verdict (`auto`), or the person's (`confirm`)
 
 The `development` workflow is `mergeMode: auto`, and the engine keeps that
@@ -397,12 +421,19 @@ the run.
 `confirm` run. When the person tells you to merge, or merges it themselves, the
 merge *is* their decision: the engine reads the pull request this run published,
 records their verdict on it, and takes the last step — you do not ask them a
-second time whether the task may be closed. So merge as they asked, say what you
-merged, and read the run back with `workflow_state`; it is in `done` when the
-forge says the merge landed, and until then it is still waiting on them. What
-you merge is what they approved: never take their "merge it" for the proposal
-they have not read, and never merge a `loopBack` decision's run — that answer is
-theirs too.
+second time whether the task may be closed. The merge itself is the engine's
+`merge-pr` step (§5), so the approval is the verdict and the merge follows from
+it: read the run back with `workflow_state` and say what the ledger says — it is
+in `done` with the pull request merged, or it is still here with the forge's
+reason recorded. What is merged is what they approved: never take their "merge
+it" for the proposal they have not read, and never carry a `loopBack` decision's
+run into `done` — that answer is theirs too.
+
+**Do not merge by hand, in either mode.** A bot that runs `gh pr merge` writes to
+the forge outside the ledger, and the step that was meant to merge is then
+reduced to a receipt: the decision and the merge are one fact only when the gate
+takes it. When the person tells you to merge, that instruction is their verdict —
+have it recorded, and read the run back; the merge follows from the ledger.
 
 `done` is terminal: the engine refuses any further advance, and the run stays as
 the record of how the task went — every artifact it handed over, every verdict
@@ -466,14 +497,22 @@ move (`publish-pr`: the branch is pushed and the pull request opened, or adopted
 when one is already there — `implement` and `fix` both declare it, so a fix
 round's commits reach the pull request, with `Closes #<issue>` in the body when
 the run has an issue; `post-review`: the stage's unspent verdict is posted to
-that pull request as a `COMMENT` review). The exception is the **entry** stage:
+that pull request as a `COMMENT` review; `merge-pr`: the pull request this run
+published is merged, `merge-proposal` declaring it so the person's approval is
+what merges it — a pull request already merged is left alone, and a merge the
+forge refuses refuses the move). The exception is the **entry** stage:
 what it declares runs when the run **starts**, not when it is left — that is
 where `publish-issue` files (or adopts) the task's issue, and a step the forge
 refuses there refuses the start, so no run is written without the issue it was
 meant to have. Each result is a `publications` row — step, stage, visit, whether
 it landed, the URL, the issue's number when it is one, the chat whose move ran
 it, and the verdict it carried. A step already published for this stage visit is
-not run again: a retried move reuses the URL.
+not run again: a retried move reuses the URL. What the step acts on is the
+**move**, not only the stage: `merge-pr` runs on the move the decision allows
+(the person's `advance` out of a `confirm` stage into the terminal one, or an
+`auto` template's advance), and not on the `loopBack` that sends the proposal
+back for another round — publishing the certification the person reads is not
+merging on it, and a rejected proposal merges nothing.
 - A step can say what to do when there is nowhere to publish to
 (`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
 `skipped: true` in the ledger and the stage moves, `fail` refuses the move

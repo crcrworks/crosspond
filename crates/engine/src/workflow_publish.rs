@@ -120,7 +120,10 @@ impl From<&str> for PublishFailure {
 /// `publish` is the only write, because a step is a write and the engine does
 /// not retry it: a failure is a refusal the move reports, not something to
 /// attempt twice — the same rule `GitHubCli::post_comment` keeps for the rest
-/// of source control.
+/// of source control. A `merge-pr` step is one such write (issue #377), and it
+/// is idempotent at the forge rather than retried here: a pull request that is
+/// already merged is the receipt, so a gate that races the person's own merge
+/// finishes instead of failing.
 ///
 /// `pull_request_merged` is the one *read* the engine makes here (issue #354):
 /// a `mergeMode: confirm` run's last move waits for the person, and merging the
@@ -280,6 +283,46 @@ pub fn issue_text(run: &WorkflowRun, template: &WorkflowTemplate) -> (String, St
     (title, body)
 }
 
+/// The note a stage's `merge-pr` carries (issue #377): what the merge stands on,
+/// composed from the run's own record.
+///
+/// The forge ignores a merge's body — GitHub merges on the pull request's
+/// address, not on prose — so this is the ledger's account of the write: which
+/// run, which stage visit, and the judgment the person's approval certified.
+/// Deterministic, like the other composers, so a retried gate composes the same
+/// text.
+pub fn merge_text(run: &WorkflowRun, stage: &str) -> String {
+    let mut body = format!(
+        "## Merge\n\nRun `{}` walks the `{}` workflow (task `{}`) and is leaving stage \
+         `{}`, so the pull request this run published is merged.\n",
+        run.id, run.workflow, run.task_id, stage
+    );
+    match run.unspent_person_verdict(stage) {
+        Some(verdict) => body.push_str(&format!(
+            "\nThe person's own verdict on the stage (`{}`) is what the move stands on: {}\n",
+            verdict.id,
+            verdict.reason.trim()
+        )),
+        None => body.push_str(
+            "\nThe template does not wait for a person verdict here (`mergeMode: auto`), so \
+             the stage's judgment is what the move stands on.\n",
+        ),
+    }
+    if let Some(verdict) = run.published_verdict(stage) {
+        body.push_str(&format!(
+            "\nThe judgment that certified the work: `{}` by {} (`{}`).\n",
+            verdict.verdict.as_str(),
+            verdict.judge,
+            verdict.id
+        ));
+    }
+    body.push_str(
+        "\n_Merged by crosspond's engine at the stage's gate (issue #377). A pull request that \
+         was already merged is left as it is._\n",
+    );
+    body
+}
+
 /// The body a stage's `post-review` posts: the reviewer's verdict, with the run,
 /// the stage visit and the thread it came from — provenance a reader can check
 /// against the ledger rather than take on the author's word.
@@ -395,7 +438,10 @@ mod tests {
 
     use super::*;
     use crate::workflows::development_template;
-    use zeron_proto::workflow::{PublishStep, WorkflowPublication};
+    use zeron_proto::workflow::{
+        PublishDeclaration, PublishStep, StageContract, Verdict, WorkflowPublication,
+        WorkflowRun, WorkflowStep, WorkflowTemplate, WorkflowVerdict,
+    };
 
     fn issue_row(number: u64) -> WorkflowPublication {
         WorkflowPublication {
@@ -477,5 +523,174 @@ mod tests {
         assert_eq!(run.published_issue(), None);
         let (_, body) = pull_request_text(&run, &development_template(), "implement");
         assert!(!body.contains("Closes #"), "{body}");
+    }
+
+    /// A run at `merge-proposal`, with one published pull request and the two
+    /// verdicts a `confirm` workflow has there: the reviewer's certification and
+    /// the person's approval (ADR 0058).
+    fn run_with_verdicts() -> WorkflowRun {
+        let now = Utc::now();
+        WorkflowRun {
+            id: "workflow-1".into(),
+            task_id: "chat:ada".into(),
+            chat_id: Some("ada".into()),
+            cwd: None,
+            workflow: "development".into(),
+            stage: "merge-proposal".into(),
+            criteria: vec!["the merge is the person's".into()],
+            criteria_frozen_at: Some(now),
+            loops: Default::default(),
+            history: vec![WorkflowStep {
+                from: Some("review".into()),
+                to: "merge-proposal".into(),
+                edge: Some("review-merge".into()),
+                note: None,
+                verdict: None,
+                at: now,
+            }],
+            artifacts: Vec::new(),
+            verdicts: vec![
+                WorkflowVerdict {
+                    id: "verdict-reviewer".into(),
+                    stage: "merge-proposal".into(),
+                    verdict: Verdict::Advance,
+                    reason: "the proposal matches what was reviewed".into(),
+                    inputs: Vec::new(),
+                    scores: Vec::new(),
+                    judge: "reviewer".into(),
+                    thread: Some("review-chat".into()),
+                    subbot: None,
+                    at: now,
+                },
+                WorkflowVerdict {
+                    id: "verdict-person".into(),
+                    stage: "merge-proposal".into(),
+                    verdict: Verdict::Advance,
+                    reason: "approved: merge it".into(),
+                    inputs: Vec::new(),
+                    scores: Vec::new(),
+                    judge: "person".into(),
+                    thread: None,
+                    subbot: None,
+                    at: now,
+                },
+            ],
+            threads: Vec::new(),
+            fanouts: Vec::new(),
+            publications: Vec::new(),
+            attention: None,
+            template: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn template() -> WorkflowTemplate {
+        WorkflowTemplate {
+            id: "development".into(),
+            title: "Development".into(),
+            entry: "implement".into(),
+            terminal: "done".into(),
+            stages: ["implement", "merge-proposal", "done"]
+                .iter()
+                .map(|stage| stage.to_string())
+                .collect(),
+            merge_mode: Default::default(),
+            loops: Vec::new(),
+            transitions: Vec::new(),
+            contracts: vec![StageContract {
+                stage: "merge-proposal".into(),
+                role: None,
+                produces: vec!["merge-proposal".into()],
+                judged: true,
+                fanout: false,
+                publishes: vec![
+                    PublishDeclaration::skip(PublishStep::Review),
+                    PublishDeclaration::skip(PublishStep::Merge),
+                ],
+            }],
+        }
+    }
+
+    /// The merge's note names the decision it stands on (issue #377): the
+    /// person's own verdict when there is one, the judgment the template
+    /// finishes on when it is `auto`. Deterministic, so a retried gate composes
+    /// the same text.
+    #[test]
+    fn the_merge_note_names_the_decision_it_stands_on() {
+        let run = run_with_verdicts();
+        let body = merge_text(&run, "merge-proposal");
+        assert!(body.contains("workflow-1"), "{body}");
+        assert!(
+            body.contains("`verdict-person`"),
+            "the person's verdict is the decision: {body}"
+        );
+        assert!(body.contains("approved: merge it"), "{body}");
+        assert!(
+            body.contains("`verdict-reviewer`"),
+            "and the certification: {body}"
+        );
+        assert_eq!(body, merge_text(&run, "merge-proposal"), "deterministic");
+
+        // An `auto` template has no person verdict to name, and says what it
+        // stands on instead of claiming one.
+        let mut auto = run_with_verdicts();
+        auto.verdicts
+            .retain(|verdict| verdict.id != "verdict-person");
+        let body = merge_text(&auto, "merge-proposal");
+        assert!(!body.contains("verdict-person"), "{body}");
+        assert!(body.contains("mergeMode: auto"), "{body}");
+    }
+
+    /// A `merge-pr` step is the one step that does not run before the person's
+    /// decision (issue #377): the others publish the evidence they decide on.
+    #[test]
+    fn only_the_merge_step_waits_for_the_decision() {
+        assert!(!PublishStep::PullRequest.waits_for_the_decision());
+        assert!(!PublishStep::Review.waits_for_the_decision());
+        assert!(PublishStep::Merge.waits_for_the_decision());
+    }
+
+    /// The step is data the template spells, and a name the engine does not
+    /// take is `None` rather than a silent no-op (issue #377).
+    #[test]
+    fn the_merge_step_round_trips_through_its_template_spelling() {
+        assert_eq!(PublishStep::Merge.as_str(), "merge-pr");
+        assert_eq!(PublishStep::named("merge-pr"), Some(PublishStep::Merge));
+        assert_eq!(
+            PublishStep::named(" Merge-PR "),
+            Some(PublishStep::Merge),
+            "case and space are forgiven"
+        );
+        assert_eq!(PublishStep::named("merge"), None);
+        assert!(PublishStep::all().contains(&PublishStep::Merge));
+        assert_eq!(
+            serde_json::to_value(PublishStep::Merge).unwrap(),
+            serde_json::json!("merge-pr")
+        );
+        let declared: PublishDeclaration =
+            serde_json::from_value(serde_json::json!({ "step": "merge-pr" })).unwrap();
+        assert_eq!(declared.step, PublishStep::Merge);
+        assert!(declared.on_unavailable.is_skip());
+        let strict: PublishDeclaration = serde_json::from_value(serde_json::json!({
+            "step": "merge-pr",
+            "on_unavailable": "fail",
+        }))
+        .unwrap();
+        assert_eq!(
+            strict.on_unavailable,
+            zeron_proto::workflow::PublishAvailability::Fail
+        );
+
+        // The template's own spelling of the whole gate: the name alone is
+        // `skip`, the mapping may say `fail`.
+        let gate = template();
+        assert_eq!(
+            gate.publishes("merge-proposal"),
+            [
+                PublishDeclaration::skip(PublishStep::Review),
+                PublishDeclaration::skip(PublishStep::Merge)
+            ]
+        );
     }
 }
