@@ -92,6 +92,15 @@ the checkout the work was done in, not in its subbot home. If the implementation
 thread reports a folder that is not a worktree, stop it before it edits: the
 clone is not where the work belongs.
 
+**The thread's worktree is the desk — and the artifact under review.** Once the
+run is walking, nothing rewinds or replaces that tree: no `git checkout
+<commit>` or `git switch` that detaches it, no `git checkout <commit> -- .` or
+`git restore --source <commit> .` that writes the base over it, and no
+`git reset --hard` or `git stash` that makes it look clean for a comparison.
+The reviewer stands in this checkout and the publish gate pushes the branch it
+holds — a tree you rewound is a tree the review no longer reads. When a check
+needs the base, that base is a second tree, not this one moved (§2).
+
 **A second task on the same repository reuses all of it.** The clone is the same
 one (step 1 finds it), `add_project` answers `alreadyRegistered`, and the new
 thread's drain cuts its **own** worktree and branch. Two tasks on one repository
@@ -131,14 +140,40 @@ the project has no worktree to work in.
 Do the work in this thread, not in prose: the change, the tests, the
 verification. Work against the criteria, not against a plan you made up.
 
+**Verification is the checks the repository asks for, run on your change —
+nothing wider.** A failure is yours when the change could have caused it: the
+check touches what you edited, or it was green on the commit the branch was cut
+from. A failure that is neither — a suite that walks code far from yours, a red
+the base already had — is not the work, however loud it is. Confirming one is a
+bounded act, done at most once: run the named failure on the base, in the
+scratch tree below, and read what it prints. Then name it in the report's
+*unrelated / pre-existing failures* and stop. The cap is the point: a broad
+suite's reds are not a work order the criteria never wrote, and re-running a
+whole suite to convince yourself is the archaeology this paragraph exists to
+end. When a failure is genuinely ambiguous about whether it is yours, that is a
+question for the person, not another round of digging.
+
+**A baseline is taken in a second tree, never in this one.** The worktree this
+thread runs in is the artifact under review — §0's rule forbids detaching it,
+writing another commit over it, resetting or stashing it — so the only honest
+base is another checkout: `git worktree add --detach <scratch path> <base>`,
+run the named check there, then `git worktree remove --force <scratch path>`.
+A scratch clone answers the same way where a worktree will not. A baseline you
+could only take by moving the tree under review is a baseline you do not take:
+record the failure as unconfirmed and say why.
+
 When every criterion is met and you have run the checks the repository asks for,
 record the deliverable with `workflow_artifact`:
 
 - `name: "implementation-report"`;
 - `content`: what changed and where (the files, the branch, the commits), why
-  this approach, what you ran and what it printed, what you left undone and why.
-  Link the diff and the test output instead of pasting them; a report nobody can
-  check is not a report;
+  this approach, what you ran and what it printed, what you left undone and
+  why — and **unrelated / pre-existing failures**: every check that stayed red
+  for reasons your change did not cause, named with the base-side run that
+  showed it (or `unconfirmed`, when no clean baseline existed). That line is
+  what lets the reviewer stop where you stopped instead of re-chasing the
+  base's reds. Link the diff and the test output instead of pasting them; a
+  report nobody can check is not a report;
 - `summary`: one line.
 
 Recording it is the handover: the engine moves the run to `review` on the
@@ -260,7 +295,9 @@ chat's checkout, so two writers without one are a race, not a fan-out.
 ## 4. `fix` — and hand over `fix-report`
 
 Change exactly what the findings name, and nothing that they do not. Re-run what
-the repository asks for, then record the deliverable with `workflow_artifact`:
+the repository asks for — §2's scope still holds, so a red the findings did not
+name is confirmed on the base at most once, in a second tree, and reported —
+then record the deliverable with `workflow_artifact`:
 
 - `name: "fix-report"`;
 - `content`: for each finding, what you changed and where — or why it is not a
