@@ -471,6 +471,8 @@ impl EngineRpc {
             bot_id: bot.id.clone(),
             parent_chat_id: parent_chat_id.clone(),
             parent_turn_id,
+            chip_chat_id: None,
+            chip_turn_id: None,
             child_chat_id: child_chat_id.clone(),
             device_id: placement,
             title,

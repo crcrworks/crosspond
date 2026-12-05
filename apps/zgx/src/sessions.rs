@@ -1081,6 +1081,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("chat", Value::from(t["childChatId"].as_str().unwrap_or_default())),
                         ("parent", Value::from(t["parentChatId"].as_str().unwrap_or_default())),
                         ("turn", Value::from(t["parentTurnId"].as_str().unwrap_or_default())),
+                        // Where its chip stands, when that is not the turn
+                        // above (issue #352): a run's reviewer is parented to
+                        // the chat that did the work, and its chip belongs to
+                        // the conversation turn that started the task.
+                        ("chip_chat", opt("chipChatId")),
+                        ("chip_turn", opt("chipTurnId")),
                         ("title", Value::from(t["title"].as_str().unwrap_or_default())),
                         ("brief", Value::from(t["brief"].as_str().unwrap_or_default())),
                         ("device", Value::from(t["deviceId"].as_str().unwrap_or_default())),

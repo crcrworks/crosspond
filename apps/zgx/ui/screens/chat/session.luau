@@ -416,12 +416,22 @@ local function Session(id: Id?): Node
 						-- handed out (the tray and the archive are the running
 						-- lists). Read from the chat's own thread store, which the
 						-- effect above follows.
+						--
+						-- A run's reviewer is parented to the chat that did the work
+						-- (the implement → review edge, ADR 0062), whose turn is no
+						-- message here; the row's own `chip_chat`/`chip_turn` says
+						-- where its chip stands instead (issue #352) — the turn
+						-- that started the task and handed the stage out.
 						threads_of = function(turn: string): { BotThreads.Thread }
 							local s = which()
 							local out: { BotThreads.Thread } = {}
 							if s then
 								for _, t in BotThreads.of(s) do
-									if t.turn == turn then
+									local here = t.turn == turn
+									local anchored = t.chip_turn ~= nil
+										and t.chip_turn == turn
+										and (t.chip_chat == nil or t.chip_chat == s)
+									if here or anchored then
 										table.insert(out, t)
 									end
 								end

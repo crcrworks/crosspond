@@ -381,6 +381,62 @@ do
 			})
 		end,
 	}
+	-- A run's reviewer, whose chip stands on the conversation's own turn
+	-- (issue #352): the row is parented to the chat that did the work (`k9`,
+	-- the implementer thread), so nothing there is a message of this
+	-- transcript — its `chip_chat`/`chip_turn` say where the chip belongs
+	-- instead, the prompt `x1` that started the task and handed the stage out.
+	ui.command {
+		id = "thread_chips_review",
+		title = "A workflow review thread shows its chip on the turn that started the task",
+		run = function()
+			local at = os.time()
+			require("@account/bot_threads").seed("s2", {
+				{
+					id = "btr1",
+					bot = "ada",
+					chat = "k9r",
+					parent = "k9",
+					turn = "t9",
+					chip_chat = "s2",
+					chip_turn = "x1",
+					title = "Review · review · Fix the invoice import",
+					brief = "Read the deliverables in full and judge whether the stage is complete.",
+					device = "mac",
+					status = "running",
+					created = at - 300,
+					updated = at - 20,
+					settled = 0,
+				},
+			})
+		end,
+	}
+	-- The same reviewer, settled: its verdict came back and the chip says so.
+	ui.command {
+		id = "thread_chips_review_settle",
+		title = "The reviewer settles",
+		run = function()
+			local at = os.time()
+			require("@account/bot_threads").seed("s2", {
+				{
+					id = "btr1",
+					bot = "ada",
+					chat = "k9r",
+					parent = "k9",
+					turn = "t9",
+					chip_chat = "s2",
+					chip_turn = "x1",
+					title = "Review · review · Fix the invoice import",
+					brief = "Read the deliverables in full and judge whether the stage is complete.",
+					device = "mac",
+					status = "completed",
+					created = at - 300,
+					updated = at - 20,
+					settled = at - 10,
+				},
+			})
+		end,
+	}
 	-- s2's tasks (issue #117, ADR 0022): one walking a workflow with its
 	-- threads doing it — the implementer and, judging its review stage, the
 	-- reviewer (issue #340) — one waiting on the person, and one already done
