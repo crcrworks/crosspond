@@ -6037,6 +6037,11 @@ async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons()
 async fn the_persons_approval_merges_the_pull_request_and_only_then() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+
+    // The bundled `development` is `auto` (issue #379); this test is about the
+    // `confirm` gate a person takes, so the template says so in the bot's file.
+    rig.write_confirm_development("ada");
+
     let tools = rig.tools(&chat);
     let started = call(
         &tools,
@@ -6159,6 +6164,11 @@ async fn the_persons_approval_merges_the_pull_request_and_only_then() {
 async fn a_refused_merge_keeps_the_run_in_the_proposal_and_is_retryable() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+
+    // The bundled `development` is `auto` (issue #379); this test is about the
+    // `confirm` gate a person takes, so the template says so in the bot's file.
+    rig.write_confirm_development("ada");
+
     let tools = rig.tools(&chat);
     let started = call(
         &tools,
@@ -6358,6 +6368,11 @@ transitions:
 async fn a_run_with_nothing_to_merge_records_the_skip_and_finishes() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+
+    // The bundled `development` is `auto` (issue #379); this test is about the
+    // `confirm` gate a person takes, so the template says so in the bot's file.
+    rig.write_confirm_development("ada");
+
     let tools = rig.tools(&chat);
     let started = call(
         &tools,
@@ -6442,6 +6457,11 @@ async fn a_rejected_proposal_merges_nothing() {
     for (judge, verdict) in [("reviewer", "loopBack"), ("person", "loopBack")] {
         let rig = Rig::new();
         let chat = rig.chat("ada").await;
+
+        // The bundled `development` is `auto` (issue #379); this test is about the
+        // `confirm` gate a person takes, so the template says so in the bot's file.
+        rig.write_confirm_development("ada");
+
         let tools = rig.tools(&chat);
         let started = call(
             &tools,
@@ -6533,6 +6553,11 @@ async fn a_rejected_proposal_merges_nothing() {
 async fn a_loop_back_and_then_an_approval_merges_once() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+
+    // The bundled `development` is `auto` (issue #379); this test is about the
+    // `confirm` gate a person takes, so the template says so in the bot's file.
+    rig.write_confirm_development("ada");
+
     let tools = rig.tools(&chat);
     let started = call(
         &tools,
