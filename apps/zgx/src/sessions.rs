@@ -2842,8 +2842,6 @@ pub(crate) fn rfc3339(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, (rest % 3600) / 60, rest % 60)
 }
 
-/// A wait's age in one short word, as the conversation shows it beside the
-/// bot's name (`waiting for Pond's reply · 12m`).
 /// The run a workflow task walks, as the pane reads it (issue #341): where the
 /// run stands, who says the task is done, the last judgment recorded on the
 /// stage it is in, and what the last move's forge writes produced (the pull
@@ -2891,6 +2889,70 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
             ("at", secs(&value["at"])),
         ])
     };
+    // Which words the run is actually waiting on, newest first and unspent:
+    // the history names the verdicts earlier moves took, so a judgment a move
+    // already spent is not read as the one in force (issue #341 review). The
+    // reviewer's and the person's are kept apart: a `confirm` gate is answered
+    // by the person's own word, and an escalation the person wrote is not a
+    // reviewer's certification.
+    let stage = run["stage"].as_str().unwrap_or_default();
+    let spent: Vec<&str> = run["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step["verdict"].as_str())
+        .collect();
+    let unspent = |person: bool| {
+        run["verdicts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|row| {
+                row["stage"].as_str() == Some(stage)
+                    && row["thread"].is_null() == person
+                    && !row["id"].as_str().is_some_and(|id| spent.contains(&id))
+            })
+            .map(verdict)
+    };
+    let certification = unspent(false).unwrap_or(Value::Nil);
+    let decision = unspent(true).unwrap_or(Value::Nil);
+    // What the template lets this stage do (issue #341 review): an `advance`
+    // move into the terminal stage, a `loopBack` the template declares, and —
+    // always — leaving the run undecided, which is a wait rather than a move.
+    // A template that declares no transitions is walked by its bot, so the
+    // moves `nextStages` names are the ones it offers.
+    let declared: Vec<&serde_json::Value> = run["template"]["transitions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|step| step["from"].as_str() == Some(stage))
+        .collect();
+    let terminal = run["template"]["terminal"].as_str().unwrap_or_default();
+    let allows = |on: &str| -> bool {
+        declared
+            .iter()
+            .any(|step| step["on"].as_str() == Some(on))
+    };
+    let one_move_from_done = if declared.is_empty() {
+        run["nextStages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|stage| stage.as_str() == Some(terminal))
+    } else {
+        declared.iter().any(|step| {
+            step["on"].as_str() == Some("advance") && step["to"].as_str() == Some(terminal)
+        })
+    };
+    // (A template that declares no transitions has no edge list to check, so
+    // every word is offered: its bot walks the move itself.)
+    let loop_back = declared.is_empty() || allows("loopBack");
+    let decisions = Value::record([
+        ("advance", Value::from(one_move_from_done)),
+        ("loopBack", Value::from(loop_back)),
+        ("escalate", Value::from(true)),
+    ]);
     // The proposal the person decides on: the last forge write that landed a
     // pull request, whichever stage visit produced it.
     let published = run["publications"]
@@ -2918,9 +2980,21 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
         ("mergeMode", words(&run["template"], "mergeMode")),
         ("terminal", words(&run["template"], "terminal")),
         ("nextStages", strings(run, "nextStages")),
-        // (The judgment on the stage the run is in, while no move spent it: the
-        // reviewer's certification of the merge proposal.)
-        ("certification", verdict(&run["unspentVerdict"])),
+        // (What the person may decide, from the template's declared moves: an
+        // `advance` the template takes into its terminal stage, a declared
+        // `loopBack`, and leaving it undecided.)
+        ("decisions", decisions),
+        // (The reviewer's own word on the stage the run is in, while no move
+        // spent it: its certification of the merge proposal, or the question it
+        // escalated. Read from the verdicts rather than `unspentVerdict`, which
+        // is whichever judgment is newest — after the person's own escalate
+        // that is theirs, not the reviewer's.)
+        ("certification", certification),
+        // (What the person themselves said last on this stage, while no move
+        // spent it: the verdict a `confirm` run already holds, so the section
+        // says "you left this undecided" instead of offering the word as the
+        // reviewer's.)
+        ("decision", decision),
         // (What the engine could not do and left on the run, when the step the
         // run waits for is the person's.)
         (
@@ -3054,15 +3128,36 @@ mod tests {
         let secs = |stamp: &serde_json::Value| {
             Value::from(stamp.as_str().and_then(unix_seconds).map_or(0, |at| at) as f64)
         };
+        // (The engine's `workflow_view`: the unspent verdict, the verdicts
+        // themselves and the template's own transitions — what the section is
+        // drawn from.)
         let run = json!({
             "id": "workflow-r1",
             "stage": "merge-proposal",
             "summary": "merge-proposal (development)",
             "finished": false,
-            "template": { "mergeMode": "confirm", "terminal": "done" },
-            "nextStages": ["done"],
+            "template": {
+                "mergeMode": "confirm",
+                "terminal": "done",
+                "transitions": [
+                    { "from": "merge-proposal", "on": "advance", "to": "done", "edge": "merge-done" },
+                    { "from": "merge-proposal", "on": "loopBack", "to": "fix", "edge": "review-fix" }
+                ]
+            },
+            "nextStages": ["done", "fix"],
+            "history": [],
+            "verdicts": [{
+                "id": "verdict-1",
+                "stage": "merge-proposal",
+                "verdict": "advance",
+                "reason": "the criteria are met",
+                "judge": "reviewer",
+                "thread": "chat-reviewer",
+                "at": "2026-12-06T10:00:00Z"
+            }],
             "unspentVerdict": {
                 "id": "verdict-1",
+                "stage": "merge-proposal",
                 "verdict": "advance",
                 "reason": "the criteria are met",
                 "judge": "reviewer",
@@ -3075,17 +3170,18 @@ mod tests {
                 { "step": "publish-pr", "published": true, "url": "https://example.test/pull/1", "detail": "opened" }
             ]
         });
-        let view = super::task_run(&run, &secs);
         // (A certification: an agent's verdict names the thread it was written
         // from, so it is not the person's own word; the proposal is the write
-        // that landed rather than the one the forge refused.)
+        // that landed rather than the one the forge refused; and the words are
+        // the ones the template's transitions allow out of this stage.)
         let expected = json!({
             "id": "workflow-r1",
             "stage": "merge-proposal",
             "summary": "merge-proposal (development)",
             "mergeMode": "confirm",
             "terminal": "done",
-            "nextStages": ["done"],
+            "nextStages": ["done", "fix"],
+            "decisions": { "advance": true, "loopBack": true, "escalate": true },
             "certification": {
                 "id": "verdict-1",
                 "verdict": "advance",
@@ -3094,10 +3190,53 @@ mod tests {
                 "person": false,
                 "at": at("2026-12-06T10:00:00Z")
             },
+            "decision": null,
             "attention": { "stage": "merge-proposal", "reason": "the person decides", "at": at("2026-12-06T10:01:00Z") },
             "proposal": { "url": "https://example.test/pull/1", "step": "publish-pr", "detail": "opened" }
         });
-        assert_eq!(view, Value::from_json(&expected.to_string()).expect("a record"));
+        assert_eq!(super::task_run(&run, &secs), Value::from_json(&expected.to_string()).expect("a record"));
+
+        // (The person's own escalate is read as theirs, not passed off as the
+        // reviewer's word: the reviewer's certification and the person's own
+        // last word are separate fields, whatever order the ledger holds them
+        // in. A verdict an earlier move spent is not read at all.)
+        let mut decided = run.clone();
+        decided["verdicts"] = json!([
+            { "id": "verdict-1", "stage": "merge-proposal", "verdict": "advance",
+              "reason": "the criteria are met", "judge": "reviewer", "thread": "chat-reviewer",
+              "at": "2026-12-06T10:00:00Z" },
+            { "id": "verdict-2", "stage": "merge-proposal", "verdict": "escalate",
+              "reason": "I cannot tell whether the rename is wanted", "judge": "person",
+              "thread": null, "at": "2026-12-06T10:05:00Z" }
+        ]);
+        decided["unspentVerdict"] = decided["verdicts"][1].clone();
+        let view = super::task_run(&decided, &secs);
+        let read = |view: &Value, key: &str| {
+            serde_json::from_str::<serde_json::Value>(&view.to_json()).expect("json")[key].clone()
+        };
+        assert_eq!(read(&view, "certification")["verdict"], json!("advance"));
+        assert_eq!(read(&view, "certification")["person"], json!(false));
+        assert_eq!(read(&view, "decision")["verdict"], json!("escalate"));
+        assert_eq!(read(&view, "decision")["person"], json!(true));
+        // (A verdict a step already spent is out of force: the reviewer's
+        // advance below was taken by a move, so only the person's stands.)
+        let mut spent = decided.clone();
+        spent["history"] = json!([{ "to": "merge-proposal", "verdict": "verdict-1" }]);
+        let view = super::task_run(&spent, &secs);
+        assert_eq!(read(&view, "certification"), json!(null));
+        assert_eq!(read(&view, "decision")["verdict"], json!("escalate"));
+
+        // (A template that declares no `advance` out of this stage offers no
+        // move into its terminal stage, whatever `nextStages` lists.)
+        let mut no_advance = run.clone();
+        no_advance["template"]["transitions"] = json!([
+            { "from": "merge-proposal", "on": "loopBack", "to": "fix", "edge": "review-fix" }
+        ]);
+        let view = super::task_run(&no_advance, &secs);
+        assert_eq!(read(&view, "decisions")["advance"], json!(false));
+        assert_eq!(read(&view, "decisions")["loopBack"], json!(true));
+        assert_eq!(read(&view, "decisions")["escalate"], json!(true));
+
         // (A plain task, a finished run and no run at all draw nothing: there is
         // no decision to offer.)
         assert_eq!(super::task_run(&json!(null), &secs), Value::Nil);

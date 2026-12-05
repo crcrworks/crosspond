@@ -58,10 +58,18 @@ export type Run = {
 	mergeMode: string,
 	terminal: string,
 	nextStages: { string },
-	-- The judgment on the stage the run is in, while no move has spent it: a
-	-- reviewer's certification of the proposal, or the person's own earlier
-	-- word.
+	-- The words this stage's template lets the person give (issue #341
+	-- review): an `advance` the template takes into its terminal stage, a
+	-- `loopBack` it declares, and always leaving the run undecided.
+	decisions: { advance: boolean, loopBack: boolean, escalate: boolean },
+	-- The reviewer's own judgment on the stage the run is in, while no move has
+	-- spent it: its certification of the proposal, or the question it
+	-- escalated.
 	certification: Verdict?,
+	-- The person's own last word on the stage, while no move has spent it:
+	-- what a `confirm` run already holds from them (an `escalate` left
+	-- undecided, say), so it is never shown as the reviewer's.
+	decision: Verdict?,
 	-- What the engine could not do and left on the run, when the step it waits
 	-- for is one only a person can take.
 	attention: Attention?,

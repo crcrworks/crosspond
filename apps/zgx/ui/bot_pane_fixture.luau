@@ -212,21 +212,28 @@ tasks.decide = function(run: string, verdict: string, reason: string): any
 		local r = t.run
 		if r ~= nil and r.id == run then
 			local moved = table.clone(r)
-			moved.certification = {
+			-- (Now, taken here: `at` below is the fixture's own seeding time and
+			-- is declared further down, so reading it in this function would be
+			-- a global — `nil` — and a row written after a decision would crash
+			-- the detail on its timestamp.)
+			moved.decision = {
 				id = `{r.id}-person`,
 				verdict = verdict,
 				reason = reason,
 				judge = "person",
 				person = true,
-				at = at,
+				at = os.time(),
 			}
 			-- (The template's own transitions: `advance` off the proposal's stage
 			-- finishes the run, `loopBack` sends it back to the fix stage, and an
-			-- `escalate` leaves it where it is. A finished run closes its task,
-			-- as the host's own call does.)
+			-- `escalate` leaves it where it is — the person's word stays on the
+			-- run as theirs, and the moves are that stage's, so the section is
+			-- read again rather than kept as the one before the click. A
+			-- finished run closes its task, as the host's own call does.)
 			if verdict == "advance" then
 				moved.stage = r.terminal
 				moved.nextStages = {}
+				moved.decisions = { advance = false, loopBack = false, escalate = false }
 				moved.attention = nil
 				row.status = "done"
 				row.open = false
@@ -234,6 +241,7 @@ tasks.decide = function(run: string, verdict: string, reason: string): any
 			elseif verdict == "loopBack" then
 				moved.stage = "fix"
 				moved.nextStages = { "review" }
+				moved.decisions = { advance = false, loopBack = false, escalate = false }
 				moved.attention = nil
 			end
 			row.run = moved
@@ -563,7 +571,9 @@ tasks.seed("z1", {
 			mergeMode = "confirm",
 			terminal = "done",
 			nextStages = { "merge-proposal" },
+			decisions = { advance = false, loopBack = false, escalate = false },
 			certification = nil,
+			decision = nil,
 			attention = nil,
 			proposal = nil,
 		},
@@ -652,7 +662,8 @@ tasks.seed("z1", {
 			summary = "merge-proposal (ship)",
 			mergeMode = "confirm",
 			terminal = "done",
-			nextStages = { "done" },
+			nextStages = { "done", "fix" },
+			decisions = { advance = true, loopBack = true, escalate = true },
 			certification = {
 				id = "verdict-tk7",
 				verdict = "advance",
@@ -661,6 +672,7 @@ tasks.seed("z1", {
 				person = false,
 				at = at - 240,
 			},
+			decision = nil,
 			attention = {
 				stage = "merge-proposal",
 				reason = "the ship workflow is `confirm`: it moves into `done` on the person's word",
@@ -692,7 +704,8 @@ tasks.seed("z1", {
 			summary = "merge-proposal (ship)",
 			mergeMode = "confirm",
 			terminal = "done",
-			nextStages = { "done" },
+			nextStages = { "done", "fix" },
+			decisions = { advance = true, loopBack = true, escalate = true },
 			certification = {
 				id = "verdict-tk8",
 				verdict = "escalate",
@@ -701,6 +714,7 @@ tasks.seed("z1", {
 				person = false,
 				at = at - 300,
 			},
+			decision = nil,
 			attention = nil,
 			proposal = nil,
 		},
