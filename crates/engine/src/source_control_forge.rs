@@ -436,6 +436,50 @@ impl GitHubForge {
             number: None,
         })
     }
+
+    /// Merge the pull request the run published (issue #377).
+    ///
+    /// The address is the ledger's, not the checkout's: the URL a `publish-pr`
+    /// gate recorded is what was reviewed, so it is what the person's approval
+    /// merges. A run with no such row has nowhere to merge — `Unavailable`,
+    /// which `on_unavailable: skip` forgives, exactly as `post-review` does.
+    ///
+    /// The merge itself is idempotent (`GitHubCli::merge` reads first): a pull
+    /// request the person already merged on the forge is the receipt, not a
+    /// second merge, which is what lets this step coexist with issue #354's
+    /// settlement. A forge that refuses — a conflict above all — is `Failed`,
+    /// so the move into `done` is refused rather than recording a task as
+    /// finished on an unmerged pull request.
+    async fn merge_pull_request(
+        &self,
+        request: &PublishRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
+        let Some(url) = request.pull_request.as_deref() else {
+            return Err(PublishFailure::Unavailable(
+                "this run has no published pull request, so there is nothing to merge: the stage \
+                 that opens one declares `publish-pr` and runs it before this gate"
+                    .into(),
+            ));
+        };
+        let url = validated_pull_request_url(url).map_err(|error| {
+            format!("the run's pull request URL is not one `gh` merges: {error}")
+        })?;
+        let merged = self.resolver.github.merge(&url).await.map_err(|error| {
+            PublishFailure::Failed(format!(
+                "the pull request {url} was not merged: {error} — the run stays where it is \
+                 rather than recording a task as done on an unmerged pull request"
+            ))
+        })?;
+        Ok(PublishReceipt {
+            detail: if merged {
+                format!("merged {url}")
+            } else {
+                format!("{url} was already merged")
+            },
+            url,
+            number: None,
+        })
+    }
 }
 
 /// The GitHub repository a checkout publishes to, or why there is none.
@@ -584,6 +628,7 @@ impl ForgePublisher for GitHubForge {
             PublishStep::Issue => self.publish_issue(&request).await,
             PublishStep::PullRequest => self.publish_pull_request(&request).await,
             PublishStep::Review => self.post_review(&request).await,
+            PublishStep::Merge => self.merge_pull_request(&request).await,
         }
     }
 
@@ -644,6 +689,9 @@ mod tests {
         /// The `state` `gh pr view` answers for a pull request (issue #354):
         /// `MERGED` is the person's decision the settlement reads.
         pull_request_state: String,
+        /// What `gh pr merge` answers (issue #377): a refusal is a string for
+        /// its stderr, and a merge that landed is no error at all.
+        merge_failure: Option<String>,
     }
 
     impl Default for ScriptedForge {
@@ -655,6 +703,7 @@ mod tests {
                 remote_url: Some(GITHUB_REMOTE.into()),
                 issue_state: "open".into(),
                 pull_request_state: "OPEN".into(),
+                merge_failure: None,
             }
         }
             }
@@ -759,6 +808,21 @@ mod tests {
                 ("gh", ["pr", "view", url, "--json", "state"]) => {
                     assert!(url.starts_with("https://github.com/"), "{url}");
                     success(format!(r#"{{"state":"{}"}}"#, self.pull_request_state))
+                }
+                // The merge write (issue #377): a merge commit, named by the
+                // pull request's URL, refused in the forge's own words when the
+                // test says so (a conflict above all).
+                ("gh", ["pr", "merge", url, "--merge"]) => {
+                    assert_eq!(*url, PR);
+                    match &self.merge_failure {
+                        Some(stderr) => Ok(ProcessOutput {
+                            success: false,
+                            stdout: Vec::new(),
+                            stderr: stderr.as_bytes().to_vec(),
+                            stdout_truncated: false,
+                        }),
+                        None => success(b"merged pull request #7\n".to_vec()),
+                    }
                 }
                 // The adoption path's own look at the pull request it found.
                 ("gh", ["pr", "view", ..]) => success(b"{}".to_vec()),
@@ -1246,5 +1310,130 @@ mod tests {
             .await
             .expect_err("a forge that cannot read it says so");
         assert!(error.is_unavailable(), "{error}");
+    }
+
+    /// The merge step (issue #377): the pull request the ledger recorded is
+    /// merged with `gh pr merge`, and the receipt says so. The URL is the
+    /// ledger's, not the checkout's — what was reviewed is what is merged.
+    #[tokio::test]
+    async fn a_merge_pr_step_merges_the_pull_request_the_run_published() {
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let mut merge = request(PublishStep::Merge);
+        merge.stage = "merge-proposal".into();
+        merge.pull_request = Some(PR.into());
+        let receipt = forge
+            .publish(merge)
+            .await
+            .expect("the pull request is merged");
+        assert_eq!(receipt.url, PR);
+        assert!(receipt.detail.contains("merged"), "{}", receipt.detail);
+
+        let ran = runner.ran();
+        assert!(
+            ran.iter()
+                .any(|call| *call == format!("gh pr merge {PR} --merge")),
+            "the merge is what the step asks for: {ran:?}"
+        );
+    }
+
+    /// Idempotent at the forge (issue #377): a pull request the person already
+    /// merged on GitHub is the receipt, not a second merge — which is what lets
+    /// `merge-pr` coexist with the settlement of issue #354, where the run is
+    /// already finishing on that same fact.
+    #[tokio::test]
+    async fn a_merge_pr_step_leaves_a_pull_request_that_is_already_merged_alone() {
+        let runner = Arc::new(ScriptedForge {
+            pull_request_state: "MERGED".into(),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let mut merge = request(PublishStep::Merge);
+        merge.stage = "merge-proposal".into();
+        merge.pull_request = Some(PR.into());
+        let receipt = forge
+            .publish(merge)
+            .await
+            .expect("an already merged pull request is a receipt");
+        assert_eq!(receipt.url, PR);
+        assert!(
+            receipt.detail.contains("already merged"),
+            "{}",
+            receipt.detail
+        );
+
+        let ran = runner.ran();
+        assert!(
+            !ran.iter().any(|call| call.starts_with("gh pr merge")),
+            "nothing is merged a second time: {ran:?}"
+        );
+        assert!(
+            ran.iter().any(|call| call.starts_with("gh pr view")),
+            "the answer comes from the pull request: {ran:?}"
+        );
+    }
+
+    /// A merge the forge refuses is a refusal, not a silent success (issue
+    /// #377): a conflict (or a closed pull request, or a missing permission)
+    /// comes back with GitHub's own reason, and the move that asked for it is
+    /// refused with that reason rather than recording the task as done.
+    #[tokio::test]
+    async fn a_merge_the_forge_refuses_is_a_failure_with_its_reason() {
+        let runner = Arc::new(ScriptedForge {
+            merge_failure: Some(
+                "X Pull request #7 is not mergeable: the merge commit cannot be cleanly created."
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let mut merge = request(PublishStep::Merge);
+        merge.stage = "merge-proposal".into();
+        merge.pull_request = Some(PR.into());
+        let error = forge
+            .publish(merge)
+            .await
+            .expect_err("a refused merge is a refusal");
+        assert!(
+            !error.is_unavailable(),
+            "a refused merge is not a skip: {error}"
+        );
+        // The condition travels with the refusal — classified from GitHub's
+        // answer, never a line of its output — so the person knows what to fix
+        // before the gate can be tried again.
+        assert!(
+            error.reason().contains("merge conflict"),
+            "what stopped the merge: {error}"
+        );
+    }
+
+    /// A run that published no pull request has nothing to merge (issue #377):
+    /// `Unavailable`, which `on_unavailable: skip` forgives — the same rule
+    /// `post-review` keeps for a run with no pull request to review.
+    #[tokio::test]
+    async fn a_merge_pr_step_with_no_pull_request_has_nowhere_to_merge() {
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let mut merge = request(PublishStep::Merge);
+        merge.stage = "merge-proposal".into();
+        let error = forge
+            .publish(merge)
+            .await
+            .expect_err("there is nothing to merge");
+        assert!(error.is_unavailable(), "{error}");
+        assert!(
+            error.reason().contains("nothing to merge"),
+            "{}",
+            error.reason()
+        );
+        assert!(
+            runner.ran().is_empty(),
+            "the forge is never asked: {:?}",
+            runner.ran()
+        );
     }
 }

@@ -109,8 +109,9 @@ const ACT_ON_VERDICT_NOTE: &str = "The engine spends this verdict: `advance` mov
      recorded from the app (`RecordWorkflowVerdict`, `judge: \"person\"`) — you cannot record it from \
      here: the reviewer's pass certifies the work, it is not the finish, and a `loopBack` asks for \
      another round. Merging the pull request the run published is that word: the engine reads the \
-     merge off the forge, records their verdict and takes the last step, so when they tell you to \
-     merge, do it and read the run back instead of asking them to confirm the same thing twice.";
+     merge off the forge, records their verdict and takes the last step — and the same gate merges \
+     the pull request when they approve the proposal (`merge-pr`), so never run `gh pr merge` \
+     yourself: read the run back instead of asking them to confirm the same thing twice.";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
