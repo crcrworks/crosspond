@@ -400,30 +400,8 @@ async fn rig_verdict(rig: &Rig, run: &str, verdict: &str, reason: &str) -> Value
 
 /// The walk itself: start, freeze, implement, review, two fix rounds, the merge
 /// proposal, done — with a restart in the middle of the second fix round.
-#[test]
-fn a_task_walks_the_development_workflow_across_a_restart() {
-    // Two engine boots, their rigs and every JSON value the walk builds live in
-    // this test's future, and a debug build keeps all of them in the state
-    // machine: on the default 2 MiB test-thread stack the poll aborts inside the
-    // first tool call (SIGABRT, no failing assertion). `Runtime::block_on` polls
-    // the future on the calling thread, so the walk gets a thread sized for it.
-    std::thread::Builder::new()
-        .name("workflow-walk".into())
-        .stack_size(32 << 20)
-        .spawn(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("runtime")
-                .block_on(walks_the_development_workflow_across_a_restart());
-        })
-        .expect("thread")
-        .join()
-        .expect("the walk");
-}
-
-async fn walks_the_development_workflow_across_a_restart() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_walks_the_development_workflow_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let (chat_id, run_id);
@@ -2266,29 +2244,8 @@ contracts:
 const ARENA_SKILL: &str = "# Arena\n\nDraft (`draft`), argue it out (`duel`), have it judged (`judge`), \
      and ship the winner (`shipped`). Two duels, no more: if the judges still disagree, ask the person.\n";
 
-#[test]
-fn a_bot_written_yaml_workflow_runs_end_to_end() {
-    // The walk is one long future (two fan-out children, five moves, the
-    // judgment), and a debug build keeps every local in its state machine: on
-    // the default 2 MiB test-thread stack the poll aborts inside the fan-out
-    // (SIGABRT, no failing assertion). Same thread sizing as the bundled walk.
-    std::thread::Builder::new()
-        .name("arena-walk".into())
-        .stack_size(32 << 20)
-        .spawn(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("runtime")
-                .block_on(an_arena_walks_the_yaml_workflow());
-        })
-        .expect("thread")
-        .join()
-        .expect("the walk");
-}
-
-async fn an_arena_walks_the_yaml_workflow() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_written_yaml_workflow_runs_end_to_end() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
