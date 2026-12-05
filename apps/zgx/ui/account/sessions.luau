@@ -78,7 +78,8 @@ export type Chat = {
 	-- Its harness's own id for the conversation (a Codex thread's).
 	harness_session: string?,
 	-- Its subagents streaming now (the sidebar's pill), and its side chats:
-	-- how many, and how many are working.
+	-- how many, and how many are working — those under them too, as a review
+	-- thread works under the implement thread that started it (issue #351).
 	running_subagents: number?,
 	side_chats: number?,
 	working_side_chats: number?,

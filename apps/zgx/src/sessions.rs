@@ -212,6 +212,9 @@ struct RowWith {
     /// count on the chat row): the numeral a sidebar row shows.
     unread: u32,
     side_chats: usize,
+    /// How many of its side chats are under way: those under those too, as
+    /// a review thread is made under the implement thread that started it
+    /// (issue #351).
     working_side_chats: u32,
     known_project: bool,
     agent_icon: Option<String>,
@@ -501,7 +504,7 @@ fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
 }
 
 /// A parent's side chats: their ids in the list's order, their rows newest
-/// first, and how many are under way.
+/// first, and how many of them are under way.
 struct Kids {
     ids: Vec<String>,
     value: Value,
@@ -600,7 +603,11 @@ impl Layout {
                     layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0 });
                     layout.kids.len() - 1
                 });
-                layout.kids[i].ids.push(id.to_owned());
+                // (A list naming a chat twice shows it once: its parent's
+                // row counts chats, not entries.)
+                if !layout.kids[i].ids.iter().any(|kid| kid.as_str() == id) {
+                    layout.kids[i].ids.push(id.to_owned());
+                }
             }
             layout.place.insert(id.to_owned(), place);
         }
@@ -608,7 +615,8 @@ impl Layout {
             kids.sort(rows);
         }
         layout.children = layout.children_value();
-        let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
+        let counts =
+            |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.working_below(id)));
         // Archived, the most recently moved first (Settings → Archived), by
         // when each moved as its row was last built.
         // (Each entry by its own place: a list naming a chat twice, which
@@ -639,6 +647,25 @@ impl Layout {
         layout.chats = Value::List(layout.top.clone().into());
         layout.archived = Value::List(layout.gone.clone().into());
         layout
+    }
+
+    /// How many of `id`'s side chats are under way, those under them too: a
+    /// review thread made under an implement thread counts for the chat the
+    /// work came from, whose row shows the count (issue #351). Each chat at
+    /// most once, so a cycle in the parents ends and counts nothing twice.
+    fn working_below(&self, id: &str) -> u32 {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut frontier: Vec<&str> = vec![id];
+        let mut working = 0;
+        while let Some(parent) = frontier.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            let Some(&i) = self.parent_at.get(parent) else { continue };
+            working += self.kids[i].working;
+            frontier.extend(self.kids[i].ids.iter().map(String::as_str));
+        }
+        working
     }
 
     fn children_value(&self) -> Value {
@@ -1981,18 +2008,34 @@ impl Sessions {
             layout.kids[i].sort(&rows);
             dirty.insert(parent.clone());
         }
+        // The chats above them count what moved too (a row counts the chats
+        // under the chats under it, issue #351): each ancestor is built
+        // again, and each looked at once, so a cycle in the parents ends.
+        let mut above: Vec<String> = parents.clone();
+        let mut walked: HashSet<String> = parents.iter().cloned().collect();
+        while let Some(id) = above.pop() {
+            let Some(Place::Child(parent)) = layout.place.get(&id) else { continue };
+            if !walked.insert(parent.clone()) {
+                continue;
+            }
+            dirty.insert(parent.clone());
+            above.push(parent.clone());
+        }
         if !parents.is_empty() {
             layout.children = layout.children_value();
         }
         let (mut top, mut gone) = (false, false);
         for id in &dirty {
+            // (Counted before its list is borrowed: the side chats under it,
+            // and how many are under way, those under those too.)
+            let (side_chats, working) =
+                layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.working_below(id)));
             let (list, pos, changed) = match layout.place.get(id) {
                 Some(Place::Top) => (&mut layout.top, layout.top_at[id], &mut top),
                 Some(Place::Gone) => (&mut layout.gone, layout.gone_at[id], &mut gone),
                 _ => continue,
             };
             let Some(c) = entry(id, &mut index) else { continue };
-            let (side_chats, working) = layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
             let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working);
             if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
                 list[pos] = value;
@@ -3119,6 +3162,82 @@ mod tests {
         // (Nothing said in it yet — no `lastMessageAt`: the chat a bot's `+`
         // opens rather than making another empty one, issue #212.)
         assert!(p.field("empty").is_some_and(zgx_script::Value::truthy));
+    }
+
+    /// A chat under a chat under another counts where the work came from: the
+    /// review thread a workflow run starts is made under the implement
+    /// thread, and the chat the run came from counts it while it works,
+    /// clearing it as it settles — built whole, then kept a change at a time
+    /// (issue #351).
+    #[test]
+    fn a_grandchild_working_counts_for_the_chat_above_it() {
+        let now = super::now_seconds();
+        let at = |ago: i64| super::rfc3339(now - ago);
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": at(100), "config": { "harness": "claude-code" } },
+            { "id": "impl", "parentChatId": "p", "deviceId": "d", "createdAt": at(90), "lastMessageAt": at(60),
+              "botChatKind": "thread", "config": { "harness": "claude-code" } },
+            { "id": "review", "parentChatId": "impl", "deviceId": "d", "createdAt": at(50), "lastMessageAt": at(5),
+              "botChatKind": "thread", "config": { "harness": "claude-code" } },
+        ]));
+        // The implement thread is done; the review thread it started works.
+        s.set_live(json!([
+            { "chatId": "impl", "deviceId": "d", "status": "idle", "updatedAt": at(60) },
+            { "chatId": "review", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+        ]));
+        let count = |s: &super::Sessions| {
+            let v = s.value();
+            chat(&v, "p").field("working_side_chats").and_then(|n| n.as_f64())
+        };
+        assert_eq!(count(&s), Some(1.));
+        // (The lists kept: the review thread's own live row settles.)
+        let mut live = s.live.borrow().clone();
+        let settled = json!({ "chatId": "review", "deviceId": "d", "status": "idle", "updatedAt": at(2) });
+        let rows = live.as_array_mut().expect("the live rows");
+        let row = rows.iter().position(|r| r["chatId"] == "review").expect("its live row");
+        rows[row] = settled.clone();
+        let changes = lists::Changes { changed: vec![settled], removed: vec![], reordered: false };
+        s.heard_list(super::Slot::Live, &lists::Frame::for_tests(&live, Some(&changes), "chatId"));
+        assert_eq!(count(&s), Some(0.));
+    }
+
+    /// A chat named twice under its parent counts once, and chats under each
+    /// other end the walk: no double count, no loop (issue #351).
+    #[test]
+    fn a_chat_named_twice_or_under_itself_counts_once() {
+        let now = super::now_seconds();
+        let at = |ago: i64| super::rfc3339(now - ago);
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": at(100) },
+            // (A frame built by hand can name a chat twice.)
+            { "id": "a", "parentChatId": "p", "deviceId": "d", "createdAt": at(90) },
+            { "id": "a", "parentChatId": "p", "deviceId": "d", "createdAt": at(90) },
+            { "id": "b", "parentChatId": "a", "deviceId": "d", "createdAt": at(80) },
+            // (Under each other: a cycle in the parents.)
+            { "id": "c", "parentChatId": "d", "deviceId": "d", "createdAt": at(70) },
+            { "id": "d", "parentChatId": "c", "deviceId": "d", "createdAt": at(60) },
+        ]));
+        s.set_live(json!([
+            { "chatId": "a", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+            { "chatId": "b", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+            { "chatId": "c", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+        ]));
+        let v = s.value();
+        // a, and b under it: each one, though the list names a twice.
+        assert_eq!(chat(&v, "p").field("side_chats").and_then(|n| n.as_f64()), Some(1.));
+        assert_eq!(chat(&v, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(2.));
+        // (A change to a chat under the cycle builds again and ends.)
+        let mut live = s.live.borrow().clone();
+        let moved = json!({ "chatId": "c", "deviceId": "d", "status": "idle", "updatedAt": at(1) });
+        let rows = live.as_array_mut().expect("the live rows");
+        let row = rows.iter().position(|r| r["chatId"] == "c").expect("its live row");
+        rows[row] = moved.clone();
+        let changes = lists::Changes { changed: vec![moved], removed: vec![], reordered: false };
+        s.heard_list(super::Slot::Live, &lists::Frame::for_tests(&live, Some(&changes), "chatId"));
+        let v = s.value();
+        assert_eq!(chat(&v, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(2.));
     }
 
     #[test]
