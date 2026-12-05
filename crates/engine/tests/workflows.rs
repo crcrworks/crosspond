@@ -1173,6 +1173,15 @@ fn review_tools(rig: &Rig, chat: &str, run_id: &str) -> Tools {
 async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    // The conversation turn that asks for the task: the task's `parentTurnId`
+    // is this message, and that is where its threads' chips stand (issue #352).
+    let asking = "m-ask-352";
+    rig.core
+        .doc_host
+        .open(&chat)
+        .expect("the conversation")
+        .write_user_message(asking, "fix the parser, please", 0)
+        .expect("the prompt");
     // A task walks the workflow in the thread it starts: the run's chat is
     // that thread, a child of the conversation — so the reviewer it opens is
     // a thread of a thread.
@@ -1233,6 +1242,24 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     assert_eq!(row.subbot_id, None);
     assert!(row.sent_at.is_some(), "born sent: the brief went out itself");
     assert!(!row.message_id.is_empty());
+    // Where its chip stands (issue #352): the conversation turn that started
+    // the task — not the implementer chat's own turn, which no message of the
+    // conversation's transcript holds, so no chip could be drawn there.
+    let task = rig
+        .core
+        .doc_host
+        .tasks()
+        .expect("the task ledger")
+        .get(&task_id)
+        .expect("the task");
+    assert_eq!(task.parent_chat_id, chat);
+    assert_eq!(task.parent_turn_id.as_deref(), Some(asking));
+    assert_eq!(row.chip_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.chip_turn_id.as_deref(), Some(asking));
+    assert_ne!(
+        row.chip_turn_id, Some(row.parent_turn_id.clone()),
+        "the chip's turn is the conversation's, not the implementer chat's"
+    );
     assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Cancelled);
     assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Failed);
     let first_message = row.message_id.clone();
@@ -1325,6 +1352,10 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         .expect("the reviewer is still a first-class thread");
     assert_ne!(row.message_id, first_message, "the new round's brief");
     assert!(row.created_at >= first_created);
+    // (The new round's chip stands where the row's did: the task's starting
+    // turn has not moved.)
+    assert_eq!(row.chip_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.chip_turn_id.as_deref(), Some(asking));
     // No second row was written for the same chat.
     assert_eq!(
         threads

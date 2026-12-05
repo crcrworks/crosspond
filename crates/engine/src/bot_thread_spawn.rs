@@ -94,6 +94,8 @@ pub(crate) fn spawn_thread(
         bot_id: bot.id.clone(),
         parent_chat_id: parent_chat_id.to_string(),
         parent_turn_id,
+        chip_chat_id: None,
+        chip_turn_id: None,
         child_chat_id,
         device_id: parent.device_id.clone(),
         title,

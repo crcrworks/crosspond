@@ -1075,6 +1075,19 @@ impl EngineRpc {
         Ok(true)
     }
 
+    /// Where the transcript draws a run's threads' chips (issue #352): the
+    /// conversation turn that started the task, which is where the person
+    /// reads the work being handed out. A thread is parented to the chat that
+    /// did the work — the implement → review edge (ADR 0062) — and that chat's
+    /// turn is no message of the conversation's transcript, so the row carries
+    /// the anchor beside its parent. A run walking a chat with no task of its
+    /// own (`chat:<id>`) has no such turn: its threads keep the spawn's place.
+    fn chip_anchor(&self, run: &WorkflowRun) -> Option<(String, String)> {
+        let task = self.doc_host.tasks()?.get(&run.task_id)?;
+        let turn = task.parent_turn_id.clone()?;
+        Some((task.parent_chat_id.clone(), turn))
+    }
+
     /// Write the review thread into the same first-class ledger a spawned
     /// thread lives in (issue #340): the row `ListBotThreads` answers with
     /// and the task's thread list joins, parented to the chat that did the
@@ -1115,11 +1128,14 @@ impl EngineRpc {
                 name: space.display_name().to_string(),
                 path: run.cwd.clone().or_else(|| parent.cwd.clone()),
             });
+        let anchor = self.chip_anchor(run);
         let thread = threads.insert(BotThread {
             thread_id: crate::new_id(),
             bot_id: bot.id.clone(),
             parent_chat_id: parent.id.clone(),
             parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent.id),
+            chip_chat_id: anchor.as_ref().map(|(chat, _)| chat.clone()),
+            chip_turn_id: anchor.map(|(_, turn)| turn),
             child_chat_id: review_chat_id.to_string(),
             device_id: parent.device_id.clone(),
             title: self.review_title(run),
@@ -1203,11 +1219,16 @@ impl EngineRpc {
         };
         let brief = self.review_brief(run);
         let turn = crate::delegation::current_turn(&self.doc_host, &row.parent_chat_id);
+        let anchor = self.chip_anchor(run);
         let now = Utc::now();
         threads.update_thread(&row.thread_id, |thread| {
             thread.status = BotThreadStatus::Queued;
             thread.message_id = message_id.to_string();
             thread.parent_turn_id = turn;
+            // (The new round's chip stands where the row's does: the task's
+            // starting turn has not moved.)
+            thread.chip_chat_id = anchor.as_ref().map(|(chat, _)| chat.clone());
+            thread.chip_turn_id = anchor.map(|(_, turn)| turn);
             thread.title = title;
             thread.brief = brief;
             thread.sent_at = Some(now);

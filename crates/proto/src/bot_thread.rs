@@ -88,6 +88,16 @@ pub struct BotThread {
     /// The turn of the bot's conversation that started this one: a cohort is
     /// what one turn delegated, and results of one cohort come back together.
     pub parent_turn_id: String,
+    /// Where the transcript draws this thread's chip, when that is not the
+    /// turn above (issue #352): a run's reviewer is parented to the chat that
+    /// did the work — the implement → review edge (ADR 0062) — while the chip
+    /// belongs to the conversation turn that started the task and handed the
+    /// stage out. Absent (every spawned thread) reads as `parent_chat_id` and
+    /// `parent_turn_id`, the chip's place being the spawn's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_turn_id: Option<String>,
     /// The child chat — this thread.
     pub child_chat_id: String,
     /// The device the child runs on (the bot's, unless the child moved).
@@ -283,6 +293,8 @@ mod tests {
             bot_id: "ada".into(),
             parent_chat_id: "ada-chat".into(),
             parent_turn_id: "turn-1".into(),
+            chip_chat_id: None,
+            chip_turn_id: None,
             child_chat_id: "child-1".into(),
             device_id: "dev".into(),
             title: "the failing test".into(),

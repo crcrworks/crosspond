@@ -391,7 +391,12 @@ to the bot, not to the person it answered: a turn's handing out is drawn on
 the reply's own foot (`answers` names the entry the reply answers), never on
 the prompt, the wake or the mail that opened the turn — and a bot that wrote
 twice in one turn keeps them under its first reply. A thread whose turn has
-no reply in the transcript has none.
+no reply in the transcript has none. A run's reviewer is the one thread whose
+row names a turn that is not its parent's (ADR 0065): it is parented to the
+chat that did the work — the implement → review edge — and its
+`chipChatId`/`chipTurnId` put the chip on the conversation turn that started
+the task and handed the stage out, so a review opened by the engine shows in
+the bot's own transcript as any thread the bot started does.
 
 ### A bot's conversation owns the right sidebar (ADR 0016)
 In a bot's context — its own conversation, or a thread it started, both rows
