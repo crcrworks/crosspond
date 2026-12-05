@@ -348,6 +348,16 @@ verdict alone — read the mode from `workflow_skill` rather than assuming this
 one, and never claim the run is done in either mode without what the mode names
 being on the run.
 
+**Merging the pull request is that word already given** (ADR 0065). When the
+person tells you to merge, or merges it themselves, the merge *is* their
+decision: the engine reads the pull request this run published, records their
+verdict on it, and takes the last step — you do not ask them a second time
+whether the task may be closed. So merge as they asked, say what you merged, and
+read the run back with `workflow_state`; it is in `done` when the forge says the
+merge landed, and until then it is still waiting on them. What you merge is what
+they approved: never take their "merge it" for the proposal they have not read,
+and never merge a `loopBack` decision's run — that answer is theirs too.
+
 `done` is terminal: the engine refuses any further advance, and the run stays as
 the record of how the task went — every artifact it handed over, every verdict
 it was given, and the person's word that ended it.
@@ -387,8 +397,10 @@ it was given, and the person's word that ended it.
   `mergeMode: confirm` (the default): the refusal names the stage it wants a
   person verdict for, and only the person's `advance` allows the move — their
   `loopBack` asks for another round, and their `escalate` keeps the run where it
-  is. A `mergeMode: auto` template finishes on the reviewer's verdict, as every
-  run did before the mode was declared.
+  is. Merging the pull request the run published is that word: the engine reads
+  it off the forge, records their verdict and takes the step, so nothing asks
+  them to say it twice (ADR 0065). A `mergeMode: auto` template finishes on the
+  reviewer's verdict, as every run did before the mode was declared.
 - A verdict may carry `scores` — one row per acceptance criterion, each with the
   `criterion`, a `pass` or a 0-100 `score`, and a `note` — and a child report may
   carry a `status` (`pass`/`issues`/`blocked`) and `findings`. They are the

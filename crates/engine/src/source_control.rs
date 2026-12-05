@@ -452,6 +452,64 @@ impl GitHubCli {
             .map_err(|_| ChangeRequestError::Decode)
     }
 
+    /// Whether a pull request has been merged (issue #354): one field of one
+    /// pull request, asked of `gh pr view`.
+    ///
+    /// Deliberately not [`Self::detail`]: the full read follows the pull
+    /// request into its checks, its review threads and the viewer's identity,
+    /// which is four more calls a workflow's `confirm` gate has no use for — and
+    /// that read is paid every time anybody looks at a run waiting on the
+    /// person. This is the question the gate asks, cached like every other read
+    /// (`refresh: false`, GitHub's answer reused for five minutes) because a
+    /// merge is not something to race a person over.
+    pub async fn merged(
+        &self,
+        url: &str,
+        refresh: bool,
+    ) -> Result<bool, ChangeRequestError> {
+        let url = validated_pull_request_url(url)?;
+        let github = self.clone();
+        let key = format!("merged:{url}");
+        let value = self
+            .cached_pr_request(key, refresh, async move {
+                github.fetch_state(&url).await
+            })
+            .await?;
+        Ok(value
+            .as_str()
+            .is_some_and(|state| state.eq_ignore_ascii_case("merged")))
+    }
+
+    /// The `state` `gh pr view` reports for one pull request.
+    async fn fetch_state(&self, url: &str) -> Result<serde_json::Value, ChangeRequestError> {
+        let output = self
+            .runner
+            .run(ProcessRequest {
+                args: vec![
+                    "pr".into(),
+                    "view".into(),
+                    url.to_string(),
+                    "--json".into(),
+                    "state".into(),
+                ],
+                ..github_request()
+            })
+            .await
+            .map_err(classify_run_error)?;
+        if !output.success {
+            return Err(classify_github_failure(&output.stderr));
+        }
+        if output.stdout_truncated {
+            return Err(ChangeRequestError::Decode);
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
+        value
+            .get("state")
+            .cloned()
+            .ok_or(ChangeRequestError::Decode)
+    }
+
     pub async fn diff(&self, url: &str, refresh: bool) -> Result<String, ChangeRequestError> {
         serde_json::from_value(self.detail_request(url, true, refresh, None, None).await?)
             .map_err(|_| ChangeRequestError::Decode)

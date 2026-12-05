@@ -1094,6 +1094,25 @@ person.
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.
+- **Merging the pull request is that word already given** (ADR 0065, issue
+  #354). `WorkflowStore::person_merge_pending` answers with the pull request a
+  `confirm` run's last gate is waiting on — a `confirm` template at the stage
+  whose declared `advance` ends it, every other condition of that move met, no
+  person verdict unspent (their `loopBack` is an answer of its own and is never
+  overwritten), and the URL the run published at its `publish-pr` gate — and
+  `EngineRpc::settle_merged_pull_request` asks the forge whether it was merged
+  (`ForgePublisher::pull_request_merged`, `GitHubForge` reading the pull
+  request's `state` with one `gh pr view`, cached like every other read).
+  Merged: the engine records the person's `advance` itself (`judge: "person"`,
+  no thread) and drives the template's declared last step once. Not merged, or
+  unreadable (the trait's default is `Unavailable`): nothing is written, and the
+  run keeps waiting for the person.
+  The check runs where the wait is noticed — `GetWorkflowState`, and an
+  `AdvanceWorkflow` whose preview refuses the last move — so a merge that
+  landed while nothing was running settles on the next read rather than needing
+  a poller. The task follows the run (ADR 0064, #339): the settlement's move is
+  the ordinary one, and the settlement reconciles the task on the run it ends
+  as well, so a merged run leaves its task `done` rather than `inProgress`.
 - **The engine takes the declared transition** (ADR 0060, issue #301). The
   template declares `transitions: [{from, on, to, edge?}]` with three triggers —
   `deliverables` (the stage handed over everything its contract produces),
