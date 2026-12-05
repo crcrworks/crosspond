@@ -34,6 +34,12 @@ pub(super) struct CreateThreadArgs {
     /// the thread then runs in that checkout instead of the bot's home. The
     /// engine refuses a project the bot is not linked to, by name.
     project: Option<String>,
+    /// An existing worktree of that project to work in, instead of cutting a
+    /// fresh `zeron/<name>` one (issue #357): the `cwd` a chat on the same
+    /// work reported (`get_chat`), so a follow-up continues on the branch that
+    /// exists rather than in a second checkout. The engine verifies it against
+    /// the repository's own worktree list and refuses by name.
+    worktree: Option<String>,
     /// One of the account's other computers (`list_devices`), when the work has
     /// to run there (issue #90): the thread is hosted by that device, so its
     /// engine runs the brief and its worktree is made there, while the result
@@ -110,6 +116,7 @@ impl Tools {
                     "brief": brief,
                     "title": args.title,
                     "project": args.project,
+                    "worktree": args.worktree,
                     "device": args.device,
                     "subbot": args.subbot,
                     "model": args.model,

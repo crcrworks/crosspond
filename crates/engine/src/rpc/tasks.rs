@@ -31,7 +31,7 @@ use super::EngineRpc;
 
 impl EngineRpc {
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
-    /// project?, subbot?}` → `{task, thread, run}`.
+    /// project?, worktree?, subbot?}` → `{task, thread, run}`.
     ///
     /// Starts one thread with the brief and writes the task that holds it, in
     /// one call: a task without its thread is a note, and a thread without its
@@ -41,6 +41,12 @@ impl EngineRpc {
     /// its first moment. A workflow this bot does not offer — its own
     /// `workflows/*.yaml` or the bundled one (ADR 0030) — and a workflow task
     /// with no criteria, are refused before any work exists.
+    ///
+    /// `worktree` names an existing checkout of the project the task's thread
+    /// should work in — a follow-up on the branch an earlier task left — rather
+    /// than cutting a fresh one (issue #357). It is verified against the
+    /// repository's own worktree list by [`super::bot_threads`], the same gate
+    /// `SpawnBotThread` uses.
     pub(super) async fn start_task(
         &self,
         params: serde_json::Value,
@@ -58,6 +64,12 @@ impl EngineRpc {
             criteria: Option<Vec<String>>,
             #[serde(default)]
             project: Option<String>,
+            /// An existing worktree of that project to work in instead of a
+            /// fresh `zeron/<name>` one (issue #357): the checkout an earlier
+            /// thread of this work ended up in. Verified against the
+            /// repository's own worktree list.
+            #[serde(default)]
+            worktree: Option<String>,
             // Gone with issue #243 (`SpawnBotThread` takes no model either): a
             // caller that still names one is refused, not quietly overridden.
             #[serde(default)]
@@ -147,6 +159,10 @@ impl EngineRpc {
                 // The role's subbot, when the workflow's entry stage names one
                 // this bot fills; the bot's own worker otherwise.
                 implements.map(|subbot| subbot.id),
+                // An existing worktree the caller named (issue #357): a
+                // follow-up task on the work already in progress, rather than
+                // a second checkout of the same branch.
+                p.worktree,
             )
             .await?;
         // The machine layer, when the task walks a workflow: one run, whose task
