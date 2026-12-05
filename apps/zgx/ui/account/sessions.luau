@@ -23,6 +23,9 @@
 --                          that went nowhere each with why (the bots' answers
 --                          arrive in the chat as `bot` rows)
 --   sessions.children(id)  a chat's side chats, newest first (tracked)
+--   sessions.descendants(id)  every chat below it, all levels deep (a
+--                          workflow's review thread is under the implement
+--                          thread, issue #374), each once, a cycle ended
 --   sessions.archive(id), sessions.unarchive(id)
 --   sessions.rename(id, title)  what the chat is called, everywhere; an
 --                          emptied title is no name at all, so the chat takes
@@ -330,6 +333,35 @@ function M.children(id: string?): { Child }
 		return {}
 	end
 	return (M.now:get().children or {})[id] or {}
+end
+
+-- Everything below `id`, at every level, each chat once and in the order the
+-- lists hold them (a parent before its children, siblings as their list has
+-- them). The host's `children` is one level (src/sessions.rs: a chat under its
+-- own `parentChatId`), and a workflow's review thread is a grandchild of the
+-- conversation it belongs to -- a thread under the implement thread that did
+-- the work, `crates/engine/src/rpc/workflows.rs`'s `open_review` (issue #374).
+-- A list naming a chat twice shows it once, and a cycle in the parents ends the
+-- walk: nothing is visited twice, so the tray cannot loop or double-count.
+function M.descendants(id: string?): { Child }
+	if id == nil then
+		return {}
+	end
+	local lists = M.now:get().children or {}
+	local out: { Child } = {}
+	local seen: { [string]: boolean } = { [id] = true }
+	local frontier = { id }
+	while #frontier > 0 do
+		local parent = table.remove(frontier, 1) :: string
+		for _, c in lists[parent] or {} do
+			if not seen[c.id] then
+				seen[c.id] = true
+				table.insert(out, c)
+				table.insert(frontier, c.id)
+			end
+		end
+	end
+	return out
 end
 
 -- What a chat runs on, in words: its agent, and its device where that isn't

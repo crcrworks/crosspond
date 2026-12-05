@@ -138,9 +138,11 @@ local CHILD = "chat:"
 -- there. Each task's id is the subagent's doc (`ref`). With the chat
 -- (`session`), its child chats a Crosspond chat started (`child_kind`, a
 -- subagent's or a side chat's, made through Crosspond's tools) are among them,
--- listed as a subagent is; those the person started aren't. A child chat's
--- says what it runs on and, when that's another device than the chat's own,
--- where; what it asks the person, answered on its row; and can be stopped.
+-- listed as a subagent is — at every level below it, not only its own children:
+-- a workflow's review thread is made under the implement thread that did the
+-- work (issue #374). Those the person started aren't, at any level. A child
+-- chat's says what it runs on and, when that's another device than the chat's
+-- own, where; what it asks the person, answered on its row; and can be stopped.
 -- A child whose row has no status yet (a bot's thread the supervisor has not
 -- sent the brief of, or whose device stopped reporting) counts as running
 -- while the thread itself is open (`BotThreads.is_open`): the row lags the
@@ -191,7 +193,10 @@ function M.tasks(session: string?): { any }
 	end
 	-- (Oldest first, as subagents are spawned; at work, running; else how
 	-- it ended, a chat at rest done.)
-	local children = table.clone(sessions.children(session))
+	-- (Every level below the chat, not only its own children: a workflow's
+	-- review thread is made under the implement thread that did the work
+	-- (issue #374), and a thread nobody lists is work that looks absent.)
+	local children = table.clone(sessions.descendants(session))
 	table.sort(children, function(a: any, b: any): boolean
 		return (a.created or 0) < (b.created or 0)
 	end)
@@ -256,7 +261,7 @@ end
 function M.open_task(session: string, ref: string)
 	if string.sub(ref, 1, #CHILD) == CHILD then
 		local id = string.sub(ref, #CHILD + 1)
-		for _, c in sessions.children(session) do
+		for _, c in sessions.descendants(session) do
 			if c.id == id then
 				M.open(session, { kind = "side_chat", id = c.id, title = c.title })
 				return
