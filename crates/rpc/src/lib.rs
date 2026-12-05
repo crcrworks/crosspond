@@ -534,7 +534,8 @@ pub mod methods {
     pub const START_WORKFLOW: &str = "StartWorkflow";
     /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when the task
     /// has none): the stage a task is in, its loop counts, whether a loop's
-    /// documented limit is reached, and the frozen criteria. How a sidepane
+    /// documented limit is reached, the frozen criteria and the forge writes the
+    /// engine made (`publications`). How a sidepane
     /// reads "this task is in review" without a stream.
     pub const GET_WORKFLOW_STATE: &str = "GetWorkflowState";
     /// `AdvanceWorkflow {run? | task?, stage, edge?, note?}` → the run: record a
@@ -542,6 +543,17 @@ pub mod methods {
     /// declares, a run that has not finished, a stage it is not already in — and
     /// counts the named loop edge up, monotonically. The bot decides where to
     /// go; the engine only remembers it went there.
+    ///
+    /// The stage being left may also declare forge steps (`publishes`, ADR 0061,
+    /// issue #292): the engine runs them here — after the move's own checks and
+    /// before the move lands — and records each result in the run's
+    /// `publications`, so a refused forge write refuses the move and a retried
+    /// one adopts what is already there instead of writing twice (a push comes
+    /// first, so a fix round's commits are on the pull request before the next
+    /// review). A run with nowhere to publish to — no checkout, not a
+    /// repository, a remote that is not GitHub — is the one refusal the template
+    /// can forgive: the step's `on_unavailable` (`skip` when omitted) decides
+    /// between recording the omission and refusing the move.
     pub const ADVANCE_WORKFLOW: &str = "AdvanceWorkflow";
     /// `SetWorkflowCriteria {run? | task?, criteria}` → the run: freeze the
     /// acceptance criteria. Accepted once (a run started without them), then

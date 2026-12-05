@@ -107,6 +107,7 @@ mod transcript_history;
 mod update_trial;
 pub mod uploads;
 pub mod voice;
+pub mod workflow_publish;
 pub mod workflows;
 pub mod workspace_files;
 pub mod workspace_host;
@@ -133,6 +134,7 @@ pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
+pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
@@ -283,6 +285,10 @@ pub struct EngineCore {
     /// Exclusive data-dir lock — held for the engine's lifetime (single-instance).
     /// This process's agents, recorded in the data dir so that whatever
     /// a killed engine leaves running is ended by the next one.
+    /// The forge workflow publish steps write to (issue #292). Unset until a
+    /// caller substitutes one (a test's scripted forge); the RPC service then
+    /// keeps the engine's own `gh`.
+    forge: std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>,
     _agent_ledger: zeron_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
@@ -767,6 +773,7 @@ impl EngineCore {
             updater_wake: std::sync::Mutex::new(None),
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
+            forge: std::sync::Mutex::new(None),
             _agent_ledger: agent_ledger,
             _instance_lock: lock,
         })
@@ -790,6 +797,23 @@ impl EngineCore {
                 && commands.running() == 0
                 && !doc_host.as_ref().is_some_and(DocHost::has_waiting_commands)
         })
+    }
+
+    /// Substitute the forge a workflow's declared publish steps write to
+    /// (issue #292): a scripted one in the tests, so `--test workflows` walks
+    /// the whole gate without a network. Unset means the engine's own `gh`.
+    pub fn set_forge(&self, forge: Arc<dyn ForgePublisher>) {
+        *self
+            .forge
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(forge);
+    }
+
+    fn forge(&self) -> Option<Arc<dyn ForgePublisher>> {
+        self.forge
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Attach the auth service (before building the RPC service / relays).
@@ -944,6 +968,9 @@ impl EngineCore {
         }
         if let Some(broker) = self.credentials() {
             rpc = rpc.with_credentials(broker);
+        }
+        if let Some(forge) = self.forge() {
+            rpc = rpc.with_forge(forge);
         }
         Arc::new(rpc)
     }

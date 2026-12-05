@@ -1007,6 +1007,9 @@ pub struct EngineRpc {
     previews: Option<zeron_preview::PreviewService>,
     change_requests: CheckoutChangeRequests,
     github: GitHubCli,
+    /// The forge a workflow's declared publish steps write to (issue #292):
+    /// the real `gh` by default, and a scripted one in the tests.
+    forge: std::sync::Arc<dyn crate::ForgePublisher>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1059,6 +1062,8 @@ impl EngineRpc {
             build: Some(crate::build_id().to_owned()),
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
+        let forge: std::sync::Arc<dyn crate::ForgePublisher> =
+            std::sync::Arc::new(crate::source_control::GitHubForge::new());
         Self {
             voice: sessions.voice_manager(),
             sessions,
@@ -1074,6 +1079,7 @@ impl EngineRpc {
             previews: None,
             change_requests,
             github,
+            forge,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1122,6 +1128,13 @@ impl EngineRpc {
         remote_terminals: crate::remote_terminals::RemoteTerminals,
     ) -> Self {
         self.remote_terminals = remote_terminals;
+        self
+    }
+
+    /// Attach the forge the workflow's publish steps write to (issue #292):
+    /// the engine's real `gh` unless a caller substitutes one.
+    pub fn with_forge(mut self, forge: std::sync::Arc<dyn crate::ForgePublisher>) -> Self {
+        self.forge = forge;
         self
     }
 
@@ -4993,19 +5006,31 @@ impl RpcService for EngineRpc {
             methods::CLOSE_COMMITMENT => self.close_commitment(params),
             methods::START_WORKFLOW => self.start_workflow(params),
             methods::GET_WORKFLOW_STATE => self.get_workflow_state(params),
-            methods::ADVANCE_WORKFLOW => self.advance_workflow(params),
+            // Publishing at a stage's gate makes this a large future (the
+            // forge call, the composed text, the ledger write): box it so the
+            // dispatcher's own frame stays small.
+            methods::ADVANCE_WORKFLOW => Box::pin(self.advance_workflow(params)).await,
             methods::SET_WORKFLOW_CRITERIA => self.set_workflow_criteria(params),
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
-            methods::RECORD_WORKFLOW_ARTIFACT => self.record_workflow_artifact(params),
+            // A write that can drive the run to a stage's gate publishes forge
+            // steps first (issue #292): box the futures that may hold one, so
+            // the dispatcher's own frame stays small.
+            methods::RECORD_WORKFLOW_ARTIFACT => {
+                Box::pin(self.record_workflow_artifact(params)).await
+            }
             // A review thread's creation is a large future (chat, subbot row,
             // brief, ledger): box it so the dispatcher's own frame stays small.
             methods::START_WORKFLOW_REVIEW => Box::pin(self.start_workflow_review(params)).await,
-            methods::RECORD_WORKFLOW_VERDICT => self.record_workflow_verdict(params),
+            methods::RECORD_WORKFLOW_VERDICT => {
+                Box::pin(self.record_workflow_verdict(params)).await
+            }
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
-            methods::JOIN_WORKFLOW_FAN_OUT => self.join_workflow_fanout(params),
+            methods::JOIN_WORKFLOW_FAN_OUT => {
+                Box::pin(self.join_workflow_fanout(params)).await
+            }
             methods::ABANDON_WORKFLOW_FAN_OUT => self.abandon_workflow_fanout(params),
             methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(

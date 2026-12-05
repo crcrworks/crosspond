@@ -61,6 +61,165 @@ pub struct StageContract {
     /// Whether this stage may fan out into independent child executions
     /// (issue #89).
     pub fanout: bool,
+    /// The forge steps the engine takes when the stage is left (issue #292):
+    /// declared here rather than remembered by the skill, so publication is
+    /// part of the workflow's contract and not a habit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub publishes: Vec<PublishDeclaration>,
+}
+
+/// One thing the engine does at a forge when a stage is left (issue #292).
+///
+/// The two steps are the two the reviewer's own reading needs: the work has to
+/// exist where the forge can see it, and the verdict has to land there rather
+/// than only in this engine's ledger. A template declares them per stage, so
+/// which forge writes happen, and at which stage's gate, is data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublishStep {
+    /// Push the work's branch and open its pull request: the implementer's
+    /// stage declares it, so the move into review happens on a published
+    /// branch, not on a local one.
+    #[serde(rename = "publish-pr")]
+    PullRequest,
+    /// Post the reviewer's verdict to that pull request as a review: the
+    /// judged stage declares it, so the person's forge shows the judgment the
+    /// ledger holds, with the thread it came from.
+    #[serde(rename = "post-review")]
+    Review,
+}
+
+impl PublishStep {
+    /// The step as a template spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PublishStep::PullRequest => "publish-pr",
+            PublishStep::Review => "post-review",
+        }
+    }
+
+    /// The step a caller named, when it is one the engine knows.
+    pub fn named(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "publish-pr" => Some(PublishStep::PullRequest),
+            "post-review" => Some(PublishStep::Review),
+            _ => None,
+        }
+    }
+
+    /// Every step, for a refusal that lists them.
+    pub fn all() -> &'static [PublishStep] {
+        &[PublishStep::PullRequest, PublishStep::Review]
+    }
+}
+
+/// One declared forge step and what the gate does when the run has nowhere to
+/// publish to (issue #292, ADR 0061).
+///
+/// A run without a checkout is a legitimate run — an investigation, a piece of
+/// work that never becomes a pull request — so the template says what happens
+/// rather than the engine being silently strict. `skip` (the default) records
+/// the omission and lets the stage move; `fail` refuses the move.
+///
+/// A template spells a step either as its name alone (`publishes:
+/// [publish-pr]`, which means `skip`) or as a mapping that names the policy:
+/// `publishes: [{step: publish-pr, on_unavailable: fail}]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublishDeclaration {
+    /// The declared step.
+    pub step: PublishStep,
+    /// What the gate does when the run cannot reach a forge.
+    #[serde(
+        rename = "on_unavailable",
+        alias = "onUnavailable",
+        skip_serializing_if = "PublishAvailability::is_skip"
+    )]
+    pub on_unavailable: PublishAvailability,
+}
+
+impl PublishDeclaration {
+    /// A step that is skipped when the run has nowhere to publish to: what a
+    /// bare name in a template means.
+    pub fn skip(step: PublishStep) -> Self {
+        Self {
+            step,
+            on_unavailable: PublishAvailability::Skip,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PublishDeclaration {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        /// A step written as its name, or as a mapping naming the policy.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Name(PublishStep),
+            Declared {
+                step: PublishStep,
+                #[serde(
+                    default,
+                    rename = "on_unavailable",
+                    alias = "onUnavailable"
+                )]
+                on_unavailable: PublishAvailability,
+            },
+        }
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Name(step) => PublishDeclaration::skip(step),
+            Written::Declared { step, on_unavailable } => PublishDeclaration {
+                step,
+                on_unavailable,
+            },
+        })
+    }
+}
+
+/// What a declared forge step does when the run has nowhere to publish to
+/// (issue #292, ADR 0061): skip the step and record it, or fail the gate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublishAvailability {
+    /// Record the omission in the ledger and let the stage move: the default,
+    /// because a run without a repository is a legitimate run.
+    #[default]
+    #[serde(rename = "skip")]
+    Skip,
+    /// Refuse the move: the template says the stage is not done until the
+    /// forge has its copy.
+    #[serde(rename = "fail")]
+    Fail,
+}
+
+impl PublishAvailability {
+    /// The policy as a template spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PublishAvailability::Skip => "skip",
+            PublishAvailability::Fail => "fail",
+        }
+    }
+
+    /// The policy a caller named, when it is one the engine knows.
+    pub fn named(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "skip" => Some(PublishAvailability::Skip),
+            "fail" => Some(PublishAvailability::Fail),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the default policy (kept out of a serialized row that
+    /// says nothing the reader does not already know).
+    pub fn is_skip(&self) -> bool {
+        matches!(self, PublishAvailability::Skip)
+    }
+
+    /// Every policy, for a refusal that lists them.
+    pub fn all() -> &'static [PublishAvailability] {
+        &[PublishAvailability::Skip, PublishAvailability::Fail]
+    }
 }
 
 /// How a run makes its last move (issue #298): whether the person's own word is
@@ -302,6 +461,14 @@ impl WorkflowTemplate {
         self.contract(stage).is_some_and(|contract| contract.judged)
     }
 
+    /// The forge steps this stage declares, in the order it declares them
+    /// (issue #292). Empty for a stage that publishes nothing.
+    pub fn publishes(&self, stage: &str) -> &[PublishDeclaration] {
+        self.contract(stage)
+            .map(|contract| contract.publishes.as_slice())
+            .unwrap_or(&[])
+    }
+
     /// Whether this stage may fan out into independent children (issue #89).
     pub fn fans_out(&self, stage: &str) -> bool {
         self.contract(stage).is_some_and(|contract| contract.fanout)
@@ -385,6 +552,14 @@ impl WorkflowTemplate {
                     "produces": contract.produces,
                     "judged": contract.judged,
                     "fanout": contract.fanout,
+                    // What the engine does at the forge when this stage is left
+                    // (issue #292): the same list it executes.
+                    "publishes": contract.publishes.iter()
+                        .map(|declared| serde_json::json!({
+                            "step": declared.step.as_str(),
+                            "onUnavailable": declared.on_unavailable.as_str(),
+                        }))
+                        .collect::<Vec<serde_json::Value>>(),
                 });
                 // The role is shown only where one is named: a workflow that
                 // names none is walked by the run's own chat, as before.
@@ -950,17 +1125,66 @@ pub struct WorkflowRun {
     /// The fan-outs this run spawned, oldest first (issue #89).
     #[serde(default)]
     pub fanouts: Vec<WorkflowFanOut>,
+    /// The forge writes the engine made for this run, oldest first (issue
+    /// #292): one row per step per stage visit, successful or refused, with the
+    /// URL it produced — the provenance a person reads to check that the pull
+    /// request and the review exist rather than being told they do.
+    #[serde(default)]
+    pub publications: Vec<WorkflowPublication>,
     /// The exception the engine put in the run's own chat and has not been
     /// answered on yet (issue #301): a declared transition it could not take —
-    /// a loop cap, a `confirm` workflow waiting for the person — or a verdict
-    /// that escalated. `None` is the happy path, where nobody had to be woken.
-    /// It is also the guard against saying the same thing twice: a stage with
-    /// an attention row is one the parent already heard about, and a move
-    /// clears it so a later visit can raise its own.
+    /// a loop cap, a `confirm` workflow waiting for the person, a forge step
+    /// that refused — or a verdict that escalated. `None` is the happy path,
+    /// where nobody had to be woken. It is also the guard against saying the
+    /// same thing twice: a stage with an attention row is one the parent
+    /// already heard about, and a move clears it so a later visit can raise
+    /// its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<WorkflowAttention>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// One forge write the engine made on a run's behalf (issue #292).
+///
+/// The row is the trace: which declared step ran, at which stage visit, on
+/// whose word (the chat that moved the run), whether the forge took it, and
+/// what the forge answered. A refused step is recorded too — the move it was
+/// gating did not happen, and the ledger says why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPublication {
+    /// The declared step (`publish-pr`, `post-review`).
+    pub step: PublishStep,
+    /// The stage whose gate it ran at.
+    pub stage: String,
+    /// Which visit to that stage: a loop publishes again, and the second
+    /// round's review is its own rather than an edit of the first.
+    pub visit: u32,
+    /// Whether the forge took it. A step that did not is recorded with its
+    /// reason; the move it gated was refused, unless the step was skipped.
+    pub published: bool,
+    /// Whether the gate skipped the step because the run had nowhere to
+    /// publish to (issue #292, ADR 0061): a run without a checkout, or with
+    /// one that is not a GitHub repository. The stage still moved — this row is
+    /// how the ledger says the forge write did not happen and why.
+    #[serde(default)]
+    pub skipped: bool,
+    /// What the forge answered, when it took it: the pull request's or the
+    /// review's URL. `None` for a refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// One line for a reader: what was written where, or why nothing was.
+    pub detail: String,
+    /// The chat whose move ran the step: the implementer's turn, or the
+    /// person's own advance from the app. Provenance is identity, not a claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The verdict this step carried, for `post-review`: the reviewer thread's
+    /// judgment the forge write stands on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    pub at: DateTime<Utc>,
 }
 
 /// Why the engine woke the run's own chat (issue #301): the parent leaves the
@@ -973,8 +1197,8 @@ pub struct WorkflowAttention {
     /// The stage the run could not leave.
     pub stage: String,
     /// What the engine could not do, in the refusal's own words: the loop cap
-    /// it reached, the person's word a `confirm` workflow waits for, or the
-    /// verdict that escalated.
+    /// it reached, the person's word a `confirm` workflow waits for, the forge
+    /// step that refused, or the verdict that escalated.
     pub reason: String,
     pub at: DateTime<Utc>,
 }
@@ -1076,6 +1300,32 @@ impl WorkflowRun {
             .collect()
     }
 
+    /// The forge write already made for this step at this stage visit, when the
+    /// forge took it: what makes a publication exactly-once rather than once
+    /// per attempt, so a retried move does not open a second pull request or
+    /// post the same review again (issue #292).
+    pub fn publication(
+        &self,
+        stage: &str,
+        visit: u32,
+        step: PublishStep,
+    ) -> Option<&WorkflowPublication> {
+        self.publications.iter().rev().find(|row| {
+            row.published
+                && row.step == step
+                && row.visit == visit
+                && row.stage.eq_ignore_ascii_case(stage.trim())
+        })
+    }
+
+    /// The pull request this run published, when it published one: the address
+    /// a `post-review` writes the verdict to.
+    pub fn published_pull_request(&self) -> Option<&WorkflowPublication> {
+        self.publications.iter().rev().find(|row| {
+            row.published && row.step == PublishStep::PullRequest && row.url.is_some()
+        })
+    }
+
     /// The thread filling `role`, when the run has one.
     pub fn thread(&self, role: &str) -> Option<&WorkflowThread> {
         self.threads
@@ -1174,6 +1424,7 @@ mod tests {
             verdicts: Vec::new(),
             threads: Vec::new(),
             fanouts: Vec::new(),
+            publications: Vec::new(),
             attention: None,
             template: None,
             created_at: now,

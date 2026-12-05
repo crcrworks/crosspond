@@ -6,6 +6,12 @@
 #[path = "source_control_review_threads.rs"]
 mod review_threads;
 
+/// The forge a workflow's declared publish steps write to (issue #292).
+#[path = "source_control_forge.rs"]
+mod forge;
+
+pub use forge::GitHubForge;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -2372,6 +2378,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::workflow_publish::{ForgePublisher, PublishRequest};
 
     #[derive(Default)]
     struct FakeProcessRunner {
@@ -4832,6 +4839,74 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
             context.head_selectors,
             ["feature/shared"]
         );
+    }
+
+    fn forge_request(step: zeron_proto::workflow::PublishStep) -> PublishRequest {
+        PublishRequest {
+            step,
+            cwd: None,
+            run_id: "workflow-1".into(),
+            workflow: "development".into(),
+            stage: "review".into(),
+            visit: 1,
+            title: "the parser and its tests".into(),
+            body: "**`review` verdict: `advance`**".into(),
+            pull_request: Some(PR.into()),
+        }
+    }
+
+    /// A `post-review` is one `gh api` call the engine composed: the endpoint,
+    /// the body the verdict became, and a comment review (never an approval —
+    /// the person's word is what ends a `confirm` workflow, ADR 0058).
+    #[tokio::test]
+    async fn a_workflow_review_is_posted_to_the_pull_request() {
+        let posted = br#"{"html_url":"https://github.com/acme/zeron/pull/7#pullrequestreview-3"}"#;
+        let runner = FakeProcessRunner::with_responses([command_success(posted.to_vec())]);
+        let forge = forge::GitHubForge::with_runner(runner.clone());
+        let request = forge_request(zeron_proto::workflow::PublishStep::Review);
+        let receipt = forge.publish(request).await.expect("the review is posted");
+        assert_eq!(
+            receipt.url,
+            "https://github.com/acme/zeron/pull/7#pullrequestreview-3"
+        );
+        let sent = &runner.requests()[0];
+        assert_eq!(
+            sent.args,
+            ["api", "--method", "POST", "repos/acme/zeron/pulls/7/reviews", "--input", "-"]
+        );
+        let payload = stdin_json(sent);
+        assert_eq!(payload["event"], "COMMENT");
+        assert_eq!(payload["body"], "**`review` verdict: `advance`**");
+    }
+
+    /// A run that names no checkout has nowhere to publish from: the forge
+    /// refuses by name instead of guessing a repository, and nothing runs.
+    #[tokio::test]
+    async fn a_publish_with_no_checkout_never_reaches_the_forge() {
+        let runner = FakeProcessRunner::with_responses([]);
+        let forge = forge::GitHubForge::with_runner(runner.clone());
+        let request = forge_request(zeron_proto::workflow::PublishStep::PullRequest);
+        let error = forge.publish(request).await.expect_err("no checkout");
+        assert!(error.is_unavailable(), "{error}");
+        assert!(error.reason().contains("names no checkout"), "{error}");
+        assert!(runner.requests().is_empty());
+    }
+
+    /// A review with no pull request to write to says so, rather than failing
+    /// somewhere inside `gh`.
+    #[tokio::test]
+    async fn a_review_without_a_published_pull_request_is_refused() {
+        let runner = FakeProcessRunner::with_responses([]);
+        let forge = forge::GitHubForge::with_runner(runner.clone());
+        let mut request = forge_request(zeron_proto::workflow::PublishStep::Review);
+        request.pull_request = None;
+        let error = forge.publish(request).await.expect_err("no pull request");
+        assert!(error.is_unavailable(), "{error}");
+        assert!(
+            error.reason().contains("no published pull request"),
+            "{error}"
+        );
+        assert!(runner.requests().is_empty());
     }
 }
 

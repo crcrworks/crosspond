@@ -100,7 +100,7 @@ checkout. Ask for the project again; do not clone a second copy because the
 first is busy.
 
 **After a run closes, the checkout stays.** Nothing removes a worktree when a
-task reaches `done` or a run finishes (ADR 0060): the tree, its `zeron/<name>`
+task reaches `done` or a run finishes (ADR 0060, issue #317): the tree, its `zeron/<name>`
 branch and the clone are the record of the work. A person — or you, on their
 word — removes one with the app's worktree action (the `DeleteWorktree` RPC,
 which removes the tree and deletes the branch only when it is `zeron/…`), or
@@ -145,6 +145,23 @@ Recording it is the handover: the engine moves the run to `review` on the
 `implement-review` edge and opens the review. This is not a formality — the next
 stage reads the artifact, and so does the judge.
 
+**The engine publishes for you.** `implement` declares `publish-pr`, so the
+move this handover triggers pushes the branch, opens (or adopts) the pull
+request and records its URL in the run before the stage moves. You do not run
+`gh pr create` and you do not report the URL as if you had: the ledger row is
+the fact, and it reads back in `workflow_state` → `publications`. A publish the
+forge refuses keeps the run in `implement` — the engine wakes this chat with
+the reason, so fix what it names (a branch, a remote, an `gh auth login`) and
+move the run yourself with `advance` to `review` on `implement-review`; the
+retry adopts what is already there rather than opening a second pull request.
+A run that has nowhere to publish to (a task started with no folder, a folder
+that is not a repository, a remote that is not GitHub — a local mirror, GitLab,
+an SSH alias the engine cannot read) is not refused: the step is skipped, the
+ledger row says `skipped` with the reason, and the stage moves — a template
+that wants the hard gate writes `on_unavailable: fail` on that step. Do not
+push by hand for any of this: the gate does it, and a push of your own leaves
+the ledger claiming a URL whose head it does not know.
+
 ## 3. `review` — the reviewer's thread is opened for you; do not give the verdict
 
 `review` declares no deliverable of its own and is judged. The engine opens the
@@ -171,12 +188,18 @@ came back and do the next stage's work:
   Read the rows back with `workflow_state` → `verdicts`; a `loopBack` whose
   scores name three failing criteria is three concrete items for `fix`, not a
   sentence.
-- On `advance`: the engine has already moved the run to `merge-proposal`. Read
-  the reviewer's reason and its scores, and write the proposal §5 asks for.
+- On `advance`: the engine has already moved the run to `merge-proposal` — and,
+  because `review` declares `post-review`, it posted that same verdict to the
+  pull request as a review before the move landed, naming the reviewer thread
+  it came from. You do not paste the verdict into the pull request yourself;
+  the ledger row and the forge review are one fact. Read the reviewer's reason
+  and its scores, and write the proposal §5 asks for.
 - On `loopBack`: the engine has already sent the run to `fix`, and the wake it
-  gives you carries the reviewer's reason and scored criteria. Those are the
-  findings for the next round: a criterion that scored below full is a finding
-  even when the reason is one line.
+  gives you carries the reviewer's reason and scored criteria. The finding also
+  landed on the pull request as a review, so the person's forge shows why
+  another round is happening. Those are the findings for the next round: a
+  criterion that scored below full is a finding even when the reason is one
+  line.
 - On `escalate`: the review could not be made here, or the person has to
   decide. The run does not move and the engine wakes you about it: say what
   needs deciding and ask. Do not guess and do not move the run.
@@ -245,9 +268,13 @@ the repository asks for, then record the deliverable with `workflow_artifact`:
 - `summary`: one line.
 
 Recording it is the handover: the engine moves the run back to `review` on the
-`fix-review` edge and briefs the same reviewer for the new round. The next
-judgment reads that report against the last one: a round that fixes nothing and
-says so honestly is better than one that reports progress it did not make.
+`fix-review` edge and briefs the same reviewer for the new round. `fix`
+declares `publish-pr` as well, so that move pushes your commits to the branch
+and adopts the pull request the first round opened — the reviewer's second
+verdict and the merge proposal certify the code the forge actually holds, so
+commit before you hand over. The next judgment reads that report against the
+last one: a round that fixes nothing and says so honestly is better than one
+that reports progress it did not make.
 
 ## 5. `merge-proposal` — hand over `merge-proposal`, then it is the person's word
 
@@ -337,6 +364,19 @@ it was given, and the person's word that ended it.
   cap, so three rounds is the most a run records however long it takes.
 - Frozen criteria are read-only; the refusal is the reminder that the goal was
   agreed before the work started, not after it.
+- A stage that declares `publishes` runs those forge steps when it is left, in
+the order the template lists them, and a step the forge refuses refuses the
+move (`publish-pr`: the branch is pushed and the pull request opened, or adopted
+when one is already there — `implement` and `fix` both declare it, so a fix
+round's commits reach the pull request; `post-review`: the stage's unspent verdict
+is posted to that pull request as a `COMMENT` review). Each result is a
+`publications` row — step, stage, visit, whether it landed, the URL, the chat
+whose move ran it, and the verdict it carried. A step already published for
+this stage visit is not run again: a retried move reuses the URL.
+- A step can say what to do when there is nowhere to publish to
+(`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
+`skipped: true` in the ledger and the stage moves, `fail` refuses the move
+like any other failed step.
 - One run per task, and one run per chat. Another chat asking about it is
   refused; the app can read every task's stage.
 - A thread gets a task's workflow, not the bot's authority: `create_thread` and

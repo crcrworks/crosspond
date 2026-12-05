@@ -920,7 +920,7 @@ person.
 - **One run, one row, one file.** `zeron_proto::WorkflowRun`
   (`crates/proto/src/workflow.rs`) is `id, taskId, chatId, cwd?, workflow,
   template?, stage, criteria, criteriaFrozenAt?, loops, history, artifacts,
-  verdicts, threads, createdAt, updatedAt`; history is `WorkflowStep` rows
+  verdicts, threads, publications, createdAt, updatedAt`; history is `WorkflowStep` rows
   (`from, to,
   edge?, note?, verdict?, at`), the entry into the first stage included.
   `cwd` is where the run works (ADR 0057, issue #297): the working directory the
@@ -948,8 +948,9 @@ person.
   `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, StageContract}`:
   `id, title, entry, terminal, stages, mergeMode, loops, contracts`, where a
   loop is `edge, limit?` and a contract is `stage, role?, produces, judged,
-  fanout` (`role` is ADR 0046 §5's role — never a subbot — and absent when a
-  workflow names none). `mergeMode` is who says done (ADR 0058, issue #298):
+  fanout, publishes` (`role` is ADR 0046 §5's role — never a subbot — and absent
+  when a workflow names none; `publishes` is the forge steps the engine takes at
+  that stage's gate — ADR 0061, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
   `confirm` (the default) refuses the move into the terminal stage until the
   person's own verdict is on the run, `auto` takes the reviewer's verdict on the
   last judged stage. The bundled `development` is built in code
@@ -968,8 +969,9 @@ person.
   fails if a template stage is never named, so the two cannot drift apart
   silently.
 - **Each stage declares what it hands over, which role runs it, and whether it
-  is judged.** A `StageContract` (`stage, role?, produces, judged, fanout`) is
-  data on the template: `implement` produces `implementation-report`, `fix`
+  is judged.** A `StageContract` (`stage, role?, produces, judged, fanout,
+  publishes`) is data on the template: `implement` produces
+  `implementation-report`, `fix`
   produces `fix-report`, `merge-proposal` produces `merge-proposal`;
   `implement`/`fix` name the `implementer` role, `review`/`merge-proposal` the
   `reviewer`, and the latter two are judged (ADR 0025, ADR 0052). A judged
@@ -1030,6 +1032,40 @@ person.
   purpose label. `escalate` leaves the run
   where it is and waits for the person, who records their own verdict through
   the app's connection with `judge: "person"`.
+- **A stage declares its forge steps, and the engine runs them at the gate.**
+  `publishes` (ADR 0061, issue #292) lists `publish-pr` (push the branch, open or
+  adopt its pull request) and `post-review` (post the stage's unspent verdict to
+  that pull request as a `COMMENT` review); the bundled `development` declares
+  the first on `implement` and on `fix` (a fix round's commits go on the pull
+  request the first gate opened, so the second review certifies what the forge
+  holds), the second on `review` and `merge-proposal`, and a bot's YAML spells the
+  same two names — an unknown step, or `post-review` on a
+  stage that is not judged, is a load error. `AdvanceWorkflow` is `async` for
+  this reason: it checks the move (`preview_advance`, the same `check_move`
+  `advance` runs), publishes the leaving stage's steps, then moves — so a move
+  that will be refused writes nothing to a forge, and a step the forge refuses
+  refuses the move. A run with nowhere to publish to — no checkout, a checkout
+  that is not a Git repository, a remote that names no GitHub repository (a local
+  path, no remote, another host: `gh` here is pinned to github.com, and the
+  classification is made before the pull request is looked up), no pull request
+  to review — is the one refusal the template can forgive: each declaration
+  carries `on_unavailable: skip|fail`, `skip` when it is omitted, and `skip`
+  records the omission and lets the stage move (a repo-less run is a legitimate
+  run, ADR 0061). Each result is a `WorkflowPublication` row (`step,
+  stage, visit, published, skipped, url?, detail, by?, verdict?, at`) in
+  `run.publications`, and a successful `(stage, visit, step)` is read back rather
+  than run again, so a retried move adopts the pull request already there instead
+  of opening a second one — and the push happens before the adoption, so the
+  URL the ledger keeps is a pull request that holds the run's `HEAD` (a skipped row is provenance, not a cache: nothing was
+  written, so the next attempt tries again). The forge itself is a seam: `ForgePublisher` in
+  `crates/engine/src/workflow_publish.rs`, `GitHubForge` in
+  `crates/engine/src/source_control_forge.rs` through the same `gh`/`ProcessRunner`
+  path the rest of source control uses, and `EngineRpc::with_forge` /
+  `EngineCore::set_forge` substitute a scripted one in tests. The reviewer's
+  route is structural: the text is composed from the run's ledger (the frozen
+  criteria and deliverables for the pull request, the reviewer's verdict for the
+  review), so what lands on the forge is what the ledger holds, and the reviewer
+  thread still cannot write to the checkout.
 - **Who says done is the template's, and `confirm` is the default.** A
   `mergeMode: confirm` workflow (the bundled `development` — ADR 0058, issue
   #298) refuses the move into its terminal stage until a verdict the person
@@ -1079,8 +1115,8 @@ person.
   can forget — ADR 0023); it
   increments the named edge monotonically (counts never go down, an unnamed move
   counts nothing), appends the step, and prunes history to the last 100 steps,
-  verdicts to 100, artifacts to 50 (each capped at 64 KiB) and finished runs to
-  the last 500. Validation and the move hold the ledger's one lock, so two
+  verdicts to 100, artifacts to 50 (each capped at 64 KiB), publications to 100
+  and finished runs to the last 500. Validation and the move hold the ledger's one lock, so two
   callers cannot both move the run out of `review`. Whether `implement` is really
   done is still the skill's business: the machine can check that a report was
   handed over and that something other than the worker said "pass", not that the
