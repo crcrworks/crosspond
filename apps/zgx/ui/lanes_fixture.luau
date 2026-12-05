@@ -235,6 +235,12 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "s11", bot_thread = true, device = "d", cwd = "/proj", running = false })
 			lanes.view(slot).messages:set({ { id = "rv1", role = "assistant", text = "The criteria hold." } } :: any)
 		end
+		-- (A thread that names no other subbot runs its bot's `worker`: its
+		-- lane names that, never the bot. Issue #385.)
+		if id == "sub-worker" then
+			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "bot-ada:worker", bot_thread = true, device = "d", cwd = "/proj", running = false })
+			lanes.view(slot).messages:set({ { id = "wk1", role = "assistant", text = "The fuzz target is in." } } :: any)
+		end
 		-- (A collaboration thread (issue #159), as the engine publishes it: a
 		-- member's turn, the invitation and the addressed turns that woke it
 		-- carry their own names, but an answer's entry names its speaker by id
@@ -258,6 +264,10 @@ ui.command { id = "subbot_lane", title = "A reviewer subbot's thread opens", run
 		{ id = "s11", name = "Ada's reviewer", scope = "own", owner = "bot-ada", device = "d", model = { inherit = true }, memory = "own", readOnly = true, done = false, worker = false },
 	})
 	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-rev", title = "Review · review · the pond fix" })
+end }
+-- A thread's lane that runs the bot's `worker` (issue #385).
+ui.command { id = "worker_lane", title = "A worker thread opens", run = function()
+	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-worker", title = "Audit the parser" })
 end }
 ui.command { id = "collab_thread", title = "A collaboration thread waits in the lanes", run = function()
 	bots = {

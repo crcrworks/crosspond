@@ -127,8 +127,11 @@ local META: { [string]: any } = {
 	z1 = { title = "Ada's conversation", project = "atlas", agent = "pi", harness = "pi", bot = "Ada", access = "edits", plan = false },
 	-- A thread Ada started: it carries the bot's id (the sidebar badge) but is
 	-- not the conversation, so it runs its own chat config and its picker is an
-	-- ordinary chat's (issue #33). The host says which it is (`bot_thread`).
-	z2 = { title = "Ada's thread", project = "atlas", agent = "claude-code", harness = "claude-code", model = "opus", effort = "high", bot = "Ada", bot_thread = true, access = "edits", plan = false },
+	-- ordinary chat's (issue #33). The host says which it is (`bot_thread`),
+	-- and which subbot ran it (`subbot`): it names none, so it is Ada's
+	-- `worker` — `<botId>:worker`, as the host spells every thread that names
+	-- no other (issue #385).
+	z2 = { title = "Ada's thread", project = "atlas", agent = "claude-code", harness = "claude-code", model = "opus", effort = "high", bot = "Ada", subbot = "Ada:worker", bot_thread = true, access = "edits", plan = false },
 	-- A thread Ada started that runs as one of its subbots (ADR 0046, issue
 	-- #385): its words are the subbot's, and its transcript says so.
 	z3 = { title = "Review · review · Fix the invoice import", project = "atlas", agent = "claude-code", harness = "claude-code", model = "opus", effort = "high", bot = "Ada", subbot = "s11", bot_thread = true, access = "edits", plan = false },
