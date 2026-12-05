@@ -752,6 +752,8 @@ mod tests {
             bot_id: "ada".into(),
             parent_chat_id: "ada-chat".into(),
             parent_turn_id: "turn-1".into(),
+            chip_chat_id: None,
+            chip_turn_id: None,
             child_chat_id: "child".into(),
             device_id: "dev".into(),
             title: "the failing test".into(),

@@ -18,6 +18,11 @@ export default function(pi) {
     models:[{id:'mock', name:'Local mock', reasoning:true, input:['text'], cost:{input:0,output:0,cacheRead:0,cacheWrite:0}, contextWindow:128000,maxTokens:4096}],
     streamSimple(model, context, options) {
       const stream = createAssistantMessageEventStream();
+      // The system prompt the run actually received, as the provider saw it:
+      // what a system-prompt append (issue #337) is proved by. Pi hands the
+      // provider one system message carrying the prompt's sections.
+      const sysText = m => [typeof m.content === 'string' ? m.content : '', ...Object.values(m.sections || {})].join('\n');
+      appendFileSync('probe-system-prompt.txt', (context.messages || []).filter(m => m.role === 'system').map(sysText).join('\n') + '\n---\n');
       const last = [...context.messages].reverse().find(m => m.role === 'user');
       const text = typeof last?.content === 'string' ? last.content : (last?.content || []).filter(c=>c.type==='text').map(c=>c.text).join('');
       const batch = [];

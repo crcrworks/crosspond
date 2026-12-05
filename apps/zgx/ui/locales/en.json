@@ -3908,7 +3908,31 @@
         "criteria": "Acceptance criteria",
         "criteria_none": "None written.",
         "threads": "Threads",
-        "threads_none": "No thread yet."
+        "threads_none": "No thread yet.",
+        "decision": {
+          "title": "Your decision",
+          "ask": "The reviewer certified this proposal. Finishing the task is yours to say.",
+          "ask_escalated": "The reviewer could not decide this proposal and left it to you.",
+          "ask_undecided": "You left this undecided. Say now whether it is done, needs another round, or stays open.",
+          "ask_loopBack": "You asked for another round. Say it again if that still stands, say it is done, or leave it open.",
+          "ask_advance": "You said it is done. Say it again if that still stands, or take another round or leave it open.",
+          "you_undecided": "You left it undecided",
+          "you_loopBack": "You asked for another round",
+          "you_advance": "You said it is done",
+          "certified": "Certified",
+          "escalated": "Escalated to you",
+          "uncertified": "Not certified yet: the reviewer has not passed this stage.",
+          "proposal": "Proposal",
+          "reason": "Words for the ledger",
+          "reason_hint": "Optional: what you decided on.",
+          "reason_advance": "The person confirmed the work is done.",
+          "reason_loopBack": "The person asked for another round.",
+          "reason_escalate": "The person left the decision open.",
+          "done": "Done",
+          "another": "Another round",
+          "undecided": "Leave undecided",
+          "failed": "The decision wasn't recorded"
+        }
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {

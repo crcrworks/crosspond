@@ -169,7 +169,16 @@ impl EngineRpc {
     }
 
     /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when none).
-    pub(super) fn get_workflow_state(
+    ///
+    /// A read, with one write it can bring about: a `confirm` run waiting for the
+    /// person whose published pull request the person has merged is settled here
+    /// (issue #354). The read is where the wait is noticed — `workflow_state` is
+    /// what the run's own chat, the conversation that asked the person and the
+    /// app all read — so a merge that happened while nothing was running is
+    /// found the next time anybody looks. Nothing else about the read changes,
+    /// and the write is the ledger's own: the person's verdict, recorded exactly
+    /// as the app would record it.
+    pub(super) async fn get_workflow_state(
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
@@ -194,7 +203,10 @@ impl EngineRpc {
             p.chat_id.as_deref(),
         )?;
         match found {
-            Some(run) => RpcReply::value(&json!({ "run": self.workflow_view(&run) })),
+            Some(run) => {
+                let run = self.settle_merged_pull_request(&store, &run).await;
+                RpcReply::value(&json!({ "run": self.workflow_view(&run) }))
+            }
             None => RpcReply::value(&json!({ "run": null })),
         }
     }
@@ -249,9 +261,37 @@ impl EngineRpc {
         // What the move would do, before anything is written to a forge: a move
         // that will be refused must not leave a pull request behind. `advance`
         // checks again under the lock and that answer is what moves the run.
-        let planned = store
-            .preview_advance(&run.id, &p.stage, p.edge.as_deref())
-            .map_err(RpcError::Failed)?;
+        //
+        // The one refusal that is not an error is the `confirm` gate, when the
+        // pull request the run published has already been merged (issue #354):
+        // then the move is the person's word, already given, and the settlement
+        // below records it — the same write `RecordWorkflowVerdict` makes.
+        let planned = match store.preview_advance(&run.id, &p.stage, p.edge.as_deref()) {
+            Ok(planned) => planned,
+            Err(refusal) => {
+                let settled = self.settle_merged_pull_request(&store, &run).await;
+                // Only the move the settlement actually made answers here: a
+                // caller that asked for some other stage is owed the refusal it
+                // was really given, not a success-shaped reply about a step it
+                // did not name.
+                if !settled.stage.eq_ignore_ascii_case(run.stage.trim())
+                    && settled.stage.eq_ignore_ascii_case(p.stage.trim())
+                {
+                    let mut driven = Driven::default();
+                    driven.from = Some(run.stage.clone());
+                    driven.stage = Some(settled.stage.clone());
+                    return RpcReply::value(&json!({
+                        "run": self.workflow_view(&settled),
+                        "transition": driven.view(),
+                        "note": "The pull request this run published was merged, and that is the \
+                                 person's decision: the run was settled on it instead of asking them \
+                                 a second time to close the task. Read the run for the stage it is \
+                                 in now.",
+                    }));
+                }
+                return Err(RpcError::Failed(refusal));
+            }
+        };
         Box::pin(self.publish_stage(&store, &planned)).await?;
         let advanced = store
             .advance(
@@ -272,6 +312,7 @@ impl EngineRpc {
         let from = run.stage.clone();
         self.enter_stage(&store, &advanced, &from, false, &mut driven);
         let advanced = store.get(&advanced.id).unwrap_or(advanced);
+        self.settle_task(&advanced);
         RpcReply::value(&json!({
             "run": self.workflow_view(&advanced),
             "transition": driven.view(),
@@ -580,6 +621,10 @@ impl EngineRpc {
             false => {
                 let mut driven = Driven::default();
                 if thread.is_some() {
+                    // An escalated judgment is a question for the person
+                    // (issue #353): the reviewer could not decide, so the
+                    // conversation that started the work is the one told to
+                    // ask them — not the worker, which has nothing to answer.
                     self.attention(
                         &store,
                         &judged,
@@ -590,6 +635,7 @@ impl EngineRpc {
                             verdict.as_str(),
                             p.reason.trim()
                         ),
+                        true,
                         &mut driven,
                     );
                 }
@@ -757,7 +803,10 @@ impl EngineRpc {
             None
         };
         let subbot = self.resolve_subbot(&bot, subbot.or(role_subbot.as_deref()))?;
-        let binding = crate::subbots::binding(&subbot, &bot)
+        // Resolved through the device's shared bot default when it pins no
+        // model, so the review chat's row says what its turns run (issue #85).
+        let default = self.bot_default_binding();
+        let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
@@ -888,7 +937,7 @@ impl EngineRpc {
                         driven.review_opened = true;
                         driven.stage = Some(opened.run().stage.clone());
                     }
-                    Err(error) => self.attention(store, run, &error.to_string(), &mut driven),
+                    Err(error) => self.attention(store, run, &error.to_string(), false, &mut driven),
                 }
                 return driven;
             }
@@ -922,7 +971,7 @@ impl EngineRpc {
             && let Err(refusal) = Box::pin(self.publish_stage(store, run)).await
         {
             let from = run.clone();
-            self.attention(store, &from, &refusal.to_string(), &mut driven);
+            self.attention(store, &from, &refusal.to_string(), false, &mut driven);
             return driven;
         }
         match store.advance(
@@ -939,10 +988,21 @@ impl EngineRpc {
                 driven.edge = step.edge.clone();
                 driven.stage = Some(moved.stage.clone());
                 self.enter_stage(store, &moved, &run.stage, true, &mut driven);
+                // The task the run walks follows it (issue #339): a run that
+                // just reached its terminal stage closes its task here, at the
+                // step that made it so.
+                let settled = store.get(&moved.id).unwrap_or(moved);
+                self.settle_task(&settled);
             }
             Err(refusal) => {
                 let from = run.clone();
-                self.attention(store, &from, &refusal, &mut driven);
+                // A move the person has to make is theirs to hear about
+                // (issue #353): the worker cannot take it, and waking it would
+                // ask the wrong chat.
+                let for_person = store
+                    .awaits_the_person(&run.id, Some(&step.to), step.edge.as_deref())
+                    .unwrap_or(false);
+                self.attention(store, &from, &refusal, for_person, &mut driven);
             }
         }
         driven
@@ -974,7 +1034,7 @@ impl EngineRpc {
         if template.is_judged(&run.stage) && evidence_complete(&template, run) {
             match self.open_review(store, run, None) {
                 Ok(_) => driven.review_opened = true,
-                Err(error) => self.attention(store, run, &error.to_string(), driven),
+                Err(error) => self.attention(store, run, &error.to_string(), false, driven),
             }
             return;
         }
@@ -982,37 +1042,90 @@ impl EngineRpc {
             match self.brief_run_chat(run, from) {
                 Ok(true) => driven.woke_chat = true,
                 Ok(false) => {}
-                Err(error) => self.attention(store, run, &error.to_string(), driven),
+                Err(error) => self.attention(store, run, &error.to_string(), false, driven),
             }
         }
     }
 
-    /// Write down the exception and wake the run's own chat about it — once per
-    /// stage visit (issue #301): the row is durable, so a restart does not say
-    /// the same thing twice, and a run that was already told stays told.
+    /// Write down the exception and wake the chat that owes the next step about
+    /// it — once per stage visit (issue #301): the row is durable, so a restart
+    /// does not say the same thing twice, and a run that was already told stays
+    /// told.
+    ///
+    /// Which chat that is depends on who owes the step (issue #353). A
+    /// transition the run's own thread can take — a capped loop, a deliverable
+    /// still owed, a forge step that refused — is the worker's, and it is woken
+    /// as it always was. A step only a person can decide (an escalated verdict,
+    /// a `confirm` workflow's wait for its last word) is not the worker's to
+    /// answer: the chat that started the work is woken instead, so the bot the
+    /// person talks to is the one that asks them.
     fn attention(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
         reason: &str,
+        for_person: bool,
         driven: &mut Driven,
     ) {
         driven.waiting = Some(reason.to_string());
         if run.attention_at(&run.stage).is_some() {
             return;
         }
-        if let Err(error) = store.note_attention(&run.id, &run.stage, reason, Utc::now()) {
+        if let Err(error) = store.note_attention(&run.id, &run.stage, reason, for_person, Utc::now())
+        {
             tracing::warn!(run = %run.id, error = %error, "the run's attention was not recorded");
             return;
         }
-        let prompt = exception_brief(run, reason);
-        match self.push_prompt(run, &prompt) {
-            Ok(true) => driven.woke_chat = true,
-            Ok(false) => {}
+        // The task the run walks says so too (issue #339): a wait that only the
+        // person can end is not work in flight, and the sidepane must not draw
+        // it as such. Read back rather than patched here, so the row the
+        // reconcile reads is the one on disk.
+        if let Some(noted) = store.get(&run.id) {
+            self.settle_task(&noted);
+        }
+        let woke = match (for_person, self.stating_chat(run)) {
+            // The chat that started the work is the run's own: there is no
+            // second context, and the exception is the worker's to read.
+            (true, Some(person)) if person != run.chat_id.clone().unwrap_or_default() => {
+                let prompt = person_brief(run, reason);
+                self.push_prompt_to(&person, &prompt)
+                    .map(|woke| (woke, true))
+            }
+            _ => {
+                let prompt = exception_brief(run, reason);
+                self.push_prompt(run, &prompt).map(|woke| (woke, false))
+            }
+        };
+        match woke {
+            Ok((true, to_person)) => {
+                driven.woke_chat = true;
+                driven.woke_person = to_person;
+            }
+            Ok((false, _)) => {}
             Err(error) => {
-                tracing::warn!(run = %run.id, error = %error, "the run's chat was not woken");
+                tracing::warn!(run = %run.id, error = %error, "the chat owing the step was not woken");
             }
         }
+    }
+
+    /// The chat that started the work this run walks (issue #353): the task's
+    /// own `parent_chat_id` — the bot conversation a person talks to — where the
+    /// run belongs to a task, and the calling chat where it was started bare
+    /// (`chat:<id>`, the identity a chat's own run carries).
+    fn stating_chat(&self, run: &WorkflowRun) -> Option<String> {
+        if let Some(task) = self
+            .doc_host
+            .tasks()
+            .and_then(|tasks| tasks.get(&run.task_id))
+        {
+            return Some(task.parent_chat_id);
+        }
+        let caller = run
+            .task_id
+            .strip_prefix("chat:")
+            .map(str::to_string)
+            .or_else(|| run.chat_id.clone())?;
+        Some(caller)
     }
 
     /// Wake the run's own chat with the stage it was moved into (issue #301):
@@ -1027,15 +1140,22 @@ impl EngineRpc {
     /// was a chat to wake: a run recorded against a task id with no chat is
     /// walked by the app, and there is nobody to brief.
     fn push_prompt(&self, run: &WorkflowRun, prompt: &str) -> Result<bool, RpcError> {
-        let Some(chat_id) = run.chat_id.clone() else {
-            return Ok(false);
-        };
-        let Some(request) = self.doc_host.request_from_chat_row(&chat_id, prompt) else {
+        match run.chat_id.clone() {
+            Some(chat_id) => self.push_prompt_to(&chat_id, prompt),
+            None => Ok(false),
+        }
+    }
+
+    /// Queue a prompt in one chat, as its next turn: the run's own thread or
+    /// — for a step only a person can take (issue #353) — the conversation that
+    /// started the work.
+    fn push_prompt_to(&self, chat_id: &str, prompt: &str) -> Result<bool, RpcError> {
+        let Some(request) = self.doc_host.request_from_chat_row(chat_id, prompt) else {
             return Ok(false);
         };
         self.doc_host
             .queue_command(
-                &chat_id,
+                chat_id,
                 super::SessionCommandPayload::Run {
                     request,
                     message_id: crate::new_id(),
@@ -1043,6 +1163,19 @@ impl EngineRpc {
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         Ok(true)
+    }
+
+    /// Where the transcript draws a run's threads' chips (issue #352): the
+    /// conversation turn that started the task, which is where the person
+    /// reads the work being handed out. A thread is parented to the chat that
+    /// did the work — the implement → review edge (ADR 0062) — and that chat's
+    /// turn is no message of the conversation's transcript, so the row carries
+    /// the anchor beside its parent. A run walking a chat with no task of its
+    /// own (`chat:<id>`) has no such turn: its threads keep the spawn's place.
+    fn chip_anchor(&self, run: &WorkflowRun) -> Option<(String, String)> {
+        let task = self.doc_host.tasks()?.get(&run.task_id)?;
+        let turn = task.parent_turn_id.clone()?;
+        Some((task.parent_chat_id.clone(), turn))
     }
 
     /// Write the review thread into the same first-class ledger a spawned
@@ -1085,11 +1218,14 @@ impl EngineRpc {
                 name: space.display_name().to_string(),
                 path: run.cwd.clone().or_else(|| parent.cwd.clone()),
             });
+        let anchor = self.chip_anchor(run);
         let thread = threads.insert(BotThread {
             thread_id: crate::new_id(),
             bot_id: bot.id.clone(),
             parent_chat_id: parent.id.clone(),
             parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent.id),
+            chip_chat_id: anchor.as_ref().map(|(chat, _)| chat.clone()),
+            chip_turn_id: anchor.map(|(_, turn)| turn),
             child_chat_id: review_chat_id.to_string(),
             device_id: parent.device_id.clone(),
             title: self.review_title(run),
@@ -1152,7 +1288,8 @@ impl EngineRpc {
                 let subbot = self
                     .resolve_subbot(&bot, thread.subbot_id.as_deref())
                     .ok()?;
-                let binding = crate::subbots::binding(&subbot, &bot).ok()?;
+                let default = self.bot_default_binding();
+                let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).ok()?;
                 Some((parent, bot, subbot, binding))
             });
             let Some((parent, bot, subbot, binding)) = healed else {
@@ -1173,11 +1310,16 @@ impl EngineRpc {
         };
         let brief = self.review_brief(run);
         let turn = crate::delegation::current_turn(&self.doc_host, &row.parent_chat_id);
+        let anchor = self.chip_anchor(run);
         let now = Utc::now();
         threads.update_thread(&row.thread_id, |thread| {
             thread.status = BotThreadStatus::Queued;
             thread.message_id = message_id.to_string();
             thread.parent_turn_id = turn;
+            // (The new round's chip stands where the row's does: the task's
+            // starting turn has not moved.)
+            thread.chip_chat_id = anchor.as_ref().map(|(chat, _)| chat.clone());
+            thread.chip_turn_id = anchor.map(|(_, turn)| turn);
             thread.title = title;
             thread.brief = brief;
             thread.sent_at = Some(now);
@@ -2473,6 +2615,114 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed("the workflow ledger is not wired here".into()))
     }
 
+    /// Settle a `confirm` run whose pull request the person merged (issue #354).    ///
+    /// A `confirm` workflow's last gate waits for a verdict the person recorded
+    /// (ADR 0058). "I merged it" is that verdict already given: the person did
+    /// the thing the run was waiting to be allowed to record, so asking them a
+    /// second time whether the task may be closed is one question too many.
+    /// The engine cannot read consent out of prose, but it can read the forge.
+    ///
+    /// The ledger decides *what* to ask ([`WorkflowStore::person_merge_pending`]:
+    /// a `confirm` template at the stage whose declared advance ends it, every
+    /// other condition of that move met, a published pull request, and no
+    /// person verdict already unspent — their `loopBack` is an answer of its
+    /// own and is never overwritten by this). The forge answers whether that
+    /// pull request is merged. When it is, the engine records the person's
+    /// `advance` (`judge: "person"`, no thread, ADR 0058 §2's structural half)
+    /// and drives the declared `merge-done` step once. When it is not, nothing
+    /// is written: the run keeps waiting for the person's own word.
+    ///
+    /// Returns the run as it stands after the check, which is the run the
+    /// caller was already going to answer with — a settlement that could not be
+    /// made (a forge that cannot be asked, a ledger that refused) leaves it
+    /// exactly where it was, and the refusal is logged rather than raised: this
+    /// is an additional way the run can settle, never a new way for a read to
+    /// fail.
+    async fn settle_merged_pull_request(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
+        let pending = match store.person_merge_pending(&run.id) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return run.clone(),
+            Err(error) => {
+                tracing::warn!(run = %run.id, %error, "a confirm run's pending merge was not read");
+                return run.clone();
+            }
+        };
+        match self.forge.pull_request_merged(&pending.url).await {
+            Ok(true) => {}
+            Ok(false) => return run.clone(),
+            Err(error) => {
+                // The forge could not be asked: the person's own verdict is
+                // still the way this run finishes, so nothing is written and
+                // nothing is raised.
+                tracing::debug!(run = %run.id, url = %pending.url, %error,
+                    "a confirm run's pull request was not readable; the person's word still ends it");
+                return run.clone();
+            }
+        }
+        let reason = format!(
+            "the pull request {} this run published was merged: merging it is the person's \
+             decision, so the run is settled rather than asked to close it a second time",
+            pending.url
+        );
+        let recorded = match store.record_verdict(
+            &run.id,
+            Verdict::Advance,
+            &reason,
+            &[],
+            &[],
+            "person",
+            None,
+            None,
+            Utc::now(),
+        ) {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(run = %run.id, %error,
+                    "a merged pull request could not settle its confirm run");
+                return run.clone();
+            }
+        };
+        tracing::info!(run = %recorded.id, url = %pending.url, stage = %pending.stage,
+            "a merged pull request settled a confirm workflow run");
+        // The declared move is the template's, exactly as the person's hand-made
+        // verdict would take it — and once: a drive that cannot move the run
+        // (a deliverable still owed, a forge step that refused) records the
+        // exception it always records rather than retrying here.
+        self.drive(store, &recorded, TransitionOn::Advance).await;
+        let settled = store.get(&recorded.id).unwrap_or(recorded);
+        // The task follows its run (issue #339): the settlement's `drive` has
+        // already reconciled it on main, for the move it took; this call is the
+        // belt-and-braces for a move the drive could not take (a deliverable
+        // still owed), where the run stays in `merge-proposal` and the person's
+        // verdict is on it — the task then reads waiting-user, as it does for any
+        // run waiting on the person.
+        self.settle_task(&settled);
+        settled
+    }
+
+    /// Bring the task a run walks in line with where the run now stands (issue
+    /// #339). Called after every step the engine takes and after a hand-driven
+    /// `advance`, so a run reaching its terminal stage closes its task and a run
+    /// waiting on the person says so — no agent has to be awake to report it.
+    ///
+    /// A ledger that cannot write is logged and not thrown at the caller: the
+    /// run has already moved, and refusing the reply would tell a bot its step
+    /// failed when the step is on the record. The boot reconcile reads the same
+    /// rows again, so a missed write is retried rather than lost.
+    fn settle_task(&self, run: &WorkflowRun) {
+        let Some(tasks) = self.doc_host.tasks() else {
+            return;
+        };
+        match tasks.reconcile_run(run, crate::tasks::standing_of(run), Utc::now()) {
+            Ok(Some(task)) => tracing::info!(run = %run.id, task = %task.task_id,
+                stage = %run.stage, status = task.status.as_str(),
+                "a task's status followed its run"),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(run = %run.id, error = %error,
+                "the task's status did not follow its run"),
+        }
+    }
+
     /// The run a read names: by id/prefix/task, or (for an agent) the caller's
     /// own chat. `None` when the caller named nothing and its chat has no run.
     fn workflow_lookup(
@@ -2768,6 +3018,10 @@ struct Driven {
     edge: Option<String>,
     review_opened: bool,
     woke_chat: bool,
+    /// Whether the chat the woken one was is the conversation that started the
+    /// work rather than the run's own thread (issue #353): a step only a person
+    /// can take is theirs to hear about.
+    woke_person: bool,
     /// Why the engine could not take the step it wanted: the exception.
     waiting: Option<String>,
 }
@@ -2780,6 +3034,7 @@ impl Driven {
             "edge": self.edge,
             "reviewOpened": self.review_opened,
             "wokeChat": self.woke_chat,
+            "wokePerson": self.woke_person,
             "waiting": self.waiting,
         })
     }
@@ -2922,6 +3177,67 @@ fn exception_brief(run: &WorkflowRun, reason: &str) -> String {
         run.stage,
         run.visit_of(&run.stage)
     )
+}
+
+/// The brief the conversation that started the work gets when the run has
+/// stopped for a person's decision (issue #353): the stage, the verdict that
+/// brought it there, and where to read the work — so the bot can ask its own
+/// person instead of the worker being woken to answer something that was never
+/// its call.
+fn person_brief(run: &WorkflowRun, reason: &str) -> String {
+    let mut prompt = format!(
+        "Workflow run {} (`{}` workflow) is waiting for the person's decision in stage `{}` \
+         (visit {}).\n\n{reason}\n\n",
+        run.id,
+        run.workflow,
+        run.stage,
+        run.visit_of(&run.stage)
+    );
+    // The judgment that is waiting on the person is what they decide on, so it
+    // travels with the wake rather than making the bot ask the ledger for it.
+    if let Some(verdict) = run.published_verdict(&run.stage)
+        && let Some(thread_id) = verdict.thread.as_ref()
+    {
+        prompt.push_str(&format!(
+            "The judgment that brought it here: `{}` by {} in thread {thread_id}\n",
+            verdict.verdict.as_str(),
+            verdict.judge
+        ));
+        if !verdict.reason.trim().is_empty() {
+            prompt.push_str(&format!("What the reviewer found: {}\n", verdict.reason.trim()));
+        }
+        if !verdict.scores.is_empty() {
+            prompt.push_str("Per criterion:\n");
+            for score in &verdict.scores {
+                let graded = score
+                    .pass
+                    .map(|pass| if pass { "pass".to_string() } else { "fail".to_string() })
+                    .or_else(|| score.score.map(|score| format!("{score}/100")))
+                    .unwrap_or_else(|| "not scored".to_string());
+                prompt.push_str(&format!("- {}: {graded}\n", score.criterion));
+            }
+        }
+    }
+    // Where the work is, when the run's own gate already wrote it there: the
+    // review a `confirm` proposal posted is the thing the person reads.
+    if let Some(url) = run
+        .publications
+        .iter()
+        .rev()
+        .find_map(|row| row.url.clone().or_else(|| Some(row.detail.clone())))
+    {
+        prompt.push_str(&format!("Where the work is: {url}\n"));
+    }
+    prompt.push_str(
+        "\nThis is not the worker's to take and no advance of yours will move it: the engine \
+         only counts the person's own verdict, recorded from the app (`judge: \"person\"`). \
+         Ask the person in your own words what they want — merge it, ask for another round, or \
+         stop the task — and do not call `advance` for them. Merging the pull request *is* their \
+         answer (ADR 0065): when they tell you to merge, do it, and read the run with \
+         `workflow_state` — the engine records their verdict off the forge and the run is `done`, \
+         so never ask them again whether the task may be closed.",
+    );
+    prompt
 }
 
 /// The edge the run crossed into the stage it is in now, when an `advance` asks

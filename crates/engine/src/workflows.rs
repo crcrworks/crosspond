@@ -31,11 +31,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishAvailability, PublishDeclaration,
-    PublishStep, REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
-    WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore, WorkflowStep, WorkflowThread,
-    WorkflowVerdict,
+    PublishStep, REVIEWER_ROLE, Verdict,
+    WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication,
+    WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
 };
 
 /// How many stage transitions one run's history keeps (the audit trail a
@@ -2582,15 +2583,120 @@ impl WorkflowStore {
         Ok(Self::check_move(&given, to, clean_edge(edge)).is_ok())
     }
 
+    /// The pull request a `confirm` run's last gate is waiting for the person
+    /// about, when merging it is the person's word already given (issue #354).
+    ///
+    /// A `confirm` workflow's last move waits for a verdict the person
+    /// recorded (ADR 0058), and "I merged the pull request" *is* that verdict —
+    /// asking them again whether the task may be closed is the second question
+    /// this answers. The engine cannot read a decision out of prose, but it can
+    /// read the forge: the pull request this run published is merged, or it is
+    /// not.
+    ///
+    /// `None` unless that is the whole of what the run waits for: a `confirm`
+    /// template, on the stage whose declared `advance` ends it, no person
+    /// verdict already unspent (their `loopBack` is an answer of its own), every
+    /// other condition of the move met, and a published pull request to look at.
+    /// The caller asks the forge one question from this answer — was `url`
+    /// merged — and records the person's verdict only when it was.
+    pub fn person_merge_pending(&self, id: &str) -> Result<Option<PersonMerge>, String> {
+        let run = self
+            .get(id)
+            .ok_or_else(|| format!("no such workflow run: {id}"))?;
+        let template = template_of(&run);
+        if template.merge_mode != MergeMode::Confirm || template.is_finished(&run.stage) {
+            return Ok(None);
+        }
+        // The move the person's word would allow, exactly as the template
+        // declares it: the last gate is the one that ends the run.
+        let Some(step) = template
+            .transition(&run.stage, TransitionOn::Advance)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if !template.is_finished(&step.to) {
+            return Ok(None);
+        }
+        if run.unspent_person_verdict(&run.stage).is_some() {
+            return Ok(None);
+        }
+        let given = person_word(&run, &run.stage, Utc::now());
+        if Self::check_move(&given, &step.to, step.edge.clone()).is_err() {
+            return Ok(None);
+        }
+        let Some(url) = run
+            .published_pull_request()
+            .and_then(|row| row.url.clone())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(PersonMerge {
+            url,
+            stage: run.stage.clone(),
+            to: step.to.clone(),
+            edge: step.edge.clone(),
+        }))
+    }
+
+    /// Whether a step the engine could not take is one only a person can take
+    /// (issue #353), which is what decides who hears about it: a `confirm`
+    /// workflow's last move, an exhausted loop, or a judgment that escalated.
+    ///
+    /// Everything else a refusal can be — a deliverable still owed, a fan-out
+    /// to join, a stage the template does not declare — is the run's own thread's
+    /// to answer. The answer is read from the ledger, so the wake and the record
+    /// name the same fact rather than two callers guessing differently.
+    pub fn awaits_the_person(
+        &self,
+        id: &str,
+        to: Option<&str>,
+        edge: Option<&str>,
+    ) -> Result<bool, String> {
+        let run = self
+            .get(id)
+            .ok_or_else(|| format!("no such workflow run: {id}"))?;
+        let template = template_of(&run);
+        // A judgment that escalated is the person's question, and the run stays
+        // where it is until they answer it.
+        if run
+            .unspent_verdict(&run.stage)
+            .is_some_and(|verdict| !verdict.verdict.allows_a_move())
+        {
+            return Ok(true);
+        }
+        if let Some(to) = to.map(str::trim).filter(|to| !to.is_empty()) {
+            // The last move's `confirm` gate (ADR 0058): the reviewer certifies
+            // the work, and finishing it is the person's word.
+            if self.awaiting_person(id, to, edge).unwrap_or(false) {
+                return Ok(true);
+            }
+            // An exhausted loop asks what to do instead of another round —
+            // that answer is not the worker's either.
+            if let Some(edge) = clean_edge(edge)
+                && let Some(limit) = template.loop_limit(&edge)
+                && run.loop_count(&edge) >= limit
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Write down that the run's own chat was woken about an exception (issue
     /// #301): the row is durable, so a restart does not say the same thing
     /// twice and a reader can see the run is waiting on somebody rather than
     /// stalled. The refusal is kept in its own words.
+    ///
+    /// `for_person` says whose wait it is: a step only the person can take is
+    /// one the task stands `waitingUser` for (issue #339), and the row is what
+    /// a restart reads to say so again.
     pub fn note_attention(
         &self,
         id: &str,
         stage: &str,
         reason: &str,
+        for_person: bool,
         now: DateTime<Utc>,
     ) -> Result<WorkflowRun, String> {
         let id = id.to_string();
@@ -2605,6 +2711,7 @@ impl WorkflowStore {
             run.attention = Some(WorkflowAttention {
                 stage,
                 reason,
+                for_person,
                 at: now,
             });
             run.updated_at = now;
@@ -2833,6 +2940,20 @@ fn clean_edge(edge: Option<&str>) -> Option<String> {
     edge.map(str::trim)
         .filter(|edge| !edge.is_empty())
         .map(str::to_string)
+}
+
+/// The last gate a `confirm` run stands at, and the pull request the person's
+/// own merge would settle it with (issue #354): what the caller asks the forge
+/// about, and what it records the person's verdict for when the forge says yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonMerge {
+    /// The pull request this run published.
+    pub url: String,
+    /// The stage the run is in (`merge-proposal` in the bundled template).
+    pub stage: String,
+    /// The stage the person's word moves it to, and the edge that crosses it.
+    pub to: String,
+    pub edge: Option<String>,
 }
 
 /// A move `advance` would accept: what the checks settled, before anything is
@@ -4087,13 +4208,14 @@ skill: procedure.md
         // and the reason is kept with the stage it happened in.
         let reason = "the loop `review-fix` is exhausted after 3 rounds";
         let noted = store
-            .note_attention(&run.id, &run.stage, reason, now)
+            .note_attention(&run.id, &run.stage, reason, true, now)
             .unwrap();
         let attention = noted
             .attention_at("review")
             .expect("the attention is recorded");
         assert_eq!(attention.reason, reason);
         assert_eq!(attention.stage, "review");
+        assert!(attention.for_person, "an exhausted loop is the person's to answer");
         // It is a row in `workflows.json`, not a wake: reading the ledger again
         // in a new process finds it.
         let reopened = WorkflowStore::open(dir.path());
@@ -4109,7 +4231,7 @@ skill: procedure.md
         // row may hold rather than written whole.
         let long = "x".repeat(4_000);
         let noted = store
-            .note_attention(&run.id, "review", &format!("  {long}  "), now)
+            .note_attention(&run.id, "review", &format!("  {long}  "), false, now)
             .unwrap();
         let attention = noted.attention_at("review").expect("recorded");
         assert_eq!(attention.reason.len(), 2_000);
@@ -4124,7 +4246,7 @@ skill: procedure.md
         // A page that is not a run is refused by name, not by panic.
         assert!(
             store
-                .note_attention("workflow-nope", "review", reason, now)
+                .note_attention("workflow-nope", "review", reason, true, now)
                 .is_err()
         );
     }

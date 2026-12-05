@@ -44,6 +44,9 @@ struct RecordingForge {
     /// Reasons the next writes find nowhere to publish to (ADR 0061), in the
     /// same order: the gate's `on_unavailable` decides what that means.
     unavailable: Mutex<Vec<String>>,
+    /// The pull request URLs the person has merged (issue #354): what
+    /// `pull_request_merged` answers `true` for.
+    merged: Mutex<Vec<String>>,
     counter: Mutex<u32>,
 }
 
@@ -61,6 +64,12 @@ impl RecordingForge {
     /// checkout does.
     fn unavailable_next(&self, reason: &str) {
         self.unavailable.lock().unwrap().push(reason.to_string());
+    }
+
+    /// The person merged `url` on the forge (issue #354): the read the engine
+    /// makes of a `confirm` run's published pull request answers `true` for it.
+    fn merge(&self, url: &str) {
+        self.merged.lock().unwrap().push(url.to_string());
     }
 }
 
@@ -161,6 +170,10 @@ impl ForgePublisher for RecordingForge {
             url,
             number: None,
         })
+    }
+
+    async fn pull_request_merged(&self, url: &str) -> Result<bool, PublishFailure> {
+        Ok(self.merged.lock().unwrap().iter().any(|merged| merged == url))
     }
 }
 
@@ -408,6 +421,11 @@ impl Rig {
             .rename_chat(&chat_id, "Bot")
             .expect("pre-title");
         chat_id
+    }
+
+    /// The task ledger: what a sidepane reads (issue #339).
+    fn tasks(&self) -> zeron_engine::tasks::TaskStore {
+        self.core.doc_host.tasks().expect("the task ledger is wired")
     }
 
     fn store(&self) -> zeron_engine::workflows::WorkflowStore {
@@ -1327,6 +1345,15 @@ fn review_tools(rig: &Rig, chat: &str, run_id: &str) -> Tools {
 async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
+    // The conversation turn that asks for the task: the task's `parentTurnId`
+    // is this message, and that is where its threads' chips stand (issue #352).
+    let asking = "m-ask-352";
+    rig.core
+        .doc_host
+        .open(&chat)
+        .expect("the conversation")
+        .write_user_message(asking, "fix the parser, please", 0)
+        .expect("the prompt");
     // A task walks the workflow in the thread it starts: the run's chat is
     // that thread, a child of the conversation — so the reviewer it opens is
     // a thread of a thread.
@@ -1396,10 +1423,25 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         "born sent: the brief went out itself"
     );
     assert!(!row.message_id.is_empty());
+    // Where its chip stands (issue #352): the conversation turn that started
+    // the task — not the implementer chat's own turn, which no message of the
+    // conversation's transcript holds, so no chip could be drawn there.
+    let task = rig
+        .core
+        .doc_host
+        .tasks()
+        .expect("the task ledger")
+        .get(&task_id)
+        .expect("the task");
+    assert_eq!(task.parent_chat_id, chat);
+    assert_eq!(task.parent_turn_id.as_deref(), Some(asking));
+    assert_eq!(row.chip_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.chip_turn_id.as_deref(), Some(asking));
     assert_ne!(
-        row.status,
-        zeron_proto::bot_thread::BotThreadStatus::Cancelled
+        row.chip_turn_id, Some(row.parent_turn_id.clone()),
+        "the chip's turn is the conversation's, not the implementer chat's"
     );
+    assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Cancelled);
     assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Failed);
     let first_message = row.message_id.clone();
     let first_created = row.created_at;
@@ -1494,6 +1536,10 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
         .expect("the reviewer is still a first-class thread");
     assert_ne!(row.message_id, first_message, "the new round's brief");
     assert!(row.created_at >= first_created);
+    // (The new round's chip stands where the row's did: the task's starting
+    // turn has not moved.)
+    assert_eq!(row.chip_chat_id.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.chip_turn_id.as_deref(), Some(asking));
     // No second row was written for the same chat.
     assert_eq!(
         threads
@@ -2703,6 +2749,192 @@ contracts:
 const ARENA_SKILL: &str = "# Arena\n\nDraft (`draft`), argue it out (`duel`), have it judged (`judge`), \
      and ship the winner (`shipped`). Two duels, no more: if the judges still disagree, ask the person.\n";
 
+/// A template the bot writes, with the transitions the engine walks (ADR 0060):
+/// the deliverable opens the next step and there is no judgment to ask for, so a
+/// task started on it reaches its terminal stage in one move.
+const SHORT_YAML: &str = "\
+title: Short
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages:
+  - draft
+  - shipped
+contracts:
+  - stage: draft
+    produces:
+      - draft-report
+  - stage: shipped
+transitions:
+  - from: draft
+    on: deliverables
+    to: shipped
+";
+
+/// Issue #339: a run that reaches its terminal stage closes the task that walks
+/// it. No agent is awake to call `SetTaskStatus` — the engine took the last
+/// move itself — so the task ledger follows the run, the row is `tasks.json`'s
+/// rather than a view's, and an engine restarted on the same profile reads the
+/// same status back with no further move to prompt it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_reaching_its_terminal_stage_closes_the_task_that_walks_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (chat_id, task_id, run_id) = {
+        let rig = Rig::at(&path);
+        let chat_id = rig.chat("ada").await;
+        rig.write_template("ada", "short", SHORT_YAML, "# Short\n");
+        let started = rig
+            .rpc(
+                methods::START_TASK,
+                json!({
+                    "botId": "ada",
+                    "title": "Draft the note",
+                    "brief": "write the draft",
+                    "workflow": "short",
+                    "criteria": ["the draft is in"],
+                }),
+            )
+            .await
+            .expect("startTask");
+        let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+        let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+        assert_eq!(started["task"]["status"], "inProgress", "{started}");
+        assert_eq!(started["task"]["stage"], "draft", "{started}");
+        let worker_chat = started["thread"]["childChatId"]
+            .as_str()
+            .expect("the task's thread")
+            .to_string();
+        let worker = rig.tools_as(&worker_chat, None);
+        // The engine takes `draft -> shipped` itself when the deliverable lands
+        // (the template declares that transition, ADR 0060).
+        call(
+            &worker,
+            "workflow_artifact",
+            json!({ "name": "draft-report", "content": "the draft, in full" }),
+        )
+        .await;
+        rig.wait_for("the run to finish", |rig| {
+            rig.store().get(&run_id).is_some_and(|run| run.stage == "shipped")
+        })
+        .await;
+        // And the task follows it, with nobody calling `update_task`.
+        let closed = rig.tasks().get(&task_id).expect("the task");
+        assert_eq!(
+            closed.status,
+            zeron_proto::TaskStatus::Done,
+            "a run in `shipped` leaves no work in flight: {closed:?}"
+        );
+        assert!(closed.closed_at.is_some(), "{closed:?}");
+        assert!(!closed.is_open());
+        rig.core.shutdown().await;
+        (chat_id, task_id, run_id)
+    };
+
+    // The restart reads the same pair back: the status is `tasks.json`'s, not a
+    // view computed from whatever is in memory.
+    let rig = Rig::at(&path);
+    let bot_tools = rig.tools(&chat_id);
+    let listed = call(&bot_tools, "tasks", json!({})).await;
+    let task = listed["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .find(|task| task["taskId"] == task_id.as_str())
+        .unwrap_or_else(|| panic!("the task survived: {listed}"));
+    assert_eq!(task["status"], "done", "{task}");
+    assert_eq!(task["stage"], "shipped", "{task}");
+    assert_eq!(task["open"], json!(false), "{task}");
+    assert_eq!(
+        rig.tasks().get(&task_id).unwrap().workflow_run_id.as_deref(),
+        Some(run_id.as_str())
+    );
+    rig.core.shutdown().await;
+}
+
+/// The person's wait is the task's too (issue #339): a `confirm` workflow's last
+/// move stands the task `waitingUser` rather than `inProgress`, and the person's
+/// own verdict — which moves the run on — puts the work back in flight when the
+/// run walks again. A `waitingUser` a bot stated is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_waiting_on_the_person_stands_the_task_waiting_user() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let worker = rig.tools_as(&worker_chat, None);
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let review_chat = run
+        .threads
+        .iter()
+        .find(|thread| thread.role == "reviewer")
+        .map(|thread| thread.chat_id.clone())
+        .expect("the engine opened the reviewer's thread");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    // The reviewer certifies the proposal: the run waits for the person, so the
+    // task says it waits too — as work still owed, not as work in flight.
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    let waiting = rig.tasks().get(&task_id).expect("the task");
+    assert_eq!(waiting.status, zeron_proto::TaskStatus::WaitingUser, "{waiting:?}");
+    assert!(waiting.is_open(), "waiting is still owed: {waiting:?}");
+    assert!(waiting.run_waiting, "the wait is the run's, so the run may take it back");
+    let listed = call(&rig.tools(&chat), "tasks", json!({ "open": true })).await;
+    assert_eq!(listed["tasks"].as_array().map(Vec::len), Some(1), "{listed}");
+
+    // The person decides; the engine takes the last move and the task closes.
+    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
+    let closed = rig.tasks().get(&task_id).expect("the task");
+    assert_eq!(closed.status, zeron_proto::TaskStatus::Done, "{closed:?}");
+    assert!(!closed.run_waiting, "{closed:?}");
+    assert_eq!(rig.store().get(&run_id).expect("the run").stage, "done");
+}
+
+/// A bot's own YAML template walks end to end: listed, started by `start_task`,
+/// its stages and contracts in the reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_written_yaml_workflow_runs_end_to_end() {
     let rig = Rig::new();
@@ -4243,6 +4475,256 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
     );
 }
 
+/// Issue #354: merging the pull request in a `confirm` workflow settles the run
+/// itself. In the #349 dogfooding the bot merged PR #350 on the person's
+/// instruction and was then asked a second time whether it could close the task,
+/// because `mergeMode: confirm` still waited for a separate person verdict.
+///
+/// Merging is the person's word already given: the run published the pull
+/// request, the person merged it, and the last gate was only waiting to be told
+/// they had. The forge is the record of that — so the read that notices the wait
+/// (`workflow_state`) asks the forge about the pull request the run published,
+/// records the person's own verdict when it is merged, and drives the template's
+/// declared last step. A pull request that is not merged writes nothing, and a
+/// person who asked for another round is never overwritten by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_again() {
+    let rig = Rig::new();
+    let _chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the merged pull request settles the run"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let tools = rig.tools_as(&worker_chat, None);
+
+    // Walk to the person's gate: implement, review, the proposal, and the
+    // reviewer's certification of it.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(
+        certified["run"]["stage"], "merge-proposal",
+        "the person's word is still missing: {certified}"
+    );
+    let pull_request = rig
+        .store()
+        .get(&run_id)
+        .expect("the run")
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published its pull request");
+
+    // The pull request is still open: the read changes nothing, and the run
+    // waits for the person exactly as it did.
+    let waiting = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(waiting["run"]["stage"], "merge-proposal", "{waiting}");
+    assert_eq!(
+        rig.tasks().get(&task_id).expect("the task").status,
+        zeron_proto::TaskStatus::WaitingUser,
+        "the task says who the wait is for (ADR 0064, #339)"
+    );
+    assert!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .unspent_person_verdict("merge-proposal")
+            .is_none(),
+        "an open pull request records no person verdict"
+    );
+    assert!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .attention
+            .is_some(),
+        "the run records the exception it is waiting on"
+    );
+
+    // The person merges it on the forge. The next read settles the run: the
+    // person's own verdict is on the ledger, and the template's `merge-done`
+    // step has been taken — no second question, and no second review posted.
+    rig.forge.merge(&pull_request);
+    let reviews_before = rig
+        .forge
+        .requests()
+        .iter()
+        .filter(|request| request.step == PublishStep::Review)
+        .count();
+    let settled = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        settled["run"]["stage"], "done",
+        "the merged pull request finished the run: {settled}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    let verdict = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|verdict| verdict.stage == "merge-proposal" && verdict.is_person())
+        .expect("the person's own verdict");
+    assert!(
+        verdict.reason.contains(&pull_request),
+        "the verdict names the merge it stands on: {verdict:?}"
+    );
+    assert_eq!(
+        run.history.last().map(|step| step.edge.as_deref()),
+        Some(Some("merge-done")),
+        "the template's last step is what moved it: {run:?}"
+    );
+    assert_eq!(
+        rig.forge
+            .requests()
+            .iter()
+            .filter(|request| request.step == PublishStep::Review)
+            .count(),
+        reviews_before,
+        "settling posts no review the reviewer did not write"
+    );
+    // The task follows the run (ADR 0064, #339): the settlement's move is the
+    // ordinary one, so the task closes with it — the same fact the person's own
+    // verdict produces, reached without asking them twice.
+    let task = rig.tasks().get(&task_id).expect("the task");
+    assert_eq!(
+        task.status,
+        zeron_proto::TaskStatus::Done,
+        "the merged pull request closed the task with the run: {task:?}"
+    );
+    assert!(!task.run_waiting, "nothing is waiting: {task:?}");
+
+    // Once, not once per read: the run is finished and stays finished.
+    let again = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(again["run"]["stage"], "done", "{again}");
+    assert_eq!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .verdicts
+            .iter()
+            .filter(|verdict| verdict.stage == "merge-proposal" && verdict.is_person())
+            .count(),
+        1,
+        "a second read records no second verdict"
+    );
+}
+
+/// A person who asked for another round is the person's word too (issue #354):
+/// their `loopBack` on `merge-proposal` is an answer, so a merged pull request
+/// must not overwrite it with a settlement they did not give.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_loop_back_is_not_overwritten_by_a_merge() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["another round is the answer"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    let pull_request = rig
+        .store()
+        .get(&run_id)
+        .expect("the run")
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published its pull request");
+
+    // The person asks for another round, and the pull request ends up merged
+    // anyway (they merged it elsewhere, or it was merged as it stood). The
+    // answer on the run is theirs: the engine records no verdict over it.
+    rig_verdict(&rig, &run_id, "loopBack", "not yet: one more round").await;
+    rig.forge.merge(&pull_request);
+    let state = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        state["run"]["stage"], "fix",
+        "the person's loopBack moved the run to fix and stays the answer: {state}"
+    );
+    assert_eq!(
+        rig.store()
+            .get(&run_id)
+            .expect("the run")
+            .verdicts
+            .iter()
+            .filter(|verdict| verdict.stage == "merge-proposal" && verdict.is_person())
+            .count(),
+        1,
+        "no settlement verdict is added over the person's own"
+    );
+}
+
 /// A run with nowhere to publish to is a legitimate run (issue #292, ADR 0061):
 /// the gate does not silently retire every non-repository task. `publish-pr`
 /// is skipped, the omission is a ledger row saying so (`skipped/no-repo`), and
@@ -4985,5 +5467,242 @@ async fn a_plain_chat_is_told_where_a_workflow_lives_and_starts_none() {
     assert!(
         rig.store().of_chat(&chat).is_none(),
         "a refused start opened a run nothing in this chat could move"
+    );
+}
+
+/// Issue #353: a step only the person can take wakes the conversation that
+/// started the work, not the worker thread. In the #349 dogfooding the reviewer
+/// certified `merge-proposal`, the run stopped for the person's word in
+/// `mergeMode: confirm`, and the wake landed in the `implement` thread — which
+/// ran a turn and stopped, while the bot the person actually talks to heard
+/// nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let worker = rig.tools_as(&worker_chat, None);
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let review_chat = run
+        .threads
+        .iter()
+        .find(|thread| thread.role == "reviewer")
+        .map(|thread| thread.chat_id.clone())
+        .expect("the engine opened the reviewer's thread");
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &worker,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    rig.wait_for("the merge-proposal brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("into stage `merge-proposal` (visit 1)"))
+    })
+    .await;
+
+    // The reviewer certifies the proposal; the run cannot move into `done`
+    // because the person has not spoken. The wait is the person's, so the wake
+    // is the conversation's — with the verdict that brought the run there and
+    // the pull request it is about.
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(certified["run"]["stage"], "merge-proposal", "{certified}");
+    assert_eq!(certified["transition"]["wokeChat"], true, "{certified}");
+    assert_eq!(
+        certified["transition"]["wokePerson"], true,
+        "the conversation that started the work is the one woken: {certified}"
+    );
+    rig.wait_for("the person's wake", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("waiting for the person's decision"))
+    })
+    .await;
+    let (prompt, env) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("waiting for the person's decision"))
+        .expect("the conversation's wake");
+    assert_eq!(
+        env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str),
+        Some(chat.as_str()),
+        "the wake landed in the conversation the person talks to: {env:?}"
+    );
+    assert!(
+        env.get(zeron_proto::McpServer::BOT_ID_ENV).is_some(),
+        "it is the bot's own conversation, not a thread of it: {env:?}"
+    );
+    assert!(
+        prompt.contains("waiting for the person's decision"),
+        "the bot the person talks to is told what is waiting: {prompt}"
+    );
+    assert!(
+        prompt.contains("the proposal matches what was reviewed"),
+        "the verdict travels with the wake: {prompt}"
+    );
+    assert!(
+        prompt.contains("https://github.com/acme/zeron/pull/1"),
+        "and the work's place: {prompt}"
+    );
+    assert!(
+        prompt.contains("no advance of yours will move it"),
+        "the bot is told the decision is not its own: {prompt}"
+    );
+    // The worker thread is not woken about a decision it cannot take: its own
+    // exception brief is for the steps it can still make.
+    assert!(
+        !rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("This is the exception path")),
+        "the worker was asked for the person's word: {:?}",
+        rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
+    );
+
+    // The person decides, from the app: the run finishes, and no thread is
+    // handed the decision again.
+    rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
+    assert_eq!(rig.store().get(&run_id).expect("the run").stage, "done");
+}
+
+/// The other half of issue #353: a step the worker *can* take still wakes the
+/// worker. A `loopBack` walks the run into `fix`, which is the worker's stage,
+/// and an escalated verdict is not the worker's question — it is the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let worker = rig.tools_as(&worker_chat, None);
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let review_chat = run
+        .threads
+        .iter()
+        .find(|thread| thread.role == "reviewer")
+        .map(|thread| thread.chat_id.clone())
+        .expect("the engine opened the reviewer's thread");
+    let review = review_tools(&rig, &review_chat, &run_id);
+
+    // A `loopBack` is a round of work, and the round is the worker's: the fix
+    // brief lands in the thread that does the work.
+    let sent_back = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "loopBack", "reason": "the refusal does not say why" }),
+    )
+    .await;
+    assert_eq!(sent_back["run"]["stage"], "fix", "{sent_back}");
+    assert_eq!(sent_back["transition"]["wokeChat"], true, "{sent_back}");
+    assert_eq!(
+        sent_back["transition"]["wokePerson"], false,
+        "a round of work is the worker's: {sent_back}"
+    );
+    rig.wait_for("the fix brief in the worker", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            prompt.contains("into stage `fix` (visit 1)")
+                && env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str)
+                    == Some(worker_chat.as_str())
+        })
+    })
+    .await;
+
+    // The fix hands over again, the reviewer cannot judge it: the question is
+    // the person's, and the conversation is told.
+    call(
+        &worker,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "the refusal names the reason now." }),
+    )
+    .await;
+    let escalated = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "escalate", "reason": "the criteria contradict each other" }),
+    )
+    .await;
+    assert_eq!(escalated["run"]["stage"], "review", "{escalated}");
+    assert_eq!(escalated["transition"]["wokeChat"], true, "{escalated}");
+    assert_eq!(escalated["transition"]["wokePerson"], true, "{escalated}");
+    rig.wait_for("the person's question", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            prompt.contains("the reviewer of stage `review` escalated")
+                && env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str)
+                    == Some(chat.as_str())
+        })
+    })
+    .await;
+    assert!(
+        !rig.runs().iter().any(|(prompt, _)| prompt
+            .contains("This is the exception path")
+            && prompt.contains("escalated")),
+        "the escalation was not also handed to the worker: {:?}",
+        rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
     );
 }

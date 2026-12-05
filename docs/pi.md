@@ -7,6 +7,12 @@ and the acceptance barrier are in [PROTOCOL.md](../crates/harness/src/pi/PROTOCO
 Install and authenticate Pi through its CLI. `PI_EXECUTABLE` selects an explicit
 Pi executable; otherwise Zeron uses its usual PATH, login-shell and install-dir
 discovery. `PI_CODING_AGENT_DIR` continues to control Pi settings and credentials.
+
+Every run appends one note to Pi's system prompt (`--append-system-prompt`): its
+`bash` tool starts each command in the chat's working directory, so a command
+that only reads or writes there takes the path alone instead of `cd <that
+directory> && …` (ADR 0064). A command that genuinely works in another directory
+still changes into it.
 `PI_ACP_EXECUTABLE` and `PI_ACP_PI_COMMAND` are no longer used. Zeron neither
 installs nor launches `pi-acp`, and existing adapter files need not be deleted.
 

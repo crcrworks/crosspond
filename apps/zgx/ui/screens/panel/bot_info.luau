@@ -43,6 +43,7 @@ local mcp = require("@account/mcp")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
+local Links = require("@ds/links")
 
 local M = {}
 
@@ -1347,6 +1348,354 @@ local function threads_of(t: TasksStore.Task): { BotThreadsStore.Thread }
 	return out
 end
 
+-- Whether the run is one the person finishes (issue #341, ADR 0058): a
+-- `confirm` workflow, one move from its terminal stage, and with something for
+-- the person to answer — the reviewer's own word on this stage (its
+-- certification of the proposal, or the question it escalated) or the person's
+-- own earlier word left standing (an `escalate` asks no move, so it stays on
+-- the run).
+--
+-- The moves it offers come from the template, not from the stage count: a
+-- template that declares no `loopBack` out of this stage is not offered one.
+local function awaiting_person(r: TasksStore.Run?): boolean
+	if r == nil or r.mergeMode ~= "confirm" then
+		return false
+	end
+	-- (The last move is the one the `confirm` gate holds: no `advance` into the
+	-- terminal stage means there is nothing here for the person to finish.)
+	if not r.decisions.advance then
+		return false
+	end
+	return r.certification ~= nil or r.decision ~= nil
+end
+
+-- One judgment in the section's own words: its badge, when it was written,
+-- and what it said. Its words are a function, so they follow the run the list
+-- is read back into rather than the one it held when the row was built.
+local function judgement(id: string, words: () -> string, c: TasksStore.Verdict): Node
+	return ui.column {
+		id = id,
+		w_full = true,
+		gap = "$zeron.space.hair",
+		py = "$space.1",
+		ui.row {
+			w_full = true,
+			gap = "$zeron.space.tight",
+			items = "center",
+			badge.Badge { words, tone = "neutral", size = "sm", shape = "pill" },
+			ui.show(function(): boolean
+				return at_word(c.at) ~= nil
+			end, ui.text {
+				function(): string
+					return at_word(c.at) or ""
+				end,
+				shrink = 0,
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
+		},
+		ui.text {
+			c.reason,
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.secondary",
+		},
+	}
+end
+
+-- What the reviewer said about this stage, in its own words: a certification
+-- of the proposal, or the question it escalated. A verdict the person wrote is
+-- never drawn here — the engine's newest unspent verdict can be theirs, and it
+-- is the person's own word, not the reviewer's (issue #341 review).
+local function certification(c: TasksStore.Verdict): Node
+	return judgement(
+		"panel-bot-info-task-certified",
+		function(): string
+			return locale.s(if c.verdict == "escalate"
+				then "panel.bot_info.task.decision.escalated"
+				else "panel.bot_info.task.decision.certified")
+		end,
+		c
+	)
+end
+
+-- The person's own word in the section's words, one per verdict the ledger
+-- takes. All three come back: a `loopBack` said back as "You said it is done"
+-- is the same mistake as the reviewer's word attributed to them (issue #341
+-- review).
+local function your_word(verdict: string): string
+	if verdict == "escalate" then
+		return "panel.bot_info.task.decision.you_undecided"
+	elseif verdict == "loopBack" then
+		return "panel.bot_info.task.decision.you_loopBack"
+	end
+	return "panel.bot_info.task.decision.you_advance"
+end
+
+-- The person's own word already on the run, while no move spent it: what
+-- "Leave undecided" leaves behind, and the round they asked for that the engine
+-- could not take, said as theirs rather than read back as the reviewer's
+-- certification (issue #341 review).
+local function own_decision(d: TasksStore.Verdict): Node
+	return judgement(
+		"panel-bot-info-task-decided",
+		function(): string
+			return locale.s(your_word(d.verdict))
+		end,
+		d
+	)
+end
+
+-- A `confirm` run's merge proposal and the person's decisions (issue #341,
+-- ADR 0058): the proposal itself, the reviewer's certification of it, what the
+-- engine is waiting for, and one button per verdict — the same three the
+-- ledger records, `advance` (the work is done), `loopBack` (another round) and
+-- `escalate` (left undecided). Each records `RecordWorkflowVerdict` from the
+-- app, which the engine reads as `judge: "person"`: the reviewer's verdict
+-- certifies the work, and only this one finishes it.
+local function decision(chat: string?, found: State<TasksStore.Task?>): Node
+	-- The run as the list holds it now: a decision reads the conversation's
+	-- tasks again, and everything drawn below follows that read rather than the
+	-- run the section was first built from.
+	local run = function(): TasksStore.Run?
+		local task = found:get()
+		return if task then task.run else nil
+	end
+	-- What the person is typing about their decision, per run: the verdict, and
+	-- the words the ledger keeps with it.
+	local typed = ui.use_state("")
+	local busy = ui.use_state("")
+	local failed = ui.use_state("")
+	local function choose(verdict: string)
+		if busy:peek() ~= "" then
+			return
+		end
+		local now = run()
+		if now == nil then
+			return
+		end
+		local reason = (string.gsub(typed:peek(), "^%s*(.-)%s*$", "%1"))
+		if reason == "" then
+			reason = locale.s(`panel.bot_info.task.decision.reason_{verdict}`)
+		end
+		busy:set(verdict)
+		failed:set("")
+		TasksStore.decide(now.id, verdict, reason :: string):after(function()
+			busy:set("")
+			typed:set("")
+			-- (The run moved on the person's word: the list is read again rather
+			-- than waiting for the conversation's own stamp, so the detail says
+			-- where the task stands now.)
+			TasksStore.refresh(chat)
+		end, function(err: any)
+			busy:set("")
+			local why = if type(err) == "table" and type(err.message) == "string" then err.message else ""
+			failed:set(if why == "" then locale.s("panel.bot_info.task.decision.failed") else why)
+		end)
+	end
+	return ui.column {
+		id = "panel-bot-info-task-decide",
+		w_full = true,
+		gap = "$zeron.space.hair",
+		heading("panel-bot-info-task-decide-heading", locale.s("panel.bot_info.task.decision.title")),
+		ui.column {
+			w_full = true,
+			gap = "$space.1",
+			px = CARD_PAD,
+			pb = "$space.2",
+			ui.text {
+				-- (The question differs: a certification asks the person to say
+				-- the work is done, an escalation hands them a decision the
+				-- reviewer could not take, and a run they already answered asks
+				-- what they want to change about it.)
+				function(): string
+					local now = run()
+					if now == nil then
+						return ""
+					end
+					-- (The person's own answer comes first: once they have said
+					-- something, the question is about that, whatever the
+					-- reviewer's word was. Only an escalation leaves this
+					-- undecided — a round they asked for, or a done they said,
+					-- that the run has not moved on is a move the engine did not
+					-- take, not a silence (issue #341 review).)
+					if now.decision ~= nil then
+						if now.decision.verdict == "escalate" then
+							return locale.s("panel.bot_info.task.decision.ask_undecided")
+						elseif now.decision.verdict == "loopBack" then
+							return locale.s("panel.bot_info.task.decision.ask_loopBack")
+						end
+						return locale.s("panel.bot_info.task.decision.ask_advance")
+					elseif now.certification ~= nil and now.certification.verdict == "escalate" then
+						return locale.s("panel.bot_info.task.decision.ask_escalated")
+					end
+					return locale.s("panel.bot_info.task.decision.ask")
+				end,
+				id = "panel-bot-info-task-decide-ask",
+				w_full = true,
+				wrap = true,
+				text_size = SUB,
+				color = "$text.tertiary",
+			},
+			-- (The proposal: the pull request the run published, linked so a
+			-- click opens it — the person decides on what the forge holds, not
+			-- on a summary of it.)
+			ui.show(function(): boolean
+				local now = run()
+				return now ~= nil and now.proposal ~= nil
+			end, ui.row {
+				id = "panel-bot-info-task-proposal",
+				w_full = true,
+				gap = "$zeron.space.tight",
+				items = "center",
+				py = "$space.1",
+				cursor = "pointer",
+				on_click = function()
+					local now = run()
+					local p = if now then now.proposal else nil
+					if p then
+						Links.open(p.url)
+					end
+				end,
+				ui.text {
+					locale.s("panel.bot_info.task.decision.proposal"),
+					shrink = 0,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.text {
+					function(): string
+						local now = run()
+						local p = if now then now.proposal else nil
+						return if p then (string.match(p.url, "^https?://[^/]+(/.*)$") or p.url) else ""
+					end,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = SUB,
+					color = "$accent",
+				},
+			}),
+			-- (The reviewer's word on this stage, drawn from the run each frame:
+			-- a decision reads the list again, and whether there is a
+			-- certification at all changes with it.)
+			ui.show(function(): boolean
+				local now = run()
+				return now ~= nil and now.certification ~= nil
+			end, function(): Node
+				local now = run()
+				local c = if now then now.certification else nil
+				return (if c then certification(c) else nil) or ui.div {}
+			end),
+			-- (The person's own word already on the run, drawn from the same
+			-- read: after "Leave undecided" it is theirs, never the reviewer's.)
+			ui.show(function(): boolean
+				local now = run()
+				return now ~= nil and now.decision ~= nil
+			end, function(): Node
+				local now = run()
+				local d = if now then now.decision else nil
+				return (if d then own_decision(d) else nil) or ui.div {}
+			end),
+			-- (What the engine could not do, in its own words: the gate it is
+			-- waiting on, so the buttons are read as the answer to it.)
+			ui.show(function(): boolean
+				local now = run()
+				return now ~= nil and now.attention ~= nil
+			end, ui.text {
+				function(): string
+					local now = run()
+					return if now and now.attention then now.attention.reason else ""
+				end,
+				id = "panel-bot-info-task-decide-why",
+				w_full = true,
+				wrap = true,
+				py = "$space.1",
+				text_size = SUB,
+				color = "$text.secondary",
+			}),
+			ui.div {
+				id = "panel-bot-info-task-decide-reason",
+				w_full = true,
+				ds.TextField {
+					value = typed,
+					label = locale.t("panel.bot_info.task.decision.reason"),
+					placeholder = locale.t("panel.bot_info.task.decision.reason_hint"),
+					size = "sm",
+				},
+			},
+			ui.show(function(): boolean
+				return failed:get() ~= ""
+			end, ui.text {
+				function(): string
+					return failed:get()
+				end,
+				id = "panel-bot-info-task-decide-failed",
+				w_full = true,
+				wrap = true,
+				py = "$space.1",
+				text_size = SUB,
+				color = "$zeron.status.failed",
+			}),
+			-- (One button per word the template's own moves allow out of this
+			-- stage: a `loopBack` a template does not declare would record a
+			-- verdict the engine takes no step on.)
+			ui.row {
+				w_full = true,
+				gap = "$space.1",
+				flex_wrap = true,
+				py = "$space.1",
+				ui.show(function(): boolean
+					local now = run()
+					return now ~= nil and now.decisions.advance
+				end, ds.Button {
+					id = "panel-bot-info-task-decide-advance",
+					locale.t("panel.bot_info.task.decision.done"),
+					tone = "primary",
+					size = "sm",
+					busy = function(): boolean
+						return busy:get() == "advance"
+					end,
+					on_click = function()
+						choose("advance")
+					end,
+				}),
+				ui.show(function(): boolean
+					local now = run()
+					return now ~= nil and now.decisions.loopBack
+				end, ds.Button {
+					id = "panel-bot-info-task-decide-loop",
+					locale.t("panel.bot_info.task.decision.another"),
+					tone = "secondary",
+					size = "sm",
+					busy = function(): boolean
+						return busy:get() == "loopBack"
+					end,
+					on_click = function()
+						choose("loopBack")
+					end,
+				}),
+				ui.show(function(): boolean
+					local now = run()
+					return now ~= nil and now.decisions.escalate
+				end, ds.Button {
+					id = "panel-bot-info-task-decide-escalate",
+					locale.t("panel.bot_info.task.decision.undecided"),
+					tone = "ghost",
+					size = "sm",
+					busy = function(): boolean
+						return busy:get() == "escalate"
+					end,
+					on_click = function()
+						choose("escalate")
+					end,
+				}),
+			},
+		},
+	}
+end
+
 export type Props = {
 	chat: () -> string?,
 	-- Whether the pane shows (a closed panel builds nothing that calls).
@@ -2153,6 +2502,13 @@ function M.Pane(props: Props): Node
 				return threads_of(now)
 			end)
 			local criteria = now.criteria or {}
+			-- (Whether the person's decision section draws: the detail's rules are
+			-- laid out around it, so one rule closes the card where it does not
+			-- (issue #341 review).)
+			local function decisions_shown(): boolean
+				local n = found:get()
+				return n ~= nil and n.run ~= nil and awaiting_person(n.run)
+			end
 			local rows: { Node } = {}
 			for i, line in criteria do
 				table.insert(rows, ui.row {
@@ -2182,7 +2538,15 @@ function M.Pane(props: Props): Node
 						w_full = true,
 						gap = "$zeron.space.tight",
 						items = "center",
-						badge.Badge { task_word(now), tone = task_tone(now), size = "sm", shape = "pill" },
+						badge.Badge {
+							function(): string
+								local n = found:get()
+								return if n then task_word(n) else ""
+							end,
+							tone = task_tone(now),
+							size = "sm",
+							shape = "pill",
+						},
 						ui.show(function(): boolean
 							return at_word(now.updated) ~= nil
 						end, ui.text {
@@ -2249,6 +2613,27 @@ function M.Pane(props: Props): Node
 					if #criteria > 0 then ui.column { w_full = true, px = CARD_PAD, pb = "$space.2", table.unpack(rows) } else nil,
 					rule(),
 				}),
+				ui.show(decisions_shown, ui.presence(function(): string
+					-- (The run as the section last drew it: a decision reads the
+					-- list again, and the section is built anew for what came
+					-- back — a component mounts once, and the word it first drew
+					-- would stay on screen after the click.)
+					local now = found:get()
+					local run = if now then now.run else nil
+					if run == nil then
+						return ""
+					end
+					local c = if run.certification then run.certification.id else ""
+					local d = if run.decision then run.decision.id else ""
+					return `{run.id}|{run.stage}|{c}|{d}`
+				end, function(): Node
+					return decision(chat:peek(), found)
+				end)),
+				-- (The rule that closes the decision section draws only with it: the
+				-- criteria section's own rule already stands above, so a hidden
+				-- section would otherwise leave two hairlines stacked where the
+				-- rest of the card draws one (issue #341 review).)
+				ui.show(decisions_shown, rule()),
 				heading("panel-bot-info-task-threads", locale.s("panel.bot_info.task.threads"), function(): string
 					return tostring(#threads:get())
 				end),

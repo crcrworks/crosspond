@@ -22,7 +22,8 @@
 --                                    the archive's order
 --
 -- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
--- harness?, model?, created, updated, settled, result?, kind?, members? }`
+-- harness?, model?, chip_chat?, chip_turn?, created, updated, settled, result?,
+-- kind?, members? }`
 -- (`chat`: the child chat a click opens; `status`: "queued", "running",
 -- "awaitingInput", then "completed", "failed" or "cancelled"; a
 -- collaboration is the same row with `kind` "collaboration", `members` its
@@ -39,6 +40,11 @@ export type Thread = {
 	chat: string,
 	parent: string,
 	turn: string,
+	-- Where its chip stands, when that is not `parent`/`turn` (issue #352): a
+	-- run's reviewer is parented to the chat that did the work, so its chip
+	-- belongs to the conversation turn that started the task.
+	chip_chat: string?,
+	chip_turn: string?,
 	title: string,
 	brief: string,
 	device: string,

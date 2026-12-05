@@ -317,6 +317,15 @@ pub struct LinkedProject {
     pub path: String,
     /// What the bot is to it, when the person said.
     pub role: Option<String>,
+    /// The checkout this conversation actually stands in, when it is not the
+    /// project's own folder: the isolated worktree a thread's run was cut into
+    /// (ADR 0060). `None` means `path` is where it works.
+    ///
+    /// The prompt has to print the folder the run will really run in: a thread
+    /// told it stands in the clone `cd`s into its worktree before every
+    /// command, and one told the home is its working folder writes there. Both
+    /// are the wrong folder, and both are what this field exists to prevent.
+    pub checkout: Option<String>,
 }
 
 impl LinkedProject {
@@ -726,13 +735,27 @@ impl BotStore {
             );
             // Where the thread stands, in the thread's own words: a checkout is
             // not the home, and a bot that assumed otherwise would write in the
-            // wrong folder.
+            // wrong folder. The folder printed is the one the run will really
+            // start in — the worktree when the thread has one — because a bot
+            // told it stands in the clone `cd`s into the worktree before every
+            // command it runs.
             if let Some(project) = workspace {
-                out.push_str(&format!(
-                    "\nYou were started in the project {} (`{}`): this is that checkout, not \
-                     the home, so the work belongs there and its branch is the project's.\n",
-                    project.name, project.path
-                ));
+                match project.checkout.as_deref() {
+                    Some(checkout) => out.push_str(&format!(
+                        "\nYou were started in the project {}, in its own checkout `{checkout}` \
+                         (the project's folder is `{clone}`): this is where the work goes. Your \
+                         commands already start there, so there is no need to `cd` into it, and the \
+                         project's own folder is a source — do not work in it.\n",
+                        project.name,
+                        clone = project.path,
+                    )),
+                    None => out.push_str(&format!(
+                        "\nYou were started in the project {} (`{}`): this is that checkout, not \
+                         the home, so the work belongs there and its branch is the project's. Your \
+                         commands already start there, so there is no need to `cd` into it.\n",
+                        project.name, project.path
+                    )),
+                }
             }
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
@@ -770,12 +793,23 @@ impl BotStore {
 
         // The home is the folder the work happens in (design 3.6), in either
         // kind of conversation: a thread shares it, so what one leaves is what
-        // the next finds.
-        out.push_str(
-            "\n## Your home\n\n\
-             This folder is also where you work: your home is your working folder, so what you \
-             leave there is what a later turn — or a thread you start — still finds.\n",
-        );
+        // the next finds. A thread started in a project is the exception, and
+        // must be told so: its run starts in that checkout, so the home is
+        // where its identity lives, not where its commands run.
+        match (situation, workspace) {
+            (Situation::Thread | Situation::Subbot, Some(_)) => out.push_str(&format!(
+                "\n## Your home\n\n\
+                 Your home is `{}` — your instructions and memory live there. This thread does not \
+                 work there: it works in the checkout above, so changes go in that folder and what \
+                 a later turn should find stays where the project keeps it.\n",
+                home.display()
+            )),
+            _ => out.push_str(
+                "\n## Your home\n\n\
+                 This folder is also where you work: your home is your working folder, so what you \
+                 leave there is what a later turn — or a thread you start — still finds.\n",
+            ),
+        }
         // Where else it may work (design 3.6's linked project workspaces): the
         // bot chooses where a piece of work belongs, so the checkouts it can
         // name have to be in front of it, with what it is to each.
@@ -791,7 +825,8 @@ impl BotStore {
                      them (`create_thread` with `project`): it then runs in that checkout instead \
                      of here, which is what code work wants — a checkout, not the home. Say which \
                      one when a piece of work belongs to a repository; with none named, a thread \
-                     works here with you.\n\n{listing}",
+                     works here with you. The project's own folder is the source its checkouts are \
+                     cut from: a thread works in its own worktree, not there.\n\n{listing}",
                 ));
             }
         }
@@ -912,7 +947,10 @@ know it is done.\n\
 - Link existing state instead of copying it: the issue, the file, the branch, \
 when it is already written down somewhere the thread can read.\n\
 - Leave the approach to the thread. Do not script its steps.\n\
-- A follow-up on the same thread carries only what changed.\n\n\
+- A follow-up on the same thread carries only what changed: `send_message` it \
+to that thread, do not start a new one for it. A fresh thread that must \
+continue the same branch names `worktree` (the `cwd` the earlier chat reports, \
+`get_chat`) instead of letting a second checkout be cut.\n\n\
 You get its result back as a turn labelled `[result for …]`, so end your turn \
 when you have nothing else to do: you are woken with it.\n";
 
@@ -920,6 +958,8 @@ when you have nothing else to do: you are woken with it.\n";
 /// second half, in the thread's own voice (it is the worker, not the bot).
 pub fn thread_brief_note() -> &'static str {
     "This is a thread a bot started. Its brief is above; the approach is yours.\n\
+     Your harness already starts every command in this thread's working folder: \
+do not `cd` into it before each one, and do not work anywhere else.\n\
      Your final reply is your result: it goes back to the bot that started you \
 by itself, quoted, and that bot answers the person from it. So end with what \
 changed or what you found, not with a plan — and do not message the bot to \
@@ -1213,12 +1253,14 @@ mod tests {
                 name: "pond-site".into(),
                 path: "/Users/crcr/dev/pond-site".into(),
                 role: Some("the site".into()),
+                checkout: None,
             },
             LinkedProject {
                 space_id: "space-engine".into(),
                 name: "pond".into(),
                 path: "/Users/crcr/dev/pond".into(),
                 role: None,
+                checkout: None,
             },
         ];
         let (main, _) = store.prompt_with_links(&bot, true, &projects, None);
@@ -1237,7 +1279,8 @@ mod tests {
         // A thread is not the place work is handed out of, so it lists none...
         let (worker, _) = store.prompt_with_links(&bot, false, &projects, None);
         assert!(!worker.contains("## Your projects"), "{worker}");
-        // ... but it says where it stands when it was started in one.
+        // ... but it says where it stands when it was started in one, and that
+        // its commands already start there.
         let (in_project, _) = store.prompt_with_links(&bot, false, &projects, Some(&projects[1]));
         assert!(
             in_project.contains("You were started in the project pond (`/Users/crcr/dev/pond`)"),
@@ -1247,6 +1290,42 @@ mod tests {
             in_project.contains("this is that checkout, not the home"),
             "{in_project}"
         );
+        assert!(
+            in_project.contains("no need to `cd` into it"),
+            "{in_project}"
+        );
+        // The home is not claimed to be its working folder: it works in the
+        // checkout, and the prompt has to say so.
+        assert!(
+            !in_project.contains("your home is your working folder"),
+            "{in_project}"
+        );
+        assert!(in_project.contains("This thread does not"), "{in_project}");
+        // A thread started in a worktree is told the folder its commands start
+        // in, not the clone they were cut from.
+        let mut checked_out = projects.clone();
+        checked_out[1].checkout = Some("/Users/crcr/worktrees/pond/quiet-cedar".into());
+        let (in_worktree, _) =
+            store.prompt_with_links(&bot, false, &checked_out, Some(&checked_out[1]));
+        assert!(
+            in_worktree.contains("in its own checkout `/Users/crcr/worktrees/pond/quiet-cedar`"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("the project's folder is `/Users/crcr/dev/pond`"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("no need to `cd` into it"),
+            "{in_worktree}"
+        );
+        assert!(
+            !in_worktree.contains("your home is your working folder"),
+            "{in_worktree}"
+        );
+        // The bot's own conversation still owns its home: it is not told the
+        // home is somewhere else.
+        assert!(main.contains("your home is your working folder"), "{main}");
         // No links, no section: a bot with nowhere else to work is not told
         // about projects it does not have.
         let (none, _) = store.prompt_with_links(&bot, true, &[], None);

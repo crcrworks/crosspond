@@ -44,9 +44,18 @@
 //!                                  the chat moves (`ui/account/bot_threads`)
 //!   sessions.tasks({ chat })        the units of work the conversation holds
 //!                                  (`ListTasks`): each with its threads, its
-//!                                  status and a workflow task's stage; read
+//!                                  status, a workflow task's stage and the run
+//!                                  it walks — where the pane reads a `confirm`
+//!                                  workflow's merge proposal and asks the
+//!                                  person for their word (issue #341); read
 //!                                  again as the conversation moves
 //!                                  (`ui/account/tasks`)
+//!   sessions.workflow_verdict({ run, verdict, reason })
+//!                                  the person's own judgment of the stage a run
+//!                                  is in (`RecordWorkflowVerdict`, recorded as
+//!                                  `judge: "person"`): `advance` finishes the
+//!                                  task, `loopBack` asks for another round,
+//!                                  `escalate` leaves it undecided (ADR 0058)
 //!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
@@ -212,6 +221,9 @@ struct RowWith {
     /// count on the chat row): the numeral a sidebar row shows.
     unread: u32,
     side_chats: usize,
+    /// How many of its side chats are under way: those under those too, as
+    /// a review thread is made under the implement thread that started it
+    /// (issue #351).
     working_side_chats: u32,
     known_project: bool,
     agent_icon: Option<String>,
@@ -501,7 +513,7 @@ fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
 }
 
 /// A parent's side chats: their ids in the list's order, their rows newest
-/// first, and how many are under way.
+/// first, and how many of them are under way.
 struct Kids {
     ids: Vec<String>,
     value: Value,
@@ -600,7 +612,11 @@ impl Layout {
                     layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0 });
                     layout.kids.len() - 1
                 });
-                layout.kids[i].ids.push(id.to_owned());
+                // (A list naming a chat twice shows it once: its parent's
+                // row counts chats, not entries.)
+                if !layout.kids[i].ids.iter().any(|kid| kid.as_str() == id) {
+                    layout.kids[i].ids.push(id.to_owned());
+                }
             }
             layout.place.insert(id.to_owned(), place);
         }
@@ -608,7 +624,8 @@ impl Layout {
             kids.sort(rows);
         }
         layout.children = layout.children_value();
-        let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
+        let counts =
+            |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.working_below(id)));
         // Archived, the most recently moved first (Settings → Archived), by
         // when each moved as its row was last built.
         // (Each entry by its own place: a list naming a chat twice, which
@@ -639,6 +656,25 @@ impl Layout {
         layout.chats = Value::List(layout.top.clone().into());
         layout.archived = Value::List(layout.gone.clone().into());
         layout
+    }
+
+    /// How many of `id`'s side chats are under way, those under them too: a
+    /// review thread made under an implement thread counts for the chat the
+    /// work came from, whose row shows the count (issue #351). Each chat at
+    /// most once, so a cycle in the parents ends and counts nothing twice.
+    fn working_below(&self, id: &str) -> u32 {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut frontier: Vec<&str> = vec![id];
+        let mut working = 0;
+        while let Some(parent) = frontier.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            let Some(&i) = self.parent_at.get(parent) else { continue };
+            working += self.kids[i].working;
+            frontier.extend(self.kids[i].ids.iter().map(String::as_str));
+        }
+        working
     }
 
     fn children_value(&self) -> Value {
@@ -1054,6 +1090,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("chat", Value::from(t["childChatId"].as_str().unwrap_or_default())),
                         ("parent", Value::from(t["parentChatId"].as_str().unwrap_or_default())),
                         ("turn", Value::from(t["parentTurnId"].as_str().unwrap_or_default())),
+                        // Where its chip stands, when that is not the turn
+                        // above (issue #352): a run's reviewer is parented to
+                        // the chat that did the work, and its chip belongs to
+                        // the conversation turn that started the task.
+                        ("chip_chat", opt("chipChatId")),
+                        ("chip_turn", opt("chipTurnId")),
                         ("title", Value::from(t["title"].as_str().unwrap_or_default())),
                         ("brief", Value::from(t["brief"].as_str().unwrap_or_default())),
                         ("device", Value::from(t["deviceId"].as_str().unwrap_or_default())),
@@ -1179,6 +1221,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         .flatten()
                         .map(|c| Value::from(c.as_str().unwrap_or_default()))
                         .collect();
+                    // The run a workflow task walks (issue #341): where it
+                    // stands, who says done, and what the last judgment was —
+                    // what the detail reads to ask the person for their word on
+                    // a `confirm` workflow's merge proposal, instead of telling
+                    // them in prose that only the RPC can finish it.
+                    let run = task_run(&t["run"], &secs);
                     Value::record([
                         ("id", Value::from(t["taskId"].as_str().unwrap_or_default())),
                         ("bot", Value::from(t["botId"].as_str().unwrap_or_default())),
@@ -1190,6 +1238,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("stage", opt("stage")),
                         ("criteria", Value::List(criteria.into())),
                         ("threads", Value::List(threads.into())),
+                        ("run", run),
                         ("created", secs(&t["createdAt"])),
                         ("updated", secs(&t["updatedAt"])),
                         ("closed", secs(&t["closedAt"])),
@@ -1197,6 +1246,33 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 })
                 .collect();
             Ok(Value::record([("tasks", Value::List(tasks.into()))]))
+        }
+    });
+    // The person's word on what a task's run handed over (issue #341,
+    // ADR 0058): `RecordWorkflowVerdict` over the app's own connection, which
+    // the engine reads as the person's — no calling chat, so the row carries
+    // `judge: "person"` and no thread, which is the identity the `confirm`
+    // gate asks for. The step the app calls it with is the word the person
+    // gave: `advance` finishes the task, `loopBack` asks the work for another
+    // round, and `escalate` leaves the run undecided.
+    //
+    // The task's own status is not written here: the engine follows the run
+    // it walks (issue #339), so the step the verdict lets it take closes the
+    // task, and a second write from the app would argue with that reading.
+    host.async_action("sessions.workflow_verdict", move |args| {
+        async move {
+            let run = args.field("run").map(text).unwrap_or_default();
+            let verdict = args.field("verdict").map(text).unwrap_or_default();
+            let reason = args.field("reason").map(text).unwrap_or_default();
+            if run.is_empty() {
+                return Err("a verdict names the run it is about".to_string());
+            }
+            let params = json!({ "run": run, "verdict": verdict, "reason": reason });
+            let answer = engine::get().call("RecordWorkflowVerdict", params).await?;
+            Ok(Value::record([
+                ("stage", Value::from(answer["run"]["stage"].as_str().unwrap_or_default())),
+                ("finished", Value::from(answer["run"]["finished"].as_bool().unwrap_or(false))),
+            ]))
         }
     });
     // The reply expectations this conversation is holding (`ListReply
@@ -1981,18 +2057,34 @@ impl Sessions {
             layout.kids[i].sort(&rows);
             dirty.insert(parent.clone());
         }
+        // The chats above them count what moved too (a row counts the chats
+        // under the chats under it, issue #351): each ancestor is built
+        // again, and each looked at once, so a cycle in the parents ends.
+        let mut above: Vec<String> = parents.clone();
+        let mut walked: HashSet<String> = parents.iter().cloned().collect();
+        while let Some(id) = above.pop() {
+            let Some(Place::Child(parent)) = layout.place.get(&id) else { continue };
+            if !walked.insert(parent.clone()) {
+                continue;
+            }
+            dirty.insert(parent.clone());
+            above.push(parent.clone());
+        }
         if !parents.is_empty() {
             layout.children = layout.children_value();
         }
         let (mut top, mut gone) = (false, false);
         for id in &dirty {
+            // (Counted before its list is borrowed: the side chats under it,
+            // and how many are under way, those under those too.)
+            let (side_chats, working) =
+                layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.working_below(id)));
             let (list, pos, changed) = match layout.place.get(id) {
                 Some(Place::Top) => (&mut layout.top, layout.top_at[id], &mut top),
                 Some(Place::Gone) => (&mut layout.gone, layout.gone_at[id], &mut gone),
                 _ => continue,
             };
             let Some(c) = entry(id, &mut index) else { continue };
-            let (side_chats, working) = layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
             let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working);
             if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
                 list[pos] = value;
@@ -2786,8 +2878,185 @@ pub(crate) fn rfc3339(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, (rest % 3600) / 60, rest % 60)
 }
 
-/// A wait's age in one short word, as the conversation shows it beside the
-/// bot's name (`waiting for Pond's reply · 12m`).
+/// The run a workflow task walks, as the pane reads it (issue #341): where the
+/// run stands, who says the task is done, the last judgment recorded on the
+/// stage it is in, and what the last move's forge writes produced (the pull
+/// request's address is what the person opens before deciding).
+///
+/// The engine's own `workflow_view` is the source, and only the parts a person
+/// reads before giving the run their word are kept: the whole row carries the
+/// template, every artifact and every thread, which the detail does not draw.
+/// `Value::Nil` for a plain task, and for a run whose stage is already the
+/// terminal one — there is nothing to decide on a finished run.
+fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value) -> Value {
+    if !run.is_object() || run["finished"].as_bool().unwrap_or(false) {
+        return Value::Nil;
+    }
+    let words = |value: &serde_json::Value, key: &str| {
+        value[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Nil, Value::from)
+    };
+    let strings = |value: &serde_json::Value, key: &str| {
+        Value::List(
+            value[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.as_str())
+                .map(Value::from)
+                .collect::<Vec<Value>>()
+                .into(),
+        )
+    };
+    let verdict = |value: &serde_json::Value| {
+        if !value.is_object() {
+            return Value::Nil;
+        }
+        Value::record([
+            ("id", words(value, "id")),
+            ("verdict", words(value, "verdict")),
+            ("reason", words(value, "reason")),
+            // (`judge: "person"` with no thread is the person's own word; an
+            // agent's names the thread it was written from.)
+            ("judge", words(value, "judge")),
+            ("person", Value::from(value["thread"].is_null())),
+            ("at", secs(&value["at"])),
+        ])
+    };
+    // Which words the run is actually waiting on, newest first and unspent:
+    // the history names the verdicts earlier moves took, so a judgment a move
+    // already spent is not read as the one in force (issue #341 review). The
+    // reviewer's and the person's are kept apart: a `confirm` gate is answered
+    // by the person's own word, and an escalation the person wrote is not a
+    // reviewer's certification.
+    let stage = run["stage"].as_str().unwrap_or_default();
+    let spent: Vec<&str> = run["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step["verdict"].as_str())
+        .collect();
+    let unspent = |person: bool| {
+        run["verdicts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|row| {
+                row["stage"].as_str() == Some(stage)
+                    && row["thread"].is_null() == person
+                    && !row["id"].as_str().is_some_and(|id| spent.contains(&id))
+            })
+            .map(verdict)
+    };
+    let certification = unspent(false).unwrap_or(Value::Nil);
+    let decision = unspent(true).unwrap_or(Value::Nil);
+    // What the template lets this stage do (issue #341 review): an `advance`
+    // move into the terminal stage, a `loopBack` the template declares, and —
+    // always — leaving the run undecided, which is a wait rather than a move.
+    // A template that declares no transitions is walked by its bot, so the
+    // moves `nextStages` names are the ones it offers.
+    let declared: Vec<&serde_json::Value> = run["template"]["transitions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|step| step["from"].as_str() == Some(stage))
+        .collect();
+    let terminal = run["template"]["terminal"].as_str().unwrap_or_default();
+    let allows = |on: &str| -> bool {
+        declared
+            .iter()
+            .any(|step| step["on"].as_str() == Some(on))
+    };
+    let one_move_from_done = if declared.is_empty() {
+        run["nextStages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|stage| stage.as_str() == Some(terminal))
+    } else {
+        declared.iter().any(|step| {
+            step["on"].as_str() == Some("advance") && step["to"].as_str() == Some(terminal)
+        })
+    };
+    // (A template that declares no transitions has no edge list to check, so
+    // every word is offered: its bot walks the move itself.)
+    let loop_back = declared.is_empty() || allows("loopBack");
+    let decisions = Value::record([
+        ("advance", Value::from(one_move_from_done)),
+        ("loopBack", Value::from(loop_back)),
+        ("escalate", Value::from(true)),
+    ]);
+    // The proposal the person decides on: the pull request this run published,
+    // read the way the engine reads it (`published_pull_request`) — a
+    // `publish-pr` row that landed, not merely the last row with an address. A
+    // review's own row is a `post-review` one, and its URL is the review's
+    // anchor (`…#pullrequestreview-…`), which is the same page but not the
+    // proposal (issue #341 review).
+    let published = run["publications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["published"].as_bool().unwrap_or(false)
+                && row["step"].as_str() == Some("publish-pr")
+                && !row["url"].is_null()
+        })
+        .next_back()
+        .map(|row| {
+            Value::record([
+                ("url", words(row, "url")),
+                ("step", words(row, "step")),
+                ("detail", words(row, "detail")),
+            ])
+        })
+        .unwrap_or(Value::Nil);
+    let attention = &run["attention"];
+    Value::record([
+        ("id", words(run, "id")),
+        ("stage", words(run, "stage")),
+        ("summary", words(run, "summary")),
+        // Who says done (ADR 0058): `confirm` waits for the person's own word
+        // before the run enters its terminal stage, and `auto` takes the
+        // reviewer's.
+        ("mergeMode", words(&run["template"], "mergeMode")),
+        ("terminal", words(&run["template"], "terminal")),
+        ("nextStages", strings(run, "nextStages")),
+        // (What the person may decide, from the template's declared moves: an
+        // `advance` the template takes into its terminal stage, a declared
+        // `loopBack`, and leaving it undecided.)
+        ("decisions", decisions),
+        // (The reviewer's own word on the stage the run is in, while no move
+        // spent it: its certification of the merge proposal, or the question it
+        // escalated. Read from the verdicts rather than `unspentVerdict`, which
+        // is whichever judgment is newest — after the person's own escalate
+        // that is theirs, not the reviewer's.)
+        ("certification", certification),
+        // (What the person themselves said last on this stage, while no move
+        // spent it: the verdict a `confirm` run already holds, so the section
+        // says "you left this undecided" instead of offering the word as the
+        // reviewer's.)
+        ("decision", decision),
+        // (What the engine could not do and left on the run, when the step the
+        // run waits for is the person's.)
+        (
+            "attention",
+            if attention.is_object() {
+                Value::record([
+                    ("stage", words(attention, "stage")),
+                    ("reason", words(attention, "reason")),
+                    ("at", secs(&attention["at"])),
+                ])
+            } else {
+                Value::Nil
+            },
+        ),
+        ("proposal", published),
+    ])
+}
+
 fn waiting_words(minutes: i64) -> String {
     let minutes = minutes.max(0);
     match minutes {
@@ -2888,6 +3157,156 @@ mod tests {
         // one crates/notify builds. An older build's `zeron://` link is still
         // read, and never written.)
         assert_eq!(super::conversation_link("c 1/x", "abc"), "crosspond://open/chat/c%201%2Fx?workspace=abc");
+    }
+
+    /// A task's run, as the pane reads it before asking the person to decide
+    /// (issue #341, ADR 0058): the engine's `workflow_view` narrowed to what the
+    /// decision section draws — is it `confirm`, is the stage certified, is the
+    /// next declared move the terminal one, what is the forge's address, and
+    /// what is the engine waiting for — and nothing for a plain or finished
+    /// task.
+    #[test]
+    fn a_tasks_run_carries_what_the_decision_needs() {
+        use serde_json::json;
+        let at = |stamp: &str| unix_seconds(stamp).expect("a stamp") as f64;
+        let secs = |stamp: &serde_json::Value| {
+            Value::from(stamp.as_str().and_then(unix_seconds).map_or(0, |at| at) as f64)
+        };
+        // (The engine's `workflow_view`: the unspent verdict, the verdicts
+        // themselves and the template's own transitions — what the section is
+        // drawn from.)
+        let run = json!({
+            "id": "workflow-r1",
+            "stage": "merge-proposal",
+            "summary": "merge-proposal (development)",
+            "finished": false,
+            "template": {
+                "mergeMode": "confirm",
+                "terminal": "done",
+                "transitions": [
+                    { "from": "merge-proposal", "on": "advance", "to": "done", "edge": "merge-done" },
+                    { "from": "merge-proposal", "on": "loopBack", "to": "fix", "edge": "review-fix" }
+                ]
+            },
+            "nextStages": ["done", "fix"],
+            "history": [],
+            "verdicts": [{
+                "id": "verdict-1",
+                "stage": "merge-proposal",
+                "verdict": "advance",
+                "reason": "the criteria are met",
+                "judge": "reviewer",
+                "thread": "chat-reviewer",
+                "at": "2026-12-06T10:00:00Z"
+            }],
+            "unspentVerdict": {
+                "id": "verdict-1",
+                "stage": "merge-proposal",
+                "verdict": "advance",
+                "reason": "the criteria are met",
+                "judge": "reviewer",
+                "thread": "chat-reviewer",
+                "at": "2026-12-06T10:00:00Z"
+            },
+            "attention": { "stage": "merge-proposal", "reason": "the person decides", "at": "2026-12-06T10:01:00Z" },
+            "publications": [
+                { "step": "post-review", "published": false, "url": null, "detail": "refused" },
+                { "step": "publish-pr", "published": true, "url": "https://example.test/pull/1", "detail": "opened" }
+            ]
+        });
+        // (A certification: an agent's verdict names the thread it was written
+        // from, so it is not the person's own word; the proposal is the write
+        // that landed rather than the one the forge refused; and the words are
+        // the ones the template's transitions allow out of this stage.)
+        let expected = json!({
+            "id": "workflow-r1",
+            "stage": "merge-proposal",
+            "summary": "merge-proposal (development)",
+            "mergeMode": "confirm",
+            "terminal": "done",
+            "nextStages": ["done", "fix"],
+            "decisions": { "advance": true, "loopBack": true, "escalate": true },
+            "certification": {
+                "id": "verdict-1",
+                "verdict": "advance",
+                "reason": "the criteria are met",
+                "judge": "reviewer",
+                "person": false,
+                "at": at("2026-12-06T10:00:00Z")
+            },
+            "decision": null,
+            "attention": { "stage": "merge-proposal", "reason": "the person decides", "at": at("2026-12-06T10:01:00Z") },
+            "proposal": { "url": "https://example.test/pull/1", "step": "publish-pr", "detail": "opened" }
+        });
+        assert_eq!(super::task_run(&run, &secs), Value::from_json(&expected.to_string()).expect("a record"));
+
+        // (The person's own escalate is read as theirs, not passed off as the
+        // reviewer's word: the reviewer's certification and the person's own
+        // last word are separate fields, whatever order the ledger holds them
+        // in. A verdict an earlier move spent is not read at all.)
+        let mut decided = run.clone();
+        decided["verdicts"] = json!([
+            { "id": "verdict-1", "stage": "merge-proposal", "verdict": "advance",
+              "reason": "the criteria are met", "judge": "reviewer", "thread": "chat-reviewer",
+              "at": "2026-12-06T10:00:00Z" },
+            { "id": "verdict-2", "stage": "merge-proposal", "verdict": "escalate",
+              "reason": "I cannot tell whether the rename is wanted", "judge": "person",
+              "thread": null, "at": "2026-12-06T10:05:00Z" }
+        ]);
+        decided["unspentVerdict"] = decided["verdicts"][1].clone();
+        let view = super::task_run(&decided, &secs);
+        let read = |view: &Value, key: &str| {
+            serde_json::from_str::<serde_json::Value>(&view.to_json()).expect("json")[key].clone()
+        };
+        assert_eq!(read(&view, "certification")["verdict"], json!("advance"));
+        assert_eq!(read(&view, "certification")["person"], json!(false));
+        assert_eq!(read(&view, "decision")["verdict"], json!("escalate"));
+        assert_eq!(read(&view, "decision")["person"], json!(true));
+        // (A verdict a step already spent is out of force: the reviewer's
+        // advance below was taken by a move, so only the person's stands.)
+        let mut spent = decided.clone();
+        spent["history"] = json!([{ "to": "merge-proposal", "verdict": "verdict-1" }]);
+        let view = super::task_run(&spent, &secs);
+        assert_eq!(read(&view, "certification"), json!(null));
+        assert_eq!(read(&view, "decision")["verdict"], json!("escalate"));
+
+        // (A template that declares no `advance` out of this stage offers no
+        // move into its terminal stage, whatever `nextStages` lists.)
+        let mut no_advance = run.clone();
+        no_advance["template"]["transitions"] = json!( [
+            { "from": "merge-proposal", "on": "loopBack", "to": "fix", "edge": "review-fix" }
+        ]);
+        let view = super::task_run(&no_advance, &secs);
+        assert_eq!(read(&view, "decisions")["advance"], json!(false));
+        assert_eq!(read(&view, "decisions")["loopBack"], json!(true));
+        assert_eq!(read(&view, "decisions")["escalate"], json!(true));
+
+        // (The proposal is the pull request, read as the engine reads it: a
+        // review's own publication lands later and its URL is the review's
+        // anchor, so the last row with an address is not the proposal (issue
+        // #341 review).)
+        let mut reviewed = run.clone();
+        reviewed["publications"] = json!([
+            { "step": "publish-pr", "published": true, "url": "https://example.test/pull/1", "detail": "opened" },
+            { "step": "post-review", "published": true, "url": "https://example.test/pull/1#pullrequestreview-9", "detail": "posted" }
+        ]);
+        let view = super::task_run(&reviewed, &secs);
+        assert_eq!(read(&view, "proposal")["url"], json!("https://example.test/pull/1"));
+        assert_eq!(read(&view, "proposal")["step"], json!("publish-pr"));
+        // (A review posted with no pull request ever published leaves no
+        // proposal to open.)
+        let mut review_only = run.clone();
+        review_only["publications"] = json!([
+            { "step": "post-review", "published": true, "url": "https://example.test/pull/1#pullrequestreview-9", "detail": "posted" }
+        ]);
+        assert_eq!(read(&super::task_run(&review_only, &secs), "proposal"), json!(null));
+
+        // (A plain task, a finished run and no run at all draw nothing: there is
+        // no decision to offer.)
+        assert_eq!(super::task_run(&json!(null), &secs), Value::Nil);
+        let mut done = run.clone();
+        done["finished"] = json!(true);
+        assert_eq!(super::task_run(&done, &secs), Value::Nil);
     }
 
     /// The connection line says what production's pill says, a chat's
@@ -3119,6 +3538,82 @@ mod tests {
         // (Nothing said in it yet — no `lastMessageAt`: the chat a bot's `+`
         // opens rather than making another empty one, issue #212.)
         assert!(p.field("empty").is_some_and(zgx_script::Value::truthy));
+    }
+
+    /// A chat under a chat under another counts where the work came from: the
+    /// review thread a workflow run starts is made under the implement
+    /// thread, and the chat the run came from counts it while it works,
+    /// clearing it as it settles — built whole, then kept a change at a time
+    /// (issue #351).
+    #[test]
+    fn a_grandchild_working_counts_for_the_chat_above_it() {
+        let now = super::now_seconds();
+        let at = |ago: i64| super::rfc3339(now - ago);
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": at(100), "config": { "harness": "claude-code" } },
+            { "id": "impl", "parentChatId": "p", "deviceId": "d", "createdAt": at(90), "lastMessageAt": at(60),
+              "botChatKind": "thread", "config": { "harness": "claude-code" } },
+            { "id": "review", "parentChatId": "impl", "deviceId": "d", "createdAt": at(50), "lastMessageAt": at(5),
+              "botChatKind": "thread", "config": { "harness": "claude-code" } },
+        ]));
+        // The implement thread is done; the review thread it started works.
+        s.set_live(json!([
+            { "chatId": "impl", "deviceId": "d", "status": "idle", "updatedAt": at(60) },
+            { "chatId": "review", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+        ]));
+        let count = |s: &super::Sessions| {
+            let v = s.value();
+            chat(&v, "p").field("working_side_chats").and_then(|n| n.as_f64())
+        };
+        assert_eq!(count(&s), Some(1.));
+        // (The lists kept: the review thread's own live row settles.)
+        let mut live = s.live.borrow().clone();
+        let settled = json!({ "chatId": "review", "deviceId": "d", "status": "idle", "updatedAt": at(2) });
+        let rows = live.as_array_mut().expect("the live rows");
+        let row = rows.iter().position(|r| r["chatId"] == "review").expect("its live row");
+        rows[row] = settled.clone();
+        let changes = lists::Changes { changed: vec![settled], removed: vec![], reordered: false };
+        s.heard_list(super::Slot::Live, &lists::Frame::for_tests(&live, Some(&changes), "chatId"));
+        assert_eq!(count(&s), Some(0.));
+    }
+
+    /// A chat named twice under its parent counts once, and chats under each
+    /// other end the walk: no double count, no loop (issue #351).
+    #[test]
+    fn a_chat_named_twice_or_under_itself_counts_once() {
+        let now = super::now_seconds();
+        let at = |ago: i64| super::rfc3339(now - ago);
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": at(100) },
+            // (A frame built by hand can name a chat twice.)
+            { "id": "a", "parentChatId": "p", "deviceId": "d", "createdAt": at(90) },
+            { "id": "a", "parentChatId": "p", "deviceId": "d", "createdAt": at(90) },
+            { "id": "b", "parentChatId": "a", "deviceId": "d", "createdAt": at(80) },
+            // (Under each other: a cycle in the parents.)
+            { "id": "c", "parentChatId": "d", "deviceId": "d", "createdAt": at(70) },
+            { "id": "d", "parentChatId": "c", "deviceId": "d", "createdAt": at(60) },
+        ]));
+        s.set_live(json!([
+            { "chatId": "a", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+            { "chatId": "b", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+            { "chatId": "c", "deviceId": "d", "status": "working", "updatedAt": at(3) },
+        ]));
+        let v = s.value();
+        // a, and b under it: each one, though the list names a twice.
+        assert_eq!(chat(&v, "p").field("side_chats").and_then(|n| n.as_f64()), Some(1.));
+        assert_eq!(chat(&v, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(2.));
+        // (A change to a chat under the cycle builds again and ends.)
+        let mut live = s.live.borrow().clone();
+        let moved = json!({ "chatId": "c", "deviceId": "d", "status": "idle", "updatedAt": at(1) });
+        let rows = live.as_array_mut().expect("the live rows");
+        let row = rows.iter().position(|r| r["chatId"] == "c").expect("its live row");
+        rows[row] = moved.clone();
+        let changes = lists::Changes { changed: vec![moved], removed: vec![], reordered: false };
+        s.heard_list(super::Slot::Live, &lists::Frame::for_tests(&live, Some(&changes), "chatId"));
+        let v = s.value();
+        assert_eq!(chat(&v, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(2.));
     }
 
     #[test]

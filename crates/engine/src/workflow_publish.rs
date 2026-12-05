@@ -117,12 +117,28 @@ impl From<&str> for PublishFailure {
 
 /// The seam a workflow's declared forge steps go through.
 ///
-/// One method, because a step is a write and the engine does not retry it: a
-/// failure is a refusal the move reports, not something to attempt twice — the
-/// same rule `GitHubCli::post_comment` keeps for the rest of source control.
+/// `publish` is the only write, because a step is a write and the engine does
+/// not retry it: a failure is a refusal the move reports, not something to
+/// attempt twice — the same rule `GitHubCli::post_comment` keeps for the rest
+/// of source control.
+///
+/// `pull_request_merged` is the one *read* the engine makes here (issue #354):
+/// a `mergeMode: confirm` run's last move waits for the person, and merging the
+/// pull request the run published is that word already given — the person did
+/// the thing the run was waiting to be allowed to record. It defaults to
+/// `Unavailable`, so a forge that cannot answer (another provider, a scripted
+/// one in a test) leaves the run waiting for a verdict exactly as before.
 #[async_trait]
 pub trait ForgePublisher: Send + Sync {
     async fn publish(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure>;
+
+    /// Whether the pull request at `url` has been merged.
+    async fn pull_request_merged(&self, url: &str) -> Result<bool, PublishFailure> {
+        Err(PublishFailure::Unavailable(format!(
+            "this engine cannot read whether {url} was merged: it waits for the person's own \
+             verdict instead"
+        )))
+    }
 }
 
 /// The pull request a stage's `publish-pr` opens: its title and body.

@@ -37,7 +37,36 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::task::{MAX_THREADS, Task, TaskStatus, TaskThread};
 
-use crate::workflows::{TemplateLibrary, WorkflowTemplate};
+use crate::workflows::{TemplateLibrary, WorkflowRun, WorkflowStore, WorkflowTemplate};
+
+/// Where a run stands, as the task that walks it cares (issue #339).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStanding {
+    /// The run reached its workflow's terminal stage.
+    Finished,
+    /// The run cannot move until the person decides (`WorkflowAttention` with
+    /// `for_person`).
+    WaitingOnPerson,
+    /// Everything else: stages still to walk, and the exceptions the run's own
+    /// thread answers.
+    Working,
+}
+
+/// Read a run's standing off the ledger itself — the stage, and the exception
+/// row the engine left when a step it could not take was the person's.
+///
+/// The answer is derived rather than stored, so a reboot that reads the run back
+/// reaches the same conclusion the engine's last move did.
+pub fn standing_of(run: &WorkflowRun) -> RunStanding {
+    let template = crate::workflows::template_of(run);
+    if template.is_finished(&run.stage) {
+        return RunStanding::Finished;
+    }
+    if run.attention.as_ref().is_some_and(|row| row.for_person) {
+        return RunStanding::WaitingOnPerson;
+    }
+    RunStanding::Working
+}
 
 /// Closed tasks kept in the ledger, per bot. A closed task's threads are the
 /// real record; this only keeps the row long enough to answer "what did that
@@ -286,6 +315,7 @@ impl TaskStore {
             workflow_run_id: new.workflow_run_id,
             criteria_frozen_at: frozen_at,
             criteria,
+            run_waiting: false,
             threads,
             created_at: now,
             updated_at: now,
@@ -391,12 +421,120 @@ impl TaskStore {
                 ));
             }
             task.status = status;
+            // A status a caller states is the caller's word, not the run's
+            // (issue #339): a later move of the run no longer reclaims it.
+            task.run_waiting = false;
             if status.is_closed() {
                 task.closed_at = Some(now);
             }
             task.updated_at = now;
             Ok(task.clone())
         })
+    }
+
+    /// Bring one task in line with the run it walks (issue #339): a run that
+    /// reached its terminal stage closes the task, and a run waiting on a step
+    /// only a person can take says so in the task's status.
+    ///
+    /// The call is made wherever the run's position can change — every move the
+    /// engine takes, a hand-driven `advance`, and the boot that reads the ledger
+    /// back — so no agent has to be awake to call `SetTaskStatus`, which is the
+    /// whole of the dogfooding finding: a run in `done` beside a task left
+    /// `inProgress` forever.
+    ///
+    /// Two statuses are never touched. A closed task stays closed: a task closed
+    /// while its run is mid-stage is #247's case, and the ledger does not reopen
+    /// work to argue with a person. A `waitingUser` the bot stated is the bot's
+    /// word too, so only a wait the engine put there (`run_waiting`) is taken
+    /// back.
+    ///
+    /// Returns the row when it moved, `None` when it already agreed with the run
+    /// (or when the ledger is not keeping one of the run's tasks).
+    pub fn reconcile_run(
+        &self,
+        run: &WorkflowRun,
+        standing: RunStanding,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Task>, String> {
+        let task_id = run.task_id.clone();
+        let workflow = Some(run.workflow.clone());
+        let run_id = run.id.clone();
+        self.update(move |state| {
+            let Some(task) = state
+                .tasks
+                .iter_mut()
+                .find(|task| task.task_id == task_id)
+            else {
+                return Ok(None);
+            };
+            if task.workflow.as_deref() != workflow.as_deref() {
+                return Ok(None);
+            }
+            task.workflow_run_id = Some(run_id);
+            let mut status = None;
+            let mut run_waiting = task.run_waiting;
+            match standing {
+                // A closed task is the person's word too: a task closed while
+                // its run walks on is #247's case, and closing it as `done`
+                // again would argue with the person who abandoned it.
+                RunStanding::Finished if !task.status.is_closed() => {
+                    status = Some(TaskStatus::Done);
+                    run_waiting = false;
+                }
+                RunStanding::WaitingOnPerson => {
+                    if task.status == TaskStatus::InProgress {
+                        status = Some(TaskStatus::WaitingUser);
+                        run_waiting = true;
+                    }
+                }
+                RunStanding::Working if run_waiting && task.status == TaskStatus::WaitingUser => {
+                    status = Some(TaskStatus::InProgress);
+                    run_waiting = false;
+                }
+                _ => {}
+            }
+            task.run_waiting = run_waiting;
+            let Some(status) = status else {
+                return Ok(None);
+            };
+            task.status = status;
+            if status.is_closed() {
+                task.closed_at = Some(now);
+            }
+            task.updated_at = now;
+            Ok(Some(task.clone()))
+        })
+    }
+
+    /// Reconcile every open task that walks a workflow, once (issue #339): the
+    /// boot's half of the rule, so a run that finished while the engine was
+    /// down — or before this rule existed — is read back into its task rather
+    /// than waiting for the next move that may never come. Returns how many
+    /// rows moved.
+    pub fn reconcile_open_tasks(
+        &self,
+        workflows: &WorkflowStore,
+        now: DateTime<Utc>,
+    ) -> Result<usize, String> {
+        let open: Vec<Task> = self
+            .all()
+            .into_iter()
+            .filter(|task| task.is_open() && task.workflow.is_some())
+            .collect();
+        let mut moved = 0;
+        for task in open {
+            let named = task
+                .workflow_run_id
+                .as_deref()
+                .and_then(|id| workflows.get(id));
+            let Some(run) = named.or_else(|| workflows.of_task(&task.task_id)) else {
+                continue;
+            };
+            if self.reconcile_run(&run, standing_of(&run), now)?.is_some() {
+                moved += 1;
+            }
+        }
+        Ok(moved)
     }
 
     /// Apply a change under the ledger's one lock and write the whole state
@@ -552,6 +690,7 @@ fn prune(state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflows::NewRun;
 
     /// The store as the bundled templates see it: what these tests' tasks
     /// attach (`development`), with no bot home to read (issue #145).
@@ -759,5 +898,232 @@ mod tests {
             .unwrap_err();
         assert!(refused.contains("the limit is"), "{refused}");
         assert_eq!(store.get(&task.task_id).unwrap().threads.len(), MAX_THREADS);
+    }
+
+    /// A two-step template with nothing to hand over and nobody to judge it:
+    /// these tests are about the task's status, not about the walk's gates.
+    const SHORT_YAML: &str = "\
+title: Short
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages:
+  - draft
+  - mid
+  - shipped
+";
+
+    fn short_templates(dir: &Path) -> TemplateLibrary {
+        let home = dir.join("home");
+        let workflows = home.join("workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(workflows.join("short.yaml"), SHORT_YAML).unwrap();
+        TemplateLibrary::for_bot_home(&home)
+    }
+
+    /// A workflow task on a run the ledger can drive: what a reconcile reads.
+    fn walking(store: &TaskStore, dir: &Path, now: DateTime<Utc>) -> (Task, WorkflowStore, String) {
+        let templates = short_templates(dir);
+        let workflows = WorkflowStore::open(dir);
+        let minted = format!("task-{}", crate::new_id());
+        let run = workflows
+            .start(
+                NewRun {
+                    task_id: minted.clone(),
+                    chat_id: Some(format!("child-{minted}")),
+                    cwd: None,
+                    workflow: "short".into(),
+                    template: templates.get("short").map(|entry| entry.template.clone()),
+                    criteria: vec!["tests pass".into()],
+                    note: None,
+                },
+                now,
+            )
+            .unwrap();
+        let mut new = new_task("fix the importer");
+        new.task_id = run.task_id.clone();
+        new.workflow = Some("short".into());
+        new.criteria = vec!["tests pass".into()];
+        new.workflow_run_id = Some(run.id.clone());
+        let task = store.create(new, &templates, now).unwrap();
+        (task, workflows, run.id)
+    }
+
+    /// A run that reached its terminal stage closes the task that walks it, and
+    /// a task closed while its run was still walking is the person's word — the
+    /// ledger does not reopen it (issue #339, #247).
+    #[test]
+    fn a_finished_run_closes_its_task_and_never_reopens_a_closed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let (task, workflows, run_id) = walking(&store, dir.path(), now);
+
+        // A run still walking leaves the task in flight.
+        let walking_on = workflows.advance(&run_id, "mid", None, None, now).unwrap();
+        assert_eq!(
+            store
+                .reconcile_run(&walking_on, standing_of(&walking_on), now)
+                .unwrap(),
+            None,
+            "a run still walking leaves an in-progress task alone"
+        );
+        // The run finishes; the task follows, once, with the stage it finished
+        // in.
+        let run = workflows.advance(&run_id, "shipped", None, None, now).unwrap();
+        assert!(crate::workflows::template_of(&run).is_finished(&run.stage));
+        let closed = store
+            .reconcile_run(&run, standing_of(&run), now)
+            .unwrap()
+            .expect("the task moved");
+        assert_eq!(closed.status, TaskStatus::Done);
+        assert!(closed.closed_at.is_some());
+        assert!(!closed.run_waiting);
+        // It is on disk, and the same write twice is not a second close.
+        assert_eq!(
+            TaskStore::open(dir.path())
+                .get(&task.task_id)
+                .unwrap()
+                .status,
+            TaskStatus::Done
+        );
+        assert_eq!(
+            store.reconcile_run(&run, standing_of(&run), now).unwrap(),
+            None
+        );
+
+        // A task closed while its run was mid-stage stays closed: the run's
+        // later moves do not reopen what the person ended.
+        let (other, workflows, other_run) = walking(&store, dir.path(), now);
+        store
+            .set_status(&other.task_id, TaskStatus::Cancelled, now)
+            .unwrap();
+        let mid = workflows.advance(&other_run, "mid", None, None, now).unwrap();
+        assert_eq!(
+            store.reconcile_run(&mid, standing_of(&mid), now).unwrap(),
+            None
+        );
+        let done = workflows
+            .advance(&other_run, "shipped", None, None, now)
+            .unwrap();
+        assert_eq!(
+            store.reconcile_run(&done, standing_of(&done), now).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.get(&other.task_id).unwrap().status,
+            TaskStatus::Cancelled
+        );
+    }
+
+    /// A step only the person can take stands the task `waitingUser`, and the
+    /// engine takes that wait back when the run walks again — but only a wait it
+    /// put there (issue #339).
+    #[test]
+    fn a_persons_wait_stands_the_task_waiting_user_until_the_run_walks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let (task, workflows, run_id) = walking(&store, dir.path(), now);
+        assert!(!task.run_waiting, "a fresh task's status is the bot's word");
+        let waiting = workflows
+            .note_attention(&run_id, "draft", "the person decides", true, now)
+            .unwrap();
+        let row = store
+            .reconcile_run(&waiting, standing_of(&waiting), now)
+            .unwrap()
+            .expect("the task moved");
+        assert_eq!(row.status, TaskStatus::WaitingUser);
+        assert!(row.run_waiting);
+        assert!(row.is_open(), "waiting for the person is still owed");
+
+        // The move the person's word allowed: the wait is spent, so the work is
+        // in flight again.
+        let moving = workflows.advance(&run_id, "mid", None, None, now).unwrap();
+        assert!(moving.attention.is_none(), "a move clears the wait");
+        let row = store
+            .reconcile_run(&moving, standing_of(&moving), now)
+            .unwrap()
+            .expect("the task moved back");
+        assert_eq!(row.status, TaskStatus::InProgress);
+        assert!(!row.run_waiting);
+
+        // A wait that is the worker's (a forge step that refused, a deliverable
+        // still owed) is not the person's: the task keeps working.
+        let worker_attention = workflows
+            .note_attention(&run_id, "mid", "the deliverable is still owed", false, now)
+            .unwrap();
+        assert_eq!(
+            standing_of(&worker_attention),
+            RunStanding::Working,
+            "only the person's wait stands the task waiting"
+        );
+        assert_eq!(
+            store
+                .reconcile_run(&worker_attention, standing_of(&worker_attention), now)
+                .unwrap(),
+            None
+        );
+
+        // A `waitingUser` the bot stated is the bot's word: a run walking on
+        // does not take it back.
+        let (other, workflows, other_run) = walking(&store, dir.path(), now);
+        store
+            .set_status(&other.task_id, TaskStatus::WaitingUser, now)
+            .unwrap();
+        let moved = workflows
+            .advance(&other_run, "mid", None, None, now)
+            .unwrap();
+        assert_eq!(
+            store.reconcile_run(&moved, standing_of(&moved), now).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.get(&other.task_id).unwrap().status,
+            TaskStatus::WaitingUser
+        );
+    }
+
+    /// The boot's half (issue #339): every open workflow task is read against
+    /// its run once, so a run that finished while the engine was down — or
+    /// before this rule existed — is closed in its task.
+    #[test]
+    fn a_boot_reconciles_every_open_task_with_its_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        let (task, workflows, run_id) = walking(&store, dir.path(), now);
+        // A plain task is not read against any run.
+        let plain = create(&store, new_task("investigate"), now).unwrap();
+        // The run finished while nothing was listening (the ledger is the only
+        // writer of its own row).
+        workflows.advance(&run_id, "mid", None, None, now).unwrap();
+        workflows.advance(&run_id, "shipped", None, None, now).unwrap();
+        assert_eq!(
+            store.get(&task.task_id).unwrap().status,
+            TaskStatus::InProgress
+        );
+
+        // A restart, reading both ledgers off disk, closes it.
+        let reopened = TaskStore::open(dir.path());
+        let moved = reopened
+            .reconcile_open_tasks(&WorkflowStore::open(dir.path()), now)
+            .unwrap();
+        assert_eq!(moved, 1, "one workflow task, the plain one untouched");
+        assert_eq!(
+            reopened.get(&task.task_id).unwrap().status,
+            TaskStatus::Done
+        );
+        assert_eq!(
+            reopened.get(&plain.task_id).unwrap().status,
+            TaskStatus::InProgress
+        );
+        // And running it again is not another close.
+        assert_eq!(
+            reopened
+                .reconcile_open_tasks(&WorkflowStore::open(dir.path()), now)
+                .unwrap(),
+            0
+        );
     }
 }

@@ -1254,6 +1254,315 @@ async fn an_unpinned_bot_runs_the_shared_bot_default_from_its_next_turn() {
     rig.core.shutdown().await;
 }
 
+/// Issue #368 (the review's finding): a bot's **user-facing chats** run the
+/// bot's own binding, never its worker's. The worker is what a thread the bot
+/// starts runs (ADR 0026, ADR 0046 §2), so configuring it must not leak into
+/// the conversation, an additional `+` chat or `SetBotBinding`'s row repair.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_chat_runs_the_bots_binding_not_its_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    // Ada pins `mock-1`/`high`; her worker is configured (Settings → Bot →
+    // Worker) to `mock-narrow`/`minimal`.
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({
+            "subbotId": "ada:worker",
+            "model": {
+                "inheritParent": false,
+                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+            },
+        }),
+    )
+    .await
+    .expect("configure the worker");
+
+    // Writing the bot's own binding again must keep the bot's model on the
+    // conversation's row — not take the worker's.
+    rig.rpc(
+        methods::SET_BOT_BINDING,
+        json!({ "botId": "ada", "backend": json!({ "harness": "mock", "model": "mock-1", "reasoning": "high" }) }),
+    )
+    .await
+    .expect("setBotBinding");
+    let row = rig.core.workspace.chat(&chat).unwrap().expect("the conversation");
+    let config = row.config.expect("its config");
+    assert_eq!(config.model.as_deref(), Some("mock-1"), "{config:?}");
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    // An additional `+` chat runs the bot's binding too.
+    let plus = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    let config = row.config.expect("its config");
+    assert_eq!(config.model.as_deref(), Some("mock-1"), "{config:?}");
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    // And its turn runs what its row says.
+    rig.send(&plus, "the bot's own turn").await;
+    let request = rig.last_run();
+    assert_eq!(request.model.as_deref(), Some("mock-1"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::High));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #368 (the review's second case): an unpinned bot whose worker has its
+/// own model — its `+` chat's row carries the **shared bot default** its turn
+/// runs, not the worker's model, so the row and the turn never disagree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpinned_bots_chat_row_agrees_with_the_turn_not_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.unpinned_bot("ada").await;
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({
+            "subbotId": "ada:worker",
+            "model": {
+                "inheritParent": false,
+                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+            },
+        }),
+    )
+    .await
+    .expect("configure the worker");
+
+    let plus = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    let config = row.config.expect("its config");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-1"),
+        "the shared bot default, not the worker's model: {config:?}"
+    );
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    // The turn runs what the row says.
+    rig.send(&plus, "the unpinned bot's turn").await;
+    let request = rig.last_run();
+    assert_eq!(request.model.as_deref(), Some("mock-1"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::High));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #85, the half a new chat used to miss: a bot whose binding pins no
+/// model is answered by the device's shared bot default, and a chat born for it
+/// must carry that model on its *row*, not just at run time. Every reader of the
+/// row — a new chat's composer, a thread born from it, the thread ledger — used
+/// to show `model: null` while the turn ran the default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_chat_of_an_unpinned_bot_carries_the_shared_default_on_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+
+    // Its `+`: an additional user-facing chat. Its row says what its turns run.
+    let plus = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    let config = row.config.expect("its config");
+    assert_eq!(config.model.as_deref(), Some("mock-narrow"), "{config:?}");
+    assert_eq!(config.reasoning, Some(ReasoningLevel::Minimal));
+
+    // The conversation is repaired the same way when its binding is written
+    // again with no model pinned: the row follows the default, not the empty
+    // binding.
+    rig.rpc(
+        methods::SET_BOT_BINDING,
+        json!({ "botId": "ada", "backend": { "harness": "mock" } }),
+    )
+    .await
+    .expect("setBotBinding");
+    let row = rig.core.workspace.chat(&chat).unwrap().expect("the conversation");
+    assert_eq!(
+        row.config.and_then(|config| config.model).as_deref(),
+        Some("mock-narrow"),
+        "a binding written with no model leaves the row on the shared default"
+    );
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #85: a chat created for a bot by a client (a composer's `createChat`,
+/// which names only the harness) is marked the bot's conversation and carries
+/// the shared bot default on its row, not an empty model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_made_bot_chat_carries_the_shared_default_on_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = "ada-chat".to_string();
+    rig.rpc(
+        methods::CREATE_BOT,
+        json!({
+            "botId": "ada",
+            "name": "Ada",
+            "backend": { "harness": "mock" },
+            "conversationChatId": chat_id,
+        }),
+    )
+    .await
+    .expect("createBot");
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault");
+    // The client makes the chat afterwards, naming only the harness — what the
+    // composer sends before the bot's own binding is known.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": chat_id,
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    let row = rig.core.workspace.chat(&chat_id).unwrap().expect("the chat");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    let config = row.config.expect("its config");
+    assert_eq!(config.model.as_deref(), Some("mock-narrow"), "{config:?}");
+    assert_eq!(config.reasoning, Some(ReasoningLevel::Minimal));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #85: a `worker` the person gave a model of its own (Settings → Bot →
+/// Worker) is what a thread started from the bot's conversation runs — the
+/// bot's own binding pins nothing, so the thread's row and its ledger would
+/// otherwise read `model: null` while the worker's model is what runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_with_its_own_model_is_what_a_thread_row_and_ledger_carry() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({
+            "subbotId": "ada:worker",
+            "model": {
+                "inheritParent": false,
+                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+            },
+        }),
+    )
+    .await
+    .expect("configure the worker");
+
+    let thread = rig
+        .as_agent(&chat, methods::SPAWN_BOT_THREAD, json!({ "brief": "sweep" }))
+        .await
+        .expect("spawnBotThread");
+    assert_eq!(thread["model"], json!("mock-narrow"), "{thread}");
+    assert_eq!(thread["reasoning"], json!("minimal"), "{thread}");
+    let child = thread["childChatId"].as_str().expect("the child chat");
+    let row = rig.core.workspace.chat(child).unwrap().expect("the child chat");
+    let config = row.config.expect("its config");
+    assert_eq!(config.model.as_deref(), Some("mock-narrow"), "{config:?}");
+
+    // The brief's own turn runs the worker's model too — no row-only fix.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(request) = rig
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|request| request.prompt.contains("sweep"))
+            .cloned()
+        {
+            assert_eq!(request.model.as_deref(), Some("mock-narrow"));
+            assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the thread's brief never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #85: a thread born before its subbot had a model (or from a chat whose
+/// binding inherited) carries `model: null` on its row. Its turn still runs the
+/// worker's model — the row is repaired at dispatch, not left to the harness
+/// default — and only what the run left open is filled, so a pick the thread
+/// made itself keeps its model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_row_that_pins_no_model_runs_the_workers_at_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({
+            "subbotId": "ada:worker",
+            "model": {
+                "inheritParent": false,
+                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+            },
+        }),
+    )
+    .await
+    .expect("configure the worker");
+
+    // A thread's chat as a legacy row has it: the bot's, marked a thread, and
+    // no model on its config.
+    let child = "ada-legacy-thread".to_string();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": child,
+            "deviceId": rig.core.device_id,
+            "parentChatId": chat,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    rig.core
+        .workspace
+        .set_chat_bot_as(&child, "ada", zeron_proto::BotChatKind::Thread)
+        .expect("mark the thread");
+    rig.core
+        .workspace
+        .rename_chat(&child, "Legacy thread")
+        .expect("pre-title");
+    let row = rig.core.workspace.chat(&child).unwrap().expect("the thread");
+    assert!(row.config.and_then(|c| c.model).is_none(), "the row pins no model");
+
+    rig.send(&child, "the legacy thread's turn").await;
+    let request = rig.last_run();
+    assert_eq!(request.harness, Some(HarnessId::Mock));
+    assert_eq!(
+        request.model.as_deref(),
+        Some("mock-narrow"),
+        "the worker's model fills the row's empty one"
+    );
+    assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal));
+
+    rig.core.shutdown().await;
+}
+
 /// Issue #85: a bot that pinned a model is unaffected by the default, whatever
 /// the default says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

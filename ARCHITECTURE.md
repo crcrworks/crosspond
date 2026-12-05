@@ -391,7 +391,12 @@ to the bot, not to the person it answered: a turn's handing out is drawn on
 the reply's own foot (`answers` names the entry the reply answers), never on
 the prompt, the wake or the mail that opened the turn — and a bot that wrote
 twice in one turn keeps them under its first reply. A thread whose turn has
-no reply in the transcript has none.
+no reply in the transcript has none. A run's reviewer is the one thread whose
+row names a turn that is not its parent's (ADR 0065): it is parented to the
+chat that did the work — the implement → review edge — and its
+`chipChatId`/`chipTurnId` put the chip on the conversation turn that started
+the task and handed the stage out, so a review opened by the engine shows in
+the bot's own transcript as any thread the bot started does.
 
 ### A bot's conversation owns the right sidebar (ADR 0016)
 In a bot's context — its own conversation, or a thread it started, both rows
@@ -1096,6 +1101,41 @@ person.
   `mergeMode: auto` workflow finishes on the reviewer's verdict, which is what
   every run did before the field existed. `template.mergeMode` is read back with
   the rest of the template, so a caller sees which word it still owes.
+- **Merging the pull request is that word already given** (ADR 0065, issue
+  #354). `WorkflowStore::person_merge_pending` answers with the pull request a
+  `confirm` run's last gate is waiting on — a `confirm` template at the stage
+  whose declared `advance` ends it, every other condition of that move met, no
+  person verdict unspent (their `loopBack` is an answer of its own and is never
+  overwritten), and the URL the run published at its `publish-pr` gate — and
+  `EngineRpc::settle_merged_pull_request` asks the forge whether it was merged
+  (`ForgePublisher::pull_request_merged`, `GitHubForge` reading the pull
+  request's `state` with one `gh pr view`, cached like every other read).
+  Merged: the engine records the person's `advance` itself (`judge: "person"`,
+  no thread) and drives the template's declared last step once. Not merged, or
+  unreadable (the trait's default is `Unavailable`): nothing is written, and the
+  run keeps waiting for the person.
+  The check runs where the wait is noticed — `GetWorkflowState`, and an
+  `AdvanceWorkflow` whose preview refuses the last move — so a merge that
+  landed while nothing was running settles on the next read rather than needing
+  a poller. The task follows the run (ADR 0064, #339): the settlement's move is
+  the ordinary one, and the settlement reconciles the task on the run it ends
+  as well, so a merged run leaves its task `done` rather than `inProgress`.
+- **The person takes that word in the app** (ADR 0066, issue #341). A `confirm`
+  run whose declared transition leads into its terminal stage and whose stage
+  holds the reviewer's own judgment — a certification, or the question it
+  escalated — is one the pane's task detail asks about: it shows the proposal
+  (the pull request the last publication landed, linked), what the reviewer
+  said, what the person themselves already answered, the engine's own words for
+  the wait, and one button per move the template declares (`advance` into the
+  terminal stage, a `loopBack`, and `escalate` for leaving it undecided). Each
+  calls `sessions.workflow_verdict`, which is `RecordWorkflowVerdict` over the
+  app's connection: no calling chat, so the row carries no thread and is the
+  person's by construction, and the engine's declared transitions take it from
+  there. `sessions.tasks` carries each task's run (its stage, `mergeMode`,
+  `terminal`, `nextStages`, the moves it allows, the reviewer's unspent judgment
+  and the person's, any attention, and the published proposal) so the detail
+  draws all of it from the ledger rather than deciding from prose; a verdict the
+  person wrote is drawn as theirs, never as the reviewer's certification.
 - **The engine takes the declared transition** (ADR 0060, issue #301). The
   template declares `transitions: [{from, on, to, edge?}]` with three triggers —
   `deliverables` (the stage handed over everything its contract produces),
@@ -1107,11 +1147,19 @@ person.
   the run in a stage wakes that run's own chat with it — the stage, the visit,
   the verdict that sent it there and what it hands over — once, not once per
   boot. The reply carries `transition: {stage, from, edge, reviewOpened,
-  wokeChat, waiting}`, so a caller reads the position instead of asking again. A
-  step the ledger refuses (a capped loop, the `confirm` merge that waits for the
-  person, an escalated verdict) is recorded as the run's `attention` in
-  `workflows.json` rather than failing the write that made it possible, and
-  `advance` clears it when the run finally moves; an `advance` for a step the
+  wokeChat, wokePerson, waiting}`, so a caller reads the position instead of
+  asking again. A step the ledger refuses (a capped loop, the `confirm` merge
+  that waits for the person, an escalated verdict) is recorded as the run's
+  `attention` in `workflows.json` rather than failing the write that made it
+  possible, and which chat that row wakes is the ledger's answer too (ADR 0063,
+  issue #353): `awaits_the_person` says whether the step is one only the person
+  can take, and a person-facing one wakes the conversation that started the
+  work — the run's task's `parentChatId`, or the calling chat for a bare
+  `chat:<id>` run — with the stage, the verdict that brought it there and where
+  the work was published, rather than waking the worker thread about a decision
+  it cannot make. A stage brief, a loop-back, a deliverable still owed and a
+  refused forge step keep waking `run.chat_id`. `advance` clears the attention
+  when the run finally moves; an `advance` for a step the
   engine already took is answered with the run and `alreadyMoved`, as long as it
   names the edge that was crossed. The `deliverables` trigger is the stage's
   whole handover: a stage owes two deliverables until the second is recorded, and
@@ -1285,6 +1333,18 @@ container of one unit of work, which a sidepane lists per bot (#38).
   research, an investigation, a one-off — with no stages and no frozen goal. An
   workflow this bot does not offer and a workflow task with no criteria are
   refused by name before any thread exists.
+- **A run's position is its task's status (ADR 0064, #339).** A workflow task's
+  `status` is never left to whoever happens to be awake: `TaskStore::reconcile_run`
+  reads the run the task walks and writes the status that agrees with it — a run
+  at its template's terminal stage closes the task `done`, a run waiting on a
+  step only the person can take (`WorkflowAttention.forPerson`) stands it
+  `waitingUser`, and the engine's own `waitingUser` is taken back when the run
+  moves on (`Task.runWaiting`). The reconcile runs at every step the engine takes,
+  after a hand-driven `advance`, and once at boot over every open workflow task
+  (`reconcile_open_tasks`), so the restart is the same answer as the move. Two
+  statuses are never touched: a closed task (a task closed while its run is
+  mid-stage is #247's case, not a status to flip) and a `waitingUser` the bot
+  itself stated.
 - **Shown where the work is (ADR 0029, #117).** The app draws these rows twice:
   as chips over the composer's pill — the task first, with its workflow's stage
   or its status, its open threads beside it — and as a Tasks card at the top of
@@ -1547,6 +1607,7 @@ Engine async runtime is **tokio** throughout:
   - **Native drivers:** Claude Code (`claude` stream-json), Codex (`codex app-server` JSON-RPC), Cursor (pinned `@cursor/sdk` shim), OpenCode (`opencode serve` HTTP/SSE), Pi (JSONL RPC), Muse Code (`muse serve` MSP JSON-RPC).
   - **Shared ACP driver (`AcpHarness`):** Devin (`devin acp`), Grok (`grok agent stdio`), Hermes (`hermes acp`), fx (`fx acp`), Antigravity (`agy_acp_server`).
   - Explicit user-triggered CLI installation (`crates/harness/README.md`).
+  - **What a run's own shell already does is the harness's to say:** a launch may append a sentence to the run's system prompt where the harness knows something the model would otherwise work around — Claude Code is told when to call `wait_on_background` (`--append-system-prompt`), and every Pi run is told its `bash` tool already starts in the chat's working directory, so a command that reads or writes there takes the path alone instead of `cd <that directory> && …` (ADR 0064). The bot prompt (`BotStore::assemble`) stays harness-blind, and nothing in the transcript changes.
 - **Repos, worktrees & diffs:** `git` subprocess operations, managed worktrees under `~/.zeron/worktrees`, filesystem watchers (`notify`) + periodic repair, bounded checkout diffs (3 MiB cap, sha256) published to workspace registry summaries and diff sidecars, workspace search via `fff-search`.
 - **Terminals (`crates/engine/src/terminals/`):** `portable-pty` sessions (1 MB replay buffer, detach ≠ close, Job Objects on Windows), plus direct WebRTC peer-to-peer links (`zeron-term-link`) for remote terminals with seamless relay fallback and numbered/acknowledged input.
 - **Plugin host & MCP server:** Ed25519 signature verification, snapshot staging, headless plugin services (`service.luau`), guardrails (`zeron-plugin-guard`), and Zeron's MCP server (`crates/mcp`) exposing chat, device, plugin, template, theme, visual, and command tools to agents. The surface is filtered per identity (`zeron_mcp::offered`) and, for a harness that drops an oversized declaration instead of surfacing it, compacted to a per-declaration budget — same tools, same schemas, fewer words (ADR 0029).
