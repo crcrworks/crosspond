@@ -390,9 +390,8 @@ impl EngineRpc {
     /// repeat request for a stage visit it was already sent is not sent again.
     ///
     /// The role's subbot is the caller's `subbot` when it names one; otherwise
-    /// the subbot the bot binds to its `reviewer` role for this run's workflow —
-    /// the template's own binding first, then the bot-wide fallback (`SetBotRole`
-    /// in the sidepane) — and the bot's `worker` when neither is assigned — ADR
+    /// the subbot the account binds to its `reviewer` role (Settings → Bots,
+    /// `SetRoleBinding`), and the bot's `worker` when the role is unbound — ADR
     /// 0046 §5's "an unassigned role falls back to `worker`". A binding this bot
     /// cannot run is refused by name rather than quietly worked by the worker.
     /// The implementer's thread is never offered the verdict, and this thread is
@@ -749,16 +748,19 @@ impl EngineRpc {
                 RpcError::Failed(format!("chat {parent_chat_id} is gone: no work to review"))
             })?;
         let bot = self.review_bot(run)?;
-        // Who reviews (ADR 0046 §5, issues #241 and #310): the subbot the caller
-        // named, else the one this bot binds to the `reviewer` role in this run's
-        // workflow — the template's own binding first, then the bot-wide fallback
-        // — else its `worker`.
+        // Who reviews (ADR 0046 §5, issues #241, #310 and #365): the subbot the
+        // caller named, else the one the account binds to the `reviewer` role —
+        // Settings → Bots — else the bot's `worker`.
         let role_subbot = if subbot.is_none() {
             let rows = self
                 .workspace
                 .read_subbots()
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
-            crate::subbots::role(&rows, &bot, Some(run.workflow.as_str()), REVIEWER_ROLE)
+            let bindings = self
+                .workspace
+                .read_role_bindings()
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            crate::subbots::role(&rows, &bindings, &bot, REVIEWER_ROLE)
                 .map_err(|error| RpcError::Failed(error.to_string()))?
                 .map(|subbot| subbot.id)
         } else {
@@ -899,7 +901,9 @@ impl EngineRpc {
                         driven.review_opened = true;
                         driven.stage = Some(opened.run().stage.clone());
                     }
-                    Err(error) => self.attention(store, run, &error.to_string(), false, &mut driven),
+                    Err(error) => {
+                        self.attention(store, run, &error.to_string(), false, &mut driven)
+                    }
                 }
                 return driven;
             }
@@ -1514,11 +1518,12 @@ impl EngineRpc {
             quorum: Option<u32>,
         }
         let p: Params = super::parse_params(params)?;
-        if let Some(child) = p
-            .children
-            .iter()
-            .find(|child| child.model.as_deref().is_some_and(|model| !model.trim().is_empty()))
-        {
+        if let Some(child) = p.children.iter().find(|child| {
+            child
+                .model
+                .as_deref()
+                .is_some_and(|model| !model.trim().is_empty())
+        }) {
             return Err(RpcError::BadParams(format!(
                 "fan-out child {} no longer names a model: it runs this chat's model, and a \
                  subbot that decides its own is named when the stage's thread is started",
@@ -2597,9 +2602,9 @@ impl EngineRpc {
         }
         // A row written before an edge was declared keeps its count visible.
         for (edge, count) in &run.loops {
-            loops.entry(edge.clone()).or_insert_with(|| {
-                json!({ "count": count, "limit": null, "limitReached": false })
-            });
+            loops
+                .entry(edge.clone())
+                .or_insert_with(|| json!({ "count": count, "limit": null, "limitReached": false }));
         }
         object.insert("loopsView".into(), loops.into());
         // Issue #87: what this stage declared it would produce, and which of
@@ -2839,7 +2844,13 @@ fn stage_brief(
             for score in &verdict.scores {
                 let graded = score
                     .pass
-                    .map(|pass| if pass { "pass".to_string() } else { "fail".to_string() })
+                    .map(|pass| {
+                        if pass {
+                            "pass".to_string()
+                        } else {
+                            "fail".to_string()
+                        }
+                    })
                     .or_else(|| score.score.map(|score| format!("{score}/100")))
                     .unwrap_or_else(|| "not scored".to_string());
                 prompt.push_str(&format!(
@@ -2934,7 +2945,13 @@ fn person_brief(run: &WorkflowRun, reason: &str) -> String {
             for score in &verdict.scores {
                 let graded = score
                     .pass
-                    .map(|pass| if pass { "pass".to_string() } else { "fail".to_string() })
+                    .map(|pass| {
+                        if pass {
+                            "pass".to_string()
+                        } else {
+                            "fail".to_string()
+                        }
+                    })
                     .or_else(|| score.score.map(|score| format!("{score}/100")))
                     .unwrap_or_else(|| "not scored".to_string());
                 prompt.push_str(&format!("- {}: {graded}\n", score.criterion));

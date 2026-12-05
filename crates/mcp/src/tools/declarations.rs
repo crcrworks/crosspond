@@ -410,10 +410,9 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         // A palette names twenty keys and repeats itself under `light` and
         // `dark`, so the words for it live in the tool's description — which
         // names each of these — rather than twice in the schema.
-        (
-            super::themes::CREATE_THEME | super::themes::UPDATE_THEME,
-            "light" | "dark" | "name",
-        ) => None,
+        (super::themes::CREATE_THEME | super::themes::UPDATE_THEME, "light" | "dark" | "name") => {
+            None
+        }
         (super::themes::CREATE_THEME, "vscode") => None,
         (super::themes::UPDATE_THEME, "id") => None,
         // The tools the lower budget newly compacts keep the words their own
@@ -813,7 +812,7 @@ mod tests {
             bots_admin::DELETE_BOT,
             bots_admin::CREATE_SUBBOT,
             bots_admin::CONFIGURE_SUBBOT,
-            bots_admin::SET_BOT_ROLE,
+            bots_admin::SET_ROLE_BINDING,
             bots_admin::LIST_SUBBOTS,
         ] {
             assert!(

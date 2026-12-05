@@ -65,6 +65,7 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
             "models.remove",
             "sessions.set_bot_binding",
             "sessions.rename_bot",
+            "roles.set",
         ] {
             let seen = seen.clone();
             host.async_action(name, move |arg: Value| {
@@ -584,5 +585,67 @@ fn the_bulk_clear_takes_the_selected_bots_off_a_model() {
     assert!(wrote[0].get("model").is_none(), "{:?}", wrote[0]);
     assert_eq!(wrote[1]["bot"], "Umi");
     assert!(wrote[1].get("model").is_none(), "{:?}", wrote[1]);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #365: the workflow-role bindings are the account's, so they live on this
+/// page — one row per role a template names, a picker of the subbots this profile
+/// has, and no bot in the key. A role nothing binds says so (each bot's own
+/// worker answers), and a binding whose workflow went away still lists so it can
+/// be cleared.
+#[test]
+fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
+    let (mut app, calls) = page();
+    // The roles the account's templates name, each with the templates that ask
+    // for it — the bundled `development` here — and one leftover binding.
+    assert!(
+        app.find("#settings-bots-role-implementer").is_some(),
+        "no implementer row: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-role-reviewer").is_some(),
+        "no reviewer row: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-role-composer").is_some(),
+        "the leftover binding is not shown: {}",
+        app.tree()
+    );
+    // (The row's own note is a sibling of the picker, not a child of it: the
+    // description line stands under the label, in the row's words.)
+    assert!(
+        app.tree().contains("No workflow names it now"),
+        "the leftover binding does not say it is one: {}",
+        app.tree()
+    );
+    // The bound role shows its subbot; the unbound one says each bot's worker.
+    assert!(
+        app.find("#settings-bots-role-implementer >> \"implementer\"").is_some(),
+        "the bound role does not show its subbot: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-role-reviewer >> \"Each bot's worker\"").is_some(),
+        "the unbound role does not say what answers: {}",
+        app.tree()
+    );
+
+    // A pick is the account's binding: the role, the subbot — no bot named,
+    // because there is none to name.
+    app.click("#settings-bots-role-reviewer");
+    app.frames(20);
+    app.click("#settings-bots-role-reviewer >> role:menuitem ~\"Umi's reviewer\"");
+    app.frames(20);
+    let wrote = called(&calls, "roles.set");
+    assert_eq!(wrote.len(), 1, "the pick wrote nothing: {:?}", calls.borrow());
+    assert_eq!(wrote[0]["role"], "reviewer");
+    assert_eq!(wrote[0]["subbot"], "s2");
+    assert!(
+        wrote[0].get("bot").is_none(),
+        "the account's role named a bot: {:?}",
+        wrote[0]
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

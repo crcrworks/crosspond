@@ -446,6 +446,13 @@ impl WorkspaceHost {
             capabilities: device_capabilities(),
         })?;
 
+        // A workspace saved before issue #365 keeps its role bindings on each
+        // bot's row; lift the ones that answered a role across the account into
+        // the account's list, once.
+        let lifted = doc.migrate_legacy_role_bindings();
+        if lifted > 0 {
+            tracing::info!(lifted, "lifted saved role bindings into the account's list");
+        }
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
@@ -935,13 +942,15 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_mcp_servers(bot_id, servers))?)
     }
 
-    /// The bot's role bindings, written whole (ADR 0046 §5, issue #241).
-    pub fn set_bot_roles(
-        &self,
-        bot_id: &str,
-        roles: &[zeron_proto::RoleBinding],
-    ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_roles(bot_id, roles))?)
+    /// The account's workflow-role bindings (ADR 0046 §5, issues #241 and
+    /// #365): one row per role, shared by every bot's workflows.
+    pub fn read_role_bindings(&self) -> Result<Vec<zeron_proto::RoleBinding>, EngineError> {
+        Ok(self.read(|doc| doc.role_bindings()))
+    }
+
+    /// Bind `role` to `subbot_id`, or unbind it with `None`.
+    pub fn set_role_binding(&self, role: &str, subbot_id: Option<&str>) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.set_role_binding(role, subbot_id))?)
     }
 
     pub fn set_bot_home(&self, bot_id: &str, home: &str) -> Result<bool, EngineError> {
@@ -1216,9 +1225,7 @@ impl WorkspaceHost {
             Some(cwd) => (Some(cwd.to_string()), Some(self.space_for_path(cwd)?)),
             None => (None, None),
         };
-        self.mutate(|doc| {
-            doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), None, now)
-        });
+        self.mutate(|doc| doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), None, now));
         lock(&self.inner.claimed).insert(chat_id.to_owned());
         Ok(())
     }
@@ -3005,7 +3012,11 @@ mod tests {
         }
         host.flush();
         host.inner.publish();
-        let whole = || host.inner.whole_saves.load(std::sync::atomic::Ordering::Relaxed);
+        let whole = || {
+            host.inner
+                .whole_saves
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
         let parsed = || lock(&host.inner.reg).rows_parsed();
         let (whole_before, parsed_before) = (whole(), parsed());
         let mut chats = host.watch_chats();
@@ -3060,7 +3071,11 @@ mod tests {
             },
         )
         .unwrap();
-        let saves = || host.inner.snapshot_saves.load(std::sync::atomic::Ordering::Relaxed);
+        let saves = || {
+            host.inner
+                .snapshot_saves
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
         // Let boot's own writes settle.
         tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
         host.flush();

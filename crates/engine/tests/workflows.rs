@@ -16,7 +16,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use zeron_engine::bot_threads::Timing as ThreadTiming;
@@ -3459,10 +3459,17 @@ async fn a_fanout_child_runs_in_the_checkout_the_caller_names() {
     )
     .await;
     let fanout = &fanned["fanout"];
-    assert_eq!(fanout["children"][0]["cwd"], "/tmp/arena-143/candidate-a", "{fanout}");
-    assert_eq!(fanout["children"][1]["cwd"], "/tmp/arena-143/candidate-b", "{fanout}");
     assert_eq!(
-        fanout["children"][2]["cwd"], parent_cwd.as_str(),
+        fanout["children"][0]["cwd"], "/tmp/arena-143/candidate-a",
+        "{fanout}"
+    );
+    assert_eq!(
+        fanout["children"][1]["cwd"], "/tmp/arena-143/candidate-b",
+        "{fanout}"
+    );
+    assert_eq!(
+        fanout["children"][2]["cwd"],
+        parent_cwd.as_str(),
         "a child that names no cwd runs where the work chat does: {fanout}"
     );
 
@@ -3614,13 +3621,18 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     // `reviewer`, which is what the sidepane writes and the review reads.
     let bound = rig
         .rpc(
-            methods::SET_BOT_ROLE,
-            json!({ "botId": "ada", "role": "reviewer", "subbot": "ada-reviewer" }),
+            methods::SET_ROLE_BINDING,
+            json!({ "role": "reviewer", "subbot": "ada-reviewer" }),
         )
         .await
-        .expect("setBotRole");
-    assert_eq!(bound["roles"][0]["role"], "reviewer", "{bound}");
-    assert_eq!(bound["roles"][0]["subbotId"], "ada-reviewer", "{bound}");
+        .expect("setRoleBinding");
+    let reviewer = bound["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "reviewer")
+        .expect("reviewer listed");
+    assert_eq!(reviewer["subbotId"], "ada-reviewer", "{bound}");
 
     // The handover is the whole move (issue #301): recording the deliverable is
     // what opens the review, and the role's binding decides who runs it — the
@@ -3847,11 +3859,11 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
         })
         .expect("a reviewer subbot");
     rig.rpc(
-        methods::SET_BOT_ROLE,
-        json!({ "botId": "ada", "role": "reviewer", "subbot": "reviewer" }),
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "reviewer", "subbot": "reviewer" }),
     )
     .await
-    .expect("setBotRole");
+    .expect("setRoleBinding");
     // The handover is what opens the review (issue #301), and the role's
     // binding decides which subbot runs it.
     let handed = call(
@@ -4522,10 +4534,12 @@ async fn a_run_with_no_forge_skips_its_publish_step_and_the_ledger_says_so() {
     // deliverable lands the engine has already moved the run, and `contract`
     // shows the stage it is in.
     let before = call(&tools, "workflow_state", json!({})).await;
-    assert_eq!(before["run"]["contract"]["publishes"][0]["step"], "publish-pr");
     assert_eq!(
-        before["run"]["contract"]["publishes"][0]["onUnavailable"],
-        "skip",
+        before["run"]["contract"]["publishes"][0]["step"],
+        "publish-pr"
+    );
+    assert_eq!(
+        before["run"]["contract"]["publishes"][0]["onUnavailable"], "skip",
         "the bundled template omits the policy, which means skip"
     );
 
@@ -4709,9 +4723,9 @@ async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
     // `/private/var/…` under a macOS tempdir while `rig.root` keeps `/var/…`:
     // compare canonical paths, not the strings we wrote.)
     rig.wait_for("the implementer runs in a worktree", |rig| {
-        rig.cwds()
-            .iter()
-            .any(|(prompt, cwd)| prompt.contains("add GREETING.md") && cwd.contains("worktrees/pond/"))
+        rig.cwds().iter().any(|(prompt, cwd)| {
+            prompt.contains("add GREETING.md") && cwd.contains("worktrees/pond/")
+        })
     })
     .await;
     let row = rig

@@ -537,271 +537,6 @@ local function name_field(id: string): Node
 	end)({})
 end
 
--- The subbot a role runs in one workflow (issues #241 and #310, ADR 0046 §5):
--- one row per role and per workflow template, each a choice among the subbots
--- this bot may run. A template's own row binds that workflow alone; the
--- `Every workflow` row is the fallback every template without a binding of its
--- own runs. Unbound at its own level, a role takes the level above — said on the
--- row, because a picker reading `Worker` while a workflow runs somebody else
--- would be a second, different answer.
---
--- The binding lives on the bot's row (`SetBotRole` writes it, `WatchBots` brings
--- it back), so this reads the same fact the engine runs: a task's implement
--- thread runs `implementer`'s subbot in that workflow, a review runs `reviewer`'s.
-local RoleRow = ui.component(function(props: {
-	bot: string,
-	role: string,
-	-- The workflow this row binds for; nil is the bot-wide fallback.
-	template: string?,
-	-- A binding no workflow names any more, kept so it can be cleared.
-	orphan: boolean?,
-}): Node
-	local function stored(): string
-		return subbots.bound(props.bot, props.role, props.template) or ""
-	end
-	local chosen = ui.use_state(stored())
-	local seen = ui.use_state(stored())
-	-- Follow the row when it changes (a write landing, a binding made in
-	-- Settings → Subbots), and not while a pick is on its way to it.
-	ui.effect(function()
-		local want = stored()
-		if want == seen:peek() then
-			return
-		end
-		seen:set(want)
-		chosen:set(want)
-	end)
-	local function choices(): { any }
-		-- Nothing at this level: the workflow has no binding of its own, or — at
-		-- the bot-wide level — the bot's `worker` answers, which is the same fact
-		-- as naming nothing and so is offered once.
-		local out: { any } = {
-			{
-				value = "",
-				label = if props.template ~= nil
-					then locale.s("panel.bot_info.roles.unbound")
-					else locale.s("panel.bot_info.roles.worker"),
-			},
-		}
-		for _, s in subbots.of_bot(props.bot) do
-			table.insert(out, {
-				value = s.id,
-				label = s.name,
-				description = subbots.describe(s),
-			})
-		end
-		return out
-	end
-	-- What answers when this level does not: the bot-wide binding, else the
-	-- worker. Empty when this row is the answer, or a binding nothing names.
-	local function note(): string
-		if props.orphan then
-			return if props.template ~= nil
-				then locale.s("panel.bot_info.roles.from", { templates = props.template })
-				else ""
-		end
-		if props.template == nil or stored() ~= "" then
-			return ""
-		end
-		local inherited = subbots.bound(props.bot, props.role, nil)
-		if inherited == nil then
-			return ""
-		end
-		local row = subbots.get(inherited)
-		return locale.s("panel.bot_info.roles.inherited", {
-			subbot = if row ~= nil then row.name else inherited,
-		})
-	end
-	return ui.div {
-		id = `panel-bot-info-role-{props.template or "every"}-{props.role}`,
-		w_full = true,
-		ds.Select {
-			value = chosen,
-			name = `{props.template or "every"}:{props.role}`,
-			label = props.role,
-			w_full = true,
-			size = "sm",
-			options = choices,
-			on_change = function(value: string)
-				local next = if value == "" then nil else value
-				subbots.set_role(props.bot, props.role, next, props.template):after(function()
-					subbots.load()
-				end, function(err: any)
-					chosen:set(stored())
-					toast.show {
-						title = locale.s("panel.bot_info.roles.failed"),
-						body = if type(err) == "table" or type(err) == "userdata"
-							then tostring(err.message or err)
-							else tostring(err),
-						tone = "danger",
-					}
-				end)
-			end,
-		},
-		ui.show(function(): boolean
-			return note() ~= ""
-		end, ui.text {
-			function(): string
-				return note()
-			end,
-			w_full = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		}),
-	}
-end)
-
--- The pane's role rows as its sections (issues #307 and #310): one section per
--- workflow template the bot carries, its roles beneath it; then the bot-wide
--- fallback, offered for every role its templates name so one can be set before a
--- workflow wants it; then any binding no workflow names any more, so it can be
--- cleared. Nothing here knows a template's name — a YAML added tomorrow is a
--- section — and a role written into one is assignable without this pane knowing
--- it.
-local function role_blocks(bot: string): { any }
-	local out: { any } = {}
-	local sections = subbots.sections(bot)
-	local declared: { [string]: boolean } = {}
-	local every: { string } = {}
-	for _, section in sections do
-		table.insert(out, {
-			kind = "template",
-			key = section.id,
-			text = if section.title ~= "" then section.title else section.id,
-			bundled = section.bundled,
-		})
-		for _, role in section.roles do
-			table.insert(out, { kind = "role", key = `{section.id}:{role}`, role = role, template = section.id })
-			if not declared[string.lower(role)] then
-				declared[string.lower(role)] = true
-				table.insert(every, role)
-			end
-		end
-	end
-	table.insert(out, { kind = "every", key = "every" })
-	for _, role in every do
-		table.insert(out, { kind = "role", key = `every:{role}`, role = role })
-	end
-	-- Bindings a workflow no longer names: a template the bot dropped, or a role
-	-- its template stopped using. Kept on the row, so the pane shows them and
-	-- clearing one is a click.
-	local orphans: { { key: string, role: string, template: string? } } = {}
-	for _, binding in subbots.bindings(bot) do
-		local named = false
-		if binding.template == nil then
-			named = declared[string.lower(binding.role)] == true
-		else
-			for _, section in sections do
-				if string.lower(section.id) == string.lower(binding.template) then
-					for _, role in section.roles do
-						if string.lower(role) == string.lower(binding.role) then
-							named = true
-						end
-					end
-				end
-			end
-		end
-		if not named then
-			table.insert(orphans, {
-				key = `{binding.template or "every"}:{binding.role}`,
-				role = binding.role,
-				template = binding.template,
-			})
-		end
-	end
-	if #orphans > 0 then
-		table.insert(out, { kind = "orphan", key = "orphan" })
-		for _, orphan in orphans do
-			table.insert(out, {
-				kind = "role",
-				key = orphan.key,
-				role = orphan.role,
-				template = orphan.template,
-				orphan = true,
-			})
-		end
-	end
-	return out
-end
-
--- The roles a bot's workflows name, and which subbot fills each, one section per
--- workflow: the roles come from its templates (`bots.roles`, read once), so a
--- role a person writes into a YAML is assignable without this pane knowing its
--- name.
-local RoleAssignments = ui.component(function(props: { bot: string, chat: (() -> string?)? }): Node
-	local asked = ui.use_state(false)
-	ui.effect(function()
-		if asked:peek() then
-			return
-		end
-		asked:set(true)
-		if subbots.now:peek().state ~= "ready" then
-			pcall(subbots.load)
-		end
-		-- (The bot's conversation is where the engine reads its home from, and
-		-- so the `workflows/*.yaml` its templates declare.)
-		if props.chat then
-			pcall(subbots.load_roles, props.bot, props.chat())
-		else
-			pcall(subbots.load_roles, props.bot, nil)
-		end
-	end)
-	local blocks = ui.computed(function(): { any }
-		return role_blocks(props.bot)
-	end)
-	return ui.column {
-		w_full = true,
-		gap = "$zeron.space.hair",
-		ui.text {
-			locale.t("panel.bot_info.roles.title"),
-			w_full = true,
-			text_size = SUB,
-			weight = "$font.weight.medium",
-			color = "$text.secondary",
-		},
-		ui.text {
-			locale.t("panel.bot_info.roles.note"),
-			w_full = true,
-			wrap = true,
-			text_size = SUB,
-			color = "$text.tertiary",
-		},
-		ui.each(blocks, function(block: any): Node
-			if block.kind == "role" then
-				return ui.column {
-					w_full = true,
-					gap = "$zeron.space.hair",
-					RoleRow {
-						bot = props.bot,
-						role = block.role,
-						template = block.template,
-						orphan = block.orphan,
-					},
-				}
-			end
-			local text = if block.kind == "every"
-				then locale.s("panel.bot_info.roles.every_workflow")
-				elseif block.kind == "orphan"
-					then locale.s("panel.bot_info.roles.orphan")
-					elseif block.bundled
-						then `{block.text} · {locale.s("panel.bot_info.roles.bundled")}`
-						else block.text
-			return ui.text {
-				text,
-				w_full = true,
-				text_size = SUB,
-				weight = "$font.weight.medium",
-				color = "$text.secondary",
-			}
-		end, {
-			key = function(block: any): string
-				return block.key
-			end,
-			w_full = true,
-		}),
-	}
-end)
-
 -- A subbot's model configuration as its picker reads it: "" when it follows
 -- its parent (the row's own words say whose model that is).
 local function subbot_model(s: subbots.Subbot?): string
@@ -831,11 +566,15 @@ local function subbot_model_of_pick(value: string, effort: string?, fallback: st
 	return { inherit = false, harness = harness, model = declared_id(harness, value), reasoning = reasoning }
 end
 
--- The bot's `worker` (issues #307 and #316): the identity a thread that names no
--- subbot runs, which is the bot itself. It cannot be retired and its name is
--- reserved, so those read as facts; its model and read-only capability are the
--- person's to set. It stands here, in the bot's own pane — the account's list
--- holds the subbots people made, and no worker.
+-- The bot's `worker` (issues #307 and #316, ADR 0046 §2): the identity a thread
+-- that names no subbot runs, which is the bot itself. It stands in the Model
+-- group beside the Bot's own model (issue #365): those two are the only models
+-- this bot sets, and a workflow role nobody bound runs the worker.
+--
+-- Its model and read-only capability are the person's to set. What the engine
+-- refuses reads as one quiet line — it cannot be retired, its name is reserved,
+-- and its memory is the bot's — rather than three rows saying nothing a person
+-- can change.
 local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local live = ui.computed(function(): subbots.Subbot?
 		return subbots.worker(props.bot)
@@ -931,11 +670,23 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 					write(subbots.configure(now.id, { model = { inherit = true } }))
 				end,
 			},
-		},
-		ui.div {
-			id = "panel-bot-info-worker-memory",
-			w_full = true,
-			field(locale.s("panel.bot_info.worker.memory_label"), locale.s("panel.bot_info.worker.memory")),
+			-- Whose model it follows while it inherits one, said once (issue
+			-- #371: a worker configured in a previous visit reads as what it
+			-- runs, and one that follows the bot's says so rather than leaving
+			-- the picker's "the bot's model" to explain itself).
+			ui.show(function(): boolean
+				local now = live:get()
+				return now ~= nil and now.model.inherit
+			end, ui.text {
+				function(): string
+					local now = live:get()
+					return if now then subbots.describe(now) else ""
+				end,
+				w_full = true,
+				wrap = true,
+				text_size = SUB,
+				color = "$text.tertiary",
+			}),
 		},
 		ui.row {
 			w_full = true,
@@ -976,17 +727,12 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 				},
 			},
 		},
-		ui.div {
-			id = "panel-bot-info-worker-name",
-			w_full = true,
-			field(locale.s("panel.bot_info.worker.name_label"), locale.s("panel.bot_info.worker.name")),
-		},
 		ui.text {
-			locale.t("panel.bot_info.worker.not_retirable"),
+			locale.t("panel.bot_info.worker.summary_note"),
 			w_full = true,
 			wrap = true,
 			py = "$space.1",
-			text_size = "$font.size.sm",
+			text_size = SUB,
 			color = "$text.tertiary",
 		},
 	}
@@ -2347,13 +2093,16 @@ function M.Pane(props: Props): Node
 					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
 				}
 			end),
-			-- One Model section (issue #106): the model this bot's own
-			-- conversation runs, and which subbot fills each of its roles — each
-			-- row a label and its value, with nothing said about how a model is
-			-- resolved (issue #158: the docs' to explain). The picker names the
-			-- agent itself, so there is no separate Agent/harness line to read
-			-- twice. A thread's model is its subbot's configuration (ADR 0046),
-			-- so the purpose-label half this section had is gone (issue #243).
+			-- One Model section (issues #106 and #365): the two models this bot
+			-- sets — the one its own conversation runs (Bot) and the one its
+			-- threads run when no role says otherwise (Worker) — each a label and
+			-- its value, with nothing said about how a model is resolved (issue
+			-- #158: the docs' to explain). The picker names the agent itself, so
+			-- there is no separate Agent/harness line to read twice.
+			--
+			-- Which subbot fills a workflow role is not here: a role is the same
+			-- job whichever bot's workflow runs it, so that list is the account's,
+			-- in Settings → Bots (issue #365).
 			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
 				local model = if bot and bot.backend then bot.backend.model else nil
 				return model or locale.s("panel.bot_info.model.none")
@@ -2378,21 +2127,9 @@ function M.Pane(props: Props): Node
 						model_fields(bot.id),
 					},
 					rule(),
-					RoleAssignments { bot = bot.id, chat = props.chat },
+					part("panel-bot-info-model-part-worker", locale.s("panel.bot_info.model_part.worker")),
+					WorkerCard { bot = bot.id },
 				}
-			end),
-			-- The worker is an identity of the bot's own, so it is read here rather
-			-- than in the account's list (issue #316): what a thread that names no
-			-- subbot runs, after the Model group whose roles may name others and
-			-- before the bot's projects.
-			group(id, "worker", locale.s("panel.bot_info.group.worker"), function(): string
-				local worker = if bot then subbots.worker(bot.id) else nil
-				return if worker then subbots.describe(worker) else locale.s("panel.bot_info.worker.summary")
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return WorkerCard { bot = bot.id }
 			end),
 			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
 				local n = if bot then #link_of(bot.id) else 0

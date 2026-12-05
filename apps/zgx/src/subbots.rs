@@ -12,12 +12,10 @@
 //!   subbots.configure { subbot, name?, model?, memory?, readOnly? }
 //!                                      the row as it now reads
 //!   subbots.done { subbot, done }       the row, retired or back
-//!   bots.roles { bot, chat? }          `{ sections }`: one section per template
-//!                                      the bot carries, with that template's
-//!                                      roles (`[{id, title, bundled, roles}]`,
-//!                                      #310)
-//!   bots.set_role { bot, template?, role, subbot? }
-//!                                      the bot's row, with its bindings
+//!   roles.list {}                     `{ roles }`: every role a template
+//!                                      names, the subbot bound to it and the
+//!                                      templates asking for it (#365)
+//!   roles.set { role, subbot? }       the account's list, with the binding
 //!
 //! (The Luau stores spell the scope `bot`/`shared` and translate to the
 //! engine's `scope`/`ownerBotId` here.) A subbot is an account-level entity
@@ -36,52 +34,6 @@ use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Value};
 
 use crate::{auth::text, engine};
-
-/// One section per workflow template the bot carries (issue #310): the template
-/// as the library lists it — the bundled `development` first, then the bot's own
-/// YAML — with the roles its contracts name, deduplicated and in the template's
-/// own order. A template that names no role is left out: a section with nothing
-/// to assign is not a section. Shapes are read leniently: a template this device
-/// did not write is a section to show, never a panic inside an action. The
-/// per-role fold the pane used to read is gone with the sections — one answer
-/// grouped by who asks for it, rather than two that could disagree.
-pub(crate) fn role_sections_of(found: &Json) -> Vec<Json> {
-    let mut sections: Vec<Json> = Vec::new();
-    for template in found["templates"].as_array().into_iter().flatten() {
-        let id = template["id"].as_str().unwrap_or_default().trim().to_owned();
-        if id.is_empty()
-            || sections
-                .iter()
-                .any(|seen| seen["id"].as_str().is_some_and(|seen| seen.eq_ignore_ascii_case(&id)))
-        {
-            continue;
-        }
-        let mut roles: Vec<Json> = Vec::new();
-        for contract in template["contracts"].as_array().into_iter().flatten() {
-            let role = contract["role"].as_str().unwrap_or_default().trim().to_owned();
-            if role.is_empty() {
-                continue;
-            }
-            if roles.iter().any(|seen| {
-                seen.as_str()
-                    .is_some_and(|seen| seen.eq_ignore_ascii_case(&role))
-            }) {
-                continue;
-            }
-            roles.push(Json::from(role));
-        }
-        if roles.is_empty() {
-            continue;
-        }
-        sections.push(json!({
-            "id": id,
-            "title": template["title"].as_str().unwrap_or_default().trim(),
-            "bundled": template["bundled"].as_bool().unwrap_or(false),
-            "roles": roles,
-        }));
-    }
-    sections
-}
 
 pub fn install(host: &ScriptHost) {
     host.async_action("subbots.list", |arg| async move {
@@ -159,46 +111,28 @@ pub fn install(host: &ScriptHost) {
             .await?;
         Ok(value(&saved))
     });
-    // The roles a bot's workflow templates name (ADR 0046 §5): the bundled
-    // `development` template's contracts, plus whatever the bot's own YAML
-    // declares. Read from the templates themselves so a role a person wrote
-    // into a template is assignable without the page knowing its name — and
-    // each role carries the templates that name it (the bundled one first, as
-    // the library orders them), so a pane can say where a role comes from
-    // (issue #307). The same answer grouped by template is what the pane's
-    // sections are (issue #310): one section per workflow the bot carries, each
-    // with its own roles.
-    host.async_action("bots.roles", |arg| async move {
-        let chat = arg.field("chat").map(text).filter(|chat| !chat.trim().is_empty());
-        let mut params = json!({});
-        if let Some(chat) = chat {
-            params["chatId"] = Json::from(chat);
-        }
-        let found = engine::get().call("ListWorkflowTemplates", params).await?;
-        Ok(value(&json!({ "sections": role_sections_of(&found) })))
+    // The account's workflow-role bindings (ADR 0046 §5, issues #241, #310 and
+    // #365): every role the bots' templates name, the subbot bound to it, and
+    // the templates that ask for it — read from the engine, which folds the
+    // templates of the bots on this device (the bundled `development` plus
+    // whatever each bot's home declares), so a role a person wrote into a
+    // template is assignable without this page knowing its name.
+    host.async_action("roles.list", |_| async move {
+        let found = engine::get().call("ListRoleBindings", json!({})).await?;
+        Ok(value(&found))
     });
-    // One role, one subbot at one level (or none, which is the level above — the
-    // bot-wide fallback, then the bot's `worker`): written on the bot's own row,
-    // so a workflow thread runs what the pane says. `template` scopes it to one
-    // workflow (issue #310).
-    host.async_action("bots.set_role", |arg| async move {
-        let bot = arg.field("bot").map(text).unwrap_or_default();
+    // One role, one subbot (or none, so each bot's own `worker` answers): the
+    // binding is the account's, not one bot's, so no bot is named.
+    host.async_action("roles.set", |arg| async move {
         let role = arg.field("role").map(text).unwrap_or_default();
-        if bot.trim().is_empty() || role.trim().is_empty() {
-            return Err("a role binding needs a bot and a role".into());
+        if role.trim().is_empty() {
+            return Err("a role binding needs a role".into());
         }
-        let mut params = json!({ "botId": bot, "role": role });
-        if let Some(template) = arg
-            .field("template")
-            .map(text)
-            .filter(|template| !template.trim().is_empty())
-        {
-            params["template"] = Json::from(template);
-        }
+        let mut params = json!({ "role": role });
         if let Some(subbot) = arg.field("subbot").map(text).filter(|s| !s.trim().is_empty()) {
             params["subbot"] = Json::from(subbot);
         }
-        let saved = engine::get().call("SetBotRole", params).await?;
+        let saved = engine::get().call("SetRoleBinding", params).await?;
         Ok(value(&saved))
     });
 }

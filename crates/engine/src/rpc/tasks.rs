@@ -130,15 +130,17 @@ impl EngineRpc {
             .as_ref()
             .and_then(|template| template.role_of(&template.entry))
             .map(str::to_string);
-        let workflow_id = prepared.template.as_ref().map(|template| template.id.clone());
         let implements = match entry_role.as_deref() {
             Some(role) => crate::subbots::role(
                 &self
                     .workspace
                     .read_subbots()
                     .map_err(|error| RpcError::Failed(error.to_string()))?,
+                &self
+                    .workspace
+                    .read_role_bindings()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?,
                 &bot,
-                workflow_id.as_deref(),
                 role,
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?,

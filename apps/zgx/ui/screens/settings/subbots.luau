@@ -10,10 +10,10 @@
 -- bot's at every run, and a read-only subbot cannot write whatever its chat row
 -- says).
 --
--- What a role runs is not decided here: that is the bot's own pane (its Roles
--- section, ADR 0028's amendment), where a person says which subbot fills
--- `implementer`, `reviewer`, …. This page is the account's list of the
--- identities themselves — make one, name it, give it a model, retire it.
+-- What a role runs is not decided here: that is Settings → Bots, where the
+-- account's workflow roles say which subbot fills `implementer`, `reviewer`, …
+-- (ADR 0046 §5, issue #365). This page is the account's list of the identities
+-- themselves — make one, name it, give it a model, retire it.
 --
 -- Every write is an engine call the settings bot makes too (`CreateSubbot`,
 -- `ConfigureSubbot`, `SetSubbotDone` over IPC/MCP): nothing here is UI-only, and

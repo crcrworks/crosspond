@@ -1079,12 +1079,18 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
     let bound = rig
         .as_agent(
             &settings_chat,
-            methods::SET_BOT_ROLE,
-            json!({ "botId": builder, "role": "reviewer", "subbot": "builder-reviewer" }),
+            methods::SET_ROLE_BINDING,
+            json!({ "role": "reviewer", "subbot": "builder-reviewer" }),
         )
         .await
-        .expect("setBotRole");
-    assert_eq!(bound["roles"][0]["subbotId"], json!("builder-reviewer"));
+        .expect("setRoleBinding");
+    let reviewer = bound["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "reviewer")
+        .expect("reviewer listed");
+    assert_eq!(reviewer["subbotId"], json!("builder-reviewer"));
 
     // Retiring is the engine's for this surface too — but no tool exposes it
     // (issue #306: a done row is the person's decision), so this is the RPC, not

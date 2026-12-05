@@ -21,6 +21,7 @@ local ds = require("@ds")
 local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
 local models = require("@account/models")
+local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
 
@@ -41,6 +42,7 @@ M.TITLE = "Bots"
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
+	{ key = "roles", title = ui.t("settings.bots.roles.title"), terms = ui.t("settings.bots.roles.terms") },
 	{ key = "catalog", title = ui.t("settings.bots.catalog.title"), terms = ui.t("settings.bots.catalog.terms") },
 })
 
@@ -422,6 +424,85 @@ local function bot_default_picker(): Node
 	}
 end
 
+-- One workflow role the account's templates name, and the subbot that fills it
+-- (ADR 0046 §5, issues #241 and #365): a choice among the subbots this profile
+-- has. The binding is the account's, so it takes no bot — a role is the same job
+-- whichever bot's workflow runs it. Unbound, the picker says each bot's own
+-- worker answers, which is what an unassigned role always ran.
+local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
+	local function stored(): string
+		return if props.row.subbot then props.row.subbot else ""
+	end
+	local chosen = ui.use_state(stored())
+	local seen = ui.use_state(stored())
+	-- Follow the listing when it changes (a write landing, a binding made
+	-- elsewhere), and not while a pick is on its way to it.
+	ui.effect(function()
+		local want = stored()
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		chosen:set(want)
+	end)
+	local function choices(): { any }
+		local out: { any } = { { value = "", label = ui.t("settings.bots.roles.unbound") } }
+		for _, s in subbots.pickable() do
+			table.insert(out, { value = s.id, label = s.name, description = subbots.describe(s) })
+		end
+		return out
+	end
+	local note = if #props.row.templates == 0
+		then ui.t("settings.bots.roles.orphan")
+		else ui.t("settings.bots.roles.from", { templates = table.concat(props.row.templates, ", ") })
+	return ds.Settings.Row {
+		label = props.row.role,
+		description = function(): string
+			return note:get()
+		end,
+		control = ui.div {
+			id = `settings-bots-role-{props.row.role}`,
+			w_full = true,
+			ds.Select {
+				value = chosen,
+				name = props.row.role,
+				w_full = true,
+				options = choices,
+				on_change = function(value: string)
+					local next = if value == "" then nil else value
+					subbots.set_role(props.row.role, next):after(function()
+						subbots.load_roles()
+					end, function(err: any)
+						chosen:set(stored())
+						toast.show {
+							title = ui.t("settings.bots.roles.failed"):get(),
+							body = said(err),
+							tone = "danger",
+						}
+					end)
+				end,
+			},
+		},
+	}
+end)
+
+-- The role rows as the account's list has them (or the bundled ones before it
+-- has been read), keyed by role so a write does not rebuild them all.
+local function role_rows(): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		ui.each(subbots.role_list, function(row: subbots.RoleRow): Node
+			return RoleRow { row = row }
+		end, {
+			key = function(row: subbots.RoleRow): string
+				return row.role
+			end,
+			w_full = true,
+		}),
+	}
+end
+
 local function remove_entry(entry: models.Entry)
 	models.remove(entry.id, entry.bot):after(function()
 		models.load()
@@ -601,6 +682,12 @@ function M.view(): Node
 	ui.effect(function()
 		pcall(models.load_default)
 	end)
+	-- The account's workflow-role bindings, read once while the page is up and
+	-- again after a pick (issues #241 and #365).
+	ui.effect(function()
+		pcall(subbots.load)
+		pcall(subbots.load_roles)
+	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
 		description = ui.t("settings.bots.description"),
@@ -642,6 +729,23 @@ function M.view(): Node
 					ui.show(function(): boolean
 						return #sessions.bots:get() == 0
 					end, ds.Settings.Group { nothing() }),
+				}
+			),
+		},
+		ds.Settings.Section {
+			title = ui.t("settings.bots.roles.title"),
+			description = ui.t("settings.bots.roles.description"),
+			search.anchor(
+				"roles",
+				ds.Settings.Group {
+					ui.text {
+						ui.t("settings.bots.roles.note"),
+						w_full = true,
+						wrap = true,
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+					},
+					role_rows(),
 				}
 			),
 		},

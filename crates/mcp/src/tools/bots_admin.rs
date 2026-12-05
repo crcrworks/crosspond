@@ -11,9 +11,9 @@
 //!
 //! The subbot tools (ADR 0046, issue #306) are the same surface one step down:
 //! `create_subbot` and `configure_subbot` make the identities a bot's threads
-//! run as, `set_bot_role` binds one to a workflow role (the step that makes a
-//! template's `implementer`/`reviewer` real), and `list_subbots` reads what is
-//! there. What the engine keeps is the same list: ids and homes, the parent
+//! run as, `set_role_binding` says which one fills a workflow role for the whole
+//! account (the step that makes a template's `implementer`/`reviewer` real), and
+//! `list_subbots` reads what is there. What the engine keeps is the same list: ids and homes, the parent
 //! bot as the capability ceiling, and the refusals by name (a retired subbot,
 //! another bot's own, the reserved `worker`). Nothing here retires a subbot —
 //! `SetSubbotDone` stays the app's, since a retired row is the person's call.
@@ -41,7 +41,7 @@ pub(super) const RENAME_BOT: &str = "rename_bot";
 pub(super) const DELETE_BOT: &str = "delete_bot";
 pub(super) const CREATE_SUBBOT: &str = "create_subbot";
 pub(super) const CONFIGURE_SUBBOT: &str = "configure_subbot";
-pub(super) const SET_BOT_ROLE: &str = "set_bot_role";
+pub(super) const SET_ROLE_BINDING: &str = "set_role_binding";
 pub(super) const LIST_SUBBOTS: &str = "list_subbots";
 
 #[derive(Deserialize)]
@@ -139,15 +139,11 @@ pub(super) struct ConfigureSubbotArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SetBotRoleArgs {
-    /// The bot whose workflow roles these are: its id or exact name.
-    bot: String,
+pub(super) struct SetRoleBindingArgs {
+    /// The role, as a workflow template spells it (`implementer`, `reviewer`).
     role: String,
-    /// The workflow the binding answers for, by template id (`development`, or a
-    /// YAML the bot wrote). Omitted writes the bot-wide fallback for the role,
-    /// which every template without a binding of its own runs.
-    template: Option<String>,
-    /// The subbot that fills it, by id or unique name. Omitted clears it.
+    /// The subbot that fills it, by id or unique name. Omitted clears it, so the
+    /// acting bot's own `worker` answers.
     subbot: Option<String>,
 }
 
@@ -484,7 +480,7 @@ impl Tools {
         let made = self.subbot_call(methods::CREATE_SUBBOT, params).await?;
         Ok(json!({
             "subbot": made,
-            "note": "Made. Give it to a workflow role with set_bot_role when a template needs that \
+            "note": "Made. Give it to a workflow role with set_role_binding when a template needs that \
                      role, or name it when a thread starts as it.",
         }))
     }
@@ -541,53 +537,39 @@ impl Tools {
         }))
     }
 
-    /// `set_bot_role`: which subbot fills one of a bot's workflow roles (ADR
-    /// 0046 §5). Naming none clears that level, so the level above answers — the
-    /// bot-wide binding, then the bot's `worker`. `template` scopes the binding to
-    /// one workflow (issue #310): two templates may each name a `reviewer` and
-    /// mean two identities, and a binding without a template is the bot-wide
-    /// fallback for that role name. A clear is allowed for a template this bot no
-    /// longer offers, so a leftover binding can always be removed.
-    pub(super) async fn set_bot_role(&self, args: SetBotRoleArgs) -> anyhow::Result<Value> {
-        let bot = self.resolve_bot_id(&args.bot).await?;
+    /// `set_role_binding`: which subbot fills one workflow role for the whole
+    /// account (ADR 0046 §5, issues #241, #310 and #365). Naming none clears it,
+    /// so each acting bot's own `worker` answers. A role is one word the
+    /// template names a stage by; the binding is the account's, not one bot's.
+    pub(super) async fn set_role_binding(&self, args: SetRoleBindingArgs) -> anyhow::Result<Value> {
         let role = args.role.trim();
         anyhow::ensure!(!role.is_empty(), "name the role to fill, one word like `reviewer`");
         // Naming a bot's `worker` is the person saying "nobody in particular",
-        // which the engine writes as no binding at all — and it refuses a
-        // worker as a subbot to bind, so it is normalized here rather than
-        // passed on to be refused.
+        // which the engine writes as no binding at all — and it refuses a worker
+        // as a subbot to bind, so it is normalized here rather than passed on to
+        // be refused.
         let subbot = match args.subbot.as_deref().map(str::trim) {
-            Some(named) if !named.is_empty() => match self.worker_owner(named, &bot).await? {
-                // This bot's own worker: the unbound role.
-                Some(true) => None,
-                Some(false) => anyhow::bail!(
-                    "a bot's worker is not bindable: `{named}` names another bot's; name a subbot \
-                     row, or omit `subbot` to clear this role"
-                ),
-                None => Some(self.resolve_subbot_id(named, Some(&bot)).await?),
-            },
+            Some(named) if !named.is_empty() => {
+                if named == zeron_proto::WORKER_NAME
+                    || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
+        {
+                    None
+                } else {
+                    Some(self.resolve_subbot_id(named, None).await?)
+                }
+        }
             _ => None,
         };
-        let mut params = json!({ "botId": bot, "role": role });
-        if let Some(template) = args
-            .template
-            .as_deref()
-            .map(str::trim)
-            .filter(|template| !template.is_empty())
-        {
-            params["template"] = json!(template);
-        }
+        let mut params = json!({ "role": role });
         if let Some(subbot) = subbot {
             params["subbot"] = json!(subbot);
         }
-        let saved = self.subbot_call(methods::SET_BOT_ROLE, params).await?;
+        let saved = self.subbot_call(methods::SET_ROLE_BINDING, params).await?;
         Ok(json!({
-            "bot": { "id": saved["id"], "name": saved["name"] },
             "roles": saved["roles"],
-            "note": "Bound. The bot's workflow threads that fill this role run that subbot — in \
-                     the template you named, or in every template when you named none. Naming no \
-                     subbot clears that level, so the level above answers: the bot-wide binding, \
-                     then the bot's own worker.",
+            "note": "Bound. Every bot's workflow threads that fill this role run that subbot now \
+                     — the role is the account's, not one bot's. Naming no subbot clears it, so \
+                     each bot's own worker answers.",
         }))
     }
 
@@ -605,22 +587,6 @@ impl Tools {
                      listing with no bot is the subbots a person made, so no worker is among them. \
                      A retired subbot stays listed so old threads still name it.",
         }))
-    }
-
-    /// Whether `named` is a bot's `worker` — `worker` (whose is `bot`'s), or
-    /// `<botId>:worker` — and, when the engine can tell, whether it is this
-    /// `bot`'s own. `None` is an ordinary subbot name or id.
-    async fn worker_owner(&self, named: &str, bot: &str) -> anyhow::Result<Option<bool>> {
-        if named == zeron_proto::WORKER_NAME {
-            return Ok(Some(true));
-        }
-        let Some(owner) = named.strip_suffix(zeron_proto::WORKER_ID_SEPARATOR) else {
-            return Ok(None);
-        };
-        if owner.trim().is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(self.resolve_bot_id(owner).await? == bot))
     }
 
     /// The subbot rows this profile has, and a refusal that says what to do
