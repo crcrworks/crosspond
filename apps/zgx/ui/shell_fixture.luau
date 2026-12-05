@@ -637,9 +637,9 @@ ui.command {
 		publish()
 	end,
 }
--- Bots of each shape a row must read (issue #104): one working and counting
--- its threads, one idle with nothing trailing it, one whose name and handle
--- are longer than a narrow sidebar's row can hold.
+-- Bots of each shape a row must read (issues #104, #349): one working and
+-- counting its threads, one idle with nothing trailing it, one whose name is
+-- longer than a narrow sidebar's row can hold.
 ui.command {
 	id = "fixture.bot_rows",
 	title = "Fixture: an idle bot, a working one with threads, a long name",
@@ -647,7 +647,7 @@ ui.command {
 		model.bots = {
 			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora" },
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
-			{ id = "nimbus", name = "Nimbus Collective", handle = "nimbus-collective", device = "mac", here = true, conversation = "bot-nimbus" },
+			{ id = "nimbus", name = "Nimbus Collective Archive Assistant", handle = "nimbus-collective", device = "mac", here = true, conversation = "bot-nimbus" },
 		}
 		local chats = {
 			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 2, working_side_chats = 1 },

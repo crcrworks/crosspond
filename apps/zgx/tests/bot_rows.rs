@@ -95,7 +95,7 @@ fn the_bots_there_at_start_are_rows_in_the_bots_section() {
         "the section's heading:\n{}",
         app.tree()
     );
-    // One row per bot, each showing its name (and its handle beside it).
+    // One row per bot, each showing its name.
     for name in ["Sora", "Umi"] {
         let at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
         assert!(at.height > 0., "{name}'s row has no height: {at:?}");
@@ -113,10 +113,10 @@ fn the_bots_there_at_start_are_rows_in_the_bots_section() {
 fn a_bot_row_is_one_line_tall_with_its_content_centred() {
     let mut app = shell_with_bots();
     // (Issue #22. A bot's row is an activity row's height, not a session's
-    // two-line one, and what it holds — its name, its handle beside it, its
-    // state's glyph, its corner — sits across its middle rather than at its
-    // top.)
-    for (name, handle) in [("Sora", "@sora"), ("Umi", "@umi")] {
+    // two-line one, and what it holds — its name, its state's glyph, its
+    // corner — sits across its middle rather than at its top. Its name is
+    // its whole identity (issue #349): its handle is not beside it.)
+    for name in ["Sora", "Umi"] {
         let at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
         let row_id = app
             .find(&format!("#shell-sidebar >> #sidebar-bots >> role:button \"{name}\""))
@@ -124,23 +124,18 @@ fn a_bot_row_is_one_line_tall_with_its_content_centred() {
         assert!((at.height - 30.).abs() < 1.,"{name}'s row is one line tall, not {at:?}");
         let middle = at.y + at.height / 2.;
         let words = texts(&mut app, row_id);
-        let (_handle, handle_at) = words
-            .iter()
-            .find(|(words, _)| words == handle)
-            .cloned()
-            .unwrap_or_else(|| panic!("{name}'s handle beside its name:\n{}", app.tree()));
-        // (Its handle beside its name, one line for both.)
-        assert!(handle_at.height < 20., "{name}'s handle is one line: {handle_at:?}");
         assert!(
-            (handle_at.y + handle_at.height / 2. - middle).abs() < 4.,
-            "{name}'s handle sits on its row's middle ({middle}), not {handle_at:?}"
+            !words.iter().any(|(word, _)| word.starts_with('@')),
+            "{name}'s row says no handle:\n{}",
+            app.tree()
         );
-        // (And so does its name.)
+        // (Its name on the row's middle, one line tall.)
         let (_words, name_at) = words
             .iter()
             .find(|(words, _)| words == name)
             .cloned()
             .unwrap_or_else(|| panic!("{name}'s name:\n{}", app.tree()));
+        assert!(name_at.height < 20., "{name}'s name is one line: {name_at:?}");
         assert!(
             (name_at.y + name_at.height / 2. - middle).abs() < 4.,
             "{name}'s name sits on its row's middle ({middle}), not {name_at:?}"
@@ -163,71 +158,62 @@ fn row_of(name: &str) -> String {
     format!("#shell-sidebar >> #sidebar-bots >> role:button \"{name}\"")
 }
 
-/// Where the bot's name and its handle were laid out in its row: the two
-/// halves of its identity (issue #104).
-fn identity(app: &mut TestApp, name: &str, handle: &str) -> (zgx::scene::Rect, zgx::scene::Rect) {
+/// The bot's name, where its row laid it out (issue #349: its name is its
+/// whole identity now, so this is what a row's head is read by).
+fn name_at(app: &mut TestApp, name: &str) -> zgx::scene::Rect {
     let id = app.find(&row_of(name)).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
-    let mut name_at = None;
-    let mut handle_at = None;
-    for (word, at) in texts(app, id) {
-        if word == name {
-            name_at = Some(at);
-        } else if word == handle {
-            handle_at = Some(at);
-        }
-    }
-    match (name_at, handle_at) {
-        (Some(name_at), Some(handle_at)) => (name_at, handle_at),
-        _ => panic!("{name} and its {handle} in its row:\n{}", app.tree()),
-    }
+    texts(app, id)
+        .into_iter()
+        .find(|(word, _)| word == name)
+        .map(|(_, at)| at)
+        .unwrap_or_else(|| panic!("no name {name} in its row:\n{}", app.tree()))
 }
 
-/// The gap between the name's right edge and the handle's left, as the row
-/// lays them out: the row's own small gap (`space.tight`, 6), whatever state
-/// the bot is in and however many threads it runs.
-fn identity_gap(app: &mut TestApp, name: &str, handle: &str) -> f32 {
-    let (name_at, handle_at) = identity(app, name, handle);
-    handle_at.x - (name_at.x + name_at.width)
+/// The `@handle`s a row still says, if any: a bot's row says none (issue
+/// #349).
+fn handles_in(app: &mut TestApp, name: &str) -> Vec<String> {
+    let id = app.find(&row_of(name)).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
+    texts(app, id)
+        .into_iter()
+        .map(|(word, _)| word)
+        .filter(|word| word.starts_with('@'))
+        .collect()
 }
 
 #[test]
-fn a_bots_handle_sits_beside_its_name() {
-    // (Issue #104. The handle reads as part of the bot's identity — a small
-    // gap after its name — rather than as a trailing status element: the
-    // row's free width opens after both, not between them.)
+fn a_bot_row_says_its_name_and_no_handle() {
+    // (Issue #349. The `@handle` beside the name said the same bot again and
+    // took the width the name needs: the row is its name, and what trails it
+    // — where it runs, its state, its unread count, its threads, its `+`.)
     let mut app = shell_with_bot_rows();
-    for (name, handle) in [("Sora", "@sora"), ("Umi", "@umi")] {
-        let gap = identity_gap(&mut app, name, handle);
+    for name in ["Sora", "Umi", "Nimbus Collective Archive Assistant"] {
+        let at = name_at(&mut app, name);
+        let row_at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
         assert!(
-            (gap - 6.).abs() < 1.5,
-            "{name}'s handle sits one small gap after its name, not {gap}:\n{}",
+            handles_in(&mut app, name).is_empty(),
+            "{name}'s row says no handle:\n{}",
             app.tree()
         );
-        // (And it is not pushed out to the row's trailing edge: Sora's row
-        // carries its state and its threads after the handle.)
-        let row_at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
-        let (_name_at, handle_at) = identity(&mut app, name, handle);
+        assert!(at.width > 8., "{name}'s name is read, not gone: {at:?}");
         assert!(
-            handle_at.x + handle_at.width <= row_at.x + row_at.width - 1.,
-            "{name}'s handle stays in its row: {handle_at:?} vs {row_at:?}"
+            at.x + at.width <= row_at.x + row_at.width - 1.,
+            "{name}'s name stays in its row: {at:?} vs {row_at:?}"
         );
     }
-    // (The working bot's threads are still the row's last words: the count
-    // did not take the handle's place beside the name.)
-    let (_name_at, sora_handle) = identity(&mut app, "Sora", "@sora");
-    let count = app
-        .bounds(&format!("{} >> \"3 subagents running\"", row_of("Sora")));
-    assert!(sora_handle.x + sora_handle.width <= count.x, "the handle is before the count: {sora_handle:?} vs {count:?}");
+    // (The name has the head of the row to itself: Sora's working threads
+    // are still the row's last words, after its name and the free width.)
+    let sora = name_at(&mut app, "Sora");
+    let count = app.bounds(&format!("{} >> \"3 subagents running\"", row_of("Sora")));
+    assert!(sora.x + sora.width <= count.x, "the name is before the count: {sora:?} vs {count:?}");
 }
 
 #[test]
-fn a_bots_handle_keeps_its_place_through_every_state() {
-    // (Issue #104: idle, working, waiting, asking, failed, done, and with a
-    // running-thread count — none of them moves the handle away from the
-    // name, though each trails the row with words of its own width.)
+fn a_bots_name_holds_the_head_of_its_row_through_every_state() {
+    // (Issues #104, #349: idle, working, waiting, asking, failed, done, and
+    // with a running-thread count — each trails the row with words of its own
+    // width, and none of them moves the name off the row's head.)
     let mut app = shell_with_bot_rows();
-    let idle = identity_gap(&mut app, "Umi", "@umi");
-    assert!((idle - 6.).abs() < 1.5, "Umi is idle, its handle one gap after its name: {idle}");
+    let umi = name_at(&mut app, "Umi");
     let mut seen = vec![];
     for command in [
         "fixture.sora_working",
@@ -241,27 +227,31 @@ fn a_bots_handle_keeps_its_place_through_every_state() {
         assert!(app.host.run_command(command), "no command {command}");
         app.frames(20);
         assert!(app.error().is_none(), "{command}: {:?}", app.error());
-        seen.push((command, identity_gap(&mut app, "Sora", "@sora")));
-    }
-    for (command, gap) in seen {
         assert!(
-            (gap - idle).abs() < 1.,
-            "after {command} Sora's handle is {gap} from its name, not {idle} as when idle:\n{}",
+            handles_in(&mut app, "Sora").is_empty(),
+            "after {command} Sora's row still says no handle:\n{}",
+            app.tree()
+        );
+        seen.push((command, name_at(&mut app, "Sora")));
+    }
+    for (command, at) in seen {
+        assert!(
+            (at.x - umi.x).abs() < 1.,
+            "after {command} Sora's name starts at {at:?}, not at Umi's {umi:?}:\n{}",
             app.tree()
         );
     }
 }
 
 #[test]
-fn a_long_name_fades_before_the_handle_as_the_row_narrows() {
-    // (Issue #104: the identity gives up its width before what trails the
-    // row does. The name fades — what a row's long title does — and the
-    // handle keeps its whole text beside what is left of the name; neither
-    // runs under the row's trailing indicators.)
+fn a_long_name_fades_as_the_row_narrows() {
+    // (Issues #104, #349: the name is what gives up its width as the row
+    // narrows — it fades, as a long title does — and it neither runs under
+    // the row's trailing marks nor out of the row, since the handle that
+    // used to sit beside it no longer takes its room.)
     let mut app = shell_with_bot_rows();
-    let name = "Nimbus Collective";
-    let handle = "@nimbus-collective";
-    let (name_wide, handle_wide) = identity(&mut app, name, handle);
+    let name = "Nimbus Collective Archive Assistant";
+    let wide = name_at(&mut app, name);
     let wide_row = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
     // (The sidebar's narrowest, ds.Sidebar's MIN_W.)
     app.host
@@ -275,35 +265,30 @@ fn a_long_name_fades_before_the_handle_as_the_row_narrows() {
         row_at.width <= 230. && row_at.width < wide_row.width - 10.,
         "the sidebar at its narrowest: {row_at:?} against {wide_row:?}"
     );
-    let (name_narrow, handle_narrow) = identity(&mut app, name, handle);
+    let narrow = name_at(&mut app, name);
     // (The name gave way: it shows less than it did with room.)
     assert!(
-        name_narrow.width < name_wide.width - 8.,
-        "the name fades as the row narrows: {name_narrow:?} against {name_wide:?}\n{}",
+        narrow.width < wide.width - 8.,
+        "the name fades as the row narrows: {narrow:?} against {wide:?}\n{}",
         app.tree()
     );
-    assert!(name_narrow.width > 8., "the name is still read, not gone: {name_narrow:?}");
-    // (The handle kept its whole width, beside the name and inside the row.)
+    assert!(narrow.width > 8., "the name is still read, not gone: {narrow:?}");
     assert!(
-        (handle_narrow.width - handle_wide.width).abs() < 1.,
-        "the handle is whole: {handle_narrow:?} against {handle_wide:?}"
+        narrow.x + narrow.width <= row_at.x + row_at.width - 1.,
+        "the name stays in its row: {narrow:?} vs {row_at:?}"
     );
+    // (And no handle appears where the name gave way.)
     assert!(
-        handle_narrow.x + handle_narrow.width <= row_at.x + row_at.width - 1.,
-        "the handle stays in its row: {handle_narrow:?} vs {row_at:?}"
-    );
-    let gap = handle_narrow.x - (name_narrow.x + name_narrow.width);
-    assert!(
-        (gap - 6.).abs() < 1.5,
-        "the handle is still one small gap after the name, not {gap}:\n{}",
+        handles_in(&mut app, name).is_empty(),
+        "the narrow row still says no handle:\n{}",
         app.tree()
     );
 }
 
 #[test]
 fn a_compact_bot_row_keeps_its_content_and_height() {
-    // (Issue #104: a compact row shows no handle, as it showed none before
-    // — one line, its name alone.)
+    // (Issue #104: a compact row is one line, its name alone; issue #349: the
+    // full row says its name alone too.)
     let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui_dir().join("bot_row_fixture.luau")));
     app.ui.scene.borrow_mut().resize(300., 200.);
     app.frames(20);
@@ -311,13 +296,12 @@ fn a_compact_bot_row_keeps_its_content_and_height() {
     // (The row's own name: what a click or a reader finds it by.)
     let full = "#bot-row-full >> role:button \"Sora\"";
     let compact = "#bot-row-compact >> role:button \"Sora\"";
-    for (what, selector, handle_shown) in [("full", full, true), ("compact", compact, false)] {
+    for (what, selector) in [("full", full), ("compact", compact)] {
         let at = app.bounds(selector);
         assert!((at.height - 30.).abs() < 1., "the {what} row is one line tall: {at:?}");
-        assert_eq!(
-            app.find(&format!("{selector} >> \"@sora\"")).is_some(),
-            handle_shown,
-            "the {what} row's handle:\n{}",
+        assert!(
+            app.find(&format!("{selector} >> \"@sora\"")).is_none(),
+            "the {what} row says no handle:\n{}",
             app.tree()
         );
     }
@@ -445,9 +429,9 @@ fn a_bot_row_carries_how_many_threads_run() {
 fn a_bot_rows_context_is_not_a_ring() {
     // (Issue #59. The open conversation reports its context, as the chat's
     // row carries it, and the bot's row wears no ring for it: the row is its
-    // avatar, name, handle, state and running threads. The ring was the
-    // row's only canvas; its state's glyph (a shader while working, an SVG
-    // when done) and its badge stay.)
+    // avatar, name, state and running threads. The ring was the row's only
+    // canvas; its state's glyph (a shader while working, an SVG when done)
+    // and its badge stay.)
     let mut app = shell_with_bots();
     app.click("#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"");
     app.frames(20);

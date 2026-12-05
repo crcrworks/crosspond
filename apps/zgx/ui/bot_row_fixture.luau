@@ -1,7 +1,7 @@
 -- A bot's row on its own (ds/bot_row), regular and compact, over a bot made
 -- up here: what tests/bot_rows.rs reads its two shapes on. The shell's
 -- sidebar shows the regular one; a compact row is the design system's own
--- (its name alone, one line, no handle: issue #104 keeps it as it was).
+-- (its name alone, one line). Neither says the bot's `@handle` (issue #349).
 
 ui.theme.strict("warn")
 local ds = require("@ds")
