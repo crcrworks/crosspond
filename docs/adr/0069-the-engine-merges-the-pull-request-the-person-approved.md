@@ -33,12 +33,17 @@ direction had no owner.
    `on_unavailable: skip`, so a run that never published a pull request still
    finishes.
 
-2. **It runs when the stage is left, so the person's approval is the trigger.**
-   The gate that runs declared steps is the stage's leaving gate, and for a
-   `confirm` template the move out of `merge-proposal` into `done` is the move
-   only the person's `advance` allows. Approving the proposal is therefore what
-   merges it; an `auto` template merges on the reviewer's verdict, because that
-   verdict is what leaves the stage there.
+2. **It runs on the move the decision allows, not merely on leaving the
+   stage.** A stage is left by more than one route, and only one of them is the
+   person's approval: `merge-pr` is declared with `PublishStep::acts_on_the_move`,
+   and `WorkflowTemplate::publishes_on` runs it only on an `advance` that lands
+   on the terminal stage. The `loopBack` that sends a proposal back for another
+   round is a "no", and a "no" merges nothing — the first cut of this ran every
+   step on every exit from `merge-proposal`, so a rejected proposal merged its
+   pull request and #354's settlement could then close it as approved (review
+   round 1). For a `confirm` template that `advance` is the move only the
+   person's verdict allows; an `auto` template merges on the reviewer's verdict,
+   because that verdict is the `advance` there.
 
 3. **The step that acts on the decision waits for the decision.** A `confirm`
    stage publishes its evidence early — `post-review` posts the reviewer's
@@ -79,7 +84,8 @@ direction had no owner.
 
 - A `confirm` run that the person approves ends with the pull request merged,
   and the `publications` row says which URL, at which visit, and on which
-  verdict.
+  verdict. A run whose proposal is sent back merges nothing, and the row is
+  absent rather than recorded as a refusal: no write was attempted.
 - The two ways a run finishes (the person merges, the person approves) meet at
   the same place: `merge-pr` is the move's gate in both, and it is idempotent
   over the merge ADR 0065 already read.

@@ -41,6 +41,25 @@ use crate::workflows::{self, NewChildSlot, NewRun, TemplateLibrary, TransitionOn
 
 use super::EngineRpc;
 
+/// Which move a stage's declared forge steps are being run for (issue #377).
+///
+/// It is not only the stage that decides: a step can be a write *about* leaving
+/// the stage — the evidence the next stage reads — or a write *because of* the
+/// move, and only the move knows which. `merge-pr` is the second kind, so this
+/// is what tells it "the person approved" from "the proposal was sent back".
+#[derive(Debug, Clone, Copy)]
+enum PublishGate<'a> {
+    /// The `confirm` stage the engine publishes early, while the move itself
+    /// waits for the person: the evidence they decide on goes out, and the step
+    /// that acts on the decision does not.
+    BeforeTheDecision,
+    /// The move itself: the trigger that fired it and the stage it lands on.
+    Move {
+        on: TransitionOn,
+        to: &'a str,
+    },
+}
+
 impl EngineRpc {
     /// `StartWorkflow {task?, chatId?, workflow?, criteria?, note?}` → the run.
     ///
@@ -292,7 +311,15 @@ impl EngineRpc {
                 return Err(RpcError::Failed(refusal));
             }
         };
-        Box::pin(self.publish_stage(&store, &planned, false)).await?;
+        Box::pin(self.publish_stage(
+            &store,
+            &planned,
+            PublishGate::Move {
+                on: TransitionOn::Advance,
+                to: &p.stage,
+            },
+        ))
+        .await?;
         let advanced = store
             .advance(
                 &run.id,
@@ -968,8 +995,16 @@ impl EngineRpc {
                 .awaiting_person(&run.id, &step.to, step.edge.as_deref())
                 .unwrap_or(false);
         if (planned.is_ok() || awaiting_person)
-            && let Err(refusal) =
-                Box::pin(self.publish_stage(store, run, awaiting_person)).await
+            && let Err(refusal) = Box::pin(self.publish_stage(
+                store,
+                run,
+                if awaiting_person {
+                    PublishGate::BeforeTheDecision
+                } else {
+                    PublishGate::Move { on, to: &step.to }
+                },
+            ))
+            .await
         {
             let from = run.clone();
             self.attention(store, &from, &refusal.to_string(), false, &mut driven);
@@ -2429,17 +2464,21 @@ impl EngineRpc {
     /// (`on_unavailable`, ADR 0061): `skip` (the default) records the omission
     /// and lets the stage move, `fail` refuses it like any other failed step.
     ///
-    /// `before_the_decision` is the `confirm` stage the engine is publishing
-    /// early, while the move itself waits for the person: the steps that are the
-    /// evidence they decide on run (the certification posted to the pull
-    /// request), and the step that *acts* on the decision does not — `merge-pr`
-    /// would otherwise merge what the person has not approved (issue #377). It
-    /// runs at the gate the ledger accepts, which is the person's own `advance`.
+    /// `gate` says which move these steps are being run for, because a step can
+    /// depend on it (issue #377). [`PublishGate::BeforeTheDecision`] is the
+    /// `confirm` stage the engine is publishing early, while the move itself
+    /// waits for the person: the steps that are the evidence they decide on run
+    /// (the certification posted to the pull request), and the step that *acts*
+    /// on the decision does not — `merge-pr` would otherwise merge what the
+    /// person has not approved. [`PublishGate::Move`] is the move itself, and
+    /// `merge-pr` runs only there, only on the `advance` into the terminal
+    /// stage: a `loopBack` that sends the proposal back for another round
+    /// merges nothing, because the person did not approve it.
     async fn publish_stage(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
-        before_the_decision: bool,
+        gate: PublishGate<'_>,
     ) -> Result<(), RpcError> {
         let template = crate::workflows::template_of(run);
         // A start-time step is the run's to file, not the stage's to leave
@@ -2466,10 +2505,16 @@ impl EngineRpc {
         let mut current = run.clone();
         for declared in declarations {
             let step = declared.step;
-            // The step that carries out the person's decision waits for the gate
-            // the decision unblocks (issue #377): publishing the certification
-            // they read is not the same as merging on an approval not given.
-            if before_the_decision && step.waits_for_the_decision() {
+            // The step that carries out the decision waits for the gate the
+            // decision unblocks (issue #377): publishing the certification they
+            // read is not merging on an approval not given, and the approval is
+            // the move into the terminal stage — a `loopBack` out of the
+            // proposal is a "no", and a "no" merges nothing.
+            let allowed = match gate {
+                PublishGate::BeforeTheDecision => !step.waits_for_the_decision(),
+                PublishGate::Move { on, to } => template.publishes_on(step, on, to),
+            };
+            if !allowed {
                 continue;
             }
             // A step already published at this stage visit is what a retried

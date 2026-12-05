@@ -6426,3 +6426,198 @@ async fn a_run_with_nothing_to_merge_records_the_skip_and_finishes() {
     );
     assert!(row.url.is_none(), "{row:?}");
 }
+
+/// A proposal that is sent back for another round merges nothing (issue #377,
+/// review round 1). `merge-pr` is the step that *acts* on the person's decision,
+/// so it belongs to the move the decision allows — an `advance` out of
+/// `merge-proposal` into the terminal stage — and not to leaving the stage by
+/// any route: a `loopBack` is a "no", and a "no" merges nothing.
+///
+/// The reviewer found this by writing a probe test: before the fix the engine
+/// ran every step `merge-proposal` declared on the way back to `fix`, so a
+/// rejected proposal merged its pull request, and #354's settlement could then
+/// close the run as though the person had approved it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rejected_proposal_merges_nothing() {
+    for (judge, verdict) in [("reviewer", "loopBack"), ("person", "loopBack")] {
+        let rig = Rig::new();
+        let chat = rig.chat("ada").await;
+        let tools = rig.tools(&chat);
+        let started = call(
+            &tools,
+            "workflow_state",
+            json!({ "action": "start", "criteria": ["a rejected proposal merges nothing"] }),
+        )
+        .await;
+        let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+        // Walk to a certified proposal: implement, review, proposal, and the
+        // reviewer's certification.
+        let handed = call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "implementation-report", "content": "the change, in full" }),
+        )
+        .await;
+        let review_chat = handed["run"]["threads"][1]["chatId"]
+            .as_str()
+            .expect("a review chat")
+            .to_string();
+        let review = review_tools(&rig, &review_chat, &run_id);
+        call(
+            &review,
+            "workflow_verdict",
+            json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+        )
+        .await;
+        let proposing = call(
+            &tools,
+            "workflow_artifact",
+            json!({ "name": "merge-proposal", "content": "merge the change" }),
+        )
+        .await;
+        assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+        call(
+            &review,
+            "workflow_verdict",
+            json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+        )
+        .await;
+        assert!(
+            rig.forge.merges().is_empty(),
+            "{judge}: a certification is not an approval: {:?}",
+            rig.forge.merges()
+        );
+
+        // The proposal is sent back for another round — by the reviewer, who
+        // judges the stage, and by the person, whose word outranks it. Either
+        // way the run leaves `merge-proposal` for `fix`, and the pull request
+        // it published is not merged on the way out.
+        let back = if judge == "reviewer" {
+            call(
+                &review,
+                "workflow_verdict",
+                json!({ "verdict": "loopBack", "reason": "not yet: one more round" }),
+            )
+            .await
+        } else {
+            rig_verdict(&rig, &run_id, "loopBack", "not yet: one more round").await
+        };
+        assert_eq!(
+            back["run"]["stage"], "fix",
+            "{judge}: the answer sends it back: {back}"
+        );
+        assert!(
+            rig.forge.merges().is_empty(),
+            "{judge}: a rejected proposal must not merge the pull request: {:?}",
+            rig.forge.merges()
+        );
+        let run = rig.store().get(&run_id).expect("the run");
+        assert!(
+            !run.publications
+                .iter()
+                .any(|row| row.step == PublishStep::Merge),
+            "{judge}: no merge row is recorded either: {run:?}"
+        );
+        // And the pull request is still open, so #354's settlement has nothing
+        // to read as the person's approval of a proposal they rejected.
+        let state = call(&tools, "workflow_state", json!({})).await;
+        assert_eq!(state["run"]["stage"], "fix", "{judge}: {state}");
+    }
+}
+
+/// The other half of that rule: the merge still happens on the move the person
+/// actually allows, and only once (issue #377). A `loopBack` merges nothing, an
+/// `advance` merges exactly the pull request the run published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_back_and_then_an_approval_merges_once() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the approval merges, the rejection does not"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+
+    // Rejected once: no merge.
+    let rejected = rig_verdict(&rig, &run_id, "loopBack", "not yet").await;
+    assert_eq!(rejected["run"]["stage"], "fix", "{rejected}");
+    assert!(rig.forge.merges().is_empty(), "{:?}", rig.forge.merges());
+
+    // The fix round goes back through review to the proposal, the reviewer
+    // certifies it again, and this time the person approves it.
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "the finding, fixed" }),
+    )
+    .await;
+    let review_round_two = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the fix holds" }),
+    )
+    .await;
+    assert_eq!(
+        review_round_two["run"]["stage"], "merge-proposal",
+        "{review_round_two}"
+    );
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge it, now fixed" }),
+    )
+    .await;
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the revised proposal is sound" }),
+    )
+    .await;
+    let pull_request = rig
+        .store()
+        .get(&run_id)
+        .expect("the run")
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published its pull request");
+    let approved = rig_verdict(&rig, &run_id, "advance", "approved").await;
+    assert_eq!(approved["run"]["stage"], "done", "{approved}");
+    assert_eq!(
+        rig.forge.merges(),
+        [pull_request],
+        "the approval is what merges, once"
+    );
+}
