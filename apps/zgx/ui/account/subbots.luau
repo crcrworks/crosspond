@@ -11,6 +11,9 @@
 --   subbots.now:get()            { state = "looking" | "ready" | "failed", rows }
 --   subbots.load()               read them again (the pages' first look, and
 --                                after a write)
+--   subbots.load_bot(bot)        read the rows `bot` may run, its `worker`
+--                                first (the bot's own pane, #316)
+--   subbots.worker(bot)          that bot's `worker` row, nil before it is read
 --   subbots.of_bot(bot)          the rows `bot` may run: its own, then the
 --                                shared ones — the `worker` is not among them,
 --                                since every bot already has it
@@ -142,6 +145,17 @@ local function subbot(row: any): Subbot
 	}
 end
 
+-- The engine's answer as this store's rows.
+local function rows_of(answer: any): { Subbot }
+	local rows: { Subbot } = {}
+	if type(answer) == "table" and type(answer.subbots) == "table" then
+		for _, row in answer.subbots do
+			table.insert(rows, subbot(row))
+		end
+	end
+	return rows
+end
+
 function M.load()
 	-- (A host without the action — a fixture's, a test's — keeps what it has
 	-- rather than the page failing.)
@@ -150,16 +164,49 @@ function M.load()
 		return
 	end
 	promise:after(function(answer: any)
-		local rows: { Subbot } = {}
-		if type(answer) == "table" and type(answer.subbots) == "table" then
-			for _, row in answer.subbots do
-				table.insert(rows, subbot(row))
-			end
-		end
-		M.now:set({ state = "ready", rows = rows })
+		M.now:set({ state = "ready", rows = rows_of(answer) })
 	end, function()
 		M.now:set({ state = "failed", rows = M.now:peek().rows })
 	end)
+end
+
+-- The rows one bot may run, its `worker` first (`subbots.list {bot}`, issue
+-- #316): the account's list holds no worker, so a bot's own pane reads its
+-- worker here. Kept per bot, apart from the account's rows.
+M.bot_now = ui.shared("subbots.bot_registry", {} :: { [string]: Now })
+
+-- Read the rows `bot` may run — its `worker` first. The pane's first look, and
+-- what follows a write to its worker.
+function M.load_bot(bot: string?)
+	if bot == nil or bot == "" then
+		return
+	end
+	local ok, promise = pcall(ui.call, "subbots.list", { bot = bot })
+	if not ok then
+		return
+	end
+	promise:after(function(answer: any)
+		M.bot_now:set_key({ bot }, { state = "ready", rows = rows_of(answer) })
+	end, function() end)
+end
+
+-- A bot's `worker`: the row its own listing answers with, or — where a fixture
+-- seeded the account's rows — the row seeded there.
+function M.worker(bot: string?): Subbot?
+	if bot == nil or bot == "" then
+		return nil
+	end
+	for _, s in (M.bot_now:get()[bot] or {}) do
+		if s.worker then
+			return s
+		end
+	end
+	for _, s in M.now:get().rows do
+		if s.worker and s.owner == bot then
+			return s
+		end
+	end
+	return nil
 end
 
 -- One subbot by id (nil when this device does not know it).

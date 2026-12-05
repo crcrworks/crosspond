@@ -17,6 +17,26 @@
 -- `music`, whose `reviewer` is bound to one of Ada's own — the same role name
 -- `development` also names, unbound there.
 
+-- A box from the test tree's first line under `target`: x, y, w, h.
+local function bounds(app: any, target: string): (number, number, number, number)
+	local line = string.match(app:tree(target), "[^\n]+") or ""
+	local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
+end
+
+-- (Down to `target` in the settings stack, whose height is the pane's own
+-- business — the worker card and what else stands above it (issue #316) must
+-- not decide whether a row is reachable in a 460x900 window.)
+local function reveal(app: any, target: string)
+	for _ = 1, 20 do
+		local _, y, _, h = bounds(app, target)
+		if y >= 0 and y + h <= 900 then return end
+		local dy = math.max(-600, math.min(600, y + h / 2 - 450))
+		app:scroll("#panel-bot-info-body", dy)
+		app:frames(10)
+	end
+end
+
 test("a bot's Roles section is one section per workflow, each naming its roles", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(460, 900)
@@ -89,11 +109,7 @@ test("a pick in the Every workflow section writes the fallback, not a template's
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	-- (Down to the Every workflow rows, which stand a page's length in: a
-	-- wheel fling past the end is not what this test picks through, and a
-	-- fling leaves the last card's rows outside its own clip.)
-	app:scroll("#panel-bot-info-body", 700)
-	app:frames(20)
+	reveal(app, "#panel-bot-info-role-every-reviewer")
 	app:click("#panel-bot-info-role-every-reviewer")
 	app:frames(20)
 	app:click('#panel-bot-info-role-every-reviewer >> role:menuitem ~"Ada\'s reviewer"')
@@ -132,11 +148,7 @@ test("a binding whose workflow went away is shown, and clearing it names that le
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	-- (Down to the Every workflow rows, which stand a page's length in: a
-	-- wheel fling past the end is not what this test picks through, and a
-	-- fling leaves the last card's rows outside its own clip.)
-	app:scroll("#panel-bot-info-body", 700)
-	app:frames(20)
+	reveal(app, "#panel-bot-info-role-arena-composer")
 	-- Ada's row still binds a role of a YAML it no longer carries (`arena`): the
 	-- pane keeps the row so it can be cleared, and says where it came from.
 	expect(app:has('#panel-bot-info-group-model-body >> ~"No workflow names it now"')).to_be(true)

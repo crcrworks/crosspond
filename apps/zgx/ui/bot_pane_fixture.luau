@@ -34,6 +34,20 @@ ui.actions {
 		local id = if type(arg) == "table" and type(arg.id) == "string" then arg.id else ""
 		note(`open_lane:{id}`)
 	end,
+	-- A worker's own writes (issue #316): noted with what the card sent
+	-- (`configure:<subbot id>:<field>=<value>` for the fields it names), so a
+	-- test reads the call, not the control.
+	["subbots.configure"] = function(arg: any)
+		local subbot = if type(arg) == "table" and type(arg.subbot) == "string" then arg.subbot else ""
+		local said = {}
+		for _, field in { "modelInherit", "harness", "model", "reasoning", "readOnly" } do
+			local value = if type(arg) == "table" then arg[field] else nil
+			if value ~= nil then
+				table.insert(said, `{field}={value}`)
+			end
+		end
+		note(`configure:{subbot}:{table.concat(said, ":")}`)
+	end,
 	-- A role's subbot at one level (issues #241 and #310): noted
 	-- (`role:<template or every>:<role>:<subbot id>`), then the bot's row written
 	-- as the engine would write it — `WatchBots`' part played here, so a row

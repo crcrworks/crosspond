@@ -2,10 +2,11 @@
 //! #241): the identities a bot's threads run as, and which one fills which
 //! workflow role.
 //!
-//!   subbots.list { bot? }              `{ subbots }` — every row, or the ones
-//!                                      `bot` may run (its `worker` first);
-//!                                      the account's list also holds each
-//!                                      bot's `worker`, first (#307)
+//!   subbots.list { bot? }              `{ subbots }` — the rows this profile
+//!                                      knows, or the ones `bot` may run (its
+//!                                      `worker` first); a `worker` is a bot's
+//!                                      own, so only that bot's listing holds it
+//!                                      (#316)
 //!   subbots.create { name, scope, bot?, model?, memory?, readOnly? }
 //!                                      the row made
 //!   subbots.configure { subbot, name?, model?, memory?, readOnly? }
@@ -85,11 +86,10 @@ pub(crate) fn role_sections_of(found: &Json) -> Vec<Json> {
 pub fn install(host: &ScriptHost) {
     host.async_action("subbots.list", |arg| async move {
         let mut params = json!({});
-        match arg.field("bot").map(text).filter(|bot| !bot.trim().is_empty()) {
-            Some(bot) => params["botId"] = Json::from(bot),
-            // The account's list shows the identity every bot has beside the
-            // rows (issue #307): the `worker` first, as one bot's page does.
-            None => params["workers"] = Json::from(true),
+        // The account's list is the subbots people made: no bot named, no
+        // worker rows — a worker is read in its bot's own pane (#316).
+        if let Some(bot) = arg.field("bot").map(text).filter(|bot| !bot.trim().is_empty()) {
+            params["botId"] = Json::from(bot);
         }
         let found = engine::get().call("ListSubbots", params).await?;
         Ok(value(&found))

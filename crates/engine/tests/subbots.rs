@@ -282,12 +282,12 @@ async fn every_bot_has_a_worker_without_a_row() {
     rig.core.shutdown().await;
 }
 
-/// The account's page shows the worker too (issue #307): asked for, a listing
-/// with no bot names each live bot's `worker` first — the identity every bot
-/// has, configured or not — and then the rows, so a person can see and
-/// configure the default their threads run as.
+/// The account's page lists the subbots a person made (issue #316): a listing
+/// with no bot names no `worker`, even one that has been configured. The worker
+/// is the bot's own identity, read in that bot's pane — its listing still puts
+/// it first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_account_listing_can_ask_for_every_bots_worker() {
+async fn an_account_listing_leaves_every_bots_worker_out() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let _ada = rig.bot("ada", "Ada").await;
@@ -295,44 +295,39 @@ async fn an_account_listing_can_ask_for_every_bots_worker() {
     rig.create_subbot(json!({ "subbotId": "s1", "name": "implementer", "scope": "shared" }))
         .await
         .expect("createSubbot");
+    // A configured worker is a stored row; the account's list still leaves it
+    // out — only the bot it belongs to shows it.
+    rig.rpc(
+        methods::CONFIGURE_SUBBOT,
+        json!({ "subbotId": "ada:worker", "readOnly": true }),
+    )
+    .await
+    .expect("configure the worker");
 
-    let listed = rig
-        .rpc(methods::LIST_SUBBOTS, json!({ "workers": true }))
-        .await
-        .expect("listSubbots");
-    let ids: Vec<&str> = listed["subbots"]
-        .as_array()
-        .expect("subbots")
+    let listed = rig.subbots(None).await;
+    let ids: Vec<&str> = listed
         .iter()
         .map(|row| row["id"].as_str().unwrap_or_default())
         .collect();
-    // (The engine's own Settings bot has a worker too: it is a bot like any
-    // other, and the listing is every live bot's.)
-    assert_eq!(
-        ids,
-        vec!["ada:worker", "bo:worker", "settings:worker", "s1"],
-        "{listed}"
-    );
-    // The worker reads as the identity it is, and an unconfigured one names
-    // nothing of its own: the bot's model, the bot's memory.
-    let worker = &listed["subbots"][0];
-    assert_eq!(worker["name"], json!("worker"));
-    assert_eq!(worker["ownerBotId"], json!("ada"));
-    assert_eq!(worker["model"]["inheritParent"], json!(true));
-    assert_eq!(worker["memory"], json!("inherit"));
+    assert_eq!(ids, vec!["s1"], "{listed:?}");
 
-    // Without the ask, the listing is what it was: rows only.
-    let rows = rig.subbots(None).await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    // The bot's own pane still reads its worker, first, with what it was given.
+    let pane = rig.subbots(Some("ada")).await;
+    assert_eq!(pane[0]["id"], json!("ada:worker"), "{pane:?}");
+    assert_eq!(pane[0]["readOnly"], json!(true), "{pane:?}");
+    assert_eq!(pane[0]["name"], json!("worker"));
+    assert_eq!(pane[0]["memory"], json!("inherit"));
     rig.core.shutdown().await;
 }
 
-/// A worker whose bot is not live is still a row this profile knows: asking for
-/// workers adds rows, it does not take one away (issue #307). The listing used
-/// to hold every stored row; a bot archived with a configured worker must not
-/// lose it, or a person loses the only place its model is set.
+/// A worker whose bot is archived is out of the account's list too (issue
+/// #316). The row stays stored — the configuration is still the bot's, and
+/// the bot's own listing still names it first — but the app draws no pane for
+/// an archived bot (archiving is an API/MCP state, not something the app
+/// offers), so that listing is the RPC/MCP surface of the configuration, not a
+/// screen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_archived_bots_configured_worker_stays_listed() {
+async fn an_archived_bots_worker_is_answered_by_its_own_listing() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let _ada = rig.bot("ada", "Ada").await;
@@ -349,21 +344,17 @@ async fn an_archived_bots_configured_worker_stays_listed() {
         .await
         .expect("archive");
 
-    let listed = rig
-        .rpc(methods::LIST_SUBBOTS, json!({ "workers": true }))
-        .await
-        .expect("listSubbots");
-    let rows = listed["subbots"].as_array().expect("subbots");
-    let worker = rows
+    let rows = rig.subbots(None).await;
+    assert!(
+        rows.iter().all(|row| row["id"] != json!("ada:worker")),
+        "the account's list holds no worker: {rows:?}"
+    );
+
+    let pane = rig.subbots(Some("ada")).await;
+    let worker = pane
         .iter()
         .find(|row| row["id"] == json!("ada:worker"))
-        .unwrap_or_else(|| panic!("the archived bot's worker stays: {listed}"));
-    // Once, and with the configuration it was given.
-    assert_eq!(
-        rows.iter().filter(|row| row["id"] == json!("ada:worker")).count(),
-        1,
-        "{listed}"
-    );
+        .unwrap_or_else(|| panic!("the archived bot's own listing keeps its worker: {pane:?}"));
     assert_eq!(worker["model"]["inheritParent"], json!(false), "{worker}");
     rig.core.shutdown().await;
 }
