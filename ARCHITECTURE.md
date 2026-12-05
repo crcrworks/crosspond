@@ -1113,6 +1113,22 @@ person.
   a poller. The task follows the run (ADR 0064, #339): the settlement's move is
   the ordinary one, and the settlement reconciles the task on the run it ends
   as well, so a merged run leaves its task `done` rather than `inProgress`.
+- **The person takes that word in the app** (ADR 0066, issue #341). A `confirm`
+  run whose declared transition leads into its terminal stage and whose stage
+  holds the reviewer's own judgment — a certification, or the question it
+  escalated — is one the pane's task detail asks about: it shows the proposal
+  (the pull request the last publication landed, linked), what the reviewer
+  said, what the person themselves already answered, the engine's own words for
+  the wait, and one button per move the template declares (`advance` into the
+  terminal stage, a `loopBack`, and `escalate` for leaving it undecided). Each
+  calls `sessions.workflow_verdict`, which is `RecordWorkflowVerdict` over the
+  app's connection: no calling chat, so the row carries no thread and is the
+  person's by construction, and the engine's declared transitions take it from
+  there. `sessions.tasks` carries each task's run (its stage, `mergeMode`,
+  `terminal`, `nextStages`, the moves it allows, the reviewer's unspent judgment
+  and the person's, any attention, and the published proposal) so the detail
+  draws all of it from the ledger rather than deciding from prose; a verdict the
+  person wrote is drawn as theirs, never as the reviewer's certification.
 - **The engine takes the declared transition** (ADR 0060, issue #301). The
   template declares `transitions: [{from, on, to, edge?}]` with three triggers —
   `deliverables` (the stage handed over everything its contract produces),

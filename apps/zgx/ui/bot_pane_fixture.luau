@@ -197,6 +197,68 @@ sessions.unlink_bot_project = function(bot: string, space: string): any
 	return answer(bot)
 end
 
+-- The person's own word on a run (`RecordWorkflowVerdict` over the app's
+-- connection, issue #341): noted (`decide:<run>:<verdict>:<reason>`), then the
+-- task's rows written as the engine would leave them — the verdict recorded
+-- on the run, and the run's stage moved where the template's transition says
+-- so. The engine's `confirm` gate is not played here: what a test reads is
+-- the call the panel made, not the ledger's rules. (The store's own function,
+-- as the writes above it are: the host action behind it is the engine's.)
+tasks.decide = function(run: string, verdict: string, reason: string): any
+	note(`decide:{run}:{verdict}:{reason}`)
+	local rows = {}
+	for _, t in tasks.of("z1") do
+		local row = table.clone(t)
+		local r = t.run
+		if r ~= nil and r.id == run then
+			local moved = table.clone(r)
+			-- (Now, taken here: `at` below is the fixture's own seeding time and
+			-- is declared further down, so reading it in this function would be
+			-- a global — `nil` — and a row written after a decision would crash
+			-- the detail on its timestamp.)
+			moved.decision = {
+				id = `{r.id}-person`,
+				verdict = verdict,
+				reason = reason,
+				judge = "person",
+				person = true,
+				at = os.time(),
+			}
+			-- (The template's own transitions: `advance` off the proposal's stage
+			-- finishes the run, `loopBack` sends it back to the fix stage, and an
+			-- `escalate` leaves it where it is — the person's word stays on the
+			-- run as theirs, and the moves are that stage's, so the section is
+			-- read again rather than kept as the one before the click. A
+			-- finished run closes its task, as the host's own call does.)
+			if verdict == "advance" then
+				moved.stage = r.terminal
+				moved.nextStages = {}
+				moved.decisions = { advance = false, loopBack = false, escalate = false }
+				moved.attention = nil
+				row.status = "done"
+				row.open = false
+				row.closed = os.time()
+			elseif verdict == "loopBack" then
+				moved.stage = "fix"
+				moved.nextStages = { "review" }
+				moved.decisions = { advance = false, loopBack = false, escalate = false }
+				moved.attention = nil
+			end
+			row.run = moved
+			row.stage = moved.stage
+		end
+		table.insert(rows, row)
+	end
+	tasks.seed("z1", rows)
+	local said = { stage = "", finished = verdict == "advance" }
+	for _, t in rows do
+		if t.run ~= nil and t.run.id == run then
+			said.stage = t.run.stage
+		end
+	end
+	return answer(said)
+end
+
 -- A bot's conversation (`z1`, Ada's) and an ordinary chat (`s2`), so the
 -- same panel beside each shows what each should.
 local at = os.time()
@@ -499,6 +561,22 @@ tasks.seed("z1", {
 		open = true,
 		workflow = "ship",
 		stage = "review",
+		-- (A `confirm` run whose proposal its reviewer certified (issue #341,
+		-- ADR 0058): the detail asks the person for their word, because the
+		-- engine will not take the last step without it.)
+		run = {
+			id = "workflow-tk1",
+			stage = "review",
+			summary = "review (ship)",
+			mergeMode = "confirm",
+			terminal = "done",
+			nextStages = { "merge-proposal" },
+			decisions = { advance = false, loopBack = false, escalate = false },
+			certification = nil,
+			decision = nil,
+			attention = nil,
+			proposal = nil,
+		},
 		criteria = { "Imports the sample file", "Keeps the totals the same" },
 		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 }, { id = "btr1", chat = "k9r", added = at - 300 } },
 		created = at - 3600,
@@ -565,6 +643,87 @@ tasks.seed("z1", {
 		updated = at - 60,
 		closed = 0,
 	},
+	-- (A `confirm` run one move from its end, with its reviewer's certification
+	-- already recorded (issue #341, ADR 0058): the detail asks the person to
+	-- decide, shows the proposal and what the reviewer certified, and records
+	-- their word as `judge: "person"`.)
+	{
+		id = "tk7",
+		bot = "Ada",
+		chat = "z1",
+		title = "Ship the invoice import",
+		status = "inProgress",
+		open = true,
+		workflow = "ship",
+		stage = "merge-proposal",
+		run = {
+			id = "workflow-tk7",
+			stage = "merge-proposal",
+			summary = "merge-proposal (ship)",
+			mergeMode = "confirm",
+			terminal = "done",
+			nextStages = { "done", "fix" },
+			decisions = { advance = true, loopBack = true, escalate = true },
+			certification = {
+				id = "verdict-tk7",
+				verdict = "advance",
+				reason = "The two criteria are met and the import is covered by a test.",
+				judge = "reviewer",
+				person = false,
+				at = at - 240,
+			},
+			decision = nil,
+			attention = {
+				stage = "merge-proposal",
+				reason = "the ship workflow is `confirm`: it moves into `done` on the person's word",
+				at = at - 180,
+			},
+			proposal = { url = "https://github.com/crcrworks/crosspond/pull/341", step = "publish-pr", detail = "opened the pull request" },
+		},
+		criteria = { "Imports the sample file", "Keeps the totals the same" },
+		threads = { { id = "k9", chat = "k9", added = at - 3600 }, { id = "btr7", chat = "k9r", added = at - 900 } },
+		created = at - 4000,
+		updated = at - 180,
+		closed = 0,
+	},
+	-- (The reviewer could not decide: it escalated the proposal to the person,
+	-- which is the same three buttons on the same stage — the question differs,
+	-- not the answer's shape.)
+	{
+		id = "tk8",
+		bot = "Ada",
+		chat = "z1",
+		title = "Merge the ledger rewrite",
+		status = "waitingUser",
+		open = true,
+		workflow = "ship",
+		stage = "merge-proposal",
+		run = {
+			id = "workflow-tk8",
+			stage = "merge-proposal",
+			summary = "merge-proposal (ship)",
+			mergeMode = "confirm",
+			terminal = "done",
+			nextStages = { "done", "fix" },
+			decisions = { advance = true, loopBack = true, escalate = true },
+			certification = {
+				id = "verdict-tk8",
+				verdict = "escalate",
+				reason = "The rename touches a public type and I cannot tell whether that is wanted.",
+				judge = "reviewer",
+				person = false,
+				at = at - 300,
+			},
+			decision = nil,
+			attention = nil,
+			proposal = nil,
+		},
+		criteria = { "The ledger keeps its on-disk format" },
+		threads = {},
+		created = at - 8000,
+		updated = at - 300,
+		closed = 0,
+	},
 })
 
 -- Ada's automations: none until a test asks for one (the card's state with
@@ -591,6 +750,56 @@ ui.command {
 }
 
 local which = ui.state("test_bot_pane_session", "z1")
+-- (A `confirm` run whose person gave a word and whose engine could not take the
+-- step it asks for: the move is refused *after* the verdict is recorded — the
+-- fourth crossing of a capped `review-fix`, say — so the run stays at its
+-- proposal with the person's own verdict unspent and the ledger's refusal on
+-- it (issue #341 review).)
+local function seed_refused(verdict: string, reason: string, refusal: string)
+	local rows = {}
+	for _, t in tasks.of("z1") do
+		local row = table.clone(t)
+		if row.id == "tk8" and row.run ~= nil then
+			local run = table.clone(row.run)
+			run.decision = {
+				id = "verdict-tk8-person",
+				verdict = verdict,
+				reason = reason,
+				judge = "person",
+				person = true,
+				at = os.time(),
+			}
+			run.attention = { stage = "merge-proposal", reason = refusal, at = os.time() }
+			row.run = run
+		end
+		table.insert(rows, row)
+	end
+	tasks.seed("z1", rows)
+	which:set("z1")
+end
+
+ui.command {
+	id = "test.bot_pane_refused_loopBack",
+	title = "The person asked for a round the engine refused",
+	run = function()
+		seed_refused(
+			"loopBack",
+			"The person asked for another round.",
+			"`review-fix` may be crossed at most 3 times and this run has crossed it 3: the loop is exhausted"
+		)
+	end,
+}
+ui.command {
+	id = "test.bot_pane_refused_advance",
+	title = "The person said it is done and the engine refused",
+	run = function()
+		seed_refused(
+			"advance",
+			"The person confirmed the work is done.",
+			"the forge refused the merge step: the pull request is not mergeable"
+		)
+	end,
+}
 -- (As the shell passes it: a state of the id, which the panel follows.)
 local session = ui.computed(function(): string
 	return which:get()
