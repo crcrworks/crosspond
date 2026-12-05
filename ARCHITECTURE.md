@@ -376,7 +376,11 @@ started, newest first, with its state and when it moved, under a back row
 that returns to the bot at work. Both read
 `ui/account/bot_threads.luau`, which reads `ListBotThreads` through the app's
 `sessions.bot_threads` action once per change of the conversation's row or its
-children (a stamp), never on a timer: the engine has no thread stream yet.
+children (a stamp), never on a timer: the engine has no thread stream yet. The
+engine's answer carries the rows parented to the conversation and to any of
+its descendant chats (ADR 0062) — a workflow's reviewer sits parented to the
+task's working chat, one level down — so a thread of a thread is listed beside
+its parent rather than invisible to it.
 The bot message whose turn spawned a thread keeps its chip in the transcript
 (`ui/ds/thread_chip.luau`, issue #234, #256): the thread's title — its brief's
 first line where it has none — and its state in `ds/status`'s language, a
@@ -1007,7 +1011,13 @@ person.
   session `workflow_state`, `workflow_skill` and `workflow_verdict` and nothing
   that writes or moves — the bot's id on the chat does not make it a bot
   workspace. The work chat is offered no verdict and is refused one by the
-  ledger. Separation is construction, not instruction text. `WorkflowRun.threads`
+  ledger. Separation is construction, not instruction text. The chat is
+  registered in `bot-threads.json` as a first-class thread (ADR 0062, issue
+  #340) — parented to the work chat, born sent with the brief's message id,
+  carrying the subbot it runs as and a `TaskThread` on the run's task — so
+  `ListBotThreads`, the task's rows and the supervisor's `[result for …]` turn
+  back into the work chat all hold it, and a new round reopens the same row
+  rather than writing a second. `WorkflowRun.threads`
   records the thread it is (`role, chatId, subbotId?, startedAt, sentAt?,
   briefedStage?, briefedVisit?`): the entry stage's chat as `implementer`, and
   the `reviewer` thread once a review opens. A verdict counts only from that

@@ -623,7 +623,31 @@ impl EngineRpc {
             p.bot_id = None;
         }
         let listed: Vec<BotThread> = match (p.chat_id.as_deref(), p.bot_id.as_deref()) {
-            (Some(chat_id), _) => threads.of_parent(chat_id),
+            (Some(chat_id), _) => {
+                // A thread a chat of this one started — a workflow's
+                // reviewer is parented to the run's own working chat, not
+                // the conversation (issue #340) — is still the bot's work:
+                // the conversation's list carries it so a task's threads
+                // all show.
+                let mut listed = threads.of_parent(chat_id);
+                let chats = self.workspace.read_chats().unwrap_or_default();
+                let mut frontier = vec![chat_id.to_string()];
+                let mut seen: std::collections::HashSet<String> =
+                    frontier.iter().cloned().collect();
+                while let Some(parent) = frontier.pop() {
+                    for chat in chats
+                        .iter()
+                        .filter(|chat| chat.parent_chat_id.as_deref() == Some(parent.as_str()))
+                    {
+                        if seen.insert(chat.id.clone()) {
+                            listed.extend(threads.of_parent(&chat.id));
+                            frontier.push(chat.id.clone());
+                        }
+                    }
+                }
+                listed.sort_by_key(|thread| thread.created_at);
+                listed
+            }
             (None, Some(bot_id)) => threads.of_bot(bot_id),
             (None, None) => Vec::new(),
         };

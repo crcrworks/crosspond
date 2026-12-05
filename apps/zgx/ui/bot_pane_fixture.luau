@@ -383,6 +383,23 @@ threads.seed("z1", {
 		updated = at - 7000,
 		settled = at - 7000,
 	},
+	-- tk1's reviewer (issue #340): a thread of the thread doing the task —
+	-- its parent is the implementer's chat — which the conversation's own
+	-- list still carries one level down.
+	{
+		id = "btr1",
+		bot = "Ada",
+		chat = "k9r",
+		parent = "k9",
+		turn = "t9",
+		title = "Review · review · Fix the invoice import",
+		brief = "Read the deliverables in full and judge whether the stage is complete.",
+		device = "mac",
+		status = "running",
+		created = at - 300,
+		updated = at - 20,
+		settled = 0,
+	},
 })
 
 -- Ada's collaboration threads (issue #159, shown by issue #253): one still
@@ -481,9 +498,9 @@ tasks.seed("z1", {
 		status = "inProgress",
 		open = true,
 		workflow = "ship",
-		stage = "implement",
+		stage = "review",
 		criteria = { "Imports the sample file", "Keeps the totals the same" },
-		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 } },
+		threads = { { id = "k9", chat = "k9", added = at - 900 }, { id = "k10", chat = "k10", added = at - 600 }, { id = "btr1", chat = "k9r", added = at - 300 } },
 		created = at - 3600,
 		updated = at - 30,
 		closed = 0,
