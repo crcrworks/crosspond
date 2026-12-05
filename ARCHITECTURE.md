@@ -1100,11 +1100,19 @@ person.
   the run in a stage wakes that run's own chat with it — the stage, the visit,
   the verdict that sent it there and what it hands over — once, not once per
   boot. The reply carries `transition: {stage, from, edge, reviewOpened,
-  wokeChat, waiting}`, so a caller reads the position instead of asking again. A
-  step the ledger refuses (a capped loop, the `confirm` merge that waits for the
-  person, an escalated verdict) is recorded as the run's `attention` in
-  `workflows.json` rather than failing the write that made it possible, and
-  `advance` clears it when the run finally moves; an `advance` for a step the
+  wokeChat, wokePerson, waiting}`, so a caller reads the position instead of
+  asking again. A step the ledger refuses (a capped loop, the `confirm` merge
+  that waits for the person, an escalated verdict) is recorded as the run's
+  `attention` in `workflows.json` rather than failing the write that made it
+  possible, and which chat that row wakes is the ledger's answer too (ADR 0063,
+  issue #353): `awaits_the_person` says whether the step is one only the person
+  can take, and a person-facing one wakes the conversation that started the
+  work — the run's task's `parentChatId`, or the calling chat for a bare
+  `chat:<id>` run — with the stage, the verdict that brought it there and where
+  the work was published, rather than waking the worker thread about a decision
+  it cannot make. A stage brief, a loop-back, a deliverable still owed and a
+  refused forge step keep waking `run.chat_id`. `advance` clears the attention
+  when the run finally moves; an `advance` for a step the
   engine already took is answered with the run and `alreadyMoved`, as long as it
   names the edge that was crossed. The `deliverables` trigger is the stage's
   whole handover: a stage owes two deliverables until the second is recorded, and

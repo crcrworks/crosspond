@@ -539,6 +539,10 @@ impl EngineRpc {
             false => {
                 let mut driven = Driven::default();
                 if thread.is_some() {
+                    // An escalated judgment is a question for the person
+                    // (issue #353): the reviewer could not decide, so the
+                    // conversation that started the work is the one told to
+                    // ask them — not the worker, which has nothing to answer.
                     self.attention(
                         &store,
                         &judged,
@@ -549,6 +553,7 @@ impl EngineRpc {
                             verdict.as_str(),
                             p.reason.trim()
                         ),
+                        true,
                         &mut driven,
                     );
                 }
@@ -847,7 +852,7 @@ impl EngineRpc {
                         driven.review_opened = true;
                         driven.stage = Some(opened.run().stage.clone());
                     }
-                    Err(error) => self.attention(store, run, &error.to_string(), &mut driven),
+                    Err(error) => self.attention(store, run, &error.to_string(), false, &mut driven),
                 }
                 return driven;
             }
@@ -881,7 +886,7 @@ impl EngineRpc {
             && let Err(refusal) = Box::pin(self.publish_stage(store, run)).await
         {
             let from = run.clone();
-            self.attention(store, &from, &refusal.to_string(), &mut driven);
+            self.attention(store, &from, &refusal.to_string(), false, &mut driven);
             return driven;
         }
         match store.advance(&run.id, &step.to, step.edge.as_deref(), Some(&note), Utc::now()) {
@@ -895,7 +900,13 @@ impl EngineRpc {
             }
             Err(refusal) => {
                 let from = run.clone();
-                self.attention(store, &from, &refusal, &mut driven);
+                // A move the person has to make is theirs to hear about
+                // (issue #353): the worker cannot take it, and waking it would
+                // ask the wrong chat.
+                let for_person = store
+                    .awaits_the_person(&run.id, Some(&step.to), step.edge.as_deref())
+                    .unwrap_or(false);
+                self.attention(store, &from, &refusal, for_person, &mut driven);
             }
         }
         driven
@@ -927,7 +938,7 @@ impl EngineRpc {
         if template.is_judged(&run.stage) && evidence_complete(&template, run) {
             match self.open_review(store, run, None) {
                 Ok(_) => driven.review_opened = true,
-                Err(error) => self.attention(store, run, &error.to_string(), driven),
+                Err(error) => self.attention(store, run, &error.to_string(), false, driven),
             }
             return;
         }
@@ -935,19 +946,29 @@ impl EngineRpc {
             match self.brief_run_chat(run, from) {
                 Ok(true) => driven.woke_chat = true,
                 Ok(false) => {}
-                Err(error) => self.attention(store, run, &error.to_string(), driven),
+                Err(error) => self.attention(store, run, &error.to_string(), false, driven),
             }
         }
     }
 
-    /// Write down the exception and wake the run's own chat about it — once per
-    /// stage visit (issue #301): the row is durable, so a restart does not say
-    /// the same thing twice, and a run that was already told stays told.
+    /// Write down the exception and wake the chat that owes the next step about
+    /// it — once per stage visit (issue #301): the row is durable, so a restart
+    /// does not say the same thing twice, and a run that was already told stays
+    /// told.
+    ///
+    /// Which chat that is depends on who owes the step (issue #353). A
+    /// transition the run's own thread can take — a capped loop, a deliverable
+    /// still owed, a forge step that refused — is the worker's, and it is woken
+    /// as it always was. A step only a person can decide (an escalated verdict,
+    /// a `confirm` workflow's wait for its last word) is not the worker's to
+    /// answer: the chat that started the work is woken instead, so the bot the
+    /// person talks to is the one that asks them.
     fn attention(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
         reason: &str,
+        for_person: bool,
         driven: &mut Driven,
     ) {
         driven.waiting = Some(reason.to_string());
@@ -958,14 +979,49 @@ impl EngineRpc {
             tracing::warn!(run = %run.id, error = %error, "the run's attention was not recorded");
             return;
         }
-        let prompt = exception_brief(run, reason);
-        match self.push_prompt(run, &prompt) {
-            Ok(true) => driven.woke_chat = true,
-            Ok(false) => {}
+        let woke = match (for_person, self.stating_chat(run)) {
+            // The chat that started the work is the run's own: there is no
+            // second context, and the exception is the worker's to read.
+            (true, Some(person)) if person != run.chat_id.clone().unwrap_or_default() => {
+                let prompt = person_brief(run, reason);
+                self.push_prompt_to(&person, &prompt)
+                    .map(|woke| (woke, true))
+            }
+            _ => {
+                let prompt = exception_brief(run, reason);
+                self.push_prompt(run, &prompt).map(|woke| (woke, false))
+            }
+        };
+        match woke {
+            Ok((true, to_person)) => {
+                driven.woke_chat = true;
+                driven.woke_person = to_person;
+            }
+            Ok((false, _)) => {}
             Err(error) => {
-                tracing::warn!(run = %run.id, error = %error, "the run's chat was not woken");
+                tracing::warn!(run = %run.id, error = %error, "the chat owing the step was not woken");
             }
         }
+    }
+
+    /// The chat that started the work this run walks (issue #353): the task's
+    /// own `parent_chat_id` — the bot conversation a person talks to — where the
+    /// run belongs to a task, and the calling chat where it was started bare
+    /// (`chat:<id>`, the identity a chat's own run carries).
+    fn stating_chat(&self, run: &WorkflowRun) -> Option<String> {
+        if let Some(task) = self
+            .doc_host
+            .tasks()
+            .and_then(|tasks| tasks.get(&run.task_id))
+        {
+            return Some(task.parent_chat_id);
+        }
+        let caller = run
+            .task_id
+            .strip_prefix("chat:")
+            .map(str::to_string)
+            .or_else(|| run.chat_id.clone())?;
+        Some(caller)
     }
 
     /// Wake the run's own chat with the stage it was moved into (issue #301):
@@ -980,15 +1036,22 @@ impl EngineRpc {
     /// was a chat to wake: a run recorded against a task id with no chat is
     /// walked by the app, and there is nobody to brief.
     fn push_prompt(&self, run: &WorkflowRun, prompt: &str) -> Result<bool, RpcError> {
-        let Some(chat_id) = run.chat_id.clone() else {
-            return Ok(false);
-        };
-        let Some(request) = self.doc_host.request_from_chat_row(&chat_id, prompt) else {
+        match run.chat_id.clone() {
+            Some(chat_id) => self.push_prompt_to(&chat_id, prompt),
+            None => Ok(false),
+        }
+    }
+
+    /// Queue a prompt in one chat, as its next turn: the run's own thread or
+    /// — for a step only a person can take (issue #353) — the conversation that
+    /// started the work.
+    fn push_prompt_to(&self, chat_id: &str, prompt: &str) -> Result<bool, RpcError> {
+        let Some(request) = self.doc_host.request_from_chat_row(chat_id, prompt) else {
             return Ok(false);
         };
         self.doc_host
             .queue_command(
-                &chat_id,
+                chat_id,
                 super::SessionCommandPayload::Run {
                     request,
                     message_id: crate::new_id(),
@@ -2464,6 +2527,10 @@ struct Driven {
     edge: Option<String>,
     review_opened: bool,
     woke_chat: bool,
+    /// Whether the chat the woken one was is the conversation that started the
+    /// work rather than the run's own thread (issue #353): a step only a person
+    /// can take is theirs to hear about.
+    woke_person: bool,
     /// Why the engine could not take the step it wanted: the exception.
     waiting: Option<String>,
 }
@@ -2476,6 +2543,7 @@ impl Driven {
             "edge": self.edge,
             "reviewOpened": self.review_opened,
             "wokeChat": self.woke_chat,
+            "wokePerson": self.woke_person,
             "waiting": self.waiting,
         })
     }
@@ -2602,6 +2670,65 @@ fn exception_brief(run: &WorkflowRun, reason: &str) -> String {
          capped loop wait for them, not for you.",
         run.id, run.workflow, run.stage, run.visit_of(&run.stage)
     )
+}
+
+/// The brief the conversation that started the work gets when the run has
+/// stopped for a person's decision (issue #353): the stage, the verdict that
+/// brought it there, and where to read the work — so the bot can ask its own
+/// person instead of the worker being woken to answer something that was never
+/// its call.
+fn person_brief(run: &WorkflowRun, reason: &str) -> String {
+    let mut prompt = format!(
+        "Workflow run {} (`{}` workflow) is waiting for the person's decision in stage `{}` \
+         (visit {}).\n\n{reason}\n\n",
+        run.id,
+        run.workflow,
+        run.stage,
+        run.visit_of(&run.stage)
+    );
+    // The judgment that is waiting on the person is what they decide on, so it
+    // travels with the wake rather than making the bot ask the ledger for it.
+    if let Some(verdict) = run.published_verdict(&run.stage)
+        && let Some(thread_id) = verdict.thread.as_ref()
+    {
+        prompt.push_str(&format!(
+            "The judgment that brought it here: `{}` by {} in thread {thread_id}\n",
+            verdict.verdict.as_str(),
+            verdict.judge
+        ));
+        if !verdict.reason.trim().is_empty() {
+            prompt.push_str(&format!("What the reviewer found: {}\n", verdict.reason.trim()));
+        }
+        if !verdict.scores.is_empty() {
+            prompt.push_str("Per criterion:\n");
+            for score in &verdict.scores {
+                let graded = score
+                    .pass
+                    .map(|pass| if pass { "pass".to_string() } else { "fail".to_string() })
+                    .or_else(|| score.score.map(|score| format!("{score}/100")))
+                    .unwrap_or_else(|| "not scored".to_string());
+                prompt.push_str(&format!("- {}: {graded}\n", score.criterion));
+            }
+        }
+    }
+    // Where the work is, when the run's own gate already wrote it there: the
+    // review a `confirm` proposal posted is the thing the person reads.
+    if let Some(url) = run
+        .publications
+        .iter()
+        .rev()
+        .find_map(|row| row.url.clone().or_else(|| Some(row.detail.clone())))
+    {
+        prompt.push_str(&format!("Where the work is: {url}\n"));
+    }
+    prompt.push_str(
+        "\nThis is not the worker's to take and no advance of yours will move it: the engine \
+         only counts the person's own verdict, recorded from the app (`judge: \"person\"`). \
+         Ask the person in your own words what they want — merge it, ask for another round, or \
+         stop the task — and do not call `advance` for them. Read the run with `workflow_state` \
+         when the decision lands.",
+    );
+    prompt
 }
 
 /// The edge the run crossed into the stage it is in now, when an `advance` asks
