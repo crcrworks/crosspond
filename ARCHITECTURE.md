@@ -488,12 +488,12 @@ bindings (`ListRoleBindings`), and both write through the engine's own calls
 (issues #307 and #316). It is the identity every bot has — a thread that names
 no subbot runs it — and it is a subbot with an id (`<botId>:worker`) and,
 whenever somebody configured it, a row of its own. `ListSubbots {botId}` names
-it first for its bot, and the bot's own pane shows it there, after the Model
-group whose roles may name other subbots, with what the engine allows said
-plainly: no retire (a retired worker would leave the default missing), no name
-field (the name is reserved), no memory pick (the worker reads and writes its
-bot's memory) — each said in words instead, while its model and its read-only
-capability, which the engine does allow, stay editable. `ListSubbots` with no
+it first for its bot, and the bot's own pane shows it as the **Worker** half of
+its Model card (issue #365), with what the engine allows said plainly: no retire
+(a retired worker would leave the default missing), no name field (the name is
+reserved), no memory pick (the worker reads and writes its bot's memory) — each
+said in words instead, while its model and its read-only capability, which the
+engine does allow, stay editable. `ListSubbots` with no
 bot lists the identities people made: a worker row is the bot's own, so it is
 never one of them — an archived bot's included. Because the app draws no pane
 for an archived bot (archiving is not something the app offers; an API or MCP
@@ -1055,11 +1055,10 @@ person.
   review of the current visit is still out: the thread was briefed for it and no
   verdict has been recorded.
   The role resolves to a subbot the caller may name (id, prefix or name); omitted,
-  it is the subbot this bot's row binds to `reviewer` **for the run's own
-  template** (ADR 0046 §5, issues #241 and #310), else the bot-wide binding for
-  that role, else its `worker` — the binding decides, not a name, and a binding
-  this bot cannot run is refused by name rather than quietly replaced by the
-  worker. A
+  it is the subbot the **account** binds to `reviewer` (ADR 0046 §5, issues #241,
+  #310 and #365) — one binding per role, whichever template names it — else this
+  bot's `worker`. The binding decides, not a name, and a binding this bot cannot
+  run is refused by name rather than quietly replaced by the worker. A
   review runs on that subbot's own model configuration, not on a registry
   purpose label. `escalate` leaves the run
   where it is and waits for the person, who records their own verdict through
