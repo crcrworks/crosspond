@@ -847,8 +847,21 @@ impl EngineRpc {
         // keeps the run where it is — the refusal is the exception below, not a
         // step that pretends to have happened. A preview refusal is `advance`'s
         // own refusal, so it falls through to be named there.
-        if let Ok(planned) = store.preview_advance(&run.id, &step.to, step.edge.as_deref())
-            && let Err(refusal) = Box::pin(self.publish_stage(store, &planned)).await
+        //
+        // The one exception is a `confirm` workflow's wait for the person
+        // (issue #338): the reviewer certifying `merge-proposal` is the stage's
+        // judgment, and the forge is where the person reads it before deciding.
+        // When the only thing refusing the last move is that wait, the stage's
+        // declared steps run now, carrying the reviewer's verdict; the person's
+        // later move finds the row already published at this stage visit and
+        // does not post a second, relabelled one.
+        let planned = store.preview_advance(&run.id, &step.to, step.edge.as_deref());
+        let awaiting_person = planned.is_err()
+            && store
+                .awaiting_person(&run.id, &step.to, step.edge.as_deref())
+                .unwrap_or(false);
+        if (planned.is_ok() || awaiting_person)
+            && let Err(refusal) = Box::pin(self.publish_stage(store, run)).await
         {
             let from = run.clone();
             self.attention(store, &from, &refusal.to_string(), &mut driven);
@@ -1813,8 +1826,12 @@ impl EngineRpc {
             if current.publication(&current.stage, visit, step).is_some() {
                 continue;
             }
+            // The verdict the step carries is the one it publishes, not a
+            // bare newest row: on a `confirm` stage the person's `advance` is
+            // the merge decision, and the row must name the reviewer thread's
+            // certification it stood on (issue #338).
             let verdict = current
-                .unspent_verdict(&current.stage)
+                .published_verdict(&current.stage)
                 .map(|verdict| verdict.id.clone());
             let outcome = match self.publish_request(&current, &template, step, visit) {
                 Ok(request) => self.forge.publish(request).await,
@@ -1930,7 +1947,10 @@ impl EngineRpc {
                 })
             }
             PublishStep::Review => {
-                let Some(verdict) = run.unspent_verdict(&run.stage) else {
+                // `post-review` is the reviewer thread's certification (ADR
+                // 0061 §6, issue #338): a person's `confirm` `advance` is the
+                // merge decision and is not posted as the stage's review.
+                let Some(verdict) = run.published_verdict(&run.stage) else {
                     return Err(crate::workflow_publish::PublishFailure::Failed(format!(
                         "stage `{}` declares `post-review` and this run has no unspent verdict \
                          for it: the review posts the judgment the move consumes, so the \

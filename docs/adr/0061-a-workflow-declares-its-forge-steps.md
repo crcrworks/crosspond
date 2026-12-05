@@ -146,6 +146,14 @@ how that is built.
    run's own record. No new tool grants an agent forge credentials, and the
    reviewer is not given one.
 
+   On a `confirm` workflow the reviewer's certification and the person's merge
+   decision are two facts, and `post-review` publishes the first (issue #338):
+   the person's later `advance` answers the terminal gate, and is never posted as
+   the stage's review. The stage's gate runs as soon as the reviewer certifies
+   it, before the run waits for the person, so the certification is on the forge
+   while the decision is being made; the person's move reads the published row
+   back instead of writing a second, relabelled review.
+
 7. **The forge is a seam.** `ForgePublisher` (`crates/engine/src/workflow_publish.rs`)
    is the engine's whole forge surface for this feature; `GitHubForge`
    (`crates/engine/src/source_control_forge.rs`) implements it through the

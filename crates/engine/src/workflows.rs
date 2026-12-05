@@ -2466,40 +2466,83 @@ impl WorkflowStore {
         // stage until a verdict the person recorded is unspent for the
         // stage it leaves. The reviewer certified the proposal; saying the
         // task is finished is the person's call, and the engine keeps it.
-        if template.is_finished(stage) && template.merge_mode == MergeMode::Confirm {
-            let Some(verdict) = run.unspent_person_verdict(&run.stage).cloned() else {
-                return Err(format!(
-                    "the {} workflow is `confirm`: it moves into `{}` on the person's word \
-                     and this run has none for stage `{}` — the reviewer's verdict certifies \
-                     the work, not the finish. Ask the person to decide, and have their \
-                     verdict recorded (`RecordWorkflowVerdict` from the app records it as \
-                     `judge: \"person\"`) before advancing",
-                    template.id, stage, run.stage
-                ));
-            };
-            // Only `advance` is the person's word that the work is done
-            // (issue #312 review): `loopBack` asks for another round and
-            // `escalate` is a question, so neither may carry the run into
-            // its terminal stage.
-            if verdict.verdict != Verdict::Advance {
-                return Err(format!(
-                    "the person's verdict on stage `{}` is `{}` ({}): {} — the run moves \
-                     into `{}` only on their `advance`; a `loopBack` asks for another round \
-                     (fix, then review again) and an `escalate` keeps the run where it is",
-                    run.stage,
-                    verdict.verdict.as_str(),
-                    verdict.id,
-                    verdict.reason,
-                    stage
-                ));
-            }
-        }
+        Self::check_confirm(run, &template, stage)?;
         Ok(PlannedMove {
             from: run.stage.clone(),
             to: stage.to_string(),
             edge: edge.map(str::to_string),
             verdict: verdict_id,
         })
+    }
+
+    /// The person's word a `confirm` workflow's last move waits for (issue
+    /// #298, ADR 0058). Pulled out of [`Self::check_move`] so the engine's own
+    /// drive can tell "this move is refused only because the person has not
+    /// decided yet" (issue #338) from any other refusal — the stage's
+    /// certification is posted before that wait, not after it.
+    fn check_confirm(
+        run: &WorkflowRun,
+        template: &WorkflowTemplate,
+        stage: &str,
+    ) -> Result<(), String> {
+        if !(template.is_finished(stage) && template.merge_mode == MergeMode::Confirm) {
+            return Ok(());
+        }
+        let Some(verdict) = run.unspent_person_verdict(&run.stage).cloned() else {
+            return Err(format!(
+                "the {} workflow is `confirm`: it moves into `{}` on the person's word \
+                 and this run has none for stage `{}` — the reviewer's verdict certifies \
+                 the work, not the finish. Ask the person to decide, and have their \
+                 verdict recorded (`RecordWorkflowVerdict` from the app records it as \
+                 `judge: \"person\"`) before advancing",
+                template.id, stage, run.stage
+            ));
+        };
+        // Only `advance` is the person's word that the work is done
+        // (issue #312 review): `loopBack` asks for another round and
+        // `escalate` is a question, so neither may carry the run into
+        // its terminal stage.
+        if verdict.verdict != Verdict::Advance {
+            return Err(format!(
+                "the person's verdict on stage `{}` is `{}` ({}): {} — the run moves \
+                 into `{}` only on their `advance`; a `loopBack` asks for another round \
+                 (fix, then review again) and an `escalate` keeps the run where it is",
+                run.stage,
+                verdict.verdict.as_str(),
+                verdict.id,
+                verdict.reason,
+                stage
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the only thing keeping `to` out of reach is a `confirm`
+    /// workflow's wait for the person (issue #338): the move is otherwise
+    /// accepted, and the check that refused it is the person's gate.
+    ///
+    /// A `false` answer means the move is refused for some other reason, which
+    /// the caller reports as it always did — the stage's forge gate must not
+    /// run for a move the ledger refuses for a reason that is not this wait.
+    pub fn awaiting_person(&self, id: &str, to: &str, edge: Option<&str>) -> Result<bool, String> {
+        let run = self
+            .get(id)
+            .ok_or_else(|| format!("no such workflow run: {id}"))?;
+        let to = to.trim();
+        let template = template_of(&run);
+        let Some(stage) = template.stage_name(to) else {
+            return Ok(false);
+        };
+        if !(template.is_finished(stage) && template.merge_mode == MergeMode::Confirm) {
+            return Ok(false);
+        }
+        if Self::check_confirm(&run, &template, stage).is_ok() {
+            return Ok(false);
+        }
+        // Re-check everything else the move requires: with a person's word
+        // taken as given, is this move otherwise the one `advance` accepts?
+        let given = person_word(&run, &run.stage, Utc::now());
+        Ok(Self::check_move(&given, to, clean_edge(edge)).is_ok())
     }
 
     /// Write down that the run's own chat was woken about an exception (issue
@@ -2730,6 +2773,26 @@ struct PlannedMove {
     edge: Option<String>,
     /// The judgment the move consumes, when the stage it leaves is judged.
     verdict: Option<String>,
+}
+
+/// The run as it would be with the person's `advance` recorded for `stage`: a
+/// copy, so the caller can ask what a move would do after the decision without
+/// writing a verdict nobody made (issue #338).
+fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRun {
+    let mut given = run.clone();
+    given.verdicts.push(WorkflowVerdict {
+        id: "person-word".into(),
+        stage: stage.to_string(),
+        verdict: Verdict::Advance,
+        reason: String::new(),
+        inputs: Vec::new(),
+        scores: Vec::new(),
+        judge: "person".into(),
+        thread: None,
+        subbot: None,
+        at: now,
+    });
+    given
 }
 
 /// Apply a checked move: the crossing is counted, the run stands in the new
