@@ -22,9 +22,9 @@ use async_trait::async_trait;
 use zeron_proto::workflow::PublishStep;
 
 use super::{
-    ChangeRequestError, ChangeRequestProvider, ChangeRequestResolver, GitHubCli,
-    GitCheckoutInspector, ProcessRequest, ProcessRunner, classify_github_failure,
-    classify_run_error, github_request, validated_pull_request_url,
+    ChangeRequestError, ChangeRequestProvider, ChangeRequestResolver, GitCheckoutInspector,
+    GitHubCli, ProcessRequest, ProcessRunner, classify_github_failure, classify_run_error,
+    github_request, validated_pull_request_url,
 };
 use crate::workflow_publish::{ForgePublisher, PublishFailure, PublishReceipt, PublishRequest};
 
@@ -72,11 +72,7 @@ impl GitHubForge {
         // A checkout that is not a Git repository is "nowhere to publish to",
         // not a forge refusal: the run may legitimately be working somewhere
         // that is not a repository at all (ADR 0061).
-        let source = self
-            .resolver
-            .inspect_checkout(cwd)
-            .await
-            .map_err(|error| {
+        let source = self.resolver.inspect_checkout(cwd).await.map_err(|error| {
                 PublishFailure::Unavailable(format!("the checkout could not be read: {error}"))
             })?;
         let branch = source.branch.head_branch.clone();
@@ -123,14 +119,15 @@ impl GitHubForge {
                      to publish to"
                         .into(),
                 ),
-                error => {
-                    PublishFailure::Failed(format!("the pull request could not be looked up: {error}"))
-                }
+                error => PublishFailure::Failed(format!(
+                    "the pull request could not be looked up: {error}"
+                )),
             })?
         {
             return Ok(PublishReceipt {
                 detail: format!("pull request {} already covered `{branch}`", found.url),
                 url: found.url,
+                number: None,
             });
         }
         let base = match source.default_branch.clone() {
@@ -185,8 +182,12 @@ impl GitHubForge {
                 classify_github_failure(&output.stderr)
             )));
         }
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_| format!("`{endpoint}` answered with something that is not a {} pull request", ChangeRequestError::Decode))?;
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+            format!(
+                "`{endpoint}` answered with something that is not a {} pull request",
+                ChangeRequestError::Decode
+            )
+        })?;
         let url = [
             value.get("html_url").and_then(|url| url.as_str()),
             value.get("htmlUrl").and_then(|url| url.as_str()),
@@ -199,6 +200,7 @@ impl GitHubForge {
         Ok(PublishReceipt {
             detail: format!("opened {url} from `{branch}` into `{base}`"),
             url,
+            number: None,
         })
     }
 
@@ -245,8 +247,127 @@ impl GitHubForge {
         Ok(())
     }
 
+    /// File the run's own words as an issue, or adopt the issue they already
+    /// name (issue #362).
+    ///
+    /// Adopting first is what keeps a person's own filing authoritative: a run
+    /// whose criteria say `Closes #292` (or `https://github.com/acme/zeron/issues/292`)
+    /// is working on that issue, so the step reads it back instead of opening a
+    /// second one beside it. Only an issue this engine can address — the run's
+    /// own repository, an `https` URL or an `owner/repo#N` that matches it — is
+    /// adopted; anything else is a refusal, because filing beside it would
+    /// duplicate the work.
+    async fn publish_issue(
+        &self,
+        request: &PublishRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
+        let Some(cwd) = request.cwd.as_deref() else {
+            return Err(PublishFailure::Unavailable(
+                "this run names no checkout, so there is no repository to file an issue in: a                  task started with no working folder has no forge address"
+                    .into(),
+            ));
+        };
+        // A checkout that is not a Git repository, or one whose remote is not
+        // GitHub, has nowhere to file: `Unavailable`, which `skip` forgives
+        // (ADR 0061 §5).
+        let source = self.resolver.inspect_checkout(cwd).await.map_err(|error| {
+            PublishFailure::Unavailable(format!("the checkout could not be read: {error}"))
+        })?;
+        let (owner, repository) = github_repository(&source)?;
+        // An issue the run already names is the one it works on. `adopted` is
+        // the reference the run's own text carried, if any.
+        let referenced = referenced_issue(&source, &[request.title.clone(), request.body.clone()]);
+        if let Some((number, adopted_from)) = referenced {
+            let endpoint = format!("repos/{owner}/{repository}/issues/{number}");
+            let output = self
+                .resolver
+                .github
+                .runner
+                .run(ProcessRequest {
+                    args: vec!["api".into(), endpoint.clone()],
+                    ..github_request()
+                })
+                .await
+                .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+            if !output.success {
+                return Err(PublishFailure::Failed(format!(
+                    "`{endpoint}` could not read the issue this run names (`{adopted_from}`): {}",
+                    classify_github_failure(&output.stderr)
+                )));
+            }
+            let value: serde_json::Value =
+                serde_json::from_slice(&output.stdout).map_err(|_| {
+                    format!("`{endpoint}` answered with something that is not an issue")
+                })?;
+            let state = value
+                .get("state")
+                .and_then(|state| state.as_str())
+                .unwrap_or_default();
+            if !state.eq_ignore_ascii_case("open") {
+                return Err(PublishFailure::Failed(format!(
+                    "the issue this run names (`{adopted_from}`) is `{state}`, not open: adopt one                      the work can be filed against, or drop the reference and let the engine file \
+                     a new one"
+                )));
+            }
+            let url = issue_url(&value).unwrap_or_else(|| {
+                format!("https://github.com/{owner}/{repository}/issues/{number}")
+            });
+            return Ok(PublishReceipt {
+                detail: format!("adopted {url}, which the run already named (`{adopted_from}`)"),
+                url,
+                number: Some(number),
+            });
+        }
+        let endpoint = format!("repos/{owner}/{repository}/issues");
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "title": request.title,
+            "body": request.body,
+        }))
+        .map_err(|error| format!("the issue could not be composed: {error}"))?;
+        let output = self
+            .resolver
+            .github
+            .runner
+            .run(ProcessRequest {
+                args: vec![
+                    "api".into(),
+                    "--method".into(),
+                    "POST".into(),
+                    endpoint.clone(),
+                    "--input".into(),
+                    "-".into(),
+                ],
+                stdin: Some(payload),
+                ..github_request()
+            })
+            .await
+            .map_err(|error| format!("`gh` could not be run: {}", classify_run_error(error)))?;
+        if !output.success {
+            return Err(PublishFailure::Failed(format!(
+                "`{endpoint}` refused the issue: {}",
+                classify_github_failure(&output.stderr)
+            )));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| format!("`{endpoint}` answered with something that is not an issue"))?;
+        let url =
+            issue_url(&value).ok_or_else(|| format!("`{endpoint}` filed an issue with no URL"))?;
+        let number = value
+            .get("number")
+            .and_then(|number| number.as_u64())
+            .or_else(|| number_from_issue_url(&url));
+        Ok(PublishReceipt {
+            detail: format!("filed {url} for the run's task"),
+            url,
+            number,
+        })
+    }
+
     /// Post the reviewer's verdict to the run's pull request as a review.
-    async fn post_review(&self, request: &PublishRequest) -> Result<PublishReceipt, PublishFailure> {
+    async fn post_review(
+        &self,
+        request: &PublishRequest,
+    ) -> Result<PublishReceipt, PublishFailure> {
         let Some(url) = request.pull_request.as_deref() else {
             return Err(PublishFailure::Unavailable(
                 "this run has no published pull request, so there is nothing to post a review \
@@ -254,15 +375,13 @@ impl GitHubForge {
                     .into(),
             ));
         };
-        let url = validated_pull_request_url(url)
-            .map_err(|error| format!("the run's pull request URL is not one `gh` writes to: {error}"))?;
-        let parsed =
-            reqwest::Url::parse(&url).map_err(|_| "the pull request URL does not parse".to_string())?;
+        let url = validated_pull_request_url(url).map_err(|error| {
+            format!("the run's pull request URL is not one `gh` writes to: {error}")
+        })?;
+        let parsed = reqwest::Url::parse(&url)
+            .map_err(|_| "the pull request URL does not parse".to_string())?;
         let parts: Vec<&str> = parsed.path().trim_matches('/').split('/').collect();
-        let endpoint = format!(
-            "repos/{}/{}/pulls/{}/reviews",
-            parts[0], parts[1], parts[3]
-        );
+        let endpoint = format!("repos/{}/{}/pulls/{}/reviews", parts[0], parts[1], parts[3]);
         let payload = serde_json::to_vec(&serde_json::json!({
             "body": request.body,
             // A comment review: it never approves or requests changes, because
@@ -309,6 +428,7 @@ impl GitHubForge {
         Ok(PublishReceipt {
             detail: format!("posted a `{}` review on {url}", request.stage),
             url: review,
+            number: None,
         })
     }
 }
@@ -344,10 +464,119 @@ fn github_repository(
     Ok((owner.to_string(), repository.to_string()))
 }
 
+/// The issue URL a `gh api` answer names, when it names one.
+fn issue_url(value: &serde_json::Value) -> Option<String> {
+    [
+        value.get("html_url").and_then(|url| url.as_str()),
+        value.get("htmlUrl").and_then(|url| url.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
+    .map(str::to_string)
+}
+
+/// The number an issue URL ends with: the fallback for an answer that named its
+/// URL but not its number.
+fn number_from_issue_url(url: &str) -> Option<u64> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let parts: Vec<&str> = parsed.path().trim_matches('/').split('/').collect();
+    (parts.len() == 4 && parts[2] == "issues")
+        .then(|| parts[3].parse::<u64>().ok())
+        .flatten()
+}
+
+/// The issue a run's own text already names, and the reference it wrote
+/// (issue #362).
+///
+/// Three spellings count, and every one of them has to name an issue in the
+/// run's **own** repository: the pull request's `Closes #n` closes an issue in
+/// the repository the pull request is merged into, so adopting an issue filed
+/// elsewhere would claim a link the merge does not make.
+///
+/// - `https://github.com/{owner}/{repo}/issues/{n}` — the URL a person pastes;
+/// - `{owner}/{repo}#{n}` — the short form, when it is this repository;
+/// - `#{n}` — a bare reference, always this repository.
+///
+/// The first match wins, and the number is checked against the issue's own
+/// state by the caller: a `#1` in prose is adopted only when it resolves.
+fn referenced_issue(
+    source: &super::CheckoutSourceContext,
+    texts: &[String],
+) -> Option<(u64, String)> {
+    let owner = source.branch.owner.as_deref()?;
+    let repository = source.branch.repository.as_deref()?;
+    let slug = format!("{owner}/{repository}");
+    for text in texts {
+        // A pasted URL names its repository itself, so an issue URL is matched
+        // before the `#` scan: `.../issues/292` has no `#` in it, and a URL with
+        // one is still the URL's issue.
+        for token in text.split(|c: char| {
+            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ',' | '"' | '\'')
+        }) {
+            let Ok(url) = reqwest::Url::parse(token) else {
+                continue;
+            };
+            if url.host_str() != Some("github.com") {
+                continue;
+            }
+            let parts: Vec<&str> = url.path().trim_matches('/').split('/').collect();
+            if parts.len() == 4
+                && parts[2] == "issues"
+                && parts[0].eq_ignore_ascii_case(owner)
+                && parts[1].eq_ignore_ascii_case(repository)
+                && let Ok(number) = parts[3].parse::<u64>()
+                && number != 0
+            {
+                return Some((number, token.to_string()));
+            }
+        }
+        for (index, _) in text.match_indices('#') {
+            let digits: String = text[index + 1..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let Ok(number) = digits.parse::<u64>() else {
+                continue;
+            };
+            if number == 0 {
+                continue;
+            }
+            // What precedes the `#` says whose issue it is. A bare reference
+            // (`#292`, in prose or a bullet) is this repository's; a glued
+            // `owner/repo#N` has to be *this* repository, because the pull
+            // request that closes the issue is opened here; and a reference
+            // glued to any other word (`abc#1`) is a Git ref, not an issue.
+            let before = &text[..index];
+            let named = if before.is_empty()
+                || before.ends_with(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ','))
+            {
+                ""
+            } else {
+                before
+                    .rsplit(|c: char| {
+                        c.is_whitespace() || matches!(c, '(' | '[' | ',' | '"' | '\'')
+                    })
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches(|c: char| matches!(c, ':' | '"' | '\''))
+            };
+            if named.is_empty() {
+                return Some((number, format!("#{number}")));
+            }
+            if named.eq_ignore_ascii_case(&slug) {
+                return Some((number, format!("{named}#{number}")));
+            }
+        }
+    }
+    None
+}
+
 #[async_trait]
 impl ForgePublisher for GitHubForge {
     async fn publish(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure> {
         match request.step {
+            PublishStep::Issue => self.publish_issue(&request).await,
             PublishStep::PullRequest => self.publish_pull_request(&request).await,
             PublishStep::Review => self.post_review(&request).await,
         }
@@ -364,6 +593,7 @@ mod tests {
     use crate::source_control::{ProcessOutput, ProcessRunError};
 
     const PR: &str = "https://github.com/acme/zeron/pull/7";
+    const ISSUE: &str = "https://github.com/acme/zeron/issues/9";
     const HEAD: &str = "1111111111111111111111111111111111111111";
     const GITHUB_REMOTE: &str = "git@github.com:acme/zeron.git";
 
@@ -380,6 +610,9 @@ mod tests {
         /// How the checkout's remote reads: `None` is a checkout with no remote
         /// at all.
         remote_url: Option<String>,
+        /// The state the issues this run names answer with: `open` adopts, and
+        /// anything else is the refusal an adoption has to report.
+        issue_state: String,
     }
 
     impl Default for ScriptedForge {
@@ -389,7 +622,18 @@ mod tests {
                 listed: "[]".into(),
                 remote_head: String::new(),
                 remote_url: Some(GITHUB_REMOTE.into()),
+                issue_state: "open".into(),
             }
+        }
+            }
+
+    impl ScriptedForge {
+        /// One issue as `gh api` answers for it.
+        fn issue(&self, number: &str, state: &str) -> Vec<u8> {
+            format!(
+                r#"{{"number":{number},"state":"{state}","html_url":"https://github.com/acme/zeron/issues/{number}"}}"#
+            )
+            .into_bytes()
         }
     }
 
@@ -432,9 +676,15 @@ mod tests {
                 // whose repository default branch is `main`.
                 ("git", ["rev-parse", "--show-toplevel"]) => success(b"/work/checkout\n".to_vec()),
                 ("git", ["branch", "--show-current"]) => success(b"feature/x\n".to_vec()),
-                ("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]) => {
-                    failure()
-                }
+                (
+                    "git",
+                    [
+                        "rev-parse",
+                        "--abbrev-ref",
+                        "--symbolic-full-name",
+                        "@{upstream}",
+                    ],
+                ) => failure(),
                 ("git", ["config", "--get", "branch.feature/x.remote"]) => match &self.remote_url {
                     Some(_) => success(b"origin\n".to_vec()),
                     None => failure(),
@@ -452,9 +702,15 @@ mod tests {
                     Some(url) => success(format!("{url}\n")),
                     None => failure(),
                 },
-                ("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]) => {
-                    success(b"origin/main\n".to_vec())
-                }
+                (
+                    "git",
+                    [
+                        "symbolic-ref",
+                        "--quiet",
+                        "--short",
+                        "refs/remotes/origin/HEAD",
+                    ],
+                ) => success(b"origin/main\n".to_vec()),
                 ("git", ["rev-parse", "HEAD"]) => success(format!("{HEAD}\n")),
                 ("git", ["ls-remote", "--heads", "origin", "feature/x"]) => {
                     success(self.remote_head.clone())
@@ -472,6 +728,15 @@ mod tests {
                     if *endpoint == "repos/acme/zeron/pulls" =>
                 {
                     success(format!(r#"{{"number":7,"html_url":"{PR}"}}"#))
+                }
+                ("gh", ["api", "--method", "POST", endpoint, "--input", "-"])
+                    if *endpoint == "repos/acme/zeron/issues" =>
+                {
+                    success(format!(r#"{{"number":9,"html_url":"{ISSUE}"}}"#))
+                }
+                ("gh", ["api", endpoint]) if endpoint.starts_with("repos/acme/zeron/issues/") => {
+                    let number = endpoint.rsplit('/').next().unwrap_or_default();
+                    success(self.issue(number, &self.issue_state))
                 }
                 (program, args) => panic!("unscripted call: {program} {args:?}"),
             }
@@ -534,7 +799,8 @@ mod tests {
 
         let ran = runner.ran();
         assert!(
-            ran.iter().any(|call| call == "git push --set-upstream origin feature/x"),
+            ran.iter()
+                .any(|call| call == "git push --set-upstream origin feature/x"),
             "{ran:?}"
         );
         let posted = runner
@@ -544,7 +810,14 @@ mod tests {
             .expect("the pull request was posted");
         assert_eq!(
             posted.args,
-            ["api", "--method", "POST", "repos/acme/zeron/pulls", "--input", "-"]
+            [
+                "api",
+                "--method",
+                "POST",
+                "repos/acme/zeron/pulls",
+                "--input",
+                "-"
+            ]
         );
         let payload: serde_json::Value =
             serde_json::from_slice(posted.stdin.as_deref().unwrap()).unwrap();
@@ -577,7 +850,11 @@ mod tests {
             .await
             .expect("the existing pull request is adopted");
         assert_eq!(receipt.url, PR);
-        assert!(receipt.detail.contains("already covered"), "{}", receipt.detail);
+        assert!(
+            receipt.detail.contains("already covered"),
+            "{}",
+            receipt.detail
+        );
 
         let ran = runner.ran();
         assert!(
@@ -599,7 +876,9 @@ mod tests {
             listed: listed_pull_request(),
             // The remote is behind: the branch has commits the pull request's
             // head does not.
-            remote_head: format!("2222222222222222222222222222222222222222\trefs/heads/feature/x\n"),
+            remote_head: format!(
+                "2222222222222222222222222222222222222222\trefs/heads/feature/x\n"
+            ),
             ..Default::default()
         });
         let forge = GitHubForge::with_runner(runner.clone());
@@ -629,6 +908,139 @@ mod tests {
         );
     }
 
+    /// Issue #362: `publish-issue` files the run's task as an issue in the
+    /// checkout's repository, and the number it answers with is what a
+    /// `publish-pr` composes `Closes #n` from.
+    #[tokio::test]
+    async fn a_publish_issue_files_the_task_and_answers_with_its_number() {
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let mut issue = request(PublishStep::Issue);
+        issue.title = "The rate limiter drops requests".into();
+        issue.body = "- it survives a burst\n- the drop is logged\n".into();
+        let receipt = forge.publish(issue).await.expect("the issue is filed");
+        assert_eq!(receipt.url, ISSUE);
+        assert_eq!(receipt.number, Some(9));
+        assert!(receipt.detail.contains("filed"), "{}", receipt.detail);
+
+        let posted = runner
+            .requests()
+            .into_iter()
+            .find(|request| request.args.iter().any(|arg| arg == "POST"))
+            .expect("the issue was posted");
+        assert_eq!(
+            posted.args,
+            [
+                "api",
+                "--method",
+                "POST",
+                "repos/acme/zeron/issues",
+                "--input",
+                "-"
+            ]
+        );
+        let payload: serde_json::Value =
+            serde_json::from_slice(posted.stdin.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload,
+            json!({
+                "title": "The rate limiter drops requests",
+                "body": "- it survives a burst\n- the drop is logged\n",
+            })
+        );
+    }
+
+    /// An issue the run's own text names is adopted rather than duplicated
+    /// (issue #362): the person already filed it, so the run works on that one —
+    /// read back first, and only an issue in this run's repository counts,
+    /// because the pull request that closes it is opened there.
+    #[tokio::test]
+    async fn a_publish_issue_adopts_the_issue_the_run_already_names() {
+        for (spelling, body) in [
+            ("a bare number", "Closes #292.\n"),
+            ("the short form", "Part of acme/zeron#292.\n"),
+            ("the short form in a list", "- acme/zeron#292\n"),
+            (
+                "the URL",
+                "See https://github.com/acme/zeron/issues/292 for the report.\n",
+            ),
+            ("a zero", "see #0 and #292\n"),
+            ("prose", "the fix is in #nope, tracking #292\n"),
+        ] {
+            let runner = Arc::new(ScriptedForge::default());
+            let forge = GitHubForge::with_runner(runner.clone());
+
+            let mut issue = request(PublishStep::Issue);
+            issue.title = "The rate limiter drops requests".into();
+            issue.body = body.into();
+            let receipt = forge
+                .publish(issue)
+                .await
+                .unwrap_or_else(|error| panic!("{spelling}: {error}"));
+            assert_eq!(
+                receipt.url, "https://github.com/acme/zeron/issues/292",
+                "{spelling}"
+            );
+            assert_eq!(receipt.number, Some(292), "{spelling}");
+            assert!(
+                receipt.detail.contains("adopted"),
+                "{spelling}: {}",
+                receipt.detail
+            );
+            let ran = runner.ran();
+            assert!(
+                ran.iter()
+                    .any(|call| call == "gh api repos/acme/zeron/issues/292"),
+                "{spelling}: the issue is read back: {ran:?}"
+            );
+            assert!(
+                !ran.iter().any(|call| call.contains("POST")),
+                "{spelling}: nothing is filed beside it: {ran:?}"
+            );
+        }
+    }
+
+    /// A number that names another repository is not adopted: the pull request
+    /// is opened here, so its `Closes` would close nothing.
+    #[tokio::test]
+    async fn a_reference_to_another_repository_is_not_adopted() {
+        let runner = Arc::new(ScriptedForge::default());
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let mut issue = request(PublishStep::Issue);
+        issue.title = "Port the parser".into();
+        issue.body = "Upstream is other/thing#12, and this is our work.\n".into();
+        let receipt = forge.publish(issue).await.expect("an issue is filed");
+        assert_eq!(receipt.url, ISSUE, "a new issue, not someone else's");
+        assert_eq!(receipt.number, Some(9));
+        let ran = runner.ran();
+        assert!(
+            !ran.iter().any(|call| call.contains("issues/12")),
+            "{ran:?}"
+        );
+    }
+
+    /// An issue the run names that is not open is a refusal, not an adoption:
+    /// filing the work against a closed issue would lose it.
+    #[tokio::test]
+    async fn a_closed_issue_the_run_names_is_refused() {
+        let runner = Arc::new(ScriptedForge {
+            issue_state: "closed".into(),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner);
+
+        let mut issue = request(PublishStep::Issue);
+        issue.body = "Closes #292.\n".into();
+        let error = forge
+            .publish(issue)
+            .await
+            .expect_err("a closed issue is not adopted");
+        assert!(!error.is_unavailable(), "a refusal, not a skip: {error}");
+        assert!(error.reason().contains("closed"), "{error}");
+    }
+
     /// A checkout that is a Git repository with no GitHub remote has nowhere to
     /// publish to, which is `Unavailable` — the case `on_unavailable: skip`
     /// forgives — not a refusal (ADR 0061 §5). Each of the three ways a remote
@@ -640,7 +1052,10 @@ mod tests {
         for (case, remote) in [
             ("a local path", Some("/tmp/nowhere.git".to_string())),
             ("no remote at all", None),
-            ("another host", Some("git@gitlab.com:acme/zeron.git".to_string())),
+            (
+                "another host",
+                Some("git@gitlab.com:acme/zeron.git".to_string()),
+            ),
         ] {
             let runner = Arc::new(ScriptedForge {
                 remote_url: remote,

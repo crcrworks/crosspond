@@ -29,9 +29,9 @@ pub use caller::{Caller, caller, with_caller};
 pub use client::{RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ws};
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
-    LinkCache, LinkCacheConfig, caller_proof_message,
-    NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
-    decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
+    LinkCache, LinkCacheConfig, NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken,
+    TokenError, TokenSource, caller_proof_message, decode_device_frame, device_room_ws_url,
+    encode_device_frame, is_liveness_probe,
 };
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
@@ -531,10 +531,18 @@ pub mod methods {
     /// An agent may start a run only for the chat it is running in: the engine
     /// replaces `chatId` with that chat and derives the task id from it unless
     /// the caller named one.
+    ///
+    /// The **entry** stage's forge steps run here, before the run is written
+    /// (issue #362): `publish-issue` files the task as an issue, or adopts one
+    /// the criteria/`note` already name, and records it as the new run's
+    /// `publications` row. A step the forge refuses refuses the start — no run
+    /// is left behind claiming an issue the forge does not have — while a run
+    /// with nowhere to publish to skips it under `on_unavailable` (ADR 0061).
     pub const START_WORKFLOW: &str = "StartWorkflow";
     /// `GetWorkflowState {task? | chatId? | run?}` → `{run}` (null when the task
     /// has none): the stage a task is in, its loop counts, whether a loop's
-    /// documented limit is reached, the frozen criteria and the forge writes the
+    /// documented limit is reached, the frozen criteria, the task's issue
+    /// (`issue`, when the run filed or adopted one) and the forge writes the
     /// engine made (`publications`). How a sidepane
     /// reads "this task is in review" without a stream.
     pub const GET_WORKFLOW_STATE: &str = "GetWorkflowState";
@@ -1495,7 +1503,9 @@ pub fn peer_refused(method: &str, params: &serde_json::Value) -> bool {
 pub fn app_forward_only(method: &str, params: &serde_json::Value) -> bool {
     match method {
         methods::REVIEW_PLUGIN | methods::STAGE_PLUGIN_PACKAGE => true,
-        methods::DECIDE_PLUGIN => params.get("allow").is_none_or(|allow| allow != &serde_json::Value::Bool(false)),
+        methods::DECIDE_PLUGIN => params
+            .get("allow")
+            .is_none_or(|allow| allow != &serde_json::Value::Bool(false)),
         methods::INSTALL_PLUGIN => params.get("upload").is_some_and(|upload| !upload.is_null()),
         _ => false,
     }
@@ -1927,9 +1937,16 @@ mod tests {
         // do, so it is this device's app alone (an agent token cannot reach it),
         // and it is not routed through the peer relay (the queue is a local
         // file, and the chat's host is the only device that can start a turn).
-        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS, methods::MENTION_BOTS] {
+        for method in [
+            methods::WAKE_BOT,
+            methods::LIST_BOT_TURNS,
+            methods::MENTION_BOTS,
+        ] {
             assert!(!agent_allowed(method), "{method}");
-            assert!(!local_only(method), "{method}: a wake may come from a peer's app");
+            assert!(
+                !local_only(method),
+                "{method}: a wake may come from a peer's app"
+            );
         }
     }
 
@@ -1942,12 +1959,22 @@ mod tests {
         // engine refuses an archived bot, a chat that is not a bot's, and a
         // device that is not this one).
         for method in [methods::SPAWN_BOT_THREAD, methods::LIST_BOT_THREADS] {
-            assert!(agent_allowed(method), "{method}: a bot starts its own threads");
-            assert!(!local_only(method), "{method}: a peer's app starts a thread where the bot runs");
+            assert!(
+                agent_allowed(method),
+                "{method}: a bot starts its own threads"
+            );
+            assert!(
+                !local_only(method),
+                "{method}: a peer's app starts a thread where the bot runs"
+            );
         }
         // What stays the app's alone: a turn is written by the app, and the
         // bot's rows are the app's (there is no agent verb for either).
-        for method in [methods::WAKE_BOT, methods::LIST_BOT_TURNS, methods::CREATE_BOT] {
+        for method in [
+            methods::WAKE_BOT,
+            methods::LIST_BOT_TURNS,
+            methods::CREATE_BOT,
+        ] {
             assert!(!agent_allowed(method), "{method}");
         }
     }
@@ -2024,7 +2051,10 @@ mod tests {
             assert!(agent_allowed(method), "{method}");
         }
         assert!(local_only(methods::RESOLVE_MCP_REQUEST));
-        assert!(peer_refused(methods::RESOLVE_MCP_REQUEST, &serde_json::Value::Null));
+        assert!(peer_refused(
+            methods::RESOLVE_MCP_REQUEST,
+            &serde_json::Value::Null
+        ));
         assert!(!agent_allowed(methods::RESOLVE_MCP_REQUEST));
     }
 
@@ -2069,7 +2099,9 @@ mod tests {
         assert!(local_only(methods::PLUGIN_AGENTS));
         assert!(!local_only(methods::SERVE_PLUGIN_AGENTS));
         // Never an agent's: a plugin's grants are its own.
-        assert!(!agent_allowed(methods::PLUGIN_AGENTS) && !agent_allowed(methods::SERVE_PLUGIN_AGENTS));
+        assert!(
+            !agent_allowed(methods::PLUGIN_AGENTS) && !agent_allowed(methods::SERVE_PLUGIN_AGENTS)
+        );
         // Your other devices manage this one's plugins (Settings → Plugins).
         for method in [
             methods::LIST_PLUGINS,
@@ -2393,8 +2425,15 @@ mod tests {
     struct WhoAsked;
     #[async_trait]
     impl RpcService for WhoAsked {
-        async fn handle(&self, _method: &str, _params: serde_json::Value) -> Result<RpcReply, RpcError> {
-            Ok(RpcReply::Value(serde_json::json!(format!("{:?}", crate::caller()))))
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<RpcReply, RpcError> {
+            Ok(RpcReply::Value(serde_json::json!(format!(
+                "{:?}",
+                crate::caller()
+            ))))
         }
     }
 
@@ -2406,7 +2445,11 @@ mod tests {
         let tokens = ipc_auth::IpcTokens::generate().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(serve_ws_listener_scoped(listener, Arc::new(WhoAsked), tokens.clone()));
+        tokio::spawn(serve_ws_listener_scoped(
+            listener,
+            Arc::new(WhoAsked),
+            tokens.clone(),
+        ));
         let url = format!("ws://127.0.0.1:{port}");
 
         let agent = connect_ws(&url, Some(&tokens.agent)).await.unwrap();
@@ -2439,15 +2482,24 @@ mod tests {
         ] {
             assert!(!agent_allowed(method), "{method}");
             match agent.call(method, serde_json::json!({})).await {
-                Err(RpcError::Failed(message)) => assert!(message.contains("isn't open to agents"), "{method}: {message}"),
+                Err(RpcError::Failed(message)) => assert!(
+                    message.contains("isn't open to agents"),
+                    "{method}: {message}"
+                ),
                 other => panic!("an agent reached {method}: {other:?}"),
             }
         }
-        let asked = agent.call(methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
+        let asked = agent
+            .call(methods::LIST_PLUGINS, serde_json::json!({}))
+            .await
+            .unwrap();
         assert!(asked.as_str().unwrap().starts_with("Agent"), "{asked}");
         // Exporting a plugin reaches the engine as the agent's, which keeps
         // it to Crosspond's plugin-exports folder (R29).
-        let asked = agent.call(methods::EXPORT_PLUGIN, serde_json::json!({})).await.unwrap();
+        let asked = agent
+            .call(methods::EXPORT_PLUGIN, serde_json::json!({}))
+            .await
+            .unwrap();
         assert!(asked.as_str().unwrap().starts_with("Agent"), "{asked}");
         // A command reaches the engine as the agent's, which runs it only
         // for a chat with full access.
@@ -2457,10 +2509,20 @@ mod tests {
             .unwrap();
         assert!(asked.as_str().unwrap().starts_with("Agent"), "{asked}");
         // The theme tools' methods, exactly: data only.
-        for method in [methods::LIST_THEMES, methods::GET_THEME, methods::CREATE_THEME, methods::UPDATE_THEME, methods::DELETE_THEME, methods::USE_THEME] {
+        for method in [
+            methods::LIST_THEMES,
+            methods::GET_THEME,
+            methods::CREATE_THEME,
+            methods::UPDATE_THEME,
+            methods::DELETE_THEME,
+            methods::USE_THEME,
+        ] {
             assert!(agent_allowed(method), "{method}");
             let asked = agent.call(method, serde_json::json!({})).await.unwrap();
-            assert!(asked.as_str().unwrap().starts_with("Agent"), "{method}: {asked}");
+            assert!(
+                asked.as_str().unwrap().starts_with("Agent"),
+                "{method}: {asked}"
+            );
         }
 
         let app = connect_ws(&url, Some(&tokens.full)).await.unwrap();
@@ -2477,16 +2539,43 @@ mod tests {
     #[test]
     fn peers_may_review_allow_and_install_but_not_sign_or_name_a_path() {
         let hash = "ab".repeat(32);
-        assert!(!peer_refused(methods::DECIDE_PLUGIN, &serde_json::json!({"id": "x", "allow": true, "hash": hash, "review": "r"})));
-        assert!(!peer_refused(methods::DECIDE_PLUGIN, &serde_json::json!({"id": "x", "allow": false})));
-        assert!(!peer_refused(methods::REVIEW_PLUGIN, &serde_json::json!({"id": "x", "hash": hash})));
-        assert!(!peer_refused(methods::STAGE_PLUGIN_PACKAGE, &serde_json::json!({"data": ""})));
-        assert!(!peer_refused(methods::INSTALL_PLUGIN, &serde_json::json!({"upload": "u"})));
-        assert!(peer_refused(methods::INSTALL_PLUGIN, &serde_json::json!({"path": "/x"})));
-        assert!(!peer_refused(methods::INSTALL_PLUGIN, &serde_json::json!({"url": "https://x", "path": null})));
-        assert!(peer_refused(methods::REVIEW_TEMPLATE, &serde_json::json!({})));
+        assert!(!peer_refused(
+            methods::DECIDE_PLUGIN,
+            &serde_json::json!({"id": "x", "allow": true, "hash": hash, "review": "r"})
+        ));
+        assert!(!peer_refused(
+            methods::DECIDE_PLUGIN,
+            &serde_json::json!({"id": "x", "allow": false})
+        ));
+        assert!(!peer_refused(
+            methods::REVIEW_PLUGIN,
+            &serde_json::json!({"id": "x", "hash": hash})
+        ));
+        assert!(!peer_refused(
+            methods::STAGE_PLUGIN_PACKAGE,
+            &serde_json::json!({"data": ""})
+        ));
+        assert!(!peer_refused(
+            methods::INSTALL_PLUGIN,
+            &serde_json::json!({"upload": "u"})
+        ));
+        assert!(peer_refused(
+            methods::INSTALL_PLUGIN,
+            &serde_json::json!({"path": "/x"})
+        ));
+        assert!(!peer_refused(
+            methods::INSTALL_PLUGIN,
+            &serde_json::json!({"url": "https://x", "path": null})
+        ));
+        assert!(peer_refused(
+            methods::REVIEW_TEMPLATE,
+            &serde_json::json!({})
+        ));
         assert!(peer_refused(methods::SIGN_PLUGIN, &serde_json::json!({})));
-        assert!(peer_refused(methods::DELETE_ACCOUNT, &serde_json::json!({})));
+        assert!(peer_refused(
+            methods::DELETE_ACCOUNT,
+            &serde_json::json!({})
+        ));
     }
 
     /// What a consent window sends another device is never an agent's: no
@@ -2501,11 +2590,23 @@ mod tests {
             (methods::INSTALL_PLUGIN, serde_json::json!({"upload": "u"})),
         ] {
             assert!(app_forward_only(method, &params), "{method} {params}");
-            assert!(!agent_allowed(method) || method == methods::INSTALL_PLUGIN, "{method}");
+            assert!(
+                !agent_allowed(method) || method == methods::INSTALL_PLUGIN,
+                "{method}"
+            );
         }
-        assert!(!app_forward_only(methods::DECIDE_PLUGIN, &serde_json::json!({"allow": false})));
-        assert!(!app_forward_only(methods::INSTALL_PLUGIN, &serde_json::json!({"url": "https://x"})));
-        assert!(!app_forward_only(methods::LIST_PLUGINS, &serde_json::json!({})));
+        assert!(!app_forward_only(
+            methods::DECIDE_PLUGIN,
+            &serde_json::json!({"allow": false})
+        ));
+        assert!(!app_forward_only(
+            methods::INSTALL_PLUGIN,
+            &serde_json::json!({"url": "https://x"})
+        ));
+        assert!(!app_forward_only(
+            methods::LIST_PLUGINS,
+            &serde_json::json!({})
+        ));
     }
 
     #[tokio::test]

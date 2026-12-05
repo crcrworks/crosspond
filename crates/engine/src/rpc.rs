@@ -5004,7 +5004,10 @@ impl RpcService for EngineRpc {
             methods::LIST_COMMITMENTS => self.list_commitments(params),
             methods::UPDATE_COMMITMENT => self.update_commitment(params),
             methods::CLOSE_COMMITMENT => self.close_commitment(params),
-            methods::START_WORKFLOW => self.start_workflow(params),
+            // Starting a run may file its issue first (issue #362): the
+            // entry stage's declared forge steps run before the run is
+            // written, so this is a large future like `advance`.
+            methods::START_WORKFLOW => Box::pin(self.start_workflow(params)).await,
             methods::GET_WORKFLOW_STATE => self.get_workflow_state(params),
             // Publishing at a stage's gate makes this a large future (the
             // forge call, the composed text, the ledger write): box it so the

@@ -41,7 +41,8 @@ pub struct PublishRequest {
     pub workflow: String,
     pub stage: String,
     pub visit: u32,
-    /// The pull request's title, for `publish-pr`.
+    /// The pull request's title, for `publish-pr`, or the issue's title, for
+    /// `publish-issue`.
     pub title: String,
     /// The pull request's body, or the review's body: the composed text.
     pub body: String,
@@ -49,11 +50,15 @@ pub struct PublishRequest {
     pub pull_request: Option<String>,
 }
 
-/// What a forge answered: the URL of what it wrote, and one line for the ledger.
+/// What a forge answered: the URL of what it wrote, one line for the ledger,
+/// and — for `publish-issue` — the number the pull request links with
+/// `Closes #n` (issue #362).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishReceipt {
     pub url: String,
     pub detail: String,
+    /// The issue number a `publish-issue` filed or adopted.
+    pub number: Option<u64>,
 }
 
 /// Why a declared step did not produce a receipt.
@@ -110,10 +115,7 @@ impl From<&str> for PublishFailure {
 /// same rule `GitHubCli::post_comment` keeps for the rest of source control.
 #[async_trait]
 pub trait ForgePublisher: Send + Sync {
-    async fn publish(
-        &self,
-        request: PublishRequest,
-    ) -> Result<PublishReceipt, PublishFailure>;
+    async fn publish(&self, request: PublishRequest) -> Result<PublishReceipt, PublishFailure>;
 }
 
 /// The pull request a stage's `publish-pr` opens: its title and body.
@@ -139,6 +141,13 @@ pub fn pull_request_text(
         .map(|summary| summary.chars().take(120).collect::<String>())
         .unwrap_or_else(|| format!("{}: {}", template.title, run.task_id));
     let mut body = String::new();
+    // The task's issue, when the run filed or adopted one (issue #362): the
+    // pull request closes what the work was filed against, so the person's
+    // forge has one thread rather than two that nobody joined up. Composed from
+    // the ledger row — the browser is not asked to remember it.
+    if let Some(number) = run.published_issue_number() {
+        body.push_str(&format!("Closes #{number}\n\n"));
+    }
     body.push_str(&format!(
         "## Workflow\n\nRun `{}` walks the `{}` workflow (task `{}`), and this pull request is \
          what stage `{}` handed over.\n",
@@ -162,12 +171,22 @@ pub fn pull_request_text(
         for artifact in handed {
             body.push_str(&format!(
                 "- `{}` (visit {}) — {}\n",
-                artifact.name, artifact.visit, artifact.summary.trim()
+                artifact.name,
+                artifact.visit,
+                artifact.summary.trim()
             ));
         }
     }
     body.push_str("\n### Where the walk stands\n\n");
-    for step in run.history.iter().rev().take(8).collect::<Vec<_>>().iter().rev() {
+    for step in run
+        .history
+        .iter()
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .iter()
+        .rev()
+    {
         let edge = step
             .edge
             .as_deref()
@@ -179,6 +198,56 @@ pub fn pull_request_text(
         "\n_Published by crosspond's engine at the stage's gate (issue #292); the review on this \
          pull request is the reviewer thread's verdict._\n",
     );
+    (title, body)
+}
+
+/// The issue a run's `publish-issue` files (issue #362): its title and body,
+/// composed from the run's own record as the pull request's is.
+///
+/// The body is what the run already knows better than any caller: the frozen
+/// criteria (the person's statement of done, written before the work started)
+/// and the workflow walking them. Deterministic, so a retried start files the
+/// same issue text rather than a paraphrase of it.
+pub fn issue_text(run: &WorkflowRun, template: &WorkflowTemplate) -> (String, String) {
+    // The task's first criterion is the closest thing the run has to a title
+    // for the work: a task id (`chat:<id>`) says nothing to a reader, and an
+    // empty start says nothing at all. The caller's own `note` is the next
+    // best, and the workflow's title the last resort.
+    let title = run
+        .criteria
+        .first()
+        .map(|criterion| criterion.trim())
+        .filter(|criterion| !criterion.is_empty())
+        .or_else(|| {
+            run.history
+                .first()
+                .and_then(|step| step.note.as_deref())
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+        })
+        .map(|line| line.lines().next().unwrap_or(line).trim().to_string())
+        .map(|line| line.chars().take(120).collect::<String>())
+        .unwrap_or_else(|| format!("{}: {}", template.title, run.task_id));
+    let mut body = String::new();
+    body.push_str(&format!(
+        "Run `{}` walks the `{}` workflow for this task; the engine filed this issue when the \
+         run started, from the criteria the person agreed before the work began.\n",
+        run.id, run.workflow
+    ));
+    if run.criteria.is_empty() {
+        body.push_str("\nNo acceptance criteria were frozen for this task.\n");
+    } else {
+        body.push_str("\n### Acceptance criteria (frozen at the start)\n\n");
+        for criterion in &run.criteria {
+            body.push_str(&format!("- {criterion}\n"));
+        }
+    }
+    body.push_str(&format!(
+        "\nThe pull request this run publishes closes this issue, and the reviewer's verdicts \
+         are posted there as reviews.\n\n_Published by crosspond's engine when the run started \
+         (issue #362); the `{}` template declares `publish-issue` on `{}`._\n",
+        template.id, template.entry
+    ));
     (title, body)
 }
 
@@ -248,4 +317,128 @@ pub fn review_text(
          reviewer's, and this pull request is where the person's forge reads it._\n",
     );
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+
+    use super::*;
+    use crate::workflows::development_template;
+    use zeron_proto::workflow::{PublishStep, WorkflowPublication, WorkflowStep};
+
+    /// A run started with `criteria` and (optionally) a `note`, in `implement`.
+    fn started(criteria: &[&str], note: Option<&str>) -> WorkflowRun {
+        let now = Utc::now();
+        WorkflowRun {
+            id: "workflow-1".into(),
+            task_id: "chat:ada".into(),
+            chat_id: Some("ada".into()),
+            cwd: None,
+            workflow: "development".into(),
+            template: None,
+            stage: "implement".into(),
+            criteria: criteria.iter().map(|c| c.to_string()).collect(),
+            criteria_frozen_at: Some(now),
+            loops: Default::default(),
+            history: vec![WorkflowStep {
+                from: None,
+                to: "implement".into(),
+                edge: None,
+                note: note.map(str::to_string),
+                verdict: None,
+                at: now,
+            }],
+            artifacts: Vec::new(),
+            verdicts: Vec::new(),
+            threads: Vec::new(),
+            fanouts: Vec::new(),
+            publications: Vec::new(),
+            attention: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn issue_row(number: u64) -> WorkflowPublication {
+        WorkflowPublication {
+            step: PublishStep::Issue,
+            stage: "implement".into(),
+            visit: 1,
+            published: true,
+            skipped: false,
+            url: Some(format!("https://github.com/acme/zeron/issues/{number}")),
+            number: Some(number),
+            detail: "filed".into(),
+            by: None,
+            verdict: None,
+            at: Utc::now(),
+        }
+    }
+
+    /// The issue's text is the run's own record (issue #362): the criteria the
+    /// person agreed, in the order they agreed them, titled by the first.
+    #[test]
+    fn the_issue_text_is_the_runs_frozen_criteria() {
+        let run = started(
+            &["the rate limiter drops requests", "the drop is logged"],
+            None,
+        );
+        let (title, body) = issue_text(&run, &development_template());
+        assert_eq!(title, "the rate limiter drops requests");
+        assert!(body.contains("- the rate limiter drops requests"), "{body}");
+        assert!(body.contains("- the drop is logged"), "{body}");
+        assert!(body.contains("workflow-1"), "the run is named: {body}");
+        assert!(body.contains("development"), "{body}");
+        assert!(body.contains("publish-issue"), "{body}");
+    }
+
+    /// A run started with no criteria falls back to the note it was started
+    /// with, and to the workflow's title when it has neither.
+    #[test]
+    fn an_issue_with_no_criteria_takes_its_title_from_the_note() {
+        let run = started(&[], Some("wire the rate limiter"));
+        let (title, body) = issue_text(&run, &development_template());
+        assert_eq!(title, "wire the rate limiter");
+        assert!(
+            body.contains("No acceptance criteria were frozen"),
+            "{body}"
+        );
+
+        let bare = started(&[], None);
+        let (title, _) = issue_text(&bare, &development_template());
+        assert_eq!(title, "Development: chat:ada");
+    }
+
+    /// `publish-pr` closes the run's issue, composed from the ledger row rather
+    /// than from anything the work chat remembered (issue #362) — and writes
+    /// nothing about an issue when the run has none.
+    #[test]
+    fn the_pull_request_closes_the_issue_the_run_filed() {
+        let mut run = started(&["the gate holds"], None);
+        let (_, without) = pull_request_text(&run, &development_template(), "implement");
+        assert!(!without.contains("Closes #"), "{without}");
+
+        run.publications.push(issue_row(9));
+        assert_eq!(run.published_issue_number(), Some(9));
+        let (_, with) = pull_request_text(&run, &development_template(), "implement");
+        assert!(with.starts_with("Closes #9\n"), "{with}");
+        assert!(with.contains("the gate holds"), "{with}");
+    }
+
+    /// A skipped issue row is not a published one: a run with no forge files
+    /// nothing, so its pull request closes nothing.
+    #[test]
+    fn a_skipped_issue_row_links_no_pull_request() {
+        let mut run = started(&["the gate holds"], None);
+        let mut row = issue_row(9);
+        row.published = false;
+        row.skipped = true;
+        row.url = None;
+        row.number = None;
+        run.publications.push(row);
+        assert_eq!(run.published_issue(), None);
+        let (_, body) = pull_request_text(&run, &development_template(), "implement");
+        assert!(!body.contains("Closes #"), "{body}");
+    }
 }
