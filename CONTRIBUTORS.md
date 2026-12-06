@@ -103,6 +103,21 @@ cargo test --locked -p zeron-preview
   fixtures under `tests/`, and temp dirs.
 - A catalog or protocol change often touches both `--lib` tests and
   integration fixtures under `crates/*/tests/`. Run the whole crate.
+- **Build in your own worktree, not in the project's clone.** `target/` is
+  per-checkout: a build in the shared clone (the folder Crosspond cuts
+  worktrees from) locks the targets every other chat building there also
+  wants, and neither run reuses the other's output. Each worktree builds from
+  cold, and that is deliberate — `CARGO_TARGET_DIR` is left alone, so no
+  `~/.cargo`-wide or shared target directory is configured. One target
+  directory across worktrees would save the cold build but serialize every
+  thread on its lock, which is the wait this rule exists to remove. Reading
+  history or diffing branches in the clone costs nothing; `cargo`, `zgx` and
+  `scripts/ci` belong where your change is.
+- **A baseline build is a throwaway worktree.** To see whether a failure is
+  yours, `git worktree add --detach /tmp/base origin/main`, run the named check
+  there, then `git worktree remove --force /tmp/base` — never in the project's
+  clone (which another thread may be building in) and never by moving the tree
+  under review.
 
 ## Code
 

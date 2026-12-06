@@ -738,21 +738,31 @@ impl BotStore {
             // wrong folder. The folder printed is the one the run will really
             // start in — the worktree when the thread has one — because a bot
             // told it stands in the clone `cd`s into the worktree before every
-            // command it runs.
+            // command it runs. It says why the isolation matters, not just that
+            // the edits belong there (issue #391): "do not work in it" read as a
+            // rule about editing, and threads built in the shared clone, where
+            // `target/` is one lock every other thread at once waits on.
             if let Some(project) = workspace {
                 match project.checkout.as_deref() {
                     Some(checkout) => out.push_str(&format!(
                         "\nYou were started in the project {}, in its own checkout `{checkout}` \
-                         (the project's folder is `{clone}`): this is where the work goes. Your \
-                         commands already start there, so there is no need to `cd` into it, and the \
-                         project's own folder is a source — do not work in it.\n",
+                         (the project's folder is `{clone}`): this is where the work goes, and the \
+                         only folder a build or a test run should happen in. Build output lives in \
+                         each checkout's own `target/`, and the project's folder is shared by every \
+                         thread running at once, so a build there waits on another thread's lock and \
+                         both rebuild from cold. Your commands already start there, so there is no \
+                         need to `cd` into it. The project's own folder is a source — read history \
+                         or compare branches there, never build or edit in it — and a baseline you \
+                         must build is a throwaway worktree of its own (`git worktree add --detach \
+                         /tmp/base origin/main`), not that shared folder.\n",
                         project.name,
                         clone = project.path,
                     )),
                     None => out.push_str(&format!(
                         "\nYou were started in the project {} (`{}`): this is that checkout, not \
                          the home, so the work belongs there and its branch is the project's. Your \
-                         commands already start there, so there is no need to `cd` into it.\n",
+                         commands already start there, so there is no need to `cd` into it, and it is \
+                         where a build or test run belongs.\n",
                         project.name, project.path
                     )),
                 }
@@ -959,7 +969,11 @@ when you have nothing else to do: you are woken with it.\n";
 pub fn thread_brief_note() -> &'static str {
     "This is a thread a bot started. Its brief is above; the approach is yours.\n\
      Your harness already starts every command in this thread's working folder: \
-do not `cd` into it before each one, and do not work anywhere else.\n\
+do not `cd` into it before each one, and do not work anywhere else. Builds and \
+test runs belong in that folder too: build output is per-checkout, so a build in \
+a clone another chat shares waits on its lock and leaves this one cold. A \
+baseline you must build comes from a throwaway worktree (`git worktree add \
+--detach /tmp/base origin/main`), never a shared clone.\n\
      Your final reply is your result: it goes back to the bot that started you \
 by itself, quoted, and that bot answers the person from it. So end with what \
 changed or what you found, not with a plan — and do not message the bot to \
@@ -1317,6 +1331,42 @@ mod tests {
         assert!(
             in_worktree.contains("no need to `cd` into it"),
             "{in_worktree}"
+        );
+        // Isolation is stated by what it is for, not only as a rule about
+        // edits (issue #391): builds and test runs belong in the thread's own
+        // checkout, because `target/` is per-checkout and the project's folder
+        // is one shared clone every thread at once would build in.
+        assert!(
+            in_worktree.contains("the only folder a build or a test run should happen in"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("each checkout's own `target/`"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("shared by every thread running at once"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("waits on another thread's lock"),
+            "{in_worktree}"
+        );
+        // Reading there is allowed; building and editing are not, and a
+        // baseline is named as a throwaway worktree rather than the clone.
+        assert!(
+            in_worktree.contains("read history or compare branches there, never build or edit"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("git worktree add --detach /tmp/base origin/main"),
+            "{in_worktree}"
+        );
+        // The same rule reaches a thread whose checkout is the project's own
+        // folder (a non-git project, where there is no worktree to cut).
+        assert!(
+            in_project.contains("where a build or test run belongs"),
+            "{in_project}"
         );
         assert!(
             !in_worktree.contains("your home is your working folder"),

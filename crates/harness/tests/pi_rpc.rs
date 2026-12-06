@@ -367,11 +367,20 @@ async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
             .iter()
             .find(|note| note.contains("working directory"))
             .unwrap_or_else(|| panic!("no working-directory note in {appends:?}"));
-        // Says where commands start and what to do instead …
+        // Says where commands start and what to do instead ...
         assert!(note.contains("already start in this chat's working directory"), "{note}");
         assert!(note.contains("`cd <that same directory> && …`"), "{note}");
-        // … without forbidding a real directory change.
-        assert!(note.contains("genuinely has to work in another directory"), "{note}");
+        // ... without forbidding a real directory change, and says a build
+        // belongs where the shell starts (issue #391).
+        assert!(
+            note.contains("genuinely has to work in another directory"),
+            "{note}"
+        );
+        assert!(
+            note.contains("build or test in the folder the shell starts in"),
+            "{note}"
+        );
+        assert!(note.contains("build output is per-checkout"), "{note}");
     }
 }
 
