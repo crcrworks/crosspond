@@ -205,15 +205,19 @@ local function opens(m: Message): boolean
 	return (m.detail or "") ~= ""
 end
 
--- The thread a row reports on, when there is one to open: a finished result's
+-- The thread a row reports on, when there is one to open: one finished result's
 -- own chat, or a wake that brought exactly one task back. A run of results is
 -- not one thread — its words say how many came back — and a result without a
 -- chat (an older row, a body Crosspond didn't write) has nowhere to go.
 local function finished_thread(m: Message): { chat: string, title: string }?
-	local n = m.notice
 	-- (One report of one thread: a run of them is a history the row keeps, not
-	-- a thread to open — its newest event is not the run.)
-	if n == nil or #events(m) > 1 then
+	-- a thread to open — its newest event is not the run. This is the row's own
+	-- `events` that must be tested, never an event's.)
+	if #events(m) > 1 then
+		return nil
+	end
+	local n = m.notice
+	if n == nil then
 		return nil
 	end
 	if n.kind == "result" then
@@ -289,7 +293,9 @@ local Row = ui.component(function(props: { m: Message, open_thread: ((chat: stri
 		if props.open_thread == nil then
 			return nil
 		end
-		return finished_thread(latest())
+		-- (The row, not its newest event: the run guard reads the row's own
+		-- `events`.)
+		return finished_thread(m)
 	end
 	-- One block per event the run keeps, in the order they happened.
 	local rows = {}

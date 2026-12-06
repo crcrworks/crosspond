@@ -36,3 +36,32 @@ test("Open thread opens the thread in the sidepane, and unfolds nothing", functi
 	expect(app:has('~"No unsafe paths left."')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+-- A run of one thread's results is coalesced into one row (`chat.rs`
+-- `coalesce_backstage`), and that row is a history, not one thread to open:
+-- it keeps Show details and its fold, and no event's chat is opened in its
+-- place. The run guard tests the row's own `events`, never the newest
+-- event's.
+test("a run of a thread's results keeps Show details, not Open thread", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1100, 900)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("notice_ran_twice")
+	app:frames(30)
+	-- (The run's own row: its newest words, its count, and its fold.)
+	expect(app:has('.message-backstage >> ~"The parser audit finished"')).to_be(true)
+	expect(app:has('.message-backstage >> ~"1 more event"')).to_be(true)
+	expect(app:has('.message-backstage >> role:button "Show details"')).to_be(true)
+	expect(app:has('.message-backstage >> role:button "Open thread"')).to_be(false)
+	-- (Unfolded, every event of the run is readable.)
+	expect(app:has('~"First pass clean."')).to_be(false)
+	app:click(".backstage-toggle[1]")
+	app:frames(30)
+	expect(app:has('~"First pass clean."')).to_be(true)
+	expect(app:has('~"No unsafe paths left."')).to_be(true)
+	-- (Nothing was opened in the sidepane: the row is not one thread.)
+	expect(app:state("calls")).never.to_contain("open_lane:s2:subagent:k1")
+	expect(app:state("calls")).never.to_contain("open_lane:s2:subagent:k2")
+	expect(app:error()).to_be(nil)
+end)
