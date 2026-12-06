@@ -2,6 +2,33 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
+/// Every tool call may name its own `timeout_secs`; the transport must outlast
+/// it, or a wait the schema accepts is killed by the bridge instead (issue
+/// #390). The bound follows the call, with a grace for the reply; 660 s stays
+/// the fallback for a call that names no timeout.
+export const TOOL_CALL_FALLBACK_MS = 660_000;
+export const TOOL_CALL_GRACE_MS = 30_000;
+
+export function toolCallBound(params) {
+  // A batched tool carries one timeout per request, so the longest of them is
+  // the one the bridge has to outlast.
+  const args = params?.arguments;
+  const requests = Array.isArray(args?.requests) ? args.requests : [];
+  const named = [args?.timeout_secs, ...requests.map(request => request?.timeout_secs)]
+    .map(Number)
+    .filter(secs => Number.isFinite(secs) && secs > 0);
+  if (!named.length) return TOOL_CALL_FALLBACK_MS;
+  return Math.max(...named) * 1000 + TOOL_CALL_GRACE_MS;
+}
+
+/// What a bot reads when the bridge gives up: the bound it waited, and that the
+/// chat may still be working, so its next call is a look rather than a retry.
+export function toolCallTimeoutMessage(params, bound) {
+  const name = params?.name ? `\`${params.name}\`` : "the tool";
+  return `Zeron MCP ${name} did not answer within ${Math.round(bound / 1000)} s, so the bridge gave up ` +
+    "waiting for it. The chat may still be working: call get_chat before waiting again.";
+}
+
 export default function (pi) {
   const config = JSON.parse(process.env.ZERON_PI_MCP);
   let child, lines, nextId = 0;
@@ -30,11 +57,15 @@ export default function (pi) {
         cleanup();
         reject(new Error("Zeron MCP request cancelled"));
       };
-      // wait_for_turn can legitimately wait several minutes.
+      const bound = method === "tools/call" ? toolCallBound(params) : 15_000;
       const timer = setTimeout(() => {
         cleanup();
-        reject(new Error(`Zeron MCP ${method} timed out`));
-      }, method === "tools/call" ? 660_000 : 15_000);
+        reject(
+          method === "tools/call"
+            ? new Error(toolCallTimeoutMessage(params, bound))
+            : new Error(`Zeron MCP ${method} timed out`),
+        );
+      }, bound);
       pending.set(id, {
         resolve: value => { cleanup(); resolve(value); },
         reject: error => { cleanup(); reject(error); },
