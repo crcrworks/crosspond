@@ -1276,7 +1276,12 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         .expect("implementer listed");
     assert_eq!(
         implementer,
-        json!({ "role": "implementer", "subbotId": "ada-impl", "templates": ["development"] }),
+        json!({
+            "role": "implementer",
+            "subbotId": "ada-impl",
+            "model": null,
+            "templates": ["development"],
+        }),
         "{bound}"
     );
 
@@ -1511,6 +1516,190 @@ async fn one_role_has_one_answer_whichever_workflow_asks() {
             .unwrap()
             .iter()
             .all(|binding| binding.role != "composer")
+    );
+    rig.core.shutdown().await;
+}
+
+/// One bot's override of a workflow role (issue #387): the same role, one scope
+/// narrower, so Ada's `implementer` runs another model while Bob's keeps the
+/// account's — no template copy, no second role name — and the listing says in
+/// one line which layer answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada = rig.bot("ada", "Ada").await;
+    let _bob = rig.bot("bob", "Bob").await;
+    rig.create_subbot(json!({
+        "subbotId": "shared-impl",
+        "name": "implementer",
+        "scope": "shared",
+        "memory": "off",
+    }))
+    .await
+    .expect("createSubbot");
+
+    // The account's answer: one subbot, and a model every bot inherits.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "implementer",
+            "subbot": "implementer",
+            "model": { "harness": "mock", "model": "mock-1" },
+        }),
+    )
+    .await
+    .expect("the account's binding");
+
+    // Ada's own: another model, and nobody else's implementer moves.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "implementer",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-narrow" },
+        }),
+    )
+    .await
+    .expect("Ada's override");
+
+    // Ada's view: the account's identity, her own model, and the one line a
+    // person reads — `implementer: bot override → mock/mock-narrow`.
+    let ada = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("Ada's roles");
+    let row = ada["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "implementer")
+        .cloned()
+        .expect("implementer listed");
+    assert_eq!(row["subbotId"], "shared-impl", "{ada}");
+    assert_eq!(row["model"]["model"], "mock-1", "{ada}");
+    assert_eq!(row["overrideModel"]["model"], "mock-narrow", "{ada}");
+    assert!(row["overrideSubbotId"].is_null(), "a model-only override: {ada}");
+    assert_eq!(row["resolved"]["layer"], "bot override", "{ada}");
+    assert_eq!(row["resolved"]["model"], "mock-narrow", "{ada}");
+    assert_eq!(row["resolved"]["subbotId"], "shared-impl", "{ada}");
+    assert_eq!(
+        row["resolved"]["explanation"],
+        "implementer: bot override → mock/mock-narrow",
+        "{ada}"
+    );
+
+    // Bob's view: the account's answer, untouched.
+    let bob = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "bob" }))
+        .await
+        .expect("Bob's roles");
+    let row = bob["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "implementer")
+        .cloned()
+        .expect("implementer listed");
+    assert!(row["overrideModel"].is_null(), "Bob inherits: {bob}");
+    assert_eq!(row["resolved"]["layer"], "account default", "{bob}");
+    assert_eq!(row["resolved"]["model"], "mock-1", "{bob}");
+
+    // The run follows the same chain: Ada's work thread is on her model and the
+    // account's subbot.
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Sort the pond",
+                "brief": "sort the pond",
+                "workflow": "development",
+                "criteria": ["the pond is sorted"],
+            }),
+        )
+        .await
+        .expect("startTask for Ada");
+    assert_eq!(started["thread"]["model"], "mock-narrow", "{started}");
+    assert_eq!(started["thread"]["subbotId"], "shared-impl", "{started}");
+    let bobs = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "bob",
+                "title": "Sort the reeds",
+                "brief": "sort the reeds",
+                "workflow": "development",
+                "criteria": ["the reeds are sorted"],
+            }),
+        )
+        .await
+        .expect("startTask for Bob");
+    assert_eq!(bobs["thread"]["model"], "mock-1", "{bobs}");
+
+    // Clearing Ada's model hands the role back to the account's answer, and
+    // keeps the identity the account bound.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "bot": "ada", "clearModel": true }),
+    )
+    .await
+    .expect("clear Ada's override");
+    let ada = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("Ada's roles again");
+    let row = ada["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "implementer")
+        .cloned()
+        .expect("implementer listed");
+    assert_eq!(row["resolved"]["layer"], "account default", "{ada}");
+    assert_eq!(row["resolved"]["model"], "mock-1", "{ada}");
+    rig.core.shutdown().await;
+}
+
+/// A role no layer names a model for runs the bot's **thread model** — the
+/// setting a person reads as "Threads" — which is what every role ran before
+/// bindings existed (issue #387). The layer is said, not guessed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_with_no_model_anywhere_runs_the_bots_thread_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada = rig.bot("ada", "Ada").await;
+    // The bot's own thread model: the `worker`'s configuration, configured the
+    // way the pane's Thread row writes it.
+    let rows = rig.core.workspace.read_subbots().unwrap();
+    let bot = rig.core.workspace.bot("ada").unwrap().expect("Ada");
+    let mut worker = zeron_engine::subbots::worker(&rows, &bot);
+    worker.model = zeron_proto::SubbotModel {
+        inherit_parent: false,
+        binding: Some(zeron_proto::BotBinding {
+            harness: zeron_proto::HarnessId::Mock,
+            model: Some("mock-thread".into()),
+            reasoning: None,
+        }),
+    };
+    rig.core.workspace.upsert_subbot(&worker).unwrap();
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("Ada's roles");
+    let row = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "implementer")
+        .cloned()
+        .expect("implementer listed");
+    assert_eq!(row["resolved"]["layer"], "thread model", "{listed}");
+    assert_eq!(row["resolved"]["model"], "mock-thread", "{listed}");
+    assert_eq!(
+        row["resolved"]["explanation"],
+        "implementer: thread model → mock/mock-thread",
+        "{listed}"
     );
     rig.core.shutdown().await;
 }

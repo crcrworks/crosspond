@@ -813,30 +813,35 @@ impl EngineRpc {
                 RpcError::Failed(format!("chat {parent_chat_id} is gone: no work to review"))
             })?;
         let bot = self.review_bot(run)?;
-        // Who reviews (ADR 0046 §5, issues #241, #310 and #365): the subbot the
-        // caller named, else the one the account binds to the `reviewer` role —
-        // Settings → Bots — else the bot's `worker`.
-        let role_subbot = if subbot.is_none() {
-            let rows = self
-                .workspace
-                .read_subbots()
-                .map_err(|error| RpcError::Failed(error.to_string()))?;
-            let bindings = self
-                .workspace
-                .read_role_bindings()
-                .map_err(|error| RpcError::Failed(error.to_string()))?;
-            crate::subbots::role(&rows, &bindings, &bot, REVIEWER_ROLE)
-                .map_err(|error| RpcError::Failed(error.to_string()))?
-                .map(|subbot| subbot.id)
-        } else {
-            None
-        };
-        let subbot = self.resolve_subbot(&bot, subbot.or(role_subbot.as_deref()))?;
-        // Resolved through the device's shared bot default when it pins no
-        // model, so the review chat's row says what its turns run (issue #85).
+        // Who reviews, and what it runs: through the one chain (issue #387) —
+        // this bot's override → the account's default → the bot's thread model,
+        // with the acting subbot on its own axis. A caller that names the subbot
+        // keeps it, and its own model configuration decides.
         let default = self.bot_default_binding();
-        let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let (subbot, binding) = match subbot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(named) => {
+                let subbot = self.resolve_subbot(&bot, Some(named))?;
+                let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                (subbot, binding)
+            }
+            None => {
+                let rows = self
+                    .workspace
+                    .read_subbots()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let bindings = self
+                    .workspace
+                    .read_role_bindings()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let resolved =
+                    crate::subbots::resolve_role(&rows, &bindings, &bot, REVIEWER_ROLE, default.as_ref())
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                tracing::info!(run = %run.id, note = %resolved.explanation(REVIEWER_ROLE),
+                    "the review role resolved");
+                (resolved.subbot, resolved.binding)
+            }
+        };
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
         // binding, the run's own checkout (a review reads the work where it was

@@ -55,7 +55,7 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
-pub use role_bindings::KIND_ROLE_BINDINGS;
+pub use role_bindings::{KIND_ROLE_BINDINGS, role_binding_id};
 mod repository_looks;
 mod role_bindings;
 mod row_cache;

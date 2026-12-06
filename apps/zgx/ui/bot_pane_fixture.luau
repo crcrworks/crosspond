@@ -329,6 +329,93 @@ subbots.seed(({
 	},
 }) :: any)
 
+-- Ada's workflow roles (issue #387), as `ListRoleBindings {bot: "Ada"}`
+-- answers: the account's answers with the model each resolves to in the one
+-- line a person reads, and one role Ada overrode. `implementer` inherits the
+-- overall setting (the account's model, Fable 5.1), `reviewer` is Ada's own
+-- (Plan), so the pane shows both and only the second says it is an override.
+local ROLES: any = {
+	{
+		role = "implementer",
+		subbotId = "s10",
+		model = { harness = "claude-code", model = "fusion" },
+		templates = { "development" },
+		botId = "Ada",
+		overrideSubbotId = nil,
+		overrideModel = nil,
+		resolved = {
+			layer = "account default",
+			subbotId = "s10",
+			harness = "claude-code",
+			model = "fusion",
+			explanation = "implementer: account default → claude-code/fusion",
+		},
+	},
+	{
+		role = "reviewer",
+		subbotId = "s11",
+		model = nil,
+		templates = { "development" },
+		botId = "Ada",
+		overrideSubbotId = nil,
+		overrideModel = { harness = "claude-code", model = "sonnet-5" },
+		resolved = {
+			layer = "bot override",
+			subbotId = "s11",
+			harness = "claude-code",
+			model = "sonnet-5",
+			explanation = "reviewer: bot override → claude-code/sonnet-5",
+		},
+	},
+}
+subbots.bot_roles_request = function(bot: string): any
+	if bot == "Ada" then
+		return answer({ roles = ROLES })
+	end
+	return answer({ roles = {} })
+end
+-- A role's write (`SetRoleBinding` with a bot): noted as what it said —
+-- `role:<bot>:<role>:<field>=<value>` — and landed on the rows the pane reads,
+-- so an override cleared shows the account's answer again rather than the
+-- value the card last showed.
+local function write_role(arg: any)
+	if type(arg) ~= "table" then
+		return
+	end
+	local said = {}
+	for _, field in { "role", "bot", "subbot", "harness", "model", "clearSubbot", "clearModel" } do
+		if arg[field] ~= nil then
+			table.insert(said, `{field}={arg[field]}`)
+		end
+	end
+	note(`role:{table.concat(said, ":")}`)
+	for _, row in ROLES do
+		if row.role == arg.role then
+			if arg.clearModel == "true" then
+				row.overrideModel = nil
+				row.resolved = {
+					layer = "account default",
+					subbotId = row.subbotId,
+					harness = "claude-code",
+					model = "fusion",
+					explanation = `{row.role}: account default → claude-code/fusion`,
+				}
+			elseif arg.harness ~= nil then
+				row.overrideModel = { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+				row.resolved = {
+					layer = "bot override",
+					subbotId = row.subbotId,
+					harness = arg.harness,
+					model = arg.model,
+					explanation = `{row.role}: bot override → {arg.harness}/{arg.model}`,
+				}
+			end
+		end
+	end
+end
+ui.actions {
+	["roles.set"] = write_role,
+}
 -- A project renamed (or moved) in the app's own list — Settings → Devices →
 -- Projects edits the same row the pane reads (issue #305): a link row names the
 -- project as the list holds it now, not as it read when the row was built.

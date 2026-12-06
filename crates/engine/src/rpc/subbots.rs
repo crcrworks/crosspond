@@ -562,57 +562,89 @@ impl EngineRpc {
 
     /// `SetSubbotDone {subbotId, done}` → the subbot row: retire it (or bring it
     /// back). Kept as reference, never deleted; the `worker` cannot be retired.
-    /// `SetRoleBinding {role, subbot?}` → `{roles}`: which subbot fills one
-    /// workflow role for the whole account (ADR 0046 §5, issues #241, #310 and
-    /// #365).
+    /// `SetRoleBinding {role, subbot?, model?, bot?, clearSubbot?, clearModel?}`
+    /// → `{roles}`: who fills one workflow role, and what it runs — for the
+    /// account, or for one bot on top of it (ADR 0046 §5, issues #241, #310,
+    /// #365 and #387).
     ///
-    /// A role is the same job whichever bot's workflow runs it, so the binding
-    /// lives once, in Settings → Bots, rather than on each bot's row. `subbot`
-    /// names the one that fills it — by id, id prefix or name, refused by name
-    /// when no bot may run it; naming nothing (or a bot's `worker`) clears the
-    /// role, and an unbound role falls back to each acting bot's own `worker`.
-    /// There is no per-template level any more: a template declares its roles
-    /// and the account answers each one once.
-    pub(super) fn set_role_binding(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    /// `bot` names the bot an override is for; omitted, the write is the
+    /// account's, which every bot inherits. `subbot` names the one that fills
+    /// it — by id, id prefix or name, refused by name when no bot may run it;
+    /// `model` is a whole `BotBinding` the role runs in that scope, so a bot
+    /// can put its `implementer` on another model without naming a subbot.
+    /// `clearSubbot` / `clearModel` take one fact away without touching the
+    /// other, and an unset role inherits the layer below: the bot's thread
+    /// model, and the bot's own `worker` for the identity.
+    ///
+    /// The legacy shape (`subbot` omitted, nothing else named) still means what
+    /// it did before this scope existed: the account's role loses its subbot.
+    pub(super) async fn set_role_binding(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
             role: String,
             #[serde(default)]
             subbot: Option<String>,
+            #[serde(default)]
+            model: Option<zeron_proto::BotBinding>,
+            #[serde(default)]
+            bot: Option<String>,
+            #[serde(default)]
+            clear_subbot: bool,
+            #[serde(default)]
+            clear_model: bool,
         }
         let p: Params = super::parse_params(params)?;
         let role = zeron_proto::RoleBinding::clean_role(&p.role).map_err(RpcError::BadParams)?;
+        let scope = p
+            .bot
+            .as_deref()
+            .map(str::trim)
+            .filter(|bot| !bot.is_empty())
+            .map(|named| {
+                self.workspace
+                    .bot(named)
+                    .map_err(failed)?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {named}")))
+            })
+            .transpose()?
+            .map(|bot| bot.id.clone());
         let named = p
             .subbot
             .as_deref()
             .map(str::trim)
             .filter(|named| !named.is_empty());
-        // The subbot is resolved against a bot it may act for: its owner, or —
-        // for a shared one — the first live bot, because a shared subbot
-        // answers for every bot and a worker belongs to the one bot that named
-        // it. A shared subbot that no bot may run is still bindable: every bot
-        // clamps it to its own capability at run time.
+        // The subbot is resolved against a bot it may act for: its owner, the
+        // bot the override is for, or — for a shared one — the first live bot,
+        // because a shared subbot answers for every bot and a worker belongs to
+        // the one bot that named it. A shared subbot that no bot may run is
+        // still bindable: every bot clamps it to its own capability at run time.
         let subbot = match named {
             Some(named) => {
                 let rows = self.subbot_rows()?;
                 let bots = self.workspace.read_bots().map_err(failed)?;
                 let candidate = rows
-            .iter()
+                    .iter()
                     .find(|row| row.id == named || row.name.trim() == named)
                     .or_else(|| {
-                        let prefix: Vec<&Subbot> = rows
-                            .iter()
-                            .filter(|row| row.id.starts_with(named))
-            .collect();
+                        let prefix: Vec<&Subbot> =
+                            rows.iter().filter(|row| row.id.starts_with(named)).collect();
                         match prefix.as_slice() {
                             [one] => Some(*one),
                             _ => None,
-        }
-        });
-                let owner = candidate
-                    .and_then(|row| row.owner_bot_id.as_deref())
-                    .and_then(|owner| bots.iter().find(|bot| bot.id == owner))
+                        }
+                    });
+                let owner = scope
+                    .as_deref()
+                    .and_then(|id| bots.iter().find(|bot| bot.id == id))
+                    .or_else(|| {
+                        candidate
+                            .and_then(|row| row.owner_bot_id.as_deref())
+                            .and_then(|owner| bots.iter().find(|bot| bot.id == owner))
+                    })
                     .or_else(|| bots.first());
                 let Some(owner) = owner else {
                     return Err(RpcError::Failed(
@@ -627,30 +659,89 @@ impl EngineRpc {
         // The worker is the fallback, not a binding of its own: naming one is
         // the person saying "nobody in particular", which is the unbound role.
         let subbot = subbot.filter(|subbot| !subbot.is_worker());
+        if let Some(model) = p.model.as_ref() {
+            self.check_binding(model).await?;
+        }
+        // Whether the identity is written, and how: a named subbot sets it, an
+        // explicit clear takes it away, and naming neither keeps it — except in
+        // the legacy call, which meant "the account's role, unbound".
+        let write_subbot: Option<Option<&str>> = match (subbot.as_ref(), p.clear_subbot) {
+            (Some(subbot), _) => Some(Some(subbot.id.as_str())),
+            (None, true) => Some(None),
+            (None, false) => {
+                if p.model.is_none() && !p.clear_model && scope.is_none() {
+                    Some(None)
+                } else {
+                    None
+                }
+            }
+        };
+        let write_model: Option<Option<&zeron_proto::BotBinding>> = match (p.model.as_ref(), p.clear_model) {
+            (Some(model), _) => Some(Some(model)),
+            (None, true) => Some(None),
+            (None, false) => None,
+        };
         self.workspace
-            .set_role_binding(&role, subbot.as_ref().map(|subbot| subbot.id.as_str()))
+            .write_role_binding(scope.as_deref(), &role, write_subbot, write_model)
             .map_err(failed)?;
-        tracing::info!(%role, subbot = subbot.as_ref().map(|s| s.id.as_str()).unwrap_or("worker"),
-            "a workflow role binding was set");
-        RpcReply::value(&serde_json::json!({ "roles": self.role_binding_views() }))
+        tracing::info!(
+            %role,
+            bot = scope.as_deref().unwrap_or("every bot"),
+            subbot = subbot.as_ref().map(|s| s.id.as_str()).unwrap_or("-"),
+            model = p.model.as_ref().and_then(|m| m.model.as_deref()).unwrap_or("-"),
+            "a workflow role binding was set"
+        );
+        RpcReply::value(&serde_json::json!({ "roles": self.role_binding_views(scope.as_deref()) }))
     }
 
-    /// `ListRoleBindings {}` → `{roles}`: every role the account's workflow
-    /// templates name, with the subbot bound to it (if any) and the templates
-    /// that ask for it — plus any role bound here that no template names any
-    /// more, kept so it can be cleared (ADR 0046 §5, issue #365).
+    /// `ListRoleBindings {bot?}` → `{roles}`: every role the account's workflow
+    /// templates name, the subbot bound to it and the templates that ask for it
+    /// — plus any role bound here that no template names any more, kept so it can
+    /// be cleared (ADR 0046 §5, issues #365 and #387).
+    ///
+    /// `bot` names whose view this is: the account's answers as `subbotId` and
+    /// `model`, that bot's override as `overrideSubbotId` and `overrideModel`,
+    /// and `resolved` — the one line a person (and the run) reads: which layer
+    /// answered and the model it runs. Without `bot` the listing is the account's
+    /// own, with `resolved` absent.
     ///
     /// The templates are read from the bots on this device's home folders, so a
     /// workflow a bot wrote is as much an answer as the bundled one. A role no
     /// template names any more still lists, saying so, which is the only way a
     /// leftover binding can be found and cleared.
-    pub(super) fn list_role_bindings(&self) -> Result<RpcReply, RpcError> {
-        RpcReply::value(&serde_json::json!({ "roles": self.role_binding_views() }))
+    pub(super) fn list_role_bindings(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        // A bot's view is that bot's: an unknown one is refused by name rather
+        // than answered as the account's (which would read as "it overrides
+        // nothing" about a bot nobody has).
+        let scope = p
+            .bot
+            .as_deref()
+            .map(str::trim)
+            .filter(|bot| !bot.is_empty())
+            .map(|named| {
+                self.workspace
+                    .bot(named)
+                    .map_err(failed)?
+                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {named}")))
+            })
+            .transpose()?
+            .map(|bot| bot.id);
+        RpcReply::value(&serde_json::json!({ "roles": self.role_binding_views(scope.as_deref()) }))
     }
 
-    /// Every role the account's templates name, by the subbot bound to it and
-    /// the templates asking for it — and the leftover bindings after them.
-    fn role_binding_views(&self) -> Vec<serde_json::Value> {
+    /// Every role the templates name, with the account's answer, this bot's
+    /// override and the resolved model — and the leftover bindings after them.
+    fn role_binding_views(&self, bot_id: Option<&str>) -> Vec<serde_json::Value> {
         use std::collections::BTreeMap;
         let bindings = self.workspace.read_role_bindings().unwrap_or_default();
         // The role name as a template spelled it, and the templates that ask
@@ -677,36 +768,93 @@ impl EngineRpc {
                         .any(|seen| seen.eq_ignore_ascii_case(&entry.template.id))
                     {
                         templates.push(entry.template.id.clone());
+                    }
                 }
             }
         }
-        }
-        let mut out: Vec<serde_json::Value> = Vec::new();
+        // The role names to answer: every one the templates ask for, then any
+        // this bot or the account has a row for that no template names now.
+        let scope_bot = bot_id.and_then(|id| bots.iter().find(|bot| bot.id == id));
         let mut seen: Vec<String> = Vec::new();
+        let mut out: Vec<serde_json::Value> = Vec::new();
         for (key, (role, templates)) in &named {
             seen.push(key.clone());
-            let bound = bindings
-            .iter()
-                .find(|binding| binding.answers(role))
-                .map(|binding| binding.subbot_id.as_str());
-            out.push(serde_json::json!({
-                "role": role,
-                "subbotId": bound,
-                "templates": templates,
-            }));
+            out.push(self.role_binding_view(role, templates, bot_id, scope_bot, &bindings));
         }
         for binding in &bindings {
-            if seen
-                .iter()
-                .any(|key| key.eq_ignore_ascii_case(&binding.role))
+            let in_scope = match (bot_id, binding.bot_id.as_deref()) {
+                (Some(id), Some(owner)) => owner.eq_ignore_ascii_case(id),
+                (Some(_), None) | (None, None) => true,
+                (None, Some(_)) => false,
+            };
+            if !in_scope
+                || seen
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(&binding.role))
             {
                 continue;
             }
-            out.push(serde_json::json!({
-                "role": binding.role,
-                "subbotId": binding.subbot_id,
-                "templates": Vec::<String>::new(),
-            }));
+            seen.push(binding.role.to_lowercase());
+            out.push(self.role_binding_view(&binding.role, &[], bot_id, scope_bot, &bindings));
+        }
+        out
+    }
+
+    /// One role's row for a listing: the account's answer, `bot_id`'s override,
+    /// and — when a bot asked — what a run of it actually uses.
+    fn role_binding_view(
+        &self,
+        role: &str,
+        templates: &[String],
+        bot_id: Option<&str>,
+        scope_bot: Option<&zeron_proto::Bot>,
+        bindings: &[zeron_proto::RoleBinding],
+    ) -> serde_json::Value {
+        let account = bindings
+            .iter()
+            .find(|binding| binding.bot_id.is_none() && binding.answers(role));
+        let over = bot_id.and_then(|id| {
+            bindings
+                .iter()
+                .find(|binding| binding.overrides(id) && binding.answers(role))
+        });
+        let mut out = serde_json::json!({
+            "role": role,
+            "templates": templates,
+            "subbotId": account
+                .map(|binding| binding.subbot_id.as_str())
+                .filter(|id| !id.is_empty()),
+            "model": account.and_then(|binding| binding.model.clone()),
+        });
+        if let Some(bot_id) = bot_id {
+            out["botId"] = serde_json::json!(bot_id);
+            out["overrideSubbotId"] = serde_json::json!(
+                over.map(|binding| binding.subbot_id.as_str())
+                    .filter(|id| !id.is_empty())
+            );
+            out["overrideModel"] = serde_json::json!(over.and_then(|binding| binding.model.clone()));
+        }
+        if let Some(bot) = scope_bot {
+            let rows = self.workspace.read_subbots().unwrap_or_default();
+            let default = self.bot_default_binding();
+            match subs::resolve_role(&rows, bindings, bot, role, default.as_ref()) {
+                Ok(resolved) => {
+                    out["resolved"] = serde_json::json!({
+                        "layer": resolved.layer,
+                        "subbotId": resolved.subbot.id,
+                        "harness": resolved.binding.harness,
+                        "model": resolved.binding.model,
+                        "reasoning": resolved.binding.reasoning,
+                        "explanation": resolved.explanation(role),
+                    });
+                }
+                Err(error) => {
+                    // A role bound to something this bot cannot run is said in
+                    // the row rather than failing the whole listing: the person
+                    // is looking at the page that fixes it.
+                    out["resolvedError"] = serde_json::json!(error.to_string());
+                }
+            }
         }
         out
     }

@@ -271,31 +271,42 @@ pub mod methods {
     /// finish; nothing new starts under it. The `worker` cannot be done: it is
     /// what a thread that names nothing runs.
     pub const SET_SUBBOT_DONE: &str = "SetSubbotDone";
-    /// `SetRoleBinding {role, subbot?}` → `{roles}`: which subbot fills one
-    /// workflow role for the whole account (`implementer`, `reviewer`, …),
-    /// ADR 0046 §5 and issues #241, #310 and #365.
+    /// `SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}`
+    /// → `{roles}`: who fills one workflow role and what it runs — the account's
+    /// answer, or one bot's override of it (`implementer`, `reviewer`, …). ADR
+    /// 0046 §5 and issues #241, #310, #365 and #387.
     ///
-    /// The binding is the account's, not one bot's: a role is the same job
-    /// whichever bot's workflow runs it, so a person says which subbot answers
-    /// for `reviewer` once, in Settings → Bots, and every bot's workflow runs
-    /// it. The template never names a subbot, and there is no per-template
-    /// level any more (issue #365): a template declares its roles and the
-    /// account answers each one once. A role nobody bound runs the acting
-    /// bot's own `worker`, which is exactly what every role did before
-    /// bindings existed. `subbot` is resolved as a run resolves one (id, id
-    /// prefix or name) and refused by name when no bot may run it, rather than
-    /// quietly leaving the role unassigned; naming nothing, or a bot's own
-    /// `worker`, clears the role.
+    /// The role is a job, not a bot's: without `bot` the write is the account's,
+    /// which every bot inherits, and with `bot` it is that bot's override — so
+    /// one bot's `implementer` can run another model without touching any other
+    /// bot. Who acts (`subbot`, resolved as a run resolves one: id, id prefix or
+    /// name, refused by name when no bot may run it) and what it runs (`model`, a
+    /// whole `{harness, model?, reasoning?}`) are separate facts: name either or
+    /// both, and `clearSubbot` / `clearModel` take one away without touching the
+    /// other. A role with no model of its own runs the bot's **thread model**
+    /// (what a thread that names no role runs), and a role with no subbot runs
+    /// the acting bot's `worker` — which is what every role did before bindings
+    /// existed.
     ///
-    /// The same gate as the subbot surface: the person's app, or the settings
-    /// bot's own conversation.
+    /// The template never names a subbot or a model, and there is no per-template
+    /// level (issue #365). The same gate as the subbot surface: the person's app,
+    /// or the settings bot's own conversation.
     pub const SET_ROLE_BINDING: &str = "SetRoleBinding";
-    /// `ListRoleBindings {}` → `{roles}`: every role the account's workflow
-    /// templates name, each with the subbot bound to it (`subbotId`, absent
-    /// when unbound) and the templates that ask for it (`templates`), plus any
-    /// role bound here that no template names any more (its `templates` empty),
-    /// kept so it can be cleared (ADR 0046 §5, issue #365). Read-only, and
-    /// answered without a bot: the bindings are the account's.
+    /// `ListRoleBindings {bot?}` → `{roles}`: every role the account's workflow
+    /// templates name, each with the subbot bound to it (`subbotId`, absent when
+    /// unbound), the model it runs (`model`, absent when it inherits), and the
+    /// templates that ask for it (`templates`), plus any role bound here that no
+    /// template names any more (its `templates` empty), kept so it can be
+    /// cleared.
+    ///
+    /// With `bot`, the listing is that bot's view (issues #387): `overrideSubbotId`
+    /// and `overrideModel` are its own answers (absent when it inherits), and
+    /// `resolved` is what a run of it will actually use — `{layer, subbotId,
+    /// harness, model, reasoning, explanation}`, where `explanation` is the one
+    /// line a person reads (`implementer: bot override → mock/ada-model`) and
+    /// `layer` is `bot override` | `account default` | `thread model` |
+    /// `its subbot`. A role bound to a subbot that bot cannot run answers
+    /// `resolvedError` instead of failing the whole listing.
     pub const LIST_ROLE_BINDINGS: &str = "ListRoleBindings";
     /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
     /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),

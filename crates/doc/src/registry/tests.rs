@@ -3603,6 +3603,8 @@ fn role_bindings_are_the_accounts_and_travel() {
         vec![zeron_proto::RoleBinding {
             role: "reviewer".into(),
             subbot_id: "ada-reviewer".into(),
+            bot_id: None,
+            model: None,
         }]
     );
 
@@ -3633,6 +3635,70 @@ fn role_bindings_are_the_accounts_and_travel() {
     assert_eq!(viewer.role_bindings().len(), 1);
 }
 
+/// A bot's own override of one workflow role (issue #387): it is the same role
+/// key, one scope narrower, so the bot's implementer can run another model
+/// while every other bot keeps the account's answer — and the two facts of a
+/// row (who acts, what it runs) are written and cleared apart.
+#[test]
+fn a_bot_overrides_one_role_without_touching_another_bot() {
+    let mut host = RegistryDoc::new("host");
+    let account_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("account-model".into()),
+        reasoning: None,
+    };
+    let ada_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("ada-model".into()),
+        reasoning: None,
+    };
+    host.write_role_binding(
+        None,
+        "implementer",
+        Some(Some("shared-impl")),
+        Some(Some(&account_model)),
+    )
+    .unwrap();
+    host.write_role_binding(
+        Some("ada"),
+        "implementer",
+        None,
+        Some(Some(&ada_model)),
+    )
+    .unwrap();
+
+    // The account's row and Ada's are two rows of one role, each in its scope.
+    assert_eq!(host.account_role_binding("implementer").unwrap().subbot_id, "shared-impl");
+    assert_eq!(
+        host.account_role_binding("implementer").unwrap().model.as_ref().unwrap().model.as_deref(),
+        Some("account-model")
+    );
+    let over = host.bot_role_binding("ada", "implementer").unwrap();
+    assert_eq!(over.model.as_ref().unwrap().model.as_deref(), Some("ada-model"));
+    assert!(over.subbot_id.is_empty(), "a model-only override names no subbot");
+    assert!(host.bot_role_binding("bob", "implementer").is_none());
+    // The id is `(bot, role)`, lower-cased, so case variants land on one row.
+    assert_eq!(crate::registry::role_binding_id(Some("Ada"), " Implementer "), "ada/implementer");
+    assert_eq!(crate::registry::role_binding_id(None, "Implementer"), "implementer");
+
+    // Clearing the model hands the role back to the layer below and keeps the
+    // bot's identity; clearing the identity leaves the account's to answer.
+    host.set_role_model(Some("ada"), "implementer", None).unwrap();
+    assert!(host.bot_role_binding("ada", "implementer").is_none());
+    assert_eq!(
+        host.account_role_binding("implementer").unwrap().model.as_ref().unwrap().model.as_deref(),
+        Some("account-model")
+    );
+    host.write_role_binding(Some("ada"), "implementer", Some(Some("ada-impl")), None)
+        .unwrap();
+    assert_eq!(host.bot_role_binding("ada", "implementer").unwrap().subbot_id, "ada-impl");
+    assert!(host.bot_role_binding("ada", "implementer").unwrap().model.is_none());
+    // A clear of a row nobody wrote is not a write.
+    let before = host.role_bindings().len();
+    host.set_role_model(Some("bob"), "reviewer", None).unwrap();
+    assert_eq!(host.role_bindings().len(), before);
+}
+
 /// A workspace saved before issue #365 kept role bindings on each bot's row,
 /// with an optional template on top of a bot-wide fallback. Opening it lifts
 /// the bot-wide answers into the account's list, once, in bot order, and drops
@@ -3657,6 +3723,8 @@ fn saved_per_bot_role_bindings_are_lifted_once() {
         vec![zeron_proto::RoleBinding {
             role: "reviewer".into(),
             subbot_id: "ada-reviewer".into(),
+            bot_id: None,
+            model: None,
         }],
         "the bot-wide answer is lifted; the per-template one has no level to land on"
     );
@@ -3733,6 +3801,8 @@ fn a_binding_answers_for_its_role_and_nothing_else() {
     let reviewer = RoleBinding {
         role: "reviewer".into(),
         subbot_id: "critic".into(),
+        bot_id: None,
+        model: None,
     };
     assert!(reviewer.answers("  reviewer "));
     assert!(reviewer.answers(" REVIEWER "));

@@ -28,9 +28,13 @@
 --                                in for it)
 --   subbots.load_roles()          read it (the page's first look, and after a
 --                                write)
---   subbots.set_role(role, subbot?)  a promise of the account's listing (naming
---                                nobody clears the role: every bot's worker
---                                answers)
+--   subbots.set_role(role, write?)   a promise of the account's listing: who
+--                                fills the role and/or what it runs (naming
+--                                nobody clears it: every bot's worker answers)
+--   subbots.bot_roles(bot)        one bot's role rows — the account's answers,
+--                                that bot's overrides and each `resolved`
+--                                (`{layer, model, explanation, …}`), read
+--                                through `ListRoleBindings {bot}` (issue #387)
 --   subbots.pickable()           the subbots a role may pick: every bot's own
 --                                and the shared ones, retired ones left out
 --   subbots.create/configure/done  a promise of the row written
@@ -84,10 +88,34 @@ M.now = ui.shared("subbots.registry", { state = "looking", rows = {} } :: Now)
 -- (`subbotId` absent when unbound) and the templates that ask for it — plus a
 -- binding whose workflow went away, so it can be cleared. One answer per role,
 -- which every bot's workflows run; an unbound role runs each bot's `worker`.
+-- A model a role runs, in the engine's `BotBinding` shape (nil where the layer
+-- names none: the layer below answers).
+export type RoleModel = { harness: string, model: string?, reasoning: string? }
+
+-- What a run of one role actually uses, and why (issue #387): the layer's name
+-- (`bot override` / `account default` / `thread model` / `its subbot`), the
+-- identity and model it resolved to, and the one line a person reads.
+export type RoleResolved = {
+	layer: string,
+	subbot: string?,
+	harness: string?,
+	model: string?,
+	reasoning: string?,
+	explanation: string,
+}
+
 export type RoleRow = {
 	role: string,
 	subbot: string?,
+	model: RoleModel?,
 	templates: { string },
+	-- (A bot's view: what that bot says instead of the account, and what a run
+	-- of the role uses there.)
+	bot: string?,
+	override_subbot: string?,
+	override_model: RoleModel?,
+	resolved: RoleResolved?,
+	resolved_error: string?,
 }
 
 export type Roles = { state: string }
@@ -340,6 +368,56 @@ function M.roles_request(): any
 	return ui.call("roles.list", {})
 end
 
+-- One model as a role keeps one: `{ harness, model?, reasoning? }`, nil where
+-- the engine names none (the layer below answers).
+local function role_model(raw: any): RoleModel?
+	if type(raw) ~= "table" or type(raw.harness) ~= "string" or raw.harness == "" then
+		return nil
+	end
+	return {
+		harness = raw.harness,
+		model = if type(raw.model) == "string" and raw.model ~= "" then raw.model else nil,
+		reasoning = if type(raw.reasoning) == "string" and raw.reasoning ~= "" then raw.reasoning else nil,
+	}
+end
+
+-- What a run resolves to, as `ListRoleBindings {bot}` answers `resolved`.
+local function role_resolved(raw: any): RoleResolved?
+	if type(raw) ~= "table" then
+		return nil
+	end
+	return {
+		layer = if type(raw.layer) == "string" then raw.layer else "",
+		subbot = if type(raw.subbotId) == "string" and raw.subbotId ~= "" then raw.subbotId else nil,
+		harness = if type(raw.harness) == "string" and raw.harness ~= "" then raw.harness else nil,
+		model = if type(raw.model) == "string" and raw.model ~= "" then raw.model else nil,
+		reasoning = if type(raw.reasoning) == "string" and raw.reasoning ~= "" then raw.reasoning else nil,
+		explanation = if type(raw.explanation) == "string" then raw.explanation else "",
+	}
+end
+
+-- The engine's row as this store keeps it: the account's answer, one bot's
+-- override (on a bot's view) and what a run resolves to.
+local function role_row(raw: any): RoleRow
+	local templates: { string } = {}
+	for _, id in (if type(raw.templates) == "table" then raw.templates else {}) do
+		if type(id) == "string" and id ~= "" then
+			table.insert(templates, id)
+		end
+	end
+	return {
+		role = raw.role,
+		subbot = if type(raw.subbotId) == "string" and raw.subbotId ~= "" then raw.subbotId else nil,
+		model = role_model(raw.model),
+		templates = templates,
+		bot = if type(raw.botId) == "string" and raw.botId ~= "" then raw.botId else nil,
+		override_subbot = if type(raw.overrideSubbotId) == "string" and raw.overrideSubbotId ~= "" then raw.overrideSubbotId else nil,
+		override_model = role_model(raw.overrideModel),
+		resolved = role_resolved(raw.resolved),
+		resolved_error = if type(raw.resolvedError) == "string" then raw.resolvedError else nil,
+	}
+end
+
 -- Read the account's workflow-role listing: every role a template names, the
 -- subbot bound to it, and the templates that ask for it.
 function M.load_roles()
@@ -352,17 +430,7 @@ function M.load_roles()
 		if type(answer) == "table" and type(answer.roles) == "table" then
 			for _, row in answer.roles do
 				if type(row) == "table" and type(row.role) == "string" and row.role ~= "" then
-					local templates: { string } = {}
-					for _, id in (if type(row.templates) == "table" then row.templates else {}) do
-						if type(id) == "string" and id ~= "" then
-							table.insert(templates, id)
-						end
-					end
-					table.insert(rows, {
-						role = row.role,
-						subbot = if type(row.subbotId) == "string" and row.subbotId ~= "" then row.subbotId else nil,
-						templates = templates,
-					})
+					table.insert(rows, role_row(row))
 				end
 			end
 		end
@@ -373,15 +441,87 @@ function M.load_roles()
 	end)
 end
 
--- Bind one workflow role to a subbot (`SetRoleBinding`), or clear it with nil
--- so every bot's own `worker` answers. The binding is the account's, so this
--- takes no bot: a role is the same job whichever bot's workflow runs it.
-function M.set_role(role: string, subbot_id: string?): any
-	local value = subbot_id
-	if value and string.sub(value, -#":worker") == ":worker" then
-		value = nil
+-- Write one workflow role (`SetRoleBinding`): who fills it (`subbot`) and/or
+-- what it runs (`model`, a `{ harness, model?, reasoning? }`), for the account
+-- or for one bot (`bot`, an override of the account's answer). A named `worker`
+-- is "nobody in particular", which is no identity at all; `clear_subbot` and
+-- `clear_model` take one fact away and leave the other (issues #365, #387).
+function M.set_role(role: string, write: {
+	bot: string?,
+	subbot: string?,
+	model: RoleModel?,
+	clear_subbot: boolean?,
+	clear_model: boolean?,
+}?): any
+	local w = write or {}
+	local subbot = w.subbot
+	if subbot and string.sub(subbot, -#":worker") == ":worker" then
+		subbot = nil
 	end
-	return ui.call("roles.set", { role = role, subbot = value })
+	-- (The host's fields are its own spelling: `clearSubbot` / `clearModel`.)
+	return ui.call("roles.set", {
+		role = role,
+		bot = w.bot,
+		subbot = subbot,
+		harness = if w.model then w.model.harness else nil,
+		model = if w.model then w.model.model else nil,
+		reasoning = if w.model then w.model.reasoning else nil,
+		clearSubbot = if w.clear_subbot then "true" else nil,
+		clearModel = if w.clear_model then "true" else nil,
+	})
+end
+
+-- One bot's role rows (`ListRoleBindings {bot}`, issue #387): the account's
+-- answers, that bot's overrides, and each `resolved` — the layer that answered
+-- and the model a run of the role uses. Kept per bot, apart from the account's
+-- listing the page shows.
+M.bot_role_list = ui.shared("subbots.bot_role_list", {} :: { [string]: { RoleRow } })
+
+-- The read itself, as a module function so a fixture or a test can stand in for
+-- the engine's answer (the same seam `roles_request` is).
+function M.bot_roles_request(bot: string): any
+	return ui.call("roles.list", { bot = bot })
+end
+
+-- Read one bot's role rows. A bot the engine refuses answers no rows rather
+-- than failing a pane that is only drawing them.
+function M.load_bot_roles(bot: string?)
+	if bot == nil or bot == "" then
+		return
+	end
+	local ok, promise = pcall(M.bot_roles_request, bot)
+	if not ok then
+		return
+	end
+	promise:after(function(answer: any)
+		local rows: { RoleRow } = {}
+		if type(answer) == "table" and type(answer.roles) == "table" then
+			for _, row in answer.roles do
+				if type(row) == "table" and type(row.role) == "string" and row.role ~= "" then
+					table.insert(rows, role_row(row))
+				end
+			end
+		end
+		M.bot_role_list:set_key({ bot }, rows)
+	end, function() end)
+end
+
+-- One bot's role rows as last read (empty until it is).
+function M.bot_roles(bot: string?): { RoleRow }
+	if bot == nil or bot == "" then
+		return {}
+	end
+	return M.bot_role_list:get()[bot] or {}
+end
+
+-- A role's resolved line, in the picker's spelling: "" where no layer names a
+-- model (the agent's own default decides).
+function M.resolved_model(row: RoleRow): string
+	local r = row.resolved
+	if r == nil or r.harness == nil or r.model == nil then
+		return ""
+	end
+	return `{r.harness}/{r.model}`
 end
 
 -- Make a subbot: `{ name, scope ("own" | "shared"), bot? (its owner), model?,

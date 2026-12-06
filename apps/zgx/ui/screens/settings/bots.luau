@@ -128,6 +128,32 @@ local function catalog_model(value: string): any
 	return nil
 end
 
+-- A role's stored model in the picker's spelling ("" where the role inherits
+-- the bot's threads model), and that spelling read back as an engine
+-- `BotBinding` — issues #387.
+local function role_model_value(model: subbots.RoleModel?): string
+	if model == nil or model.model == nil then
+		return ""
+	end
+	local model_id = declared(model.harness, model.model) or model.model
+	return if model.harness == "" then model_id else `{model.harness}/{model_id}`
+end
+
+local function role_model_of_pick(value: string, effort: string?, fallback: string?): subbots.RoleModel?
+	if value == "" then
+		return nil
+	end
+	local m = catalog_model(value)
+	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
+	local reasoning: string? = nil
+	for _, level in (if m then m.efforts else nil) or {} do
+		if level.value == effort then
+			reasoning = effort
+		end
+	end
+	return { harness = harness, model = declared(harness, value), reasoning = reasoning }
+end
+
 local function bot_of(id: string): sessions.Bot?
 	for _, b in sessions.bots:get() do
 		if b.id == id then
@@ -424,11 +450,12 @@ local function bot_default_picker(): Node
 	}
 end
 
--- One workflow role the account's templates name, and the subbot that fills it
--- (ADR 0046 §5, issues #241 and #365): a choice among the subbots this profile
--- has. The binding is the account's, so it takes no bot — a role is the same job
--- whichever bot's workflow runs it. Unbound, the picker says each bot's own
--- worker answers, which is what an unassigned role always ran.
+-- One workflow role the account's templates name: who fills it and what it runs
+-- (ADR 0046 §5, issues #241, #365 and #387). The binding is the account's, so it
+-- takes no bot — a role is the same job whichever bot's workflow runs it — and
+-- these are the same rows a bot's pane shows, where a bot may override one. A
+-- role with no subbot runs each bot's own `worker`; a role with no model runs
+-- the bot's **threads** model, which the description says.
 local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	local function stored(): string
 		return if props.row.subbot then props.row.subbot else ""
@@ -455,32 +482,76 @@ local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	local note = if #props.row.templates == 0
 		then ui.t("settings.bots.roles.orphan")
 		else ui.t("settings.bots.roles.from", { templates = table.concat(props.row.templates, ", ") })
+	-- What the role runs, and where that comes from: the account's own model,
+	-- or the bot's threads model when the role sets none.
+	local function model_words(): string
+		if props.row.model == nil then
+			return ui.t("settings.bots.roles.model_threads"):get()
+		end
+		return ui.t("settings.bots.roles.model", { model = role_model_value(props.row.model) }):get()
+	end
+	local function failed(err: any)
+		chosen:set(stored())
+		toast.show {
+			title = ui.t("settings.bots.roles.failed"):get(),
+			body = said(err),
+			tone = "danger",
+		}
+	end
+	local function set_subbot(value: string)
+		local next = if value == "" then nil else value
+		subbots.set_role(props.row.role, { subbot = next }):after(function()
+			subbots.load_roles()
+		end, failed)
+	end
+	local function set_model(value: string, effort: string?)
+		local model = role_model_of_pick(value, effort, if props.row.model then props.row.model.harness else nil)
+		subbots.set_role(props.row.role, if model then { model = model } else { clear_model = true }):after(function()
+			subbots.load_roles()
+		end, failed)
+	end
 	return ds.Settings.Row {
 		label = props.row.role,
 		description = function(): string
-			return note:get()
+			return `{note:get()} · {model_words()}`
 		end,
-		control = ui.div {
-			id = `settings-bots-role-{props.row.role}`,
+		control = ui.column {
 			w_full = true,
-			ds.Select {
-				value = chosen,
-				name = props.row.role,
+			gap = "$space.1",
+			ui.div {
+				id = `settings-bots-role-{props.row.role}`,
 				w_full = true,
-				options = choices,
-				on_change = function(value: string)
-					local next = if value == "" then nil else value
-					subbots.set_role(props.row.role, next):after(function()
-						subbots.load_roles()
-					end, function(err: any)
-						chosen:set(stored())
-						toast.show {
-							title = ui.t("settings.bots.roles.failed"):get(),
-							body = said(err),
-							tone = "danger",
-						}
-					end)
-				end,
+				ds.Select {
+					value = chosen,
+					name = props.row.role,
+					w_full = true,
+					options = choices,
+					on_change = set_subbot,
+				},
+			},
+			ui.div {
+				w_full = true,
+				ds.ModelSetting {
+					id = `settings-bots-role-model-{props.row.role}`,
+					model = function(): string
+						return role_model_value(props.row.model)
+					end,
+					effort = function(): string?
+						local m = props.row.model
+						return if m then m.reasoning else nil
+					end,
+					none = ui.t("settings.bots.roles.model_none"),
+					label = ui.t("settings.bots.roles.model_label"),
+					harnesses = harnesses,
+					models = catalog_models,
+					loading = catalog_loading,
+					on_write = function(value: string, effort: string?, _revert: () -> ())
+						set_model(value, effort)
+					end,
+					on_clear = function(_revert: (() -> ())?)
+						set_model("", nil)
+					end,
+				},
 			},
 		},
 	}
