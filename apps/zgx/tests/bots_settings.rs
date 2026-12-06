@@ -625,7 +625,7 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
     // What each role runs is on its row: the account's model when it sets one,
     // the threads model when it inherits (issue #387).
     assert!(
-        app.tree().contains("Model: the threads model (no role model"),
+        app.tree().contains("Model: Each bot's threads model"),
         "a role with no model does not say what it runs: {}",
         app.tree()
     );
@@ -641,7 +641,7 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
         app.tree()
     );
     assert!(
-        app.find("#settings-bots-role-reviewer >> \"Each bot's worker\"").is_some(),
+        app.find("#settings-bots-role-reviewer >> \"The bot itself\"").is_some(),
         "the unbound role does not say what answers: {}",
         app.tree()
     );
