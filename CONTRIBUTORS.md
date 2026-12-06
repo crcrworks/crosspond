@@ -87,12 +87,12 @@ scripts/ci/test-zgx.sh rust
 scripts/ci/test-zgx.sh tests
 
 # The Luau UI suite, filtered by test name — the inner loop (run in apps/zgx).
-# Only the tests whose names contain the phrase run, so name your change, not
-# the whole file:
+# The filter is a substring of test names only, never a file name or path, and
+# one that matches no test prints `0 passed, 0 failed` and exits 0:
 cd apps/zgx && zgx test ui "Cloud machine: the rate"
 
 # Every Luau UI test: what CI runs, and what a PR needs. About 1,600 tests and
-# 10+ minutes, so leave it to CI rather than the loop you work in:
+# tens of minutes, so leave it to CI rather than the loop you work in:
 scripts/ci/test-zgx.sh ui        # requires `zgx` CLI; see apps/zgx/README.md
 
 # Root workspace crates:
@@ -104,8 +104,10 @@ cargo test --locked -p zeron-preview
 
 - While working, run the Luau UI tests whose names match what you touched:
   `zgx test ui <name filter>` in `apps/zgx` runs only the tests whose names
-  contain the phrase, seconds instead of the whole suite's ten-plus minutes.
-  The unfiltered run is CI's, and the one a PR should carry.
+  contain the phrase, the one test you changed in under a second instead of the
+  whole suite's tens of minutes. It matches test names only, never file names,
+  and a filter naming no test exits 0 with `0 passed` — a silent green, not a
+  run. The unfiltered run is CI's, and the one a PR should carry.
 - CI does not cover every crate on every platform. For engine, harness, and sync
   changes, the local suite is the gate, so say in the PR what you ran.
 - Every bug fix comes with a test that fails without the fix. Every behavior

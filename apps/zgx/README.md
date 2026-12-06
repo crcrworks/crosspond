@@ -266,16 +266,17 @@ audit; each line names the mistake it keeps out):
   zgx-script --bin zgx --features inspect`.
 - **Checks:** `zgx lint ui` (performance rules) and `zgx check ui` (types, needs
   luau-lsp).
-- **Tests:** `zgx test ui <name filter>` runs the Luau tests (`ui/tests/*.test.luau`)
-  whose names contain the phrase. It matches test names only, never file names or
-  paths, so name the test or the words in it: a filter that names no test
-  prints `0 passed, 0 failed` and exits 0, which is a silent green, not a
-  passing run. The loop for a change you are making is
-  `zgx test ui "Cloud machine: the rate"` — one test, under a second; a whole
-  file's prefix costs what the file costs (`zgx test ui "Cloud machine:"` is
-  `cloud_machine.test.luau`'s 112 tests in about three minutes). The whole suite
-  is about 1,600 tests and takes tens of minutes, and is what CI runs
-  (`scripts/ci/test-zgx.sh ui`), so leave an unfiltered run to CI or the PR.
+- **Tests:** `zgx test ui <name filter>` runs the Luau tests
+  (`ui/tests/*.test.luau`) whose names contain the phrase. It matches test names
+  only, never file names or paths, so name the test or the words in it: a filter
+  that names no test prints `0 passed, 0 failed` and exits 0, which is a silent
+  green, not a passing run. The loop for a change you are making is
+  `zgx test ui "Cloud machine: the rate"` — one test, under a second. A prefix
+  that covers a whole file's tests costs what that file costs
+  (`zgx test ui "Cloud machine:"` is `cloud_machine.test.luau`'s 112 tests in
+  about three minutes). The whole suite is about 1,600 tests and takes tens of
+  minutes, and is what CI runs (`scripts/ci/test-zgx.sh ui`), so leave an
+  unfiltered run to CI or the PR.
 
 ## The intro's hand-off
 
