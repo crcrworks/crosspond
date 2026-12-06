@@ -21,7 +21,8 @@ use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
-    AgentEvent, Device, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+    AgentEvent, Device, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
+    SteeringMode,
 };
 use zeron_rpc::methods;
 
@@ -92,15 +93,114 @@ impl Harness for Recorder {
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
+    /// A parked run lets go of its turn (the joined-turn test).
+    release: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+/// A run that parks mid-turn until the test lets it end, so a message can join
+/// it the way a steer does. Its mailbox is read (a steer accepted into it is
+/// consumed), but the turn stays open.
+struct ParkedRecorder {
+    prompts: Arc<Mutex<Vec<String>>>,
+    started: Arc<tokio::sync::Semaphore>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+#[async_trait]
+impl Harness for ParkedRecorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Parked recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        self.started.add_permits(1);
+        // Consume the message that joins the turn (the steer), then hold the
+        // turn open until the test releases it.
+        let _ = controls.steering.recv().await;
+        let _ = self.release.acquire().await;
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "done: the bot's answer".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("joined-turn".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
 }
 
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
         let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        Self::with_recorder(
+            dir,
+            Arc::new(Recorder {
+                prompts: prompts.clone(),
+            }),
+            prompts,
+        )
+    }
+
+    /// A rig whose first run parks mid-turn, plus the signals to wait for its
+    /// start and let it end.
+    fn parked(dir: &std::path::Path) -> (Self, Arc<tokio::sync::Semaphore>) {
+        let started = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let rig = Self::with_recorder(
+            dir,
+            Arc::new(ParkedRecorder {
+                prompts: prompts.clone(),
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            prompts,
+        );
+        (Self { release: Some(release), ..rig }, started)
+    }
+
+    /// Assemble around a harness and keep the prompts it is asked to run.
+    fn with_recorder(
+        dir: &std::path::Path,
+        harness: Arc<dyn Harness>,
+        prompts: Arc<Mutex<Vec<String>>>,
+    ) -> Self {
         let registry = HarnessRegistry::new();
-        registry.register(Arc::new(Recorder {
-            prompts: prompts.clone(),
-        }));
+        registry.register(harness);
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
@@ -118,7 +218,11 @@ impl Rig {
                 retry: Duration::from_millis(20),
             });
         }
-        Self { core, prompts }
+        Self {
+            core,
+            prompts,
+            release: None,
+        }
     }
 
     async fn rpc(
@@ -2022,4 +2126,100 @@ async fn a_follow_up_thread_can_attach_to_an_existing_worktree() {
         .expect("the child chat");
     assert_eq!(row.cwd.as_deref(), Some(canonical.as_str()));
     rig.core.shutdown().await;
+}
+
+/// A message that joins a live run (a steer) is a newer user entry without
+/// opening a new turn: the run still answers the prompt it was dispatched
+/// with, and every assistant entry it writes carries that id in `answers`. A
+/// thread spawned while the steer runs must be keyed to the same message, or
+/// its chip matches no assistant row and never shows (issue #408).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_spawned_during_a_joined_run_is_keyed_to_the_turns_own_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rig, started) = Rig::parked(dir.path());
+    let chat_id = rig.bot("ada").await;
+    rig.core
+        .sessions
+        .dispatch(
+            &chat_id,
+            HarnessId::Mock,
+            RunRequest {
+                prompt: "opening".into(),
+                reply_to: None,
+                mcp: None,
+                env: Default::default(),
+                harness: Some(HarnessId::Mock),
+                model: Some("mock-1".into()),
+                reasoning: Some(ReasoningLevel::High),
+                model_options: Default::default(),
+                cwd: "/tmp".into(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                auto_approve: false,
+                access: Default::default(),
+                plan: false,
+                code_mode: false,
+                zeron_mcp_only: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                extra_mcp: Vec::new(),
+            },
+            Some("m-open".into()),
+        )
+        .await
+        .expect("the opening turn starts");
+    started.acquire().await.unwrap().forget();
+
+    // A steer joins the run: `m-join` becomes the newest user entry, but the
+    // run keeps answering `m-open`.
+    assert_eq!(
+        rig.core
+            .sessions
+            .steer(&chat_id, "joined", Some("m-join".into()))
+            .await
+            .expect("the steer is accepted"),
+        zeron_engine::SteerOutcome::Accepted
+    );
+    rig.wait_for("the joining message is in the transcript", |rig| {
+        rig.core
+            .doc_host
+            .open(&chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.role == zeron_doc::MessageRole::User)
+                    .is_some_and(|entry| entry.id == "m-join")
+            })
+    })
+    .await;
+
+    // The thread is spawned while the run is live: its turn is the prompt that
+    // opened the run, not the steer that joined it.
+    let spawned = rig.spawn("ada", "audit the flaky test").await;
+    assert_eq!(
+        spawned["parentTurnId"], "m-open",
+        "the spawn is keyed to the run's own prompt: {spawned}"
+    );
+
+    // Let the turn end; the reply it writes answers the same message the thread
+    // is keyed to, which is what puts a chip on that row.
+    let release = rig.release.clone().expect("a parked rig has a release");
+    release.add_permits(1);
+    rig.wait_for("the run's reply is written", |rig| {
+        rig.core
+            .doc_host
+            .open(&chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.role == zeron_doc::MessageRole::Assistant && entry.answers.as_deref() == Some("m-open"))
+            })
+    })
+    .await;
+    rig.core.sessions.shutdown().await;
 }

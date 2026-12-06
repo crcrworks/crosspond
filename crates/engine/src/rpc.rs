@@ -3792,7 +3792,7 @@ impl EngineRpc {
                     .sessions
                     .delegations()
                     .register(crate::delegation::NewTask {
-                        parent_turn_id: crate::delegation::current_turn(&self.doc_host, &p.chat_id),
+                        parent_turn_id: crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &p.chat_id),
                         parent_chat_id: p.chat_id,
                         target_device_id: child.device_id.clone(),
                         message_id: p.message_id,

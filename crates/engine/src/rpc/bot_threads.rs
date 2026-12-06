@@ -343,16 +343,17 @@ impl EngineRpc {
         let parent_chat_id = parent.id.clone();
         let bot = bot.clone();
         // The cohort: this turn of the bot's conversation.
+        let parent_turn_id =
+            crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &parent_chat_id);
         // The same admission an automation's spawn passes (issue #406): the
         // limits resolved for this bot — its own, then this device's, then the
         // built-in defaults — and a refusal that interpolates the number
         // actually enforced, not the constant.
         let limits = self.resolved_thread_limits(&bot);
-        let parent_turn_id = crate::bot_thread_spawn::admit_thread(
+        crate::bot_thread_spawn::admit_thread(
             &threads,
             &bot,
-            &self.doc_host,
-            &parent_chat_id,
+            &parent_turn_id,
             &limits,
         )
         .map_err(|error| RpcError::Failed(error.to_string()))?;

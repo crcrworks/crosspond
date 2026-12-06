@@ -1322,7 +1322,7 @@ impl EngineRpc {
             thread_id: crate::new_id(),
             bot_id: bot.id.clone(),
             parent_chat_id: parent.id.clone(),
-            parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent.id),
+            parent_turn_id: crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &parent.id),
             chip_chat_id: anchor.as_ref().map(|(chat, _)| chat.clone()),
             chip_turn_id: anchor.map(|(_, turn)| turn),
             child_chat_id: review_chat_id.to_string(),
@@ -1413,7 +1413,7 @@ impl EngineRpc {
             return;
         };
         let brief = self.review_brief(run);
-        let turn = crate::delegation::current_turn(&self.doc_host, &row.parent_chat_id);
+        let turn = crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &row.parent_chat_id);
         let anchor = self.chip_anchor(run);
         let now = Utc::now();
         threads.update_thread(&row.thread_id, |thread| {
