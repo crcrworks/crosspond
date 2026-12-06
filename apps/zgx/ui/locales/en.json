@@ -1818,6 +1818,18 @@
         "failed": "The entry wasn't changed",
         "remove": "Delete {label}"
       },
+      "limits": {
+        "title": "Thread limits",
+        "terms": "threads limits fan out fanout parallel turn task open",
+        "description": "How many threads a bot may start, hold open, and put in one task. These are this device's defaults: a bot's own pane can set its own, and nothing can be set to no limit at all.",
+        "per_turn": "Threads per turn",
+        "per_turn_description": "How many threads one turn of a bot may start. 1 to 8.",
+        "open_per_bot": "Open threads per bot",
+        "open_per_bot_description": "How many of one bot's threads may be running at once. 1 to 24.",
+        "max_per_task": "Threads per task",
+        "max_per_task_description": "How many threads one task may hold. 1 to 48.",
+        "failed": "The thread limits weren't changed"
+      },
       "roles": {
         "title": "Workflow roles",
         "description": "Which subbot fills each role a workflow names — implementer, reviewer, … — for every bot. A role is the same job whichever bot's workflow runs it, so it is set once here.",
@@ -3842,10 +3854,22 @@
         "profile": "Profile",
         "projects": "Projects",
         "model": "Model",
+        "limits": "Thread limits",
         "mcp": "MCP servers",
         "skills": "Skills",
         "memory": "Memory",
         "automations": "Automations"
+      },
+      "limits": {
+        "note": "How much this bot may fan out. A value here is the bot's own; the device's default applies where it sets none, and Settings → Bots changes that.",
+        "per_turn": "Threads per turn",
+        "open_per_bot": "Open threads",
+        "max_per_task": "Threads per task",
+        "from_device": "The device's default ({n})",
+        "its_own": "This bot's own",
+        "reset": "Use the device's default for {label}",
+        "summary": "{per_turn} / {open} / {task}",
+        "failed": "The thread limits weren't changed"
       },
       "field": {
         "device": "Device",

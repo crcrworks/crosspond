@@ -225,7 +225,6 @@ What you do have is this thread: its transcript is the task's own history, so
 an earlier round of the same task is above you, and you can rely on it and on
 anything the task itself left in its folder. Within a task, remember freely.";
 
-
 /// What a fresh `MEMORY.md` says: the discipline, not a memory.
 ///
 /// It is the index of what this bot knows — injected whole on every turn, so it
@@ -587,7 +586,12 @@ impl BotStore {
     /// identity and memory, and the person hears that one file is unreadable.
     pub fn prompt(&self, bot: &Bot, main_conversation: bool) -> Result<String, EngineError> {
         Ok(self
-            .prompt_for(bot, Situation::of_conversation(main_conversation), &[], None)
+            .prompt_for(
+                bot,
+                Situation::of_conversation(main_conversation),
+                &[],
+                None,
+            )
             .0)
     }
 
@@ -599,7 +603,12 @@ impl BotStore {
         bot: &Bot,
         main_conversation: bool,
     ) -> (String, Vec<PathBuf>) {
-        self.prompt_for(bot, Situation::of_conversation(main_conversation), &[], None)
+        self.prompt_for(
+            bot,
+            Situation::of_conversation(main_conversation),
+            &[],
+            None,
+        )
     }
 
     /// A thread that runs as a subbot (ADR 0046): a thread's rules, and the
@@ -624,13 +633,7 @@ impl BotStore {
         if bot.is_archived() {
             return (String::new(), Vec::new());
         }
-        self.assemble(
-            bot,
-            Situation::Subbot,
-            projects,
-            workspace,
-            memory.as_ref(),
-        )
+        self.assemble(bot, Situation::Subbot, projects, workspace, memory.as_ref())
     }
 
     /// A collaboration thread's member (issue #159): the same identity,
@@ -695,7 +698,11 @@ impl BotStore {
     ) -> (String, Vec<PathBuf>) {
         let main_conversation = situation == Situation::Conversation;
         let name = bot.name.trim();
-        let name = if name.is_empty() { bot.id.as_str() } else { name };
+        let name = if name.is_empty() {
+            bot.id.as_str()
+        } else {
+            name
+        };
         let home = self.home(&bot.id);
         let mut problems: Vec<PathBuf> = Vec::new();
         let memory = match memory_source {
@@ -759,9 +766,7 @@ impl BotStore {
             }
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
-        if main_conversation
-            || matches!(situation, Situation::Collaboration | Situation::Subbot)
-        {
+        if main_conversation || matches!(situation, Situation::Collaboration | Situation::Subbot) {
             let instructions = self.section(bot, INSTRUCTIONS_FILE, &mut problems);
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(
@@ -860,7 +865,10 @@ impl BotStore {
             // woken with, and the tool that makes one (ADR 0017). The tool is
             // offered only in this conversation, so the discipline is taught
             // only here.
-            out.push_str(&format!("\n{}\n", crate::automations::automation_discipline()));
+            out.push_str(&format!(
+                "\n{}\n",
+                crate::automations::automation_discipline()
+            ));
             // Loose, natural-language mail between bots. Only the bot's own
             // conversation has the identity to sign with and somewhere for an
             // answer to come back to, so only there is the etiquette due.
@@ -1053,6 +1061,7 @@ mod tests {
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -1126,8 +1135,16 @@ mod tests {
         assert!(empty.contains("## Memory"), "{empty}");
         assert!(empty.contains("Empty for now"), "{empty}");
 
-        std::fs::write(home.join(MEMORY_DIR).join("pond.md"), "the pond is at 51.5N").unwrap();
-        std::fs::write(home.join(MEMORY_DIR).join("deploys.md"), "the gate runs Tuesdays").unwrap();
+        std::fs::write(
+            home.join(MEMORY_DIR).join("pond.md"),
+            "the pond is at 51.5N",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(MEMORY_DIR).join("deploys.md"),
+            "the gate runs Tuesdays",
+        )
+        .unwrap();
         // A nested topic is a topic: the index finds it, so the prompt names it
         // (issue 32 — it used to stop at the top level and the bot never heard
         // of a file `memory_search` could return).
@@ -1336,8 +1353,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         store.ensure_home("ada").unwrap();
-        store.write_file("ada", INSTRUCTIONS_FILE, "always answer in haiku").unwrap();
-        store.write_file("ada", MEMORY_FILE, "the repo lives in ~/dev/pond").unwrap();
+        store
+            .write_file("ada", INSTRUCTIONS_FILE, "always answer in haiku")
+            .unwrap();
+        store
+            .write_file("ada", MEMORY_FILE, "the repo lives in ~/dev/pond")
+            .unwrap();
         let bot = bot_of("ada");
 
         let main = store.prompt(&bot, true).unwrap();
@@ -1437,7 +1458,10 @@ mod tests {
         assert!(main.contains("audit it against the brief"), "{main}");
         // Issue #283: the runtime's own subagent tools are not threads, however
         // invitingly the runtime's prompt names them.
-        assert!(main.contains("`invoke_subagent`/`manage_subagents`"), "{main}");
+        assert!(
+            main.contains("`invoke_subagent`/`manage_subagents`"),
+            "{main}"
+        );
         assert!(main.contains("never becomes a thread"), "{main}");
         assert!(main.contains("`run_subagent`"), "{main}");
 
@@ -1494,15 +1518,23 @@ mod tests {
         assert!(escaped.starts_with(store.root()));
         assert_eq!(escaped.parent(), Some(store.root()));
         let name = escaped.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(!name.contains(".."), "no traversal in the directory name: {name}");
-        assert!(!name.contains('/'), "no separators in the directory name: {name}");
+        assert!(
+            !name.contains(".."),
+            "no traversal in the directory name: {name}"
+        );
+        assert!(
+            !name.contains('/'),
+            "no separators in the directory name: {name}"
+        );
     }
 
     #[test]
     fn two_ids_never_share_a_home() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
-        let ids = ["ada", "Ada", "a/b", "a:b", "a~2f~b", "a.b", "a-b", "a_b", "ada "];
+        let ids = [
+            "ada", "Ada", "a/b", "a:b", "a~2f~b", "a.b", "a-b", "a_b", "ada ",
+        ];
         let mut homes: Vec<_> = ids.iter().map(|id| store.home(id)).collect();
         homes.sort();
         homes.dedup();
@@ -1519,7 +1551,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let home = store.ensure_home("ada").unwrap();
-        store.write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond").unwrap();
+        store
+            .write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond")
+            .unwrap();
         // A directory where MEMORY.md should be: it exists, so it is not the
         // "nothing written yet" case, and reading it fails.
         std::fs::remove_file(home.join(MEMORY_FILE)).unwrap();
@@ -1527,7 +1561,10 @@ mod tests {
         let bot = bot_of("ada");
         let (prompt, problems) = store.prompt_with_problems(&bot, true);
         assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
-        assert!(prompt.contains("## Your instructions"), "identity and instructions stay");
+        assert!(
+            prompt.contains("## Your instructions"),
+            "identity and instructions stay"
+        );
         assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
         // `prompt` is the prompt half of the same call.
         assert_eq!(store.prompt(&bot, true).unwrap(), prompt);
@@ -1538,8 +1575,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         store.ensure_home("ada").unwrap();
-        store.write_file("ada", INSTRUCTIONS_FILE, "be terse").unwrap();
-        store.write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond").unwrap();
+        store
+            .write_file("ada", INSTRUCTIONS_FILE, "be terse")
+            .unwrap();
+        store
+            .write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond")
+            .unwrap();
         let mut bot = bot_of("ada");
         assert!(!store.prompt(&bot, true).unwrap().is_empty());
         bot.archived_at = Some(Utc::now());

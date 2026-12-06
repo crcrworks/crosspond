@@ -40,6 +40,7 @@ local BotView = require("@app/screens/panel/bot_view")
 local ThreadsView = require("@app/screens/panel/bot_threads")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
+local limits = require("@account/limits")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
@@ -575,6 +576,136 @@ end
 -- refuses reads as one quiet line — it cannot be retired, its name is reserved,
 -- and its memory is the bot's — rather than three rows saying nothing a person
 -- can change.
+-- A bot's thread limits (issue #406): how many threads one of its turns may
+-- start, how many of it may be open at once, and how many one of its tasks may
+-- hold. Each stepper shows the number that will actually bite — the bot's own
+-- where it sets one, this device's default otherwise — and the line under it
+-- says which of the two it is. A bot that has its own value can hand it back to
+-- the device's default, so the tier is never a number nobody can undo.
+local ThreadLimits = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	-- (This device's defaults, for the rows that follow them.)
+	ui.effect(function()
+		if limits.now:get().state ~= "ready" then
+			pcall(limits.load)
+		end
+	end)
+	local function own(key: string): number?
+		local b = live:get()
+		if b == nil then
+			return nil
+		end
+		return (limits.of(b) :: any)[key]
+	end
+	local function effective(key: string): number
+		local b = live:get()
+		if b == nil then
+			return ((limits.range :: any)[key]).default
+		end
+		return (limits.resolved(b) :: any)[key]
+	end
+	local function write(key: string, value: number?)
+		local b = live:peek()
+		if b == nil then
+			return
+		end
+		local next_limits = limits.of(b)
+		;(next_limits :: any)[key] = value
+		limits.write(props.bot, next_limits):after(function() end, function(err: any)
+			toast.show {
+				title = locale.s("panel.bot_info.limits.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	-- One row: its name, its stepper, and where its number comes from.
+	local function row(key: string, id: string, label: string): Node
+		local range = (limits.range :: any)[key]
+		local value = ui.use_state(effective(key))
+		-- (The row follows what the bot holds: a write lands on `WatchBots`, and
+		-- the pane reads the bot rather than keeping a copy of a pick.)
+		local seen = ui.use_state("")
+		ui.effect(function()
+			local want = `{effective(key)}/{tostring(own(key))}`
+			if want == seen:peek() then
+				return
+			end
+			seen:set(want)
+			value:set(effective(key))
+		end)
+		local is_own = function(): boolean
+			return own(key) ~= nil
+		end
+		return ui.column {
+			w_full = true,
+			gap = "$zeron.space.hair",
+			py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
+			ui.text { label, w_full = true, text_size = SUB, color = "$text.tertiary" },
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				ui.div {
+					id = id,
+					w = 132,
+					shrink = 0,
+					ds.NumberStepper {
+						value = value,
+						min = range.min,
+						max = range.max,
+						step = 1,
+						size = "sm",
+						name = label,
+						on_change = function(n: number)
+							write(key, n)
+						end,
+					},
+				},
+				ui.text {
+					function(): string
+						if is_own() then
+							return locale.s("panel.bot_info.limits.its_own")
+						end
+						return locale.s("panel.bot_info.limits.from_device", { n = effective(key) })
+					end,
+					grow = 1,
+					min_w = 0,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.show(is_own, ds.IconButton {
+					id = `{id}-reset`,
+					icon = "refresh",
+					label = locale.s("panel.bot_info.limits.reset", { label = label }),
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						write(key, nil)
+					end,
+				}),
+			},
+		}
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.limits.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		row("perTurn", "panel-bot-info-limits-per-turn", locale.s("panel.bot_info.limits.per_turn")),
+		row("openPerBot", "panel-bot-info-limits-open", locale.s("panel.bot_info.limits.open_per_bot")),
+		row("maxPerTask", "panel-bot-info-limits-task", locale.s("panel.bot_info.limits.max_per_task")),
+	}
+end)
+
 local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local live = ui.computed(function(): subbots.Subbot?
 		return subbots.worker(props.bot)
@@ -2130,6 +2261,26 @@ function M.Pane(props: Props): Node
 					part("panel-bot-info-model-part-worker", locale.s("panel.bot_info.model_part.worker")),
 					WorkerCard { bot = bot.id },
 				}
+			end),
+			-- How much it may fan out (issue #406): each cap its own value or this
+			-- device's default. The summary says the three, so a folded group
+			-- already answers what a thread start will be told.
+			group(id, "limits", locale.s("panel.bot_info.group.limits"), function(): string
+				local b = live_bot(id)
+				if b == nil then
+					return ""
+				end
+				local r = limits.resolved(b)
+				return locale.s("panel.bot_info.limits.summary", {
+					per_turn = r.perTurn,
+					open = r.openPerBot,
+					task = r.maxPerTask,
+				})
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return ThreadLimits { bot = bot.id }
 			end),
 			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
 				local n = if bot then #link_of(bot.id) else 0

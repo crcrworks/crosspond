@@ -683,19 +683,35 @@ fn repeated_host_stamps_push_only_what_changed() {
         observed_at: ts(at),
     };
 
-    assert!(ws.set_chat_harness_session("chat-1", "hs-1", "/repo", Some("claude")).unwrap());
+    assert!(
+        ws.set_chat_harness_session("chat-1", "hs-1", "/repo", Some("claude"))
+            .unwrap()
+    );
     assert_eq!(pushed(&mut ws).len(), 1);
-    assert!(ws.set_chat_harness_session("chat-1", "hs-1", "/repo", Some("claude")).unwrap());
+    assert!(
+        ws.set_chat_harness_session("chat-1", "hs-1", "/repo", Some("claude"))
+            .unwrap()
+    );
     assert!(pushed(&mut ws).is_empty(), "the same session again");
-    ws.set_chat_harness_session("chat-1", "hs-2", "/repo", Some("claude")).unwrap();
+    ws.set_chat_harness_session("chat-1", "hs-2", "/repo", Some("claude"))
+        .unwrap();
     assert_eq!(pushed(&mut ws), vec![vec!["harnessSessionId".to_string()]]);
 
-    ws.set_chat_source_context("chat-1", &context("main", 1_000)).unwrap();
+    ws.set_chat_source_context("chat-1", &context("main", 1_000))
+        .unwrap();
     assert_eq!(pushed(&mut ws).len(), 1);
-    ws.set_chat_source_context("chat-1", &context("main", 9_000)).unwrap();
-    assert!(pushed(&mut ws).is_empty(), "only the observation time moved");
-    ws.set_chat_source_context("chat-1", &context("feature", 9_000)).unwrap();
-    assert_eq!(pushed(&mut ws), vec![vec!["branch".to_string(), "sourceContext".to_string()]]);
+    ws.set_chat_source_context("chat-1", &context("main", 9_000))
+        .unwrap();
+    assert!(
+        pushed(&mut ws).is_empty(),
+        "only the observation time moved"
+    );
+    ws.set_chat_source_context("chat-1", &context("feature", 9_000))
+        .unwrap();
+    assert_eq!(
+        pushed(&mut ws),
+        vec![vec!["branch".to_string(), "sourceContext".to_string()]]
+    );
 
     ws.set_chat_branch("chat-1", "feature").unwrap();
     ws.set_chat_checkout("chat-1", "co-1").unwrap();
@@ -706,9 +722,14 @@ fn repeated_host_stamps_push_only_what_changed() {
     assert_eq!(pushed(&mut ws), vec![vec!["cwd".to_string()]]);
 
     // A missing field reads as null: clearing it again is no write either.
-    ws.set_chat_harness_session("chat-1", "hs-2", "/repo", None).unwrap();
-    assert_eq!(pushed(&mut ws), vec![vec!["harnessSessionHarness".to_string()]]);
-    ws.set_chat_harness_session("chat-1", "hs-2", "/repo", None).unwrap();
+    ws.set_chat_harness_session("chat-1", "hs-2", "/repo", None)
+        .unwrap();
+    assert_eq!(
+        pushed(&mut ws),
+        vec![vec!["harnessSessionHarness".to_string()]]
+    );
+    ws.set_chat_harness_session("chat-1", "hs-2", "/repo", None)
+        .unwrap();
     assert!(pushed(&mut ws).is_empty());
     let row = ws.chat("chat-1").unwrap().unwrap();
     assert_eq!(row.harness_session_id.as_deref(), Some("hs-2"));
@@ -731,20 +752,30 @@ fn delete_chat_tombstones_row_and_session() {
 fn a_space_icon_is_set_whole_survives_upserts_and_clears() {
     use zeron_proto::SpaceIcon;
     let mut ws = RegistryDoc::new("dev-a");
-    ws.upsert_space(&space("sp-1", "dev-a", "/home/u/project")).unwrap();
+    ws.upsert_space(&space("sp-1", "dev-a", "/home/u/project"))
+        .unwrap();
     assert_eq!(ws.space("sp-1").unwrap().unwrap().icon, None);
 
-    let emoji = SpaceIcon { emoji: Some("🚀".into()), image: None, hue: Some("violet".into()) };
+    let emoji = SpaceIcon {
+        emoji: Some("🚀".into()),
+        image: None,
+        hue: Some("violet".into()),
+    };
     assert!(ws.set_space_icon("sp-1", Some(&emoji)).unwrap());
     assert_eq!(ws.space("sp-1").unwrap().unwrap().icon, Some(emoji));
 
     // Another kind replaces it whole: no emoji left beside the image.
-    let image = SpaceIcon { emoji: None, image: Some("https://edge.test/auth/avatars/ab".into()), hue: None };
+    let image = SpaceIcon {
+        emoji: None,
+        image: Some("https://edge.test/auth/avatars/ab".into()),
+        hue: None,
+    };
     assert!(ws.set_space_icon("sp-1", Some(&image)).unwrap());
     assert_eq!(ws.space("sp-1").unwrap().unwrap().icon, Some(image.clone()));
 
     // An upsert of the row without one (a re-seed, a create) leaves it.
-    ws.upsert_space(&space("sp-1", "dev-a", "/home/u/project")).unwrap();
+    ws.upsert_space(&space("sp-1", "dev-a", "/home/u/project"))
+        .unwrap();
     assert_eq!(ws.space("sp-1").unwrap().unwrap().icon, Some(image));
 
     assert!(ws.set_space_icon("sp-1", None).unwrap());
@@ -755,12 +786,23 @@ fn a_space_icon_is_set_whole_survives_upserts_and_clears() {
 #[test]
 fn a_malformed_space_icon_is_no_icon_not_a_lost_row() {
     let mut ws = RegistryDoc::new("dev-a");
-    ws.upsert_space(&space("sp-1", "dev-a", "/home/u/project")).unwrap();
+    ws.upsert_space(&space("sp-1", "dev-a", "/home/u/project"))
+        .unwrap();
     // (As a newer or broken writer might leave it.)
-    ws.write(KIND_SPACES, "sp-1", OpKind::Update, fields([("icon", json!("🚀"))]));
+    ws.write(
+        KIND_SPACES,
+        "sp-1",
+        OpKind::Update,
+        fields([("icon", json!("🚀"))]),
+    );
     let row = ws.space("sp-1").unwrap().expect("the row stays");
     assert_eq!(row.icon, None);
-    ws.write(KIND_SPACES, "sp-1", OpKind::Update, fields([("icon", json!({ "image": "file:///etc/passwd" }))]));
+    ws.write(
+        KIND_SPACES,
+        "sp-1",
+        OpKind::Update,
+        fields([("icon", json!({ "image": "file:///etc/passwd" }))]),
+    );
     assert_eq!(ws.space("sp-1").unwrap().unwrap().icon, None);
 }
 
@@ -850,8 +892,8 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(ws.read_subbots().unwrap().len(), 1);
 
     assert!(ws.rename_subbot("ada-reviewer", "auditor").unwrap());
-    assert!(ws
-        .set_subbot_model(
+    assert!(
+        ws.set_subbot_model(
             "ada-reviewer",
             &zeron_proto::SubbotModel {
                 inherit_parent: false,
@@ -862,20 +904,25 @@ fn subbots_round_trip_through_every_mutator() {
                 }),
             },
         )
-        .unwrap());
-    assert!(ws
-        .set_subbot_skills("ada-reviewer", &["review".to_string()])
-        .unwrap());
-    assert!(ws
-        .set_subbot_mcp_servers("ada-reviewer", &["github".to_string()])
-        .unwrap());
-    assert!(ws
-        .set_subbot_memory("ada-reviewer", zeron_proto::SubbotMemory::Own)
-        .unwrap());
+        .unwrap()
+    );
+    assert!(
+        ws.set_subbot_skills("ada-reviewer", &["review".to_string()])
+            .unwrap()
+    );
+    assert!(
+        ws.set_subbot_mcp_servers("ada-reviewer", &["github".to_string()])
+            .unwrap()
+    );
+    assert!(
+        ws.set_subbot_memory("ada-reviewer", zeron_proto::SubbotMemory::Own)
+            .unwrap()
+    );
     assert!(ws.set_subbot_read_only("ada-reviewer", false).unwrap());
-    assert!(ws
-        .set_subbot_home("ada-reviewer", "/home/u/.zeron/bots/ada-reviewer")
-        .unwrap());
+    assert!(
+        ws.set_subbot_home("ada-reviewer", "/home/u/.zeron/bots/ada-reviewer")
+            .unwrap()
+    );
     assert!(ws.set_subbot_done("ada-reviewer", true).unwrap());
 
     let read = ws.subbot("ada-reviewer").unwrap().unwrap();
@@ -965,18 +1012,14 @@ fn a_chat_names_the_subbot_it_runs_as() {
     ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
     assert!(ws.chat("chat-1").unwrap().unwrap().subbot_id.is_none());
 
-    assert!(ws
-        .set_chat_subbot("chat-1", Some("ada-reviewer"))
-        .unwrap());
+    assert!(ws.set_chat_subbot("chat-1", Some("ada-reviewer")).unwrap());
     assert_eq!(
         ws.chat("chat-1").unwrap().unwrap().subbot_id.as_deref(),
         Some("ada-reviewer")
     );
     assert!(ws.set_chat_subbot("chat-1", None).unwrap());
     assert!(ws.chat("chat-1").unwrap().unwrap().subbot_id.is_none());
-    assert!(!ws
-        .set_chat_subbot("nope", Some("ada-reviewer"))
-        .unwrap());
+    assert!(!ws.set_chat_subbot("nope", Some("ada-reviewer")).unwrap());
 }
 
 #[test]
@@ -1078,7 +1121,13 @@ fn late_create_chat_config_survives_a_prior_claim() {
     // claims trail by whole seconds; the sleep keeps the HLCs out of the
     // same-millisecond device-id tiebreak.)
     std::thread::sleep(std::time::Duration::from_millis(2));
-    host.claim_chat("chat-race", Some("/tmp/repo"), Some("space-1"), None, ts(9_000));
+    host.claim_chat(
+        "chat-race",
+        Some("/tmp/repo"),
+        Some("space-1"),
+        None,
+        ts(9_000),
+    );
 
     let mut server = HashMap::new();
     let mut seq = 0u64;
@@ -2786,7 +2835,12 @@ fn a_device_removed_from_another_is_gone_everywhere_and_comes_back_on_its_own_bo
     assert!(a.device_deleted("dev-b"));
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     for ws in [&a, &b] {
-        let ids: Vec<String> = ws.read_devices().unwrap().into_iter().map(|d| d.id).collect();
+        let ids: Vec<String> = ws
+            .read_devices()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
         assert_eq!(ids, vec!["dev-a".to_string()]);
         assert!(ws.device_deleted("dev-b"));
         // Its chats and projects stay, readable.
@@ -2813,25 +2867,53 @@ fn a_chat_sleeps_wakes_once_and_clears() {
     use zeron_proto::{ChatSleep, SleepState};
     let mut ws = RegistryDoc::new("dev-a");
     ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
-    assert!(!ws.wake_chat("chat-1", ts(2_000)).unwrap(), "nothing to wake");
+    assert!(
+        !ws.wake_chat("chat-1", ts(2_000)).unwrap(),
+        "nothing to wake"
+    );
 
-    assert!(ws.set_chat_sleep("chat-1", Some(ts(9_000)), ts(1_000)).unwrap());
+    assert!(
+        ws.set_chat_sleep("chat-1", Some(ts(9_000)), ts(1_000))
+            .unwrap()
+    );
     let sleep = ws.chat("chat-1").unwrap().unwrap().sleep;
-    assert_eq!(sleep, Some(ChatSleep { until: ts(9_000), at: ts(1_000), woke_at: None }));
+    assert_eq!(
+        sleep,
+        Some(ChatSleep {
+            until: ts(9_000),
+            at: ts(1_000),
+            woke_at: None
+        })
+    );
 
     // Woken early, once.
     assert!(ws.wake_chat("chat-1", ts(3_000)).unwrap());
-    assert!(!ws.wake_chat("chat-1", ts(4_000)).unwrap(), "the first wake is the one shown");
+    assert!(
+        !ws.wake_chat("chat-1", ts(4_000)).unwrap(),
+        "the first wake is the one shown"
+    );
     let woke = ws.chat("chat-1").unwrap().unwrap();
     assert_eq!(woke.sleep.as_ref().unwrap().woke_at, Some(ts(3_000)));
-    assert_eq!(woke.sleep_state(ts(3_500)), SleepState::Woke { at: ts(3_000) });
+    assert_eq!(
+        woke.sleep_state(ts(3_500)),
+        SleepState::Woke { at: ts(3_000) }
+    );
 
     // Put to sleep again: a fresh sleep, the old wake gone. Cleared: awake.
-    assert!(ws.set_chat_sleep("chat-1", Some(ts(20_000)), ts(5_000)).unwrap());
-    assert_eq!(ws.chat("chat-1").unwrap().unwrap().sleep.unwrap().woke_at, None);
+    assert!(
+        ws.set_chat_sleep("chat-1", Some(ts(20_000)), ts(5_000))
+            .unwrap()
+    );
+    assert_eq!(
+        ws.chat("chat-1").unwrap().unwrap().sleep.unwrap().woke_at,
+        None
+    );
     assert!(ws.set_chat_sleep("chat-1", None, ts(6_000)).unwrap());
     assert_eq!(ws.chat("chat-1").unwrap().unwrap().sleep, None);
-    assert!(!ws.set_chat_sleep("missing", Some(ts(9_000)), ts(1_000)).unwrap());
+    assert!(
+        !ws.set_chat_sleep("missing", Some(ts(9_000)), ts(1_000))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -2842,9 +2924,16 @@ fn a_sleep_set_on_one_device_and_a_wake_on_its_host_both_land() {
     let mut server = HashMap::new();
     let mut seq = 0;
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
-    assert!(viewer.set_chat_sleep("chat-1", Some(ts(90_000)), ts(1_000)).unwrap());
+    assert!(
+        viewer
+            .set_chat_sleep("chat-1", Some(ts(90_000)), ts(1_000))
+            .unwrap()
+    );
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
-    assert_eq!(host.chat("chat-1").unwrap().unwrap().sleep.unwrap().until, ts(90_000));
+    assert_eq!(
+        host.chat("chat-1").unwrap().unwrap().sleep.unwrap().until,
+        ts(90_000)
+    );
     // (Later than the sleep, as a wake always is: the same millisecond
     // settles by device, and "viewer" would take the tie.)
     std::thread::sleep(std::time::Duration::from_millis(3));
@@ -2861,7 +2950,11 @@ fn a_wait_replicates_and_an_unreadable_one_costs_only_the_wait() {
     let mut row = session("chat", "host", SessionStatus::Idle);
     row.waiting = Some(zeron_proto::SessionWaiting {
         since: ts(3_000),
-        on: vec![zeron_proto::WaitingOn::runtime("bn1", zeron_proto::WaitingKind::Agent, "Review the diff")],
+        on: vec![zeron_proto::WaitingOn::runtime(
+            "bn1",
+            zeron_proto::WaitingKind::Agent,
+            "Review the diff",
+        )],
     });
     host.upsert_session(&row).unwrap();
     let mut server = HashMap::new();
@@ -2870,7 +2963,12 @@ fn a_wait_replicates_and_an_unreadable_one_costs_only_the_wait() {
     assert_eq!(viewer.read_sessions().unwrap(), vec![row.clone()]);
 
     // A newer peer's shape this build can't read: the row stays, waitless.
-    host.write(KIND_SESSIONS, "chat", OpKind::Update, fields([("waiting", json!({ "since": "soon" }))]));
+    host.write(
+        KIND_SESSIONS,
+        "chat",
+        OpKind::Update,
+        fields([("waiting", json!({ "since": "soon" }))]),
+    );
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
     let read = viewer.read_sessions().unwrap();
     assert_eq!(read.len(), 1);
@@ -2885,19 +2983,32 @@ const REPOSITORY: &str = "commit:root1";
 fn add_copy(doc: &mut RegistryDoc, id: &str, path: &str, repository: Option<&str>) {
     let device = doc.device_id().to_owned();
     doc.upsert_space(&space(id, &device, path)).unwrap();
-    doc.set_space_git(id, true, None, repository, None, ts(2_000)).unwrap();
+    doc.set_space_git(id, true, None, repository, None, ts(2_000))
+        .unwrap();
 }
 
 fn shown_name(doc: &RegistryDoc, id: &str) -> String {
-    doc.space(id).unwrap().expect("the row").display_name().to_owned()
+    doc.space(id)
+        .unwrap()
+        .expect("the row")
+        .display_name()
+        .to_owned()
 }
 
 fn rocket() -> zeron_proto::SpaceIcon {
-    zeron_proto::SpaceIcon { emoji: Some("🚀".into()), image: None, hue: Some("violet".into()) }
+    zeron_proto::SpaceIcon {
+        emoji: Some("🚀".into()),
+        image: None,
+        hue: Some("violet".into()),
+    }
 }
 
 fn shown_emoji(doc: &RegistryDoc, id: &str) -> Option<String> {
-    doc.space(id).unwrap().expect("the row").icon.and_then(|icon| icon.emoji)
+    doc.space(id)
+        .unwrap()
+        .expect("the row")
+        .icon
+        .and_then(|icon| icon.emoji)
 }
 
 /// A copy already in the registry from before look rows: written at
@@ -2946,14 +3057,23 @@ fn a_rename_on_one_device_shows_on_every_copy_of_the_repository() {
     add_copy(&mut a, "sp-a", "/home/a/flint", Some(REPOSITORY));
     add_copy(&mut b, "sp-b", "/Users/b/flint-copy", Some(REPOSITORY));
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
-    assert_eq!(shown_name(&a, "sp-b"), "flint-copy", "no choice yet: its own folder");
+    assert_eq!(
+        shown_name(&a, "sp-b"),
+        "flint-copy",
+        "no choice yet: its own folder"
+    );
 
     assert!(a.rename_space("sp-a", Some("Flint")).unwrap());
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     for doc in [&a, &b] {
         assert_eq!(shown_name(doc, "sp-a"), "Flint");
         assert_eq!(shown_name(doc, "sp-b"), "Flint");
-        assert!(doc.read_spaces().unwrap().iter().all(|s| s.name.as_deref() == Some("Flint")));
+        assert!(
+            doc.read_spaces()
+                .unwrap()
+                .iter()
+                .all(|s| s.name.as_deref() == Some("Flint"))
+        );
     }
 
     // Set from the other copy, on a later clock, it moves back the other way.
@@ -3016,7 +3136,11 @@ fn a_device_adding_the_repository_later_inherits_both() {
     assert_eq!(shown_name(&c, "sp-c"), "Flint");
     assert_eq!(shown_emoji(&c, "sp-c").as_deref(), Some("🚀"));
     server_round(&mut server, &mut seq, &mut [&mut a, &mut c]);
-    assert_eq!(shown_name(&a, "sp-a"), "Flint", "the newcomer changes nobody");
+    assert_eq!(
+        shown_name(&a, "sp-a"),
+        "Flint",
+        "the newcomer changes nobody"
+    );
     assert_eq!(shown_name(&a, "sp-c"), "Flint");
     assert_eq!(shown_emoji(&a, "sp-a").as_deref(), Some("🚀"));
 }
@@ -3025,10 +3149,12 @@ fn a_device_adding_the_repository_later_inherits_both() {
 fn a_copy_stamped_after_it_was_named_joins_with_its_choice() {
     let mut doc = RegistryDoc::new("dev-a");
     add_copy(&mut doc, "sp-a", "/a/flint", Some(REPOSITORY));
-    doc.upsert_space(&space("sp-b", "dev-a", "/b/flint")).unwrap();
+    doc.upsert_space(&space("sp-b", "dev-a", "/b/flint"))
+        .unwrap();
     doc.rename_space("sp-b", Some("Named early")).unwrap();
     assert_eq!(shown_name(&doc, "sp-a"), "flint", "not known as a copy yet");
-    doc.set_space_git("sp-b", true, None, Some(REPOSITORY), None, ts(2_000)).unwrap();
+    doc.set_space_git("sp-b", true, None, Some(REPOSITORY), None, ts(2_000))
+        .unwrap();
     assert_eq!(shown_name(&doc, "sp-a"), "Named early");
 }
 
@@ -3036,11 +3162,43 @@ fn a_copy_stamped_after_it_was_named_joins_with_its_choice() {
 fn copies_that_already_disagree_settle_on_the_most_recently_set() {
     // Whatever order the rows arrive in, on any reader.
     let mut one = RegistryDoc::new("reader-1");
-    existing_copy(&mut one, "sp-a", "dev-a", "/a/flint", 1_000_000_000_000, Some(("Older", 1_000_000_000_100)), Some(("🆕", 1_000_000_000_400)));
-    existing_copy(&mut one, "sp-b", "dev-b", "/b/flint", 1_000_000_000_000, Some(("Newer", 1_000_000_000_300)), Some(("🐢", 1_000_000_000_200)));
+    existing_copy(
+        &mut one,
+        "sp-a",
+        "dev-a",
+        "/a/flint",
+        1_000_000_000_000,
+        Some(("Older", 1_000_000_000_100)),
+        Some(("🆕", 1_000_000_000_400)),
+    );
+    existing_copy(
+        &mut one,
+        "sp-b",
+        "dev-b",
+        "/b/flint",
+        1_000_000_000_000,
+        Some(("Newer", 1_000_000_000_300)),
+        Some(("🐢", 1_000_000_000_200)),
+    );
     let mut two = RegistryDoc::new("reader-2");
-    existing_copy(&mut two, "sp-b", "dev-b", "/b/flint", 1_000_000_000_000, Some(("Newer", 1_000_000_000_300)), Some(("🐢", 1_000_000_000_200)));
-    existing_copy(&mut two, "sp-a", "dev-a", "/a/flint", 1_000_000_000_000, Some(("Older", 1_000_000_000_100)), Some(("🆕", 1_000_000_000_400)));
+    existing_copy(
+        &mut two,
+        "sp-b",
+        "dev-b",
+        "/b/flint",
+        1_000_000_000_000,
+        Some(("Newer", 1_000_000_000_300)),
+        Some(("🐢", 1_000_000_000_200)),
+    );
+    existing_copy(
+        &mut two,
+        "sp-a",
+        "dev-a",
+        "/a/flint",
+        1_000_000_000_000,
+        Some(("Older", 1_000_000_000_100)),
+        Some(("🆕", 1_000_000_000_400)),
+    );
     for doc in [&one, &two] {
         for id in ["sp-a", "sp-b"] {
             // Each field on its own clock: the name from one, the icon from the other.
@@ -3059,7 +3217,15 @@ fn a_name_written_only_at_creation_is_no_choice_unless_it_says_something() {
     // (A create naming the row after its folder, on a newer clock than the
     // real rename: the rename stands.)
     let mut doc = RegistryDoc::new("reader");
-    existing_copy(&mut doc, "sp-a", "dev-a", "/a/flint", 1_000_000_000_000, Some(("Chosen", 1_000_000_000_100)), None);
+    existing_copy(
+        &mut doc,
+        "sp-a",
+        "dev-a",
+        "/a/flint",
+        1_000_000_000_000,
+        Some(("Chosen", 1_000_000_000_100)),
+        None,
+    );
     let mut folder = space("sp-b", "dev-b", "/b/flint");
     folder.name = Some("flint".into());
     folder.repository_id = Some(REPOSITORY.into());
@@ -3098,15 +3264,21 @@ fn local_and_folder_projects_keep_their_own_name_and_icon() {
     let mut b = RegistryDoc::new("dev-b");
     add_copy(&mut a, "local-a", "/a/scratch", local);
     add_copy(&mut b, "local-b", "/b/scratch", local);
-    a.upsert_space(&space("folder-a", "dev-a", "/a/notes")).unwrap();
-    b.upsert_space(&space("folder-b", "dev-b", "/b/notes")).unwrap();
+    a.upsert_space(&space("folder-a", "dev-a", "/a/notes"))
+        .unwrap();
+    b.upsert_space(&space("folder-b", "dev-b", "/b/notes"))
+        .unwrap();
     a.rename_space("local-a", Some("Mine")).unwrap();
     a.set_space_icon("local-a", Some(&rocket())).unwrap();
     a.rename_space("folder-a", Some("My notes")).unwrap();
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
 
     for doc in [&a, &b] {
-        assert_eq!(shown_name(doc, "local-a"), "Mine", "shown everywhere, as ever");
+        assert_eq!(
+            shown_name(doc, "local-a"),
+            "Mine",
+            "shown everywhere, as ever"
+        );
         assert_eq!(shown_emoji(doc, "local-a").as_deref(), Some("🚀"));
         assert_eq!(shown_name(doc, "local-b"), "scratch");
         assert_eq!(shown_emoji(doc, "local-b"), None);
@@ -3125,12 +3297,22 @@ fn an_older_engine_writing_only_its_own_row_still_reaches_every_copy() {
 
     // What 0.2.126 (or a Cloud runner, refused the look row) writes.
     std::thread::sleep(std::time::Duration::from_millis(2));
-    doc.write(KIND_SPACES, "sp-b", OpKind::Update, fields([("name", json!("From an old engine"))]));
+    doc.write(
+        KIND_SPACES,
+        "sp-b",
+        OpKind::Update,
+        fields([("name", json!("From an old engine"))]),
+    );
     assert_eq!(shown_name(&doc, "sp-a"), "From an old engine");
 
     // Its clear is a clock on its own row too, and only a later one.
     std::thread::sleep(std::time::Duration::from_millis(2));
-    doc.write(KIND_SPACES, "sp-b", OpKind::Update, fields([("icon", Value::Null)]));
+    doc.write(
+        KIND_SPACES,
+        "sp-b",
+        OpKind::Update,
+        fields([("icon", Value::Null)]),
+    );
     assert_eq!(shown_emoji(&doc, "sp-a"), None);
 }
 
@@ -3171,14 +3353,24 @@ fn an_unreadable_look_never_loses_a_project_row() {
     // A later writer's values this build can't read: every look row replaced.
     std::thread::sleep(std::time::Duration::from_millis(2));
     for row in doc.overlay_rows("repositoryLooks") {
-        doc.write(&row.kind, &row.id, OpKind::Update, fields([("name", json!(7)), ("icon", json!("🚀"))]));
+        doc.write(
+            &row.kind,
+            &row.id,
+            OpKind::Update,
+            fields([("name", json!(7)), ("icon", json!("🚀"))]),
+        );
     }
     assert_eq!(doc.read_spaces().unwrap().len(), 1);
     assert_eq!(shown_name(&doc, "sp-a"), "Flint");
     assert_eq!(shown_emoji(&doc, "sp-a").as_deref(), Some("🚀"));
 
     // Nothing readable left at all: no icon, and still the row.
-    doc.write(KIND_SPACES, "sp-a", OpKind::Update, fields([("icon", json!({ "image": "file:///etc/passwd" }))]));
+    doc.write(
+        KIND_SPACES,
+        "sp-a",
+        OpKind::Update,
+        fields([("icon", json!({ "image": "file:///etc/passwd" }))]),
+    );
     assert_eq!(doc.read_spaces().unwrap().len(), 1);
     assert_eq!(shown_emoji(&doc, "sp-a"), None);
 }
@@ -3207,7 +3399,10 @@ fn sidebar_reconcile_with_read_chats_matches_and_leaves_lists_alone() {
             .reconcile_sidebar_pins_with(authoritative, state.chats.iter().map(|c| c.id.as_str()))
             .unwrap();
         assert_eq!(got, expected);
-        assert_eq!(publishing.sidebar_preferences(), reference.sidebar_preferences());
+        assert_eq!(
+            publishing.sidebar_preferences(),
+            reference.sidebar_preferences()
+        );
     }
     assert_eq!(
         publishing.sidebar_preferences().unwrap().pinned_session_ids,
@@ -3229,7 +3424,11 @@ fn cached_reads_match_full_reads_under_every_mutation() {
         seed ^= seed << 17;
         seed % n
     };
-    let statuses = [SessionStatus::Idle, SessionStatus::Working, SessionStatus::AwaitingInput];
+    let statuses = [
+        SessionStatus::Idle,
+        SessionStatus::Working,
+        SessionStatus::AwaitingInput,
+    ];
     let mut doc = RegistryDoc::new("host");
     // A second replica stands in for the server: its pending ops become
     // authoritative rows for `doc`.
@@ -3293,7 +3492,8 @@ fn cached_reads_match_full_reads_under_every_mutation() {
                         };
                         row.fields.insert("id".into(), json!(c.id));
                         row.fields.insert("deviceId".into(), json!(c.device_id));
-                        row.fields.insert("createdAt".into(), json!(c.created_at.timestamp_millis()));
+                        row.fields
+                            .insert("createdAt".into(), json!(c.created_at.timestamp_millis()));
                         row
                     })
                     .collect();
@@ -3329,7 +3529,8 @@ fn a_session_status_stream_parses_only_the_rows_that_changed() {
     doc.set_local_only(true);
     for i in 0..300 {
         doc.upsert_chat(&chat(&format!("c{i}"), "host")).unwrap();
-        doc.upsert_session(&session(&format!("c{i}"), "host", SessionStatus::Idle)).unwrap();
+        doc.upsert_session(&session(&format!("c{i}"), "host", SessionStatus::Idle))
+            .unwrap();
     }
     // Warm: the first reads parse everything once.
     doc.read_chats().unwrap();
@@ -3339,14 +3540,22 @@ fn a_session_status_stream_parses_only_the_rows_that_changed() {
     let before = doc.rows_parsed();
     for turn in 0..200 {
         let id = format!("c{}", turn % 5);
-        doc.upsert_session(&session(&id, "host", statuses[turn % 2])).unwrap();
+        doc.upsert_session(&session(&id, "host", statuses[turn % 2]))
+            .unwrap();
         let sessions = doc.read_sessions().unwrap();
         assert_eq!(sessions.len(), 300);
     }
     let parsed = doc.rows_parsed() - before;
     // Tests also run a full check per read; that one isn't counted.
-    assert!(parsed <= 200, "{parsed} rows parsed for 200 one-row changes");
-    assert_eq!(doc.kind_version(KIND_CHATS), chats_version, "a session change counted as a chat change");
+    assert!(
+        parsed <= 200,
+        "{parsed} rows parsed for 200 one-row changes"
+    );
+    assert_eq!(
+        doc.kind_version(KIND_CHATS),
+        chats_version,
+        "a session change counted as a chat change"
+    );
 }
 
 fn same_replica(a: &RegistryDoc, b: &RegistryDoc) {
@@ -3375,12 +3584,15 @@ fn a_registry_saved_as_deltas_loads_back_the_same() {
     for step in 0..60u64 {
         let id = format!("c{}", step % 7);
         match step % 4 {
-            0 => doc.upsert_session(&session(&id, "host", SessionStatus::Working)).unwrap(),
+            0 => doc
+                .upsert_session(&session(&id, "host", SessionStatus::Working))
+                .unwrap(),
             1 => {
                 doc.rename_chat(&id, &format!("t{step}")).unwrap();
             }
             2 => {
-                peer.upsert_session(&session(&format!("p{step}"), "peer", SessionStatus::Idle)).unwrap();
+                peer.upsert_session(&session(&format!("p{step}"), "peer", SessionStatus::Idle))
+                    .unwrap();
                 let rows: Vec<RegistryRow> = peer
                     .take_pushable()
                     .iter()
@@ -3410,15 +3622,24 @@ fn a_session_status_change_saves_one_row_not_the_registry() {
     doc.set_local_only(true);
     for i in 0..300 {
         doc.upsert_chat(&chat(&format!("c{i}"), "host")).unwrap();
-        doc.upsert_session(&session(&format!("c{i}"), "host", SessionStatus::Idle)).unwrap();
+        doc.upsert_session(&session(&format!("c{i}"), "host", SessionStatus::Idle))
+            .unwrap();
     }
     let whole = doc.to_bytes().unwrap().len();
     doc.mark_saved();
     let statuses = [SessionStatus::Working, SessionStatus::Idle];
     for turn in 0..100 {
-        doc.upsert_session(&session(&format!("c{}", turn % 5), "host", statuses[turn % 2])).unwrap();
+        doc.upsert_session(&session(
+            &format!("c{}", turn % 5),
+            "host",
+            statuses[turn % 2],
+        ))
+        .unwrap();
         let delta = doc.delta_bytes().unwrap().expect("incremental").len();
-        assert!(delta < 2_000, "a one-row change saved {delta} B (whole registry {whole} B)");
+        assert!(
+            delta < 2_000,
+            "a one-row change saved {delta} B (whole registry {whole} B)"
+        );
         doc.mark_saved();
     }
     assert!(whole > 100_000, "fixture too small: {whole} B");
@@ -3453,14 +3674,26 @@ fn a_broken_delta_chain_keeps_its_pending_writes() {
     let (loaded, clean) =
         RegistryDoc::from_saved(&base, &[first, b"not json".to_vec(), after], &[], "host").unwrap();
     assert!(!clean);
-    let ids: Vec<String> = loaded.read_chats().unwrap().into_iter().map(|c| c.id).collect();
-    assert_eq!(ids, ["after", "kept"], "the pending write after the break was lost");
+    let ids: Vec<String> = loaded
+        .read_chats()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(
+        ids,
+        ["after", "kept"],
+        "the pending write after the break was lost"
+    );
 }
 
 #[test]
 fn cloud_agent_choices_are_kept_per_field_and_written_only_when_changed() {
     let mut doc = RegistryDoc::new("desktop");
-    assert_eq!(doc.cloud_agent_choices("codex"), CloudAgentChoices::default());
+    assert_eq!(
+        doc.cloud_agent_choices("codex"),
+        CloudAgentChoices::default()
+    );
     doc.set_cloud_agent_choice("codex", CloudAgentChoice::ZeronMcpOnly, true);
     doc.set_cloud_agent_choice("codex", CloudAgentChoice::CodeMode, false);
     let choices = doc.cloud_agent_choices("codex");
@@ -3472,8 +3705,15 @@ fn cloud_agent_choices_are_kept_per_field_and_written_only_when_changed() {
     doc.set_cloud_agent_choice("codex", CloudAgentChoice::ZeronMcpOnly, true);
     assert_eq!(doc.pending_ops_len(), pending);
     // Each is an upsert on the agent's row: a first one makes it.
-    let ops: Vec<RowOp> = doc.take_pushable().into_iter().flat_map(|b| b.ops).collect();
-    assert!(ops.iter().all(|op| op.kind == KIND_CLOUD_AGENTS && op.id == "codex" && op.op == OpKind::Upsert));
+    let ops: Vec<RowOp> = doc
+        .take_pushable()
+        .into_iter()
+        .flat_map(|b| b.ops)
+        .collect();
+    assert!(
+        ops.iter()
+            .all(|op| op.kind == KIND_CLOUD_AGENTS && op.id == "codex" && op.op == OpKind::Upsert)
+    );
     assert_eq!(doc.all_cloud_agent_choices().len(), 1);
 }
 
@@ -3481,24 +3721,33 @@ fn cloud_agent_choices_are_kept_per_field_and_written_only_when_changed() {
 fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
     let mut doc = RegistryDoc::new("cloud-1");
     // Made on the laptop: Claude Code with only Crosspond's servers.
-    let row = applied(None, &RowOp {
+    let row = applied(
+        None,
+        &RowOp {
         kind: KIND_CLOUD_AGENTS.into(),
         id: "claude-code".into(),
         op: OpKind::Upsert,
-        set: Some(fields([("zeronMcpOnly", json!(true)), ("codeMode", json!(true))])),
+            set: Some(fields([
+                ("zeronMcpOnly", json!(true)),
+                ("codeMode", json!(true)),
+            ])),
         hlc: hlc_by(10, "laptop"),
         clocks: None,
-    });
+        },
+    );
     assert!(doc.apply_rows(1, vec![row.clone()]));
     // Then, on the phone, Code Mode turned off alone.
-    let row = applied(Some(&row), &RowOp {
+    let row = applied(
+        Some(&row),
+        &RowOp {
         kind: KIND_CLOUD_AGENTS.into(),
         id: "claude-code".into(),
         op: OpKind::Upsert,
         set: Some(fields([("codeMode", json!(false))])),
         hlc: hlc_by(20, "phone"),
         clocks: None,
-    });
+        },
+    );
     assert!(doc.apply_rows(2, vec![row]));
     let choices = doc.cloud_agent_choices("claude-code");
     assert_eq!(choices.zeron_mcp_only, Some(true));
@@ -3522,6 +3771,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
+        thread_limits: Default::default(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -3550,23 +3800,89 @@ fn a_bots_linked_projects_travel_with_its_row() {
     );
 
     // Linked on the other device: the link is part of the row, so it arrives.
-    assert!(viewer.set_bot_projects("ada", &[link("pond-space", Some("the engine"))]).unwrap());
+    assert!(
+        viewer
+            .set_bot_projects("ada", &[link("pond-space", Some("the engine"))])
+            .unwrap()
+    );
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
     let read = host.bot("ada").unwrap().unwrap();
     assert_eq!(read.projects, vec![link("pond-space", Some("the engine"))]);
     assert!(read.links_project("pond-space"));
-    assert_eq!(read.project_link("pond-space").unwrap().role.as_deref(), Some("the engine"));
+    assert_eq!(
+        read.project_link("pond-space").unwrap().role.as_deref(),
+        Some("the engine")
+    );
 
     // Written whole: an update replaces the list rather than appending to it,
     // and an upsert with no links clears them (the row is re-asserted).
     // (A later millisecond, as a person's second edit always is: the same one
     // settles by device, and "viewer" would take the tie.)
     std::thread::sleep(std::time::Duration::from_millis(3));
-    assert!(host.set_bot_projects("ada", &[link("pond-space", None), link("site-space", Some("the site"))]).unwrap());
+    assert!(
+        host.set_bot_projects(
+            "ada",
+            &[
+                link("pond-space", None),
+                link("site-space", Some("the site"))
+            ]
+        )
+        .unwrap()
+    );
     assert_eq!(host.bot("ada").unwrap().unwrap().projects.len(), 2);
     host.upsert_bot(&bot_row("ada", "host")).unwrap();
     assert!(host.bot("ada").unwrap().unwrap().projects.is_empty());
-    assert!(!host.set_bot_projects("nobody", &[]).unwrap(), "no such row");
+    assert!(
+        !host.set_bot_projects("nobody", &[]).unwrap(),
+        "no such row"
+    );
+}
+
+/// A bot's own thread limits travel with its row (issue #406), and a row
+/// written before the setting existed reads as "nothing overridden here".
+#[test]
+fn a_bots_thread_limits_travel_with_its_row() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(
+        viewer.bot("ada").unwrap().unwrap().thread_limits,
+        zeron_proto::BotThreadLimits::default(),
+        "a row written before the limits existed overrides nothing"
+    );
+
+    // Set on the other device: the limits are part of the row, so they arrive.
+    let limits = zeron_proto::BotThreadLimits {
+        per_turn: Some(5),
+        open_per_bot: None,
+        max_per_task: Some(30),
+    };
+    assert!(viewer.set_bot_thread_limits("ada", &limits).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(host.bot("ada").unwrap().unwrap().thread_limits, limits);
+
+    // Written whole: an update replaces all three, and an upsert with none
+    // clears them (the row is re-asserted).
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let only_open = zeron_proto::BotThreadLimits {
+        per_turn: None,
+        open_per_bot: Some(9),
+        max_per_task: None,
+    };
+    assert!(host.set_bot_thread_limits("ada", &only_open).unwrap());
+    assert_eq!(host.bot("ada").unwrap().unwrap().thread_limits, only_open);
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    assert_eq!(
+        host.bot("ada").unwrap().unwrap().thread_limits,
+        zeron_proto::BotThreadLimits::default()
+    );
+    assert!(
+        !host.set_bot_thread_limits("nobody", &limits).unwrap(),
+        "no such row"
+    );
 }
 
 /// The account's role bindings travel like every other row (ADR 0046 §5,
@@ -3671,7 +3987,10 @@ fn saved_per_bot_role_bindings_are_lifted_once() {
 /// empty one has nothing to bind, and a sentence is a subbot's business.
 #[test]
 fn a_bound_role_is_one_short_word() {
-    assert_eq!(zeron_proto::RoleBinding::clean_role("  reviewer ").unwrap(), "reviewer");
+    assert_eq!(
+        zeron_proto::RoleBinding::clean_role("  reviewer ").unwrap(),
+        "reviewer"
+    );
     assert!(zeron_proto::RoleBinding::clean_role("   ").is_err());
     let long = "r".repeat(zeron_proto::MAX_ROLE_BYTES + 1);
     assert!(zeron_proto::RoleBinding::clean_role(&long).is_err());
@@ -3697,7 +4016,10 @@ fn a_binding_answers_for_its_role_and_nothing_else() {
 fn a_role_is_one_short_line_or_nothing() {
     assert_eq!(Bot::normalized_role(None), None);
     assert_eq!(Bot::normalized_role(Some("   ")), None);
-    assert_eq!(Bot::normalized_role(Some("  the  engine \n and tests ")), Some("the engine and tests".into()));
+    assert_eq!(
+        Bot::normalized_role(Some("  the  engine \n and tests ")),
+        Some("the engine and tests".into())
+    );
     let long = Bot::normalized_role(Some(&"x".repeat(500))).unwrap();
     assert_eq!(long.len(), Bot::MAX_ROLE_BYTES);
     // The cap is bytes, as the constant says: a multi-byte role is cut to fit,

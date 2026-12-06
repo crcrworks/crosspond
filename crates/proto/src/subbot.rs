@@ -67,7 +67,9 @@ impl RoleBinding {
     pub fn clean_role(role: &str) -> Result<String, String> {
         let role = role.trim();
         if role.is_empty() {
-            return Err("a role binding needs the role it fills (one word, like `reviewer`)".into());
+            return Err(
+                "a role binding needs the role it fills (one word, like `reviewer`)".into(),
+            );
         }
         if role.len() > MAX_ROLE_BYTES {
             return Err(format!(
@@ -321,11 +323,7 @@ impl Subbot {
     /// The id whose home (and memory index key) this subbot runs in: the
     /// worker shares its parent bot's, every other subbot has its own.
     pub fn home_owner_id<'a>(&'a self, bot: &'a Bot) -> &'a str {
-        if self.is_worker() {
-            &bot.id
-        } else {
-            &self.id
-        }
+        if self.is_worker() { &bot.id } else { &self.id }
     }
 
     /// The id of the folder whose `MEMORY.md` and `memory/` a run of this
@@ -403,6 +401,7 @@ mod tests {
             projects: Vec::new(),
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
+            thread_limits: Default::default(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -470,8 +469,8 @@ mod tests {
         // 2026-12-03).
         assert_eq!(Subbot::worker(&bot).memory, SubbotMemory::Inherit);
         assert_eq!(Subbot::worker(&bot).memory_owner_id(&bot), Some("ada"));
-        let unconfigured: SubbotMemory = serde_json::from_value(serde_json::json!(null))
-            .unwrap_or_default();
+        let unconfigured: SubbotMemory =
+            serde_json::from_value(serde_json::json!(null)).unwrap_or_default();
         assert_eq!(unconfigured, SubbotMemory::Inherit);
 
         let mut subbot = Subbot::worker(&bot);

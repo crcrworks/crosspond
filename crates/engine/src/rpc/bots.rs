@@ -49,6 +49,9 @@ impl EngineRpc {
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            // A new bot takes this device's limits (issue #406): an override is
+            // something the person chooses, not something birth guesses.
+            thread_limits: zeron_proto::BotThreadLimits::default(),
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -335,10 +338,7 @@ impl EngineRpc {
     /// answer matters. Everything else that cannot work is refused by name: an
     /// unknown or archived bot, a project that does not exist, and one that fits
     /// several.
-    pub(super) fn link_bot_project(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
+    pub(super) fn link_bot_project(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -363,10 +363,7 @@ impl EngineRpc {
         // reply costs nothing and changing a role needs no unlink first.
         let mut projects = bot.projects.clone();
         let role = Bot::normalized_role(p.role.as_deref());
-        match projects
-            .iter_mut()
-            .find(|link| link.space_id == project.id)
-        {
+        match projects.iter_mut().find(|link| link.space_id == project.id) {
             Some(existing) => existing.role = role,
             None => projects.push(zeron_proto::BotProject {
                 space_id: project.id.clone(),
@@ -525,6 +522,69 @@ impl EngineRpc {
         }
         self.workspace
             .set_bot_mcp_servers(&bot.id, &servers)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
+    /// bot row: this bot's own thread limits, over this device's (issue #406).
+    ///
+    /// Written whole, like the capability sets, so two devices editing at once
+    /// end on one of their choices. An absent field is *not overridden here*,
+    /// which resolves to this device's setting and then to the built-in
+    /// default. A value outside its range is refused by name and never
+    /// clamped, and there is no zero and no "unlimited".
+    pub(super) fn set_bot_thread_limits(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            per_turn: Option<u32>,
+            #[serde(default)]
+            open_per_bot: Option<u32>,
+            #[serde(default)]
+            max_per_task: Option<u32>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        let limits = zeron_proto::BotThreadLimits {
+            per_turn: p.per_turn,
+            open_per_bot: p.open_per_bot,
+            max_per_task: p.max_per_task,
+        };
+        for (value, range, name) in [
+            (
+                limits.per_turn,
+                zeron_proto::PER_TURN_RANGE,
+                "threads per turn",
+            ),
+            (
+                limits.open_per_bot,
+                zeron_proto::OPEN_PER_BOT_RANGE,
+                "open threads per bot",
+            ),
+            (
+                limits.max_per_task,
+                zeron_proto::MAX_PER_TASK_RANGE,
+                "threads per task",
+            ),
+        ] {
+            if let Some(value) = value
+                && !range.contains(value)
+            {
+                return Err(RpcError::BadParams(format!(
+                    "bot {}: {name} must be {} and {value} is not",
+                    bot.id,
+                    range.describe()
+                )));
+            }
+        }
+        self.workspace
+            .set_bot_thread_limits(&bot.id, &limits)
             .map_err(failed)?;
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }
@@ -724,8 +784,7 @@ impl EngineRpc {
                     .iter()
                     .find(|space| space.id == link.space_id)
                     .is_some_and(|space| {
-                        space.display_name() == wanted
-                            || link.role.as_deref() == Some(wanted)
+                        space.display_name() == wanted || link.role.as_deref() == Some(wanted)
                     })
             })
             .collect();
@@ -766,10 +825,7 @@ impl EngineRpc {
             .bot(&p.bot_id)
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
-        let existing = bot
-            .conversation_chat_id
-            .as_deref()
-            .filter(|chat_id| {
+        let existing = bot.conversation_chat_id.as_deref().filter(|chat_id| {
                 self.workspace
                     .chat(chat_id)
                     .ok()
@@ -992,10 +1048,7 @@ impl EngineRpc {
     /// amendment 2026-12-03): the bot's for a `worker` or an inheriting subbot,
     /// the subbot's own for an `own` one, and none at all for a subbot that
     /// keeps no memory — which is a refusal by name, not an empty listing.
-    pub(super) fn memory_search(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
+    pub(super) fn memory_search(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -1036,8 +1089,7 @@ impl EngineRpc {
         let folder_id = self.memory_folder(&bot_id)?;
         let Some(index) = self.doc_host.memory_index() else {
             return Err(RpcError::Failed(
-                "this engine has no bot memory index; read the bot's memory/ files directly"
-                    .into(),
+                "this engine has no bot memory index; read the bot's memory/ files directly".into(),
             ));
         };
         // Files are the truth: look at them before answering, so the answer is
@@ -1085,11 +1137,7 @@ impl EngineRpc {
         self.workspace
             .set_bot_backend(&bot.id, &p.backend)
             .map_err(failed)?;
-        let bot = self
-            .workspace
-            .bot(&bot.id)
-            .map_err(failed)?
-            .unwrap_or(bot);
+        let bot = self.workspace.bot(&bot.id).map_err(failed)?.unwrap_or(bot);
         // The bot's conversation runs the bot's backend: a change lands on the
         // chat rows too, so the next turn in any of them is the new one. Every
         // chat the person talks to the bot in inherits its binding — its main
@@ -1347,7 +1395,9 @@ impl EngineRpc {
                 // still building; creating the chat is what it expects next.)
                 let opened = self.open_bot_conversation(serde_json::json!({ "botId": bot.id }))?;
                 let RpcReply::Value(value) = opened else {
-                    return Err(RpcError::Failed("opening the bot's conversation failed".into()));
+                    return Err(RpcError::Failed(
+                        "opening the bot's conversation failed".into(),
+                    ));
                 };
                 value
                     .get("chatId")
@@ -1519,7 +1569,9 @@ impl EngineRpc {
                 ));
             }
             _ => p.from_chat_id.clone().ok_or_else(|| {
-                RpcError::BadParams("fromChatId names the bot's conversation that is writing".into())
+                RpcError::BadParams(
+                    "fromChatId names the bot's conversation that is writing".into(),
+                )
             })?,
         };
         let Some(turns) = self.doc_host.bot_turns() else {
@@ -1741,7 +1793,8 @@ impl EngineRpc {
             if let Some(found) = bots.iter().find(|b| b.id == key) {
                 return Ok(found.clone());
             }
-            let prefix: Vec<&zeron_proto::Bot> = bots.iter().filter(|b| b.id.starts_with(key)).collect();
+            let prefix: Vec<&zeron_proto::Bot> =
+                bots.iter().filter(|b| b.id.starts_with(key)).collect();
             match prefix.as_slice() {
                 [one] => return Ok((*one).clone()),
                 [] if name.is_none() => {
@@ -1752,7 +1805,11 @@ impl EngineRpc {
                     return Err(RpcError::BadParams(format!(
                         "{key} fits {} bots: {} — name one by its full id",
                         several.len(),
-                        several.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(", ")
+                        several
+                            .iter()
+                            .map(|b| b.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )));
                 }
             }
@@ -1770,7 +1827,11 @@ impl EngineRpc {
             several => Err(RpcError::BadParams(format!(
                 "{name} names {} bots: {} — use the id",
                 several.len(),
-                several.iter().map(|b| b.id.as_str()).collect::<Vec<_>>().join(", ")
+                several
+                    .iter()
+                    .map(|b| b.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))),
         }
     }
@@ -1840,7 +1901,9 @@ impl EngineRpc {
             return Err(RpcError::Failed("the turn queue is not wired here".into()));
         };
         let Some(mentions) = self.doc_host.bot_mentions() else {
-            return Err(RpcError::Failed("the mention store is not wired here".into()));
+            return Err(RpcError::Failed(
+                "the mention store is not wired here".into(),
+            ));
         };
         // The label names the conversation; a client that knows a better
         // name (a draft's title, say) may pass it.
@@ -1880,7 +1943,9 @@ impl EngineRpc {
             let label = if bot_chat_id == chat.id {
                 TurnLabel::Mention { chat: None }
             } else {
-                TurnLabel::Mention { chat: title.clone() }
+                TurnLabel::Mention {
+                    chat: title.clone(),
+                }
             };
             let body = zeron_proto::bot_mention::mention_turn_body(&p.text, title.as_deref());
             // Nobody to answer to: a mention wakes the bot where it lives and

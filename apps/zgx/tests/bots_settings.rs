@@ -60,6 +60,46 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
                 Ok(arg)
             }
         });
+        // This device's thread limits (issue #406): read and written through
+        // `settings.engine`, as Settings → Bots does. A write is noted and
+        // echoed back as the status `GetBotThreadLimitDefaults` answers.
+        let seen_limits = seen.clone();
+        let limits = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({
+            "settings": {"perTurn": 3},
+            "resolved": {"perTurn": 3, "openPerBot": 6, "maxPerTask": 12}
+        })));
+        let stored = limits.clone();
+        host.async_action("settings.engine", move |arg: Value| {
+            let seen = seen_limits.clone();
+            let stored = stored.clone();
+            async move {
+                let json: serde_json::Value =
+                    serde_json::from_str(&arg.to_json()).unwrap_or_default();
+                match json["method"].as_str().unwrap_or_default() {
+                    "GetBotThreadLimitDefaults" => {
+                        Ok(Value::from_json(&stored.lock().unwrap().to_string())
+                            .unwrap_or(Value::Nil))
+                    }
+                    "SetBotThreadLimitDefaults" => {
+                        seen.borrow_mut()
+                            .push(("settings.engine".to_owned(), arg.to_json()));
+                        let mut settings = json["params"]["settings"].clone();
+                        if settings["perTurn"].is_null() {
+                            settings["perTurn"] = serde_json::json!(3);
+                        }
+                        let mut now = stored.lock().unwrap();
+                        now["settings"] = settings.clone();
+                        now["resolved"] = serde_json::json!({
+                            "perTurn": settings["perTurn"].as_u64().unwrap_or(3),
+                            "openPerBot": settings["openPerBot"].as_u64().unwrap_or(6),
+                            "maxPerTask": settings["maxPerTask"].as_u64().unwrap_or(12),
+                        });
+                        Ok(Value::from_json(&now.to_string()).unwrap_or(Value::Nil))
+                    }
+                    _ => Ok(Value::Nil),
+                }
+            }
+        });
         for name in [
             "models.set",
             "models.remove",
@@ -79,7 +119,11 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
     // the page is one scroller, and a control under the fold cannot be clicked.)
     app.ui.scene.borrow_mut().resize(1100., 1700.);
     app.frames(30);
-    assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
+    assert!(
+        app.error().is_none(),
+        "the fixture errored: {:?}",
+        app.error()
+    );
     (app, calls)
 }
 
@@ -134,15 +178,25 @@ fn shell() -> TestApp {
     });
     app.ui.scene.borrow_mut().resize(1200., 900.);
     app.frames(30);
-    assert!(app.error().is_none(), "the shell errored: {:?}", app.error());
+    assert!(
+        app.error().is_none(),
+        "the shell errored: {:?}",
+        app.error()
+    );
     app
 }
 
 #[test]
 fn settings_lists_the_bots_page_and_it_opens_over_every_bot() {
     let mut app = shell();
-    assert!(app.host.run_command("fixture.bots"), "no command fixture.bots");
-    assert!(app.host.run_command("shell.settings"), "no command shell.settings");
+    assert!(
+        app.host.run_command("fixture.bots"),
+        "no command fixture.bots"
+    );
+    assert!(
+        app.host.run_command("shell.settings"),
+        "no command shell.settings"
+    );
     app.frames(10);
     app.click("#settings-nav >> \"Bots\"");
     app.frames(30);
@@ -175,9 +229,15 @@ fn every_bot_stands_with_the_model_it_runs() {
     let (mut app, _calls) = page();
     let tree = app.tree();
     // Every bot this profile knows, here and on another device.
-    assert!(tree.contains("Ada") && tree.contains("Umi") && tree.contains("Kite"), "{tree}");
+    assert!(
+        tree.contains("Ada") && tree.contains("Umi") && tree.contains("Kite"),
+        "{tree}"
+    );
     assert!(tree.contains("@ada"), "{tree}");
-    assert!(tree.contains("@kite") && tree.contains("Mac mini"), "where a bot away from here runs: {tree}");
+    assert!(
+        tree.contains("@kite") && tree.contains("Mac mini"),
+        "where a bot away from here runs: {tree}"
+    );
     // Its own model, in its row's picker: Ada's pinned, Umi's and Kite's not.
     assert!(tree.contains("Opus 4.5"), "{tree}");
     assert!(tree.contains("Agent default"), "{tree}");
@@ -196,7 +256,11 @@ fn a_pick_writes_that_bot_s_binding() {
     // effort is kept because the model declares it.
     app.click("#settings-bots-model-Ada >> role:option ~\"Sonnet 5\"");
     app.frames(20);
-    assert!(waited(&mut app, &calls, "sessions.set_bot_binding", 1), "nothing was written: {:?}", calls.borrow());
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
     let wrote = called(&calls, "sessions.set_bot_binding");
     assert_eq!(wrote[0]["bot"], "Ada");
     assert_eq!(wrote[0]["harness"], "claude-code");
@@ -214,19 +278,31 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
     assert!(app.tree().contains("2 selected"), "{}", app.tree());
     // The trail picker is idle: the placeholder, not a model it would claim
     // for the bots ("Agent default" is a real choice of its own).
-    assert!(app.tree().contains("Model for the selected"), "{}", app.tree());
+    assert!(
+        app.tree().contains("Model for the selected"),
+        "{}",
+        app.tree()
+    );
     app.click("#settings-bots-bulk");
     app.frames(20);
     // Pi's model: the pick takes Pi with it for both, and Ada's effort (High,
     // which Plan does not declare) is let go rather than refused.
     pick(&mut app, "#settings-bots-bulk", "Pi", "Plan");
     app.frames(20);
-    assert!(waited(&mut app, &calls, "sessions.set_bot_binding", 2), "not both: {:?}", calls.borrow());
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_binding", 2),
+        "not both: {:?}",
+        calls.borrow()
+    );
     let wrote = called(&calls, "sessions.set_bot_binding");
     assert_eq!(wrote[0]["bot"], "Ada");
     assert_eq!(wrote[0]["harness"], "pi");
     assert_eq!(wrote[0]["model"], "plan");
-    assert!(wrote[0].get("reasoning").is_none(), "an effort Plan does not declare is let go: {:?}", wrote[0]);
+    assert!(
+        wrote[0].get("reasoning").is_none(),
+        "an effort Plan does not declare is let go: {:?}",
+        wrote[0]
+    );
     assert_eq!(wrote[1]["bot"], "Umi");
     assert_eq!(wrote[1]["harness"], "pi");
     assert_eq!(wrote[1]["model"], "plan");
@@ -239,7 +315,11 @@ fn a_catalog_entry_is_deleted_from_where_it_is_listed() {
     let (mut app, calls) = page();
     app.click("#settings-bots-remove-m2");
     app.frames(20);
-    assert!(waited(&mut app, &calls, "models.remove", 1), "nothing was removed: {:?}", calls.borrow());
+    assert!(
+        waited(&mut app, &calls, "models.remove", 1),
+        "nothing was removed: {:?}",
+        calls.borrow()
+    );
     let removed = called(&calls, "models.remove");
     // With its scope: the engine must not have to guess whose entry it was.
     assert_eq!(removed[0]["entry"], "m2");
@@ -252,10 +332,19 @@ fn a_catalog_entry_is_added_from_the_page() {
     let (mut app, calls) = page();
     app.fill("role:textbox \"Name\"", "review");
     app.frames(10);
-    assert!(app.tree().contains("review"), "the field holds what was typed: {}", app.tree());
+    assert!(
+        app.tree().contains("review"),
+        "the field holds what was typed: {}",
+        app.tree()
+    );
     app.click("#settings-bots-add-model");
     app.frames(20);
-    pick(&mut app, "#settings-bots-add-model", "Claude Code", "Sonnet 5");
+    pick(
+        &mut app,
+        "#settings-bots-add-model",
+        "Claude Code",
+        "Sonnet 5",
+    );
     app.frames(10);
     app.click("#settings-bots-add-scope");
     app.frames(20);
@@ -265,7 +354,12 @@ fn a_catalog_entry_is_added_from_the_page() {
     app.click("#settings-bots-add");
     app.frames(20);
     let wait = waited(&mut app, &calls, "models.set", 1);
-    assert!(wait, "nothing was added: {:?}\n{}", calls.borrow(), app.tree());
+    assert!(
+        wait,
+        "nothing was added: {:?}\n{}",
+        calls.borrow(),
+        app.tree()
+    );
     let wrote = called(&calls, "models.set");
     assert_eq!(wrote[0]["label"], "review");
     assert_eq!(wrote[0]["botId"], "Kite");
@@ -287,7 +381,8 @@ fn an_empty_catalog_says_so_and_the_page_has_no_thread_models() {
     app.frames(20);
     let tree = app.tree();
     assert!(
-        app.find("#setting-catalog >> \"Nothing here yet.\"").is_some(),
+        app.find("#setting-catalog >> \"Nothing here yet.\"")
+            .is_some(),
         "an emptied catalog does not say so: {tree}"
     );
     // Nothing is listed as an entry; the add form's field is the only thing
@@ -298,8 +393,14 @@ fn an_empty_catalog_says_so_and_the_page_has_no_thread_models() {
     );
     // No thread-default rows, no purpose labels: those were the routing this
     // issue removed.
-    assert!(app.find("#settings-bots-default-thread").is_none(), "{tree}");
-    assert!(app.find("#settings-bots-default-shared").is_none(), "{tree}");
+    assert!(
+        app.find("#settings-bots-default-thread").is_none(),
+        "{tree}"
+    );
+    assert!(
+        app.find("#settings-bots-default-shared").is_none(),
+        "{tree}"
+    );
     assert!(!tree.contains("Thread default model"), "{tree}");
     assert!(!tree.contains("Purpose labels"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
@@ -318,11 +419,15 @@ fn the_defaults_card_holds_the_bot_default() {
     // before any bot's row.
     let card = tree.find("Defaults").expect("the card");
     let table = tree.find("All bots").expect("the bots table");
-    assert!(card < table, "the defaults card is not above the bots: {tree}");
+    assert!(
+        card < table,
+        "the defaults card is not above the bots: {tree}"
+    );
 
     // The picker, in the device's empty state.
     assert!(
-        app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
+        app.find("#settings-bots-default-bot >> \"Agent default\"")
+            .is_some(),
         "the bot default's empty state is not what the agent decides: {tree}"
     );
     assert!(
@@ -333,7 +438,12 @@ fn the_defaults_card_holds_the_bot_default() {
     // The bot picker writes the shared bot default — its model and agent, and
     // no reasoning unless one was picked.
     open(&mut app, "#settings-bots-default-bot");
-    pick(&mut app, "#settings-bots-default-bot", "Claude Code", "Sonnet 5");
+    pick(
+        &mut app,
+        "#settings-bots-default-bot",
+        "Claude Code",
+        "Sonnet 5",
+    );
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.set_bot_default", 1),
@@ -350,7 +460,8 @@ fn the_defaults_card_holds_the_bot_default() {
     assert!(app.host.run_command("test.bots_settings_bot_default"));
     app.frames(20);
     assert!(
-        app.find("#settings-bots-default-bot >> \"Sonnet 5\"").is_some(),
+        app.find("#settings-bots-default-bot >> \"Sonnet 5\"")
+            .is_some(),
         "the card does not show the bot default: {}",
         app.tree()
     );
@@ -382,7 +493,12 @@ fn the_defaults_card_holds_the_bot_default() {
 fn a_refused_bot_default_is_said_and_the_picker_reverts() {
     let (mut app, calls) = page_with(true);
     open(&mut app, "#settings-bots-default-bot");
-    pick(&mut app, "#settings-bots-default-bot", "Claude Code", "Sonnet 5");
+    pick(
+        &mut app,
+        "#settings-bots-default-bot",
+        "Claude Code",
+        "Sonnet 5",
+    );
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "models.set_bot_default", 1),
@@ -399,7 +515,8 @@ fn a_refused_bot_default_is_said_and_the_picker_reverts() {
         "the refusal does not say what the engine said: {tree}"
     );
     assert!(
-        app.find("#settings-bots-default-bot >> \"Agent default\"").is_some(),
+        app.find("#settings-bots-default-bot >> \"Agent default\"")
+            .is_some(),
         "the picker kept a default nothing stored: {tree}"
     );
     assert!(app.error().is_none(), "{:?}", app.error());
@@ -421,7 +538,8 @@ fn a_model_id_holding_a_slash_round_trips_and_its_effort_follows() {
     // by the value `<agent>/<model>` built from the binding's declared id
     // (`pi` + `opencode-go/deepseek-v4.1-flash`), and the effort it runs.
     assert!(
-        app.find("#settings-bots-model-Ada >> \"DeepSeek V4.1 Flash\"").is_some(),
+        app.find("#settings-bots-model-Ada >> \"DeepSeek V4.1 Flash\"")
+            .is_some(),
         "the row does not name the model: {}",
         app.tree()
     );
@@ -434,7 +552,12 @@ fn a_model_id_holding_a_slash_round_trips_and_its_effort_follows() {
     // And written back: picking the same model again sends the declared id,
     // whole — the `/` inside it is the model's, not the picker's.
     open(&mut app, "#settings-bots-model-Ada");
-    pick(&mut app, "#settings-bots-model-Ada", "Pi", "DeepSeek V4.1 Flash");
+    pick(
+        &mut app,
+        "#settings-bots-model-Ada",
+        "Pi",
+        "DeepSeek V4.1 Flash",
+    );
     assert!(
         waited(&mut app, &calls, "sessions.set_bot_binding", 1),
         "nothing was written: {:?}",
@@ -450,7 +573,12 @@ fn a_model_id_holding_a_slash_round_trips_and_its_effort_follows() {
     // A model that declares no such level clears it rather than sending one the
     // engine would refuse.
     open(&mut app, "#settings-bots-model-Ada");
-    pick(&mut app, "#settings-bots-model-Ada", "Claude Code", "Sonnet 5");
+    pick(
+        &mut app,
+        "#settings-bots-model-Ada",
+        "Claude Code",
+        "Sonnet 5",
+    );
     assert!(
         waited(&mut app, &calls, "sessions.set_bot_binding", 2),
         "the second pick was not written: {:?}",
@@ -487,7 +615,8 @@ fn a_model_s_own_options_are_not_offered_on_a_bot_s_row() {
     open(&mut app, "#settings-bots-model-Ada");
     for option in ["Lead", "Sidekick", "Fable 5.1", "SWE-2 High"] {
         assert!(
-            app.find(&format!("#settings-bots-model-Ada >> {option:?}")).is_none(),
+            app.find(&format!("#settings-bots-model-Ada >> {option:?}"))
+                .is_none(),
             "the model's option {option:?} is offered where a pick cannot be stored: {}",
             app.tree()
         );
@@ -495,11 +624,17 @@ fn a_model_s_own_options_are_not_offered_on_a_bot_s_row() {
     // (What a binding does keep — the model and the reasoning it runs — is
     // there: the picker opens its panel, and a pick writes the reasoning too.)
     assert!(
-        app.find("#settings-bots-model-Ada >> role:dialog").is_some(),
+        app.find("#settings-bots-model-Ada >> role:dialog")
+            .is_some(),
         "the picker did not open: {}",
         app.tree()
     );
-    pick(&mut app, "#settings-bots-model-Ada", "Claude Code", "Sonnet 5");
+    pick(
+        &mut app,
+        "#settings-bots-model-Ada",
+        "Claude Code",
+        "Sonnet 5",
+    );
     assert!(
         waited(&mut app, &calls, "sessions.set_bot_binding", 1),
         "nothing was written: {:?}",
@@ -556,7 +691,8 @@ fn the_bulk_picker_sets_nothing_when_no_bot_is_selected() {
         calls.borrow()
     );
     assert!(
-        app.find("#settings-bots-bulk >> \"Model for the selected\"").is_some(),
+        app.find("#settings-bots-bulk >> \"Model for the selected\"")
+            .is_some(),
         "the picker kept a model nothing was set to: {}",
         app.tree()
     );
@@ -622,12 +758,14 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
     );
     // The bound role shows its subbot; the unbound one says each bot's worker.
     assert!(
-        app.find("#settings-bots-role-implementer >> \"implementer\"").is_some(),
+        app.find("#settings-bots-role-implementer >> \"implementer\"")
+            .is_some(),
         "the bound role does not show its subbot: {}",
         app.tree()
     );
     assert!(
-        app.find("#settings-bots-role-reviewer >> \"Each bot's worker\"").is_some(),
+        app.find("#settings-bots-role-reviewer >> \"Each bot's worker\"")
+            .is_some(),
         "the unbound role does not say what answers: {}",
         app.tree()
     );
@@ -639,7 +777,12 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
     app.click("#settings-bots-role-reviewer >> role:menuitem ~\"Umi's reviewer\"");
     app.frames(20);
     let wrote = called(&calls, "roles.set");
-    assert_eq!(wrote.len(), 1, "the pick wrote nothing: {:?}", calls.borrow());
+    assert_eq!(
+        wrote.len(),
+        1,
+        "the pick wrote nothing: {:?}",
+        calls.borrow()
+    );
     assert_eq!(wrote[0]["role"], "reviewer");
     assert_eq!(wrote[0]["subbot"], "s2");
     assert!(
@@ -647,5 +790,46 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
         "the account's role named a bot: {:?}",
         wrote[0]
     );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn the_page_holds_this_device_s_thread_limits_and_a_step_writes_them() {
+    let (mut app, calls) = page();
+    // The device's defaults (issue #406), each cap its own stepper: this
+    // fixture's device names 3 per turn and nothing else, so the other two read
+    // their built-in defaults.
+    assert!(
+        app.find("#settings-bots-limits-per-turn >> role:spinbutton")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-limits-open >> role:spinbutton")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-limits-max-task >> role:spinbutton")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    let tree = app.tree();
+    assert!(tree.contains("Thread limits"), "{tree}");
+    // A step writes the whole setting: the value stepped, and the device's
+    // others as the engine last answered them.
+    app.click("#settings-bots-limits-open >> role:button ~\"Increase\"");
+    app.frames(20);
+    assert!(waited(&mut app, &calls, "settings.engine", 1), "no write");
+    let asks = called(&calls, "settings.engine");
+    let set = asks
+        .iter()
+        .find(|a| a["method"] == "SetBotThreadLimitDefaults")
+        .unwrap_or_else(|| panic!("no write: {asks:?}"));
+    assert_eq!(set["params"]["settings"]["openPerBot"], 7, "{set}");
+    assert_eq!(set["params"]["settings"]["perTurn"], 3, "{set}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
