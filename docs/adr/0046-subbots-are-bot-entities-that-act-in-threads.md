@@ -678,9 +678,10 @@ it, and that subbot's configuration decides its model, as before.
 **A subbot is a specialist, not a default actor.** Issue #387's other half is
 naming, not mechanism: the implicit `worker` stays for data compatibility
 (`<botId>:worker` rows, role bindings naming `worker`, and `workflow_review` all
-still resolve), but the person-facing surfaces no longer present it as an entity.
-The pane's row is **Threads** — a setting, not a subbot — and the account's
-Subbots page keeps listing only the identities people made. The rules that made
+still resolve), but the settings surfaces present it as a model rather than an
+identity: the pane's row is **Threads** — a setting, not a subbot — and the
+account's Subbots page lists only the identities people made, saying the model a
+bot's threads run is set in that bot's pane, never that the worker is an identity. The rules that made
 the `worker` an exception (no retire, no rename, the bot's memory) stay enforced
 and stay absent from the surfaces, because nothing there can change them. A
 subbot acts when a role names it, a thread names it, or a review names it; nothing

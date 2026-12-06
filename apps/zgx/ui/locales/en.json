@@ -2769,7 +2769,7 @@
       "list": {
         "title": "This profile's subbots",
         "terms": "list subbots retire restore",
-        "description": "Every subbot this profile knows, here and on another device. Each has its own model configuration; what it may do is clamped to the bot it answers for. A bot's worker is the bot's own identity, configured in the bot's own pane, so no worker stands here.",
+        "description": "Every subbot this profile knows, here and on another device. Each has its own instructions, skills, model configuration and memory; what it may do is clamped to the bot it answers for. Only the subbots people made stand here — the model a bot's threads run is set in that bot's own pane.",
         "empty": "No subbots yet. Make one below, or let a bot's pane name the one a role runs."
       },
       "model": {

@@ -542,10 +542,10 @@ what it runs.
 
 **A subbot is a nominated specialist, and the `worker` is a setting's row.** The
 implicit `worker` stays for compatibility — `<botId>:worker` rows, bindings naming
-`worker`, and `workflow_review` all resolve — but no person-facing surface
-presents it as an identity: a bot's pane calls its row **Threads** (the model a
-thread that names no role runs), and the account's Subbots page lists only the
-identities people made. The `worker`'s rules (no retire, no rename, the bot's
+`worker`, and `workflow_review` all resolve — but the settings surfaces present it
+as a model rather than an identity: a bot's pane calls its row **Threads** (the
+model a thread that names no role runs), and the account's Subbots page lists only
+the identities people made, saying that model belongs to the bot's own pane. The `worker`'s rules (no retire, no rename, the bot's
 memory) stay enforced and stay off those surfaces, since nothing there can change
 them. A subbot runs when a role names it, a thread names it, or a review names
 it — never implicitly as a default actor.
