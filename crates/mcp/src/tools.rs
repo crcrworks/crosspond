@@ -46,7 +46,7 @@ use commitments::{
 use bots_admin::{
     CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CONFIGURE_SUBBOT, CREATE_BOT as CREATE_BOT_TOOL,
     CREATE_SUBBOT, DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, LIST_SUBBOTS,
-    READ_BOT_MODEL_DEFAULT, RENAME_BOT, SET_BOT_ROLE,
+    READ_BOT_MODEL_DEFAULT, RENAME_BOT, SET_ROLE_BINDING,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
@@ -295,7 +295,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
             | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-            | SET_BOT_ROLE | LIST_SUBBOTS => own == Some(zeron_proto::SETTINGS_BOT_ID),
+            | SET_ROLE_BINDING | LIST_SUBBOTS => own == Some(zeron_proto::SETTINGS_BOT_ID),
             _ => true,
         })
         .collect();
@@ -359,7 +359,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
         | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-        | SET_BOT_ROLE | LIST_SUBBOTS => IN_SETTINGS_BOT,
+        | SET_ROLE_BINDING | LIST_SUBBOTS => IN_SETTINGS_BOT,
         _ => return None,
     })
 }
@@ -442,17 +442,15 @@ fn subbot_tools() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
-            name: SET_BOT_ROLE,
-            description: SET_BOT_ROLE_DESCRIPTION,
+            name: SET_ROLE_BINDING,
+            description: SET_ROLE_BINDING_DESCRIPTION,
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "bot": { "type": "string", "description": "The bot whose role this is: its id or exact name." },
                     "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
-                    "template": { "type": "string", "description": "The workflow it answers for, by template id (`development`, or a YAML the bot wrote). Omit for the bot-wide fallback every template without its own binding runs. A binding to a workflow this bot does not offer is refused by name; clearing one whose workflow went away is not." },
-                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear this level, so the level above answers — the bot-wide binding, then the bot's own worker." }
+                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear the role, so each bot's own worker answers." }
                 },
-                "required": ["bot", "role"]
+                "required": ["role"]
             }),
         },
         ToolDef {
@@ -1331,7 +1329,7 @@ Create a subbot: an identity a bot's threads may run as, one of the roles a work
 (implementer, reviewer, …). `own` (the default) answers only for the bot named in `owner`; `shared` \
 may be bound by any bot. It runs the bot's own model unless a harness is named, and its skills and \
 MCP servers are clamped to the bot's at run time — `readOnly` narrows further, which is what a \
-reviewer wants. Binding it to a role is `set_bot_role`; confirm the name and what it is for with the \
+reviewer wants. Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
 person before making it, and never make a second subbot to correct the first.";
 
 const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
@@ -1342,15 +1340,13 @@ thread keeps the identity it started with, and the next one runs this. Its skill
 clamped to the bot's at run time. The bot's own `worker` keeps its name and the bot's memory — \
 those are the bot's.";
 
-const SET_BOT_ROLE_DESCRIPTION: &str = "\
-Bind one of a bot's workflow roles to a subbot: the bot's row records it, so its workflow threads \
-that fill that role run that subbot. `template` scopes it to one workflow — two templates may each \
-name a `reviewer` and mean different subbots — and without one it is the bot-wide fallback that a \
-template with no binding of its own runs. The role is the one-word name the template uses; naming no \
-subbot clears that level, so the level above answers — the bot-wide binding, then the bot's own \
-worker — and a leftover binding whose workflow was renamed or dropped can still be removed that \
-way. This is the step that makes \"a bot that develops\" actually work — a template whose \
-implementer or reviewer role has no subbot falls back to the worker.";
+const SET_ROLE_BINDING_DESCRIPTION: &str = "\
+Say which subbot fills one workflow role — `implementer`, `reviewer`, … — for every bot. The \
+binding is the account's, not one bot's: a role is the same job whichever bot's workflow runs it, \
+so it is said once, and every bot's workflow threads that fill it run that subbot. The role is the \
+one-word name the template uses; naming no subbot clears it, so each acting bot's own worker \
+answers. This is the step that makes \"a bot that develops\" actually work — a role with no subbot \
+falls back to the worker.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
@@ -2195,7 +2191,9 @@ impl Tools {
             AUTOMATIONS => Box::pin(self.list_automations()).await,
             AUTOMATION_RUNS => Box::pin(self.automation_runs(parse(args)?)).await,
             COMMITMENT => Box::pin(self.commitment(parse::<CommitmentArgs>(args)?)).await,
-            COMMITMENTS => Box::pin(self.list_commitments(parse::<CommitmentListArgs>(args)?)).await,
+            COMMITMENTS => {
+                Box::pin(self.list_commitments(parse::<CommitmentListArgs>(args)?)).await
+            }
             WORKFLOW_STATE => self.workflow_state(parse::<WorkflowStateArgs>(args)?).await,
             WORKFLOW_ADVANCE => {
                 Box::pin(self.advance_workflow(parse::<WorkflowAdvanceArgs>(args)?)).await
@@ -2203,7 +2201,9 @@ impl Tools {
             WORKFLOW_CRITERIA => {
                 Box::pin(self.workflow_criteria(parse::<WorkflowCriteriaArgs>(args)?)).await
             }
-            WORKFLOW_SKILL => Box::pin(self.workflow_skill(parse::<WorkflowSkillArgs>(args)?)).await,
+            WORKFLOW_SKILL => {
+                Box::pin(self.workflow_skill(parse::<WorkflowSkillArgs>(args)?)).await
+            }
             WORKFLOW_TEMPLATES => self.workflow_templates(args).await,
             WORKFLOW_ARTIFACT => {
                 Box::pin(self.workflow_artifact(parse::<WorkflowArtifactArgs>(args)?)).await
@@ -2256,7 +2256,7 @@ impl Tools {
             DELETE_BOT_TOOL => self.delete_bot(parse(args)?).await,
             CREATE_SUBBOT => self.create_subbot(parse(args)?).await,
             CONFIGURE_SUBBOT => self.configure_subbot(parse(args)?).await,
-            SET_BOT_ROLE => self.set_bot_role(parse(args)?).await,
+            SET_ROLE_BINDING => self.set_role_binding(parse(args)?).await,
             LIST_SUBBOTS => self.list_subbots(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
@@ -2746,7 +2746,9 @@ impl Tools {
                 args.project.is_none() && !args.cloud && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
             });
         let space = match inherited.as_ref().and_then(|own| own.space_id.as_deref()) {
-            Some(id) if space.is_none() => self.zeron.spaces().await?.into_iter().find(|s| s.id == id),
+            Some(id) if space.is_none() => {
+                self.zeron.spaces().await?.into_iter().find(|s| s.id == id)
+            }
             _ => space,
         };
         let harnesses = self.zeron.harnesses_on(Some(&device_id)).await?;
@@ -4351,8 +4353,11 @@ mod tests {
                       "ownerBotId": "ada", "skills": [], "readOnly": false,
                       "mcpServers": [], "doneAt": null },
                 ]})),
-                methods::CREATE_SUBBOT | methods::CONFIGURE_SUBBOT | methods::SET_BOT_ROLE => {
-                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                methods::CREATE_SUBBOT | methods::CONFIGURE_SUBBOT | methods::SET_ROLE_BINDING => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.into(), params.clone()));
                     match method {
                         methods::CREATE_SUBBOT => RpcReply::Value(json!({
                             "id": params["subbotId"], "name": params["name"],
@@ -4360,10 +4365,16 @@ mod tests {
                             "model": params["model"], "skills": params["skills"],
                             "readOnly": params["readOnly"],
                         })),
-                        methods::SET_BOT_ROLE => RpcReply::Value(json!({
-                            "id": params["botId"], "name": "Ada",
+                        // (The account's list, keyed by role alone: no bot is
+                        // named, because a role is the same job whichever bot's
+                        // workflow runs it — issue #365.)
+                        methods::SET_ROLE_BINDING => RpcReply::Value(json!({
                             "roles": if params.get("subbot").is_some() {
-                                json!([{ "role": params["role"], "subbotId": params["subbot"] }])
+                                json!([{
+                                    "role": params["role"],
+                                    "subbotId": params["subbot"],
+                                    "templates": ["development"],
+                                }])
                             } else {
                                 json!([])
                             },
@@ -5877,7 +5888,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        let surface = [CREATE_SUBBOT, CONFIGURE_SUBBOT, SET_BOT_ROLE, LIST_SUBBOTS];
+        let surface = [
+            CREATE_SUBBOT,
+            CONFIGURE_SUBBOT,
+            SET_ROLE_BINDING,
+            LIST_SUBBOTS,
+        ];
         for name in surface {
             assert!(tools.has(name), "{name}");
         }
@@ -5998,48 +6014,21 @@ mod tests {
             .await
             .expect("its own name, in another case");
 
-        // Bind a role by the bot's name and the subbot's; naming a bot's
-        // `worker` is the unbound role, and another bot's worker is refused
-        // rather than bound here.
-        let error = tools
-            .call(
-                SET_BOT_ROLE,
-                json!({ "bot": "Ada", "role": "implementer", "subbot": "Bo:worker" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("not bindable"), "{error}");
+        // Bind a role by the name the person uses; naming a bot's `worker` (its
+        // own or another's) is the unbound role, since the worker is what an
+        // unbound role already runs.
         let bound = tools
             .call(
-                SET_BOT_ROLE,
-                json!({ "bot": "Ada", "role": "implementer", "subbot": "Tester" }),
+                SET_ROLE_BINDING,
+                json!({ "role": "implementer", "subbot": "Tester" }),
             )
             .await
-            .expect("set_bot_role");
+            .expect("set_role_binding");
         assert_eq!(bound["roles"][0]["subbotId"], json!("sub-reviewer"));
-        // A template scopes the binding to one workflow (issue #310), and is
-        // passed on as the engine takes it; omitting one writes the bot-wide
-        // fallback, so the key is left out rather than sent as nothing.
         tools
             .call(
-                SET_BOT_ROLE,
-                json!({ "bot": "Ada", "template": "music", "role": "reviewer", "subbot": "Tester" }),
-            )
-            .await
-            .expect("set_bot_role in one workflow");
-        {
-            let writes = world.writes.lock().unwrap();
-            let (_, params) = writes
-                .iter()
-                .rev()
-                .find(|(method, _)| method == methods::SET_BOT_ROLE)
-                .expect("SetBotRole");
-            assert_eq!(params["template"], json!("music"), "{params}");
-        }
-        tools
-            .call(
-                SET_BOT_ROLE,
-                json!({ "bot": "ada", "role": "implementer", "subbot": "Ada:worker" }),
+                SET_ROLE_BINDING,
+                json!({ "role": "implementer", "subbot": "Ada:worker" }),
             )
             .await
             .expect("clear a role");
@@ -6048,15 +6037,18 @@ mod tests {
             let (_, params) = writes
                 .iter()
                 .rev()
-                .find(|(method, _)| method == methods::SET_BOT_ROLE)
-                .expect("SetBotRole");
+                .find(|(method, _)| method == methods::SET_ROLE_BINDING)
+                .expect("SetRoleBinding");
             assert!(params.get("subbot").is_none(), "{params}");
         }
         let error = tools
-            .call(SET_BOT_ROLE, json!({ "bot": "Nobody", "role": "reviewer" }))
+            .call(
+                SET_ROLE_BINDING,
+                json!({ "role": "reviewer", "subbot": "Nobody" }),
+            )
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("no such bot"), "{error}");
+        assert!(error.to_string().contains("no such subbot"), "{error}");
 
         // And the list, for one bot.
         let listed = tools
@@ -6831,7 +6823,13 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .map(|p| (p["index"].as_u64().unwrap(), p["title"].clone(), p["handedChatId"].clone()))
+            .map(|p| {
+                (
+                    p["index"].as_u64().unwrap(),
+                    p["title"].clone(),
+                    p["handedChatId"].clone(),
+                )
+            })
             .collect();
         noted.sort_by_key(|(index, ..)| *index);
         assert_eq!(noted.len(), 2, "the one refused became nothing");

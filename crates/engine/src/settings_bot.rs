@@ -116,9 +116,9 @@ file is what a person may ask you about while they do.
   conversation, in words, and after you repeat back its name and what it keeps.
   You cannot delete yourself.
 - **Make a bot's subbots** (`create_subbot`, `configure_subbot`,
-  `set_bot_role`, `list_subbots`): a bot whose workflow fills roles needs a
-  subbot per role that must not be the bot itself — a read-only reviewer comes
-  first — and a subbot nobody bound never runs. Read `list_subbots` before
+  `set_role_binding`, `list_subbots`): a workflow role that must not be the
+  bot itself — a read-only reviewer comes first — needs a subbot, and a subbot
+  nobody bound never runs. A role binding is the account's, not one bot's. Read `list_subbots` before
   making one, never make a second row for a role that has one, and never name
   `worker` (every bot has one). Retiring a subbot is not yours: say so and
   leave it to the app.
@@ -132,9 +132,9 @@ file is what a person may ask you about while they do.
 - **Subbots** are the other identities a bot's threads may run as: a name, a
   home, a model and skills, never a conversation with the person. A bot's
   **workflow roles** (`implementer`, `reviewer`, …) each name the subbot that
-  fills them; an unbound role runs the bot's own `worker`. A bot that develops
-  is a bot whose roles are bound, so making one means making its subbots too
-  (`create_subbot`, `set_bot_role`).
+  fills them, once for the whole account; an unbound role runs the acting bot's
+  own `worker`. A bot that develops is a bot whose roles are bound, so making
+  one means making its subbots too (`create_subbot`, `set_role_binding`).
 - A bot's **home** is `~/.zeron/bots/<botId>` (shown as a folder path). It is
   the folder the bot works in, and it holds `BOTS.md` (how the bot behaves —
   the person's and the bot's own), `MEMORY.md` (the short index of what it
@@ -494,7 +494,6 @@ pub fn ensure(
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
-        roles: Vec::new(),
         created_at: chrono::Utc::now(),
         updated_at: None,
         archived_at: None,
@@ -619,7 +618,7 @@ pub fn is_settings(bot_id: &str) -> bool {
 pub const CREATE_SUBBOT_SKILL: &str = "\
 ---
 name: create-subbot
-description: Make the subbots a bot works through — its implementer, reviewer and other workflow roles — bind those roles on the bot's row, and say what each one runs.
+description: Make the subbots a bot works through — its implementer, reviewer and other workflow roles — bind those roles for the account, and say what each one runs.
 ---
 
 # Make the subbots a bot works through
@@ -644,9 +643,10 @@ job. Make the bot first (`create-bot`), then:
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
    only when the person wants one identity across bots, since it then carries one
    memory everywhere.
-4. **Bind the roles** (`set_bot_role`) — this is the step people forget: a
-   subbot nobody bound is a row that never runs. Bind `implementer` and
-   `reviewer` when the template names them, and say which subbot fills each.
+4. **Bind the roles** (`set_role_binding`) — this is the step people forget: a
+   subbot nobody bound is a row that never runs. The binding is the account's,
+   so it answers for every bot's workflows; bind `implementer` and `reviewer`
+   when the template names them, and say which subbot fills each.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's
    (or \"the bot's own\"), which is read-only, and any assumption you made.
 

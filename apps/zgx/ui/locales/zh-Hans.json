@@ -1847,6 +1847,17 @@
         "terms": "registry catalog 模型 目录 条目 implementation review japanese",
         "failed": "条目未更改",
         "remove": "删除 {label}"
+      },
+      "roles": {
+        "title": "Workflow 角色",
+        "description": "每个 workflow 声明的角色（implementer、reviewer……）由哪个子机器人填充——对所有机器人生效。角色无论哪个机器人的 workflow 来跑都是同一份工作，所以只在这里设一次。",
+        "terms": "角色 子机器人 workflow implementer reviewer",
+        "worker": "Worker —— 机器人本身",
+        "unbound": "各机器人的 worker",
+        "from": "来自 {templates}",
+        "orphan": "现在没有哪个 workflow 声明它",
+        "failed": "这个角色没有改成",
+        "note": "哪里都没有绑定的角色，由实际运行的机器人自己的 worker 运行。"
       }
     },
     "devices": {
@@ -3861,7 +3872,6 @@
         "profile": "资料",
         "projects": "项目",
         "model": "模型",
-        "worker": "Worker",
         "mcp": "MCP 服务器",
         "skills": "技能",
         "memory": "记忆",
@@ -3881,20 +3891,17 @@
         "bot_row": "模型"
       },
       "model_part": {
-        "bot": "机器人"
+        "bot": "机器人",
+        "worker": "worker"
       },
       "worker": {
         "summary": "机器人自己的身份",
         "note": "没有指定子机器人的线程就以它的身份运行 —— 也就是机器人本身。",
         "inherited": "机器人的模型",
-        "memory_label": "记忆",
-        "memory": "机器人的 —— worker 和它的机器人用同一份记忆。",
         "read_only": "只读",
         "read_only_note": "它的运行可以读取所处理的文件，但不能写入，无论线程怎么要求。",
-        "name_label": "名称",
-        "name": "worker —— 这个名字是保留的",
-        "not_retirable": "不能停用：没有指定子机器人的线程跑的就是它。",
-        "failed": "worker 没有改成"
+        "failed": "worker 没有改成",
+        "summary_note": "没有指定子机器人的线程就以它的身份运行 —— 也就是机器人本身。它的记忆和名称属于机器人，也不能停用。哪个子机器人填充 workflow 角色，在「设置 → 机器人」里设定。"
       },
       "mcp": {
         "summary": "{connected}/{total} 已连接",
@@ -3964,19 +3971,7 @@
           "failed": "决定未能记录"
         }
       },
-      "running_no_loose": "No thread outside a task.",
-      "roles": {
-        "title": "角色",
-        "note": "每个 workflow 的角色由为该 workflow 指定的子机器人运行。workflow 自己没有指定时，用对所有 workflow 生效的选择；哪里都没有指定的角色，由这个机器人自己的 worker 运行。",
-        "worker": "Worker—机器人本身",
-        "unbound": "这里没有指定",
-        "every_workflow": "所有 workflow",
-        "inherited": "所有 workflow：{subbot}",
-        "bundled": "内置",
-        "from": "来自 {templates}",
-        "orphan": "现在没有哪个 workflow 声明它",
-        "failed": "这个角色没有改成"
-      }
+      "running_no_loose": "No thread outside a task."
     }
   },
   "files": {

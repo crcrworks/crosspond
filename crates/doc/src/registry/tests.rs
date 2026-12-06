@@ -3522,7 +3522,6 @@ fn bot_row(id: &str, device: &str) -> Bot {
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
-        roles: Vec::new(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -3570,82 +3569,148 @@ fn a_bots_linked_projects_travel_with_its_row() {
     assert!(!host.set_bot_projects("nobody", &[]).unwrap(), "no such row");
 }
 
-/// A bot's role bindings travel with its row, like its links and its
-/// capability sets (ADR 0046 §5, issue #241): written by whichever device the
-/// sidepane is on, whole, and read back by the other.
+/// The account's role bindings travel like every other row (ADR 0046 §5,
+/// issues #241, #310 and #365): one row per role, written by whichever device
+/// the person is on, read back by the other — and they belong to the account,
+/// not to any one bot's row.
 #[test]
-fn a_bots_role_bindings_travel_with_its_row() {
+fn role_bindings_are_the_accounts_and_travel() {
     let mut host = RegistryDoc::new("host");
     let mut viewer = RegistryDoc::new("viewer");
     host.upsert_bot(&bot_row("ada", "host")).unwrap();
     let mut server = HashMap::new();
     let mut seq = 0;
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
-    assert!(
-        viewer.read_bots().unwrap()[0].roles.is_empty(),
-        "a row written before bindings existed has none, and every role falls back"
-    );
+    assert!(viewer.role_bindings().is_empty(), "nothing bound yet");
 
-    let binding = |role: &str, subbot_id: &str| zeron_proto::RoleBinding {
-        role: role.into(),
-        subbot_id: subbot_id.into(),
-        template: None,
-    };
-    let in_template = |template: &str, role: &str, subbot_id: &str| zeron_proto::RoleBinding {
-        role: role.into(),
-        subbot_id: subbot_id.into(),
-        template: Some(template.into()),
-    };
-    assert!(
-        viewer
-            .set_bot_roles("ada", &[binding("reviewer", "ada-reviewer")])
-            .unwrap()
-    );
+    host.set_role_binding("reviewer", Some("ada-reviewer"))
+        .unwrap();
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
-    let read = host.bot("ada").unwrap().unwrap();
-    assert_eq!(read.roles, vec![binding("reviewer", "ada-reviewer")]);
-    // What a run asks: the role as a template spells it, whatever the case.
-    assert_eq!(read.role_subbot(None, "reviewer"), Some("ada-reviewer"));
-    assert_eq!(read.role_subbot(None, " Reviewer "), Some("ada-reviewer"));
-    assert_eq!(read.role_subbot(Some("development"), "reviewer"), Some("ada-reviewer"));
-    assert_eq!(read.role_subbot(None, "implementer"), None);
-
-    // A template's own binding travels too, and answers for that template alone
-    // (issue #310): the same role may be two subbots in two workflows, and the
-    // bot-wide binding stays the fallback for a template that has none.
-    std::thread::sleep(std::time::Duration::from_millis(3));
-    assert!(
-        host.set_bot_roles(
-            "ada",
-            &[
-                binding("reviewer", "ada-reviewer"),
-                in_template("music", "reviewer", "ada-critic"),
-            ]
-        )
-        .unwrap()
+    // The role as a template spells it, whatever the case: one answer per role.
+    assert_eq!(
+        viewer.role_subbot("reviewer"),
+        Some("ada-reviewer".to_string())
     );
+    assert_eq!(
+        viewer.role_subbot(" Reviewer "),
+        Some("ada-reviewer".to_string())
+    );
+    assert_eq!(viewer.role_subbot("implementer"), None);
+    // A binding is the account's: the bot's own row names none of it.
+    assert!(viewer.read_bots().unwrap()[0].projects.is_empty());
+    assert_eq!(
+        viewer.role_bindings(),
+        vec![zeron_proto::RoleBinding {
+            role: "reviewer".into(),
+            subbot_id: "ada-reviewer".into(),
+        }]
+    );
+
+    // One row per role, so binding a second one adds a row rather than
+    // replacing the first; writing a role again replaces its own answer.
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    host.set_role_binding("implementer", Some("ada-impl"))
+        .unwrap();
+    host.set_role_binding("reviewer", Some("ada-critic"))
+        .unwrap();
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
-    let read = viewer.bot("ada").unwrap().unwrap();
-    assert_eq!(read.role_subbot(Some("music"), "reviewer"), Some("ada-critic"));
-    assert_eq!(read.role_subbot(Some("Music"), "Reviewer"), Some("ada-critic"));
-    assert_eq!(read.role_subbot(Some("development"), "reviewer"), Some("ada-reviewer"));
-    assert_eq!(read.role_subbot(None, "reviewer"), Some("ada-reviewer"));
-    assert_eq!(read.role_subbot(Some("music"), "implementer"), None);
-
-    // Written whole: a second role replaces the list rather than adding to a
-    // peer's, and an upsert with none clears them (the row is re-asserted).
-    std::thread::sleep(std::time::Duration::from_millis(3));
-    assert!(
-        host.set_bot_roles(
-            "ada",
-            &[binding("implementer", "ada-impl"), binding("reviewer", "ada-reviewer")]
-        )
-        .unwrap()
+    assert_eq!(
+        viewer.role_subbot("reviewer"),
+        Some("ada-critic".to_string())
     );
-    assert_eq!(host.bot("ada").unwrap().unwrap().roles.len(), 2);
+    assert_eq!(
+        viewer.role_subbot("implementer"),
+        Some("ada-impl".to_string())
+    );
+    assert_eq!(viewer.role_bindings().len(), 2);
+
+    // Clearing a role removes its row; clearing one nobody bound writes nothing.
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    host.set_role_binding("reviewer", None).unwrap();
+    host.set_role_binding("composer", None).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(viewer.role_subbot("reviewer"), None);
+    assert_eq!(viewer.role_bindings().len(), 1);
+}
+
+/// A workspace saved before issue #365 kept role bindings on each bot's row,
+/// with an optional template on top of a bot-wide fallback. Opening it lifts
+/// the bot-wide answers into the account's list, once, in bot order, and drops
+/// the per-template ones (there is no such level any more).
+#[test]
+fn saved_per_bot_role_bindings_are_lifted_once() {
+    let mut host = RegistryDoc::new("host");
     host.upsert_bot(&bot_row("ada", "host")).unwrap();
-    assert!(host.bot("ada").unwrap().unwrap().roles.is_empty());
-    assert!(!host.set_bot_roles("nobody", &[]).unwrap(), "no such row");
+    let legacy = serde_json::json!([
+        { "role": "reviewer", "subbotId": "ada-reviewer" },
+        { "role": "implementer", "subbotId": "ada-impl", "template": "music" },
+    ]);
+    host.write(
+        KIND_BOTS,
+            "ada",
+        OpKind::Update,
+        fields([("roles", legacy)]),
+    );
+    assert_eq!(host.migrate_legacy_role_bindings(), 1);
+    assert_eq!(
+        host.role_bindings(),
+        vec![zeron_proto::RoleBinding {
+            role: "reviewer".into(),
+            subbot_id: "ada-reviewer".into(),
+        }],
+        "the bot-wide answer is lifted; the per-template one has no level to land on"
+    );
+    // Once: a second open keeps what the account has.
+    host.set_role_binding("reviewer", Some("ada-critic"))
+        .unwrap();
+    assert_eq!(host.migrate_legacy_role_bindings(), 0);
+    assert_eq!(host.role_subbot("reviewer"), Some("ada-critic".to_string()));
+}
+
+/// The lift is once even when the person **clears every binding** (issue #365's
+/// review). The bot rows keep their legacy `roles` field — nothing writes it any
+/// more, so nothing clears it — and a guard that counted only live role rows
+/// would read a deliberately emptied account as a fresh workspace and lift the
+/// legacy bindings back on every launch. The guard must see the tombstone.
+#[test]
+fn clearing_every_role_binding_does_not_re_lift_the_legacy_ones() {
+    let mut host = RegistryDoc::new("host");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let legacy = serde_json::json!([
+        { "role": "reviewer", "subbotId": "ada-reviewer" },
+        { "role": "implementer", "subbotId": "ada-impl" },
+    ]);
+    host.write(
+        KIND_BOTS,
+        "ada",
+        OpKind::Update,
+        fields([("roles", legacy)]),
+    );
+    assert_eq!(host.migrate_legacy_role_bindings(), 2);
+
+    // The person clears both in Settings → Bots.
+    host.set_role_binding("reviewer", None).unwrap();
+    host.set_role_binding("implementer", None).unwrap();
+    assert!(host.role_bindings().is_empty(), "an emptied account stays empty");
+
+    // The next launch (and the one after it) lifts nothing: the legacy rows are
+    // still on the bot's row, but this account has had role rows and chose none.
+    assert_eq!(host.migrate_legacy_role_bindings(), 0);
+    assert!(host.role_bindings().is_empty(), "nothing resurrects");
+    assert_eq!(host.migrate_legacy_role_bindings(), 0);
+    assert!(host.role_bindings().is_empty());
+
+    // A workspace that never had role rows still lifts: the guard is "has this
+    // account written one", not "is any live one here".
+    let mut fresh = RegistryDoc::new("fresh");
+    fresh.upsert_bot(&bot_row("ada", "fresh")).unwrap();
+    fresh.write(
+        KIND_BOTS,
+        "ada",
+        OpKind::Update,
+        fields([("roles", serde_json::json!([{ "role": "reviewer", "subbotId": "ada-reviewer" }]))]),
+    );
+    assert_eq!(fresh.migrate_legacy_role_bindings(), 1);
 }
 
 /// A role name is one short word, and the proto refuses the rest by name: an
@@ -3659,42 +3724,19 @@ fn a_bound_role_is_one_short_word() {
     assert!(zeron_proto::RoleBinding::clean_role("implementer").is_ok());
 }
 
-/// A binding's template is a file stem, or nothing at all: empty is the
-/// bot-wide fallback (never a template called `""`), and what else exists is the
-/// library's answer, not this shape's — a stem longer than a role name is still
-/// a workflow the bot carries, so it is kept rather than refused (issue #310).
+/// One binding answers for one role, matched the way a person types it — the
+/// per-template level that stood here is gone (issue #365): a role is the
+/// account's, and there is nowhere else a second answer could come from.
 #[test]
-fn a_bound_template_is_a_file_stem_or_the_fallback() {
+fn a_binding_answers_for_its_role_and_nothing_else() {
     use zeron_proto::RoleBinding;
-    assert_eq!(RoleBinding::clean_template(None), None);
-    assert_eq!(RoleBinding::clean_template(Some("   ")), None);
-    assert_eq!(
-        RoleBinding::clean_template(Some(" music ")),
-        Some("music".into())
-    );
-    let long = "t".repeat(zeron_proto::MAX_ROLE_BYTES + 1);
-    assert_eq!(
-        RoleBinding::clean_template(Some(&long)),
-        Some(long.clone()),
-        "the library decides which templates exist, not a role's length"
-    );
-    // One binding answers for one level: a template's own and the fallback are
-    // different answers to the same role name.
-    let in_music = RoleBinding {
+    let reviewer = RoleBinding {
         role: "reviewer".into(),
         subbot_id: "critic".into(),
-        template: Some("music".into()),
     };
-    assert!(in_music.answers(Some("Music"), " Reviewer "));
-    assert!(!in_music.answers(None, "reviewer"), "the fallback is another level");
-    assert!(!in_music.answers(Some("development"), "reviewer"));
-    let fallback = RoleBinding {
-        role: "reviewer".into(),
-        subbot_id: "critic".into(),
-        template: None,
-    };
-    assert!(fallback.answers(None, "reviewer"));
-    assert!(!fallback.answers(Some("music"), "reviewer"));
+    assert!(reviewer.answers("  reviewer "));
+    assert!(reviewer.answers(" REVIEWER "));
+    assert!(!reviewer.answers("implementer"));
 }
 
 #[test]

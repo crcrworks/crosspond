@@ -4111,13 +4111,18 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     // `reviewer`, which is what the sidepane writes and the review reads.
     let bound = rig
         .rpc(
-            methods::SET_BOT_ROLE,
-            json!({ "botId": "ada", "role": "reviewer", "subbot": "ada-reviewer" }),
+            methods::SET_ROLE_BINDING,
+            json!({ "role": "reviewer", "subbot": "ada-reviewer" }),
         )
         .await
-        .expect("setBotRole");
-    assert_eq!(bound["roles"][0]["role"], "reviewer", "{bound}");
-    assert_eq!(bound["roles"][0]["subbotId"], "ada-reviewer", "{bound}");
+        .expect("setRoleBinding");
+    let reviewer = bound["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "reviewer")
+        .expect("reviewer listed");
+    assert_eq!(reviewer["subbotId"], "ada-reviewer", "{bound}");
 
     // The handover is the whole move (issue #301): recording the deliverable is
     // what opens the review, and the role's binding decides who runs it — the
@@ -4366,11 +4371,11 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
         })
         .expect("a reviewer subbot");
     rig.rpc(
-        methods::SET_BOT_ROLE,
-        json!({ "botId": "ada", "role": "reviewer", "subbot": "reviewer" }),
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "reviewer", "subbot": "reviewer" }),
     )
     .await
-    .expect("setBotRole");
+    .expect("setRoleBinding");
     // The handover is what opens the review (issue #301), and the role's
     // binding decides which subbot runs it.
     let handed = call(

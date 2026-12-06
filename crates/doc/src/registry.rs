@@ -55,7 +55,9 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
+pub use role_bindings::KIND_ROLE_BINDINGS;
 mod repository_looks;
+mod role_bindings;
 mod row_cache;
 mod sidebar_pins;
 mod sidebar_sections;
@@ -1243,6 +1245,28 @@ impl RegistryDoc {
         )
     }
 
+    /// Whether `kind` has any row at all under the overlay — **tombstones
+    /// included**. A delete leaves a tombstone, so a reader asking "has this
+    /// account ever written one of these" must not count live rows alone: a
+    /// person who clears every row would otherwise read as a fresh workspace
+    /// and get the one-time migrations run again (issue #365's lift-once
+    /// guarantee).
+    ///
+    /// An authoritative row map that is present at all answers yes (its rows
+    /// may all be tombstoned, and that still means the kind was written here);
+    /// otherwise any pending op of the kind does. A kind nothing was ever
+    /// written to has neither.
+    fn kind_has_any_row(&self, kind: &str) -> bool {
+        if self
+            .authoritative
+            .get(kind)
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            return true;
+        }
+        self.pending_ops().any(|op| op.kind == kind)
+    }
+
     /// All live rows of `kind`, overlay applied. Pending ops are grouped by
     /// row in one pass — rescanning the queue per row made every read
     /// O(rows × pending).
@@ -1462,9 +1486,6 @@ impl RegistryDoc {
             // re-asserts them, so a bot with nothing attached keeps nothing.
             ("skills", serde_json::to_value(&bot.skills)?),
             ("mcpServers", serde_json::to_value(&bot.mcp_servers)?),
-            // And the role bindings (ADR 0046 §5): the whole list, so an
-            // unbound role stays unbound rather than keeping a peer's binding.
-            ("roles", serde_json::to_value(&bot.roles)?),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -1600,28 +1621,6 @@ impl RegistryDoc {
             OpKind::Update,
             fields([
                 ("mcpServers", serde_json::to_value(servers)?),
-                ("updatedAt", json!(Self::now_ms())),
-            ]),
-        );
-        Ok(true)
-    }
-
-    /// The bot's role bindings, written whole (ADR 0046 §5, issue #241): who
-    /// fills `implementer`, `reviewer`, … for this bot. `false` when no such row.
-    pub fn set_bot_roles(
-        &mut self,
-        id: &str,
-        roles: &[zeron_proto::subbot::RoleBinding],
-    ) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
-            return Ok(false);
-        }
-        self.write(
-            KIND_BOTS,
-            id,
-            OpKind::Update,
-            fields([
-                ("roles", serde_json::to_value(roles)?),
                 ("updatedAt", json!(Self::now_ms())),
             ]),
         );

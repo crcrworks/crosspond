@@ -557,9 +557,9 @@ impl BotStore {
         let name = file_name(name)?;
         let path = self.ensure_home(bot_id)?.join(name);
         let existing = std::fs::read_to_string(&path).ok();
-        let untouched = existing.as_deref().is_none_or(|current| {
-            current.trim().is_empty() || current == template_of(name)
-        });
+        let untouched = existing
+            .as_deref()
+            .is_none_or(|current| current.trim().is_empty() || current == template_of(name));
         if untouched && existing.as_deref() != Some(contents) {
             std::fs::write(&path, contents)?;
         }
@@ -1053,7 +1053,6 @@ mod tests {
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            roles: Vec::new(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

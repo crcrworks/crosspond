@@ -120,25 +120,27 @@ impl EngineRpc {
         let templates =
             crate::workflows::TemplateLibrary::for_bot_home(&self.bot_store().home(&bot.id));
         let prepared = tasks::prepare(&new, &templates).map_err(RpcError::Failed)?;
-        // Who does the work (ADR 0046 §5, issues #241 and #310): the subbot this
-        // bot binds to the entry stage's role (`implementer` for the bundled
-        // workflow) in this workflow — its own binding first, then the bot-wide
-        // fallback — else the bot itself. A plain task names no workflow and so
+        // Who does the work (ADR 0046 §5, issues #241, #310 and #365): the
+        // subbot the account binds to the entry stage's role (`implementer` for
+        // the bundled workflow) — one binding per role, whichever workflow asks
+        // — else the bot's own `worker`. A plain task names no workflow and so
         // no role, and runs exactly as it did.
         let entry_role = prepared
             .template
             .as_ref()
             .and_then(|template| template.role_of(&template.entry))
             .map(str::to_string);
-        let workflow_id = prepared.template.as_ref().map(|template| template.id.clone());
         let implements = match entry_role.as_deref() {
             Some(role) => crate::subbots::role(
                 &self
                     .workspace
                     .read_subbots()
                     .map_err(|error| RpcError::Failed(error.to_string()))?,
+                &self
+                    .workspace
+                    .read_role_bindings()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?,
                 &bot,
-                workflow_id.as_deref(),
                 role,
             )
             .map_err(|error| RpcError::Failed(error.to_string()))?,

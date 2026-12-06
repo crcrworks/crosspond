@@ -13,6 +13,7 @@ ds.setup()
 
 local sessions = require("@account/sessions")
 local models = require("@account/models")
+local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local page = require("@app/screens/settings/bots")
 
@@ -130,6 +131,54 @@ ui.command {
 		sessions.now:set_key({ "bots" }, bots)
 	end,
 }
+
+-- The subbots a workflow role may pick (ADR 0046, issues #241 and #365): one
+-- shared `implementer` and one of Umi's own. The page's role rows choose among
+-- these, and a pick is the account's binding, not any bot's.
+subbots.seed({
+	{
+		id = "s1",
+		name = "implementer",
+		scope = "shared",
+		device = "mac",
+		model = { inherit = true },
+		memory = "own",
+		readOnly = false,
+		done = false,
+		worker = false,
+	},
+	{
+		id = "s2",
+		name = "Umi's reviewer",
+		scope = "own",
+		owner = "Umi",
+		device = "mac",
+		model = { inherit = false, harness = "pi", model = "plan" },
+		memory = "off",
+		readOnly = true,
+		done = false,
+		worker = false,
+	},
+})
+
+-- The account's workflow-role listing, as `ListRoleBindings` folds it: two roles
+-- the bundled `development` names, one bound and one not, plus a binding whose
+-- workflow went away so it can still be cleared (issue #365).
+subbots.roles_request = function(): any
+	return {
+		after = function(_, ok: (any) -> ())
+			ui.after(0, function()
+				ok({
+					roles = {
+						{ role = "implementer", subbotId = "s1", templates = { "development" } },
+						{ role = "reviewer", templates = { "development" } },
+						{ role = "composer", subbotId = "s2", templates = {} },
+					},
+				})
+			end)
+		end,
+	}
+end
 
 -- The catalog with nothing in it: the page still stands the section (a person
 -- adds the first entry).

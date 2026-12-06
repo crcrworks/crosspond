@@ -4943,12 +4943,14 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 self.set_subbot_done(params)
             }
-            // A bot's role binding (issue #241): which subbot fills a workflow
-            // role for it — the same surface and gate as naming one in a run.
-            methods::SET_BOT_ROLE => {
+            // The account's workflow-role bindings (issues #241 and #365):
+            // which subbot fills a role every bot's workflows run — the same
+            // surface and gate as naming one in a run. Reading them is free.
+            methods::SET_ROLE_BINDING => {
                 self.settings_writer()?;
-                self.set_bot_role(params)
+                self.set_role_binding(params)
             }
+            methods::LIST_ROLE_BINDINGS => self.list_role_bindings(),
             methods::LIST_SHARED_SKILLS => self.list_shared_skills(params),
             methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),

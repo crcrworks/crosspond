@@ -264,29 +264,32 @@ pub mod methods {
     /// finish; nothing new starts under it. The `worker` cannot be done: it is
     /// what a thread that names nothing runs.
     pub const SET_SUBBOT_DONE: &str = "SetSubbotDone";
-    /// `SetBotRole {botId, template?, role, subbot?}` → the bot row: which
-    /// subbot fills a workflow role for this bot (`implementer`, `reviewer`, …),
-    /// ADR 0046 §5 and issues #241 and #310.
+    /// `SetRoleBinding {role, subbot?}` → `{roles}`: which subbot fills one
+    /// workflow role for the whole account (`implementer`, `reviewer`, …),
+    /// ADR 0046 §5 and issues #241, #310 and #365.
     ///
-    /// The binding lives with the bot, so the sidepane's role rows and what a
-    /// workflow thread actually runs are one fact: a task's work thread runs the
-    /// subbot bound to its entry stage's role, a review runs the one bound to
-    /// `reviewer`, and a role with no binding falls back to the bot's `worker` —
-    /// exactly what every role did before bindings existed. `template` scopes the
-    /// binding to one workflow (issue #310): two templates may each name a
-    /// `reviewer` and mean different subbots, and a binding without a template is
-    /// the bot-wide fallback for that role name, which a template with no binding
-    /// of its own runs — resolution is `(template, role)` → `(role)` → the
-    /// worker. A *write* naming a template this bot does not offer is refused by
-    /// name, while a clear is not: the level a row already holds has to stay
-    /// removable after its workflow was renamed or dropped, which is what the
-    /// leftover row is for. `subbot` is resolved as a run resolves one (id, id
-    /// prefix or name) and refused by name when this bot may not run it, rather
-    /// than quietly leaving the role unassigned; naming nothing, or the bot's own
-    /// `worker`, clears that level.
+    /// The binding is the account's, not one bot's: a role is the same job
+    /// whichever bot's workflow runs it, so a person says which subbot answers
+    /// for `reviewer` once, in Settings → Bots, and every bot's workflow runs
+    /// it. The template never names a subbot, and there is no per-template
+    /// level any more (issue #365): a template declares its roles and the
+    /// account answers each one once. A role nobody bound runs the acting
+    /// bot's own `worker`, which is exactly what every role did before
+    /// bindings existed. `subbot` is resolved as a run resolves one (id, id
+    /// prefix or name) and refused by name when no bot may run it, rather than
+    /// quietly leaving the role unassigned; naming nothing, or a bot's own
+    /// `worker`, clears the role.
+    ///
     /// The same gate as the subbot surface: the person's app, or the settings
     /// bot's own conversation.
-    pub const SET_BOT_ROLE: &str = "SetBotRole";
+    pub const SET_ROLE_BINDING: &str = "SetRoleBinding";
+    /// `ListRoleBindings {}` → `{roles}`: every role the account's workflow
+    /// templates name, each with the subbot bound to it (`subbotId`, absent
+    /// when unbound) and the templates that ask for it (`templates`), plus any
+    /// role bound here that no template names any more (its `templates` empty),
+    /// kept so it can be cleared (ADR 0046 §5, issue #365). Read-only, and
+    /// answered without a bot: the bindings are the account's.
+    pub const LIST_ROLE_BINDINGS: &str = "ListRoleBindings";
     /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
     /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),
     /// each with its id, the name its frontmatter declares, a one-line
@@ -1688,7 +1691,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SET_SUBBOT_DONE
             // And the per-bot role binding those identities fill (issue #241):
             // a bot's own row says which subbot runs `implementer`, `reviewer`, …
-            | methods::SET_BOT_ROLE
+            | methods::SET_ROLE_BINDING
+            | methods::LIST_ROLE_BINDINGS
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is
             // in no allow-list, like `WakeBot`.)

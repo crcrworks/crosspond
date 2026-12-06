@@ -121,9 +121,10 @@ fn frontmatter(text: &str) -> (Option<String>, String) {
     };
     let lines: Vec<&str> = body[..end].lines().collect();
     let field = |key: &str| -> Option<String> {
-        let index = lines
-            .iter()
-            .position(|line| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')))?;
+        let index = lines.iter().position(|line| {
+            line.strip_prefix(key)
+                .is_some_and(|rest| rest.starts_with(':'))
+        })?;
         let value = lines[index][key.len() + 1..].trim();
         let value = if matches!(value, "" | ">" | "|" | ">-" | "|-") {
             lines[index + 1..]
@@ -339,7 +340,6 @@ mod tests {
             projects: Vec::new(),
             skills: skills.iter().map(|id| (*id).to_owned()).collect(),
             mcp_servers: Vec::new(),
-            roles: Vec::new(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

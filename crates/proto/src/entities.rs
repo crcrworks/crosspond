@@ -6,7 +6,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::subbot::RoleBinding;
 use crate::{AccessMode, HarnessId, ReasoningLevel, SandboxLevel};
 
 /// Admission limit for new pins. Concurrent offline additions may exceed it;
@@ -514,15 +513,6 @@ pub struct Bot {
     /// here: the vault or the local store keeps it, always.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
-    /// Which subbot fills which role for this bot (ADR 0046 §5, issue #241):
-    /// `implementer`, `reviewer`, … — the roles its workflow templates name,
-    /// each bound to a subbot the bot may run. A role with no binding falls back
-    /// to the bot's implicit `worker`, which is what an unconfigured bot's
-    /// threads already are. Written whole (`SetBotRole` rewrites the list), so
-    /// two devices editing bindings end on one of their lists instead of
-    /// merging into something neither chose.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<RoleBinding>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
@@ -554,50 +544,6 @@ impl Bot {
     /// Whether the MCP server `server_id` is attached to this bot.
     pub fn uses_mcp_server(&self, server_id: &str) -> bool {
         self.mcp_servers.iter().any(|id| id == server_id)
-    }
-
-    /// The subbot bound to `role` for this bot (ADR 0046 §5, issues #241 and
-    /// #310): the role name as a template spells it, matched the way every other
-    /// person-typed name here is — trimmed and case-insensitive.
-    ///
-    /// `template` is the workflow the role is being run for (`development`, or a
-    /// template the bot wrote). A binding naming that template answers first, and
-    /// a binding naming none is the bot-wide fallback for the role name — so a
-    /// template with no binding of its own still runs what the bot said for the
-    /// role. `None` when neither is assigned, which is what falls back to the
-    /// bot's `worker`. Asking with no template reads the fallback alone.
-    pub fn role_subbot(&self, template: Option<&str>, role: &str) -> Option<&str> {
-        let answers = |binding: &&RoleBinding| {
-            binding.role.trim().eq_ignore_ascii_case(role.trim())
-        };
-        let named = template
-            .map(str::trim)
-            .filter(|template| !template.is_empty());
-        // (template, role) first: the workflow's own answer, whatever the
-        // fallback says.
-        let specific = named.and_then(|template| {
-            self.roles
-                .iter()
-                .filter(answers)
-                .find(|binding| {
-                    binding
-                        .template
-                        .as_deref()
-                        .map(str::trim)
-                        .is_some_and(|bound| bound.eq_ignore_ascii_case(template))
-                })
-        });
-        let fallback = self.roles.iter().filter(answers).find(|binding| {
-            binding
-                .template
-                .as_deref()
-                .map(str::trim)
-                .filter(|template| !template.is_empty())
-                .is_none()
-        });
-        specific
-            .or(fallback)
-            .map(|binding| binding.subbot_id.as_str())
     }
 
     /// The link for `project_id`, when the bot has one.
@@ -812,9 +758,9 @@ impl Chat {
 
     /// Its sleep at `now` ([`ChatSleep::state`]). Pure.
     pub fn sleep_state(&self, now: DateTime<Utc>) -> SleepState {
-        self.sleep
-            .as_ref()
-            .map_or(SleepState::Awake, |sleep| sleep.state(self.last_seen_at, now))
+        self.sleep.as_ref().map_or(SleepState::Awake, |sleep| {
+            sleep.state(self.last_seen_at, now)
+        })
     }
 }
 

@@ -49,7 +49,6 @@ impl EngineRpc {
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            roles: Vec::new(),
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -307,9 +306,9 @@ impl EngineRpc {
         let Some(bot) = self.workspace.bot(&bot_id).map_err(failed)? else {
             return Ok(());
         };
-        let own_conversation = chat.as_ref().is_some_and(|c| {
-            c.is_bot_user_chat(bot.conversation_chat_id.as_deref())
-        });
+        let own_conversation = chat
+            .as_ref()
+            .is_some_and(|c| c.is_bot_user_chat(bot.conversation_chat_id.as_deref()));
         if bot.is_archived() || !own_conversation || bot.project_link(space_id).is_some() {
             return Ok(());
         }
@@ -946,9 +945,7 @@ impl EngineRpc {
         if let Some(subbot) = self.workspace.subbot(id).map_err(failed)? {
             return match (subbot.memory, subbot.is_worker(), subbot.scope) {
                 (zeron_proto::SubbotMemory::Own, _, _) => Ok(subbot.id),
-                (zeron_proto::SubbotMemory::Off, _, _) => {
-                    Err(keeps_no_memory(subbot.name.trim()))
-                }
+                (zeron_proto::SubbotMemory::Off, _, _) => Err(keeps_no_memory(subbot.name.trim())),
                 (zeron_proto::SubbotMemory::Inherit, true, _) => subbot
                     .owner_bot_id
                     .ok_or_else(|| RpcError::Failed(format!("no such bot: {id}"))),
@@ -1571,7 +1568,13 @@ impl EngineRpc {
         // collected in the first.
         let asked_in = wait
             .as_ref()
-            .and_then(|row| self.workspace.chat(&row.sender_chat_id).map_err(failed).ok().flatten())
+            .and_then(|row| {
+                self.workspace
+                    .chat(&row.sender_chat_id)
+                    .map_err(failed)
+                    .ok()
+                    .flatten()
+            })
             .filter(|chat| chat.is_bot_user_chat_of(&target) && !chat.archived)
             .map(|chat| chat.id);
         let chat_id = match asked_in.or_else(|| target.conversation_chat_id.clone()) {
@@ -1587,7 +1590,9 @@ impl EngineRpc {
             .workspace
             .chat(&chat_id)
             .map_err(failed)?
-            .ok_or_else(|| RpcError::Failed(format!("bot {}'s conversation is missing", target.id)))?;
+            .ok_or_else(|| {
+                RpcError::Failed(format!("bot {}'s conversation is missing", target.id))
+            })?;
         if chat.archived {
             return Err(RpcError::Failed(format!(
                 "bot {}'s conversation is archived: it takes no turns",

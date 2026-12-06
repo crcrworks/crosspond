@@ -1,15 +1,17 @@
--- A bot's pane, its Model section (issues #158, #243): labels and values only.
+-- A bot's pane, its Model section (issues #158, #243 and #365): labels and
+-- values only.
 --
--- What the bot's own conversation runs is said as a value, then which subbot
--- fills each of its roles. A thread runs the model of the subbot it was
--- started as (ADR 0046), so the section has no thread-default row and no
--- purpose-label list to read beside it: the pane says nothing about how a
--- model is resolved — that is the docs' to explain, not a row's.
+-- The two models this bot sets: what its own conversation runs, and what its
+-- worker runs when a thread names no subbot. Which subbot fills a workflow role
+-- is the account's list, in Settings → Bots, so no role rows stand here. A
+-- thread runs the model of the subbot it was started as (ADR 0046), so the
+-- section has no thread-default row and no purpose-label list to read beside
+-- it: the pane says nothing about how a model is resolved — that is the docs'
+-- to explain, not a row's.
 --
--- On ui/bot_pane_fixture.luau (a bot's conversation, its pane, and the
--- role the pane binds).
+-- On ui/bot_pane_fixture.luau (a bot's conversation and its pane).
 
-test("a bot's Model section shows its model and its roles, and no thread models", function()
+test("a bot's Model section shows its model and its worker's, and no roles or thread models", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(460, 900)
 	app:frames(30)
@@ -18,8 +20,11 @@ test("a bot's Model section shows its model and its roles, and no thread models"
 	expect(app:has("#panel-bot-info-group-model-body")).to_be(true)
 	-- The model the bot's own conversation runs, as the catalog names it.
 	expect(app:has('#panel-bot-info-model >> ~"Opus 4.5"')).to_be(true)
-	-- The roles, which decide who acts — one row per role per workflow.
-	expect(app:has("#panel-bot-info-role-development-implementer")).to_be(true)
+	-- The worker's model, under its own part; no role rows, which are the
+	-- account's (issue #365).
+	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
+	expect(app:has("#panel-bot-info-worker-model")).to_be(true)
+	expect(app:has("#panel-bot-info-role-development-implementer")).to_be(false)
 	-- No thread-default row, no purpose labels: a thread's model is its
 	-- subbot's configuration, not a setting of the bot's.
 	expect(app:has("#panel-bot-info-thread-default")).to_be(false)

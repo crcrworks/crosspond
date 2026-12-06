@@ -1817,6 +1817,17 @@
         "terms": "registry catalog models entries implementation review japanese",
         "failed": "The entry wasn't changed",
         "remove": "Delete {label}"
+      },
+      "roles": {
+        "title": "Workflow roles",
+        "description": "Which subbot fills each role a workflow names — implementer, reviewer, … — for every bot. A role is the same job whichever bot's workflow runs it, so it is set once here.",
+        "terms": "roles subbot workflow implementer reviewer",
+        "worker": "Worker — the bot itself",
+        "unbound": "Each bot's worker",
+        "from": "from {templates}",
+        "orphan": "No workflow names it now",
+        "failed": "That role wasn't set",
+        "note": "A role bound nowhere runs the acting bot's own worker."
       }
     },
     "devices": {
@@ -3831,7 +3842,6 @@
         "profile": "Profile",
         "projects": "Projects",
         "model": "Model",
-        "worker": "Worker",
         "mcp": "MCP servers",
         "skills": "Skills",
         "memory": "Memory",
@@ -3851,20 +3861,17 @@
         "bot_row": "Model"
       },
       "model_part": {
-        "bot": "Bot"
+        "bot": "Bot",
+        "worker": "Worker"
       },
       "worker": {
         "summary": "The bot's own identity",
         "note": "The identity a thread that names no subbot runs — the bot itself.",
         "inherited": "The bot's model",
-        "memory_label": "Memory",
-        "memory": "The bot's — the worker shares its bot's memory.",
         "read_only": "Read-only",
         "read_only_note": "Its runs may read the files they work on but not write them, whatever the thread says.",
-        "name_label": "Name",
-        "name": "worker — the name is reserved",
-        "not_retirable": "Can't be retired: it is what a thread that names no subbot runs.",
-        "failed": "The worker wasn't changed"
+        "failed": "The worker wasn't changed",
+        "summary_note": "A thread that names no subbot runs this — the bot itself. Its memory and name are the bot's, and it cannot be retired. Which subbot fills a workflow role is set in Settings → Bots."
       },
       "mcp": {
         "summary": "{connected} of {total} connected",
@@ -3934,19 +3941,7 @@
           "failed": "The decision wasn't recorded"
         }
       },
-      "running_no_loose": "No thread outside a task.",
-      "roles": {
-        "title": "Roles",
-        "note": "Each workflow's roles run in the subbot bound for that workflow. A workflow with no binding of its own runs the bot-wide choice, and a role bound nowhere runs this bot's worker.",
-        "worker": "Worker — the bot itself",
-        "unbound": "Not bound here",
-        "every_workflow": "Every workflow",
-        "inherited": "Every workflow: {subbot}",
-        "bundled": "bundled",
-        "from": "from {templates}",
-        "orphan": "No workflow names it now",
-        "failed": "That role wasn't set"
-      }
+      "running_no_loose": "No thread outside a task."
     }
   },
   "files": {

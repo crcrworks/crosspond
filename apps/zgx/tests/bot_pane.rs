@@ -230,17 +230,23 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     // and the effort that model declares.
     assert!(tree.contains("Opus 4.5"), "{tree}");
     assert!(tree.contains("High"), "{tree}");
-    // One Model section (issue #106, issue #243): the bot's own model and,
-    // under it, the subbot each of its roles runs. A thread runs the subbot it
-    // was started as (ADR 0046), so there is no thread-default row here and no
-    // purpose label to read beside it.
+    // One Model section (issues #106, #243 and #365): the two models this bot
+    // sets — its own conversation's, and its worker's, which a thread that names
+    // no subbot runs. Which subbot fills a workflow role is the account's list,
+    // in Settings → Bots, so no role rows stand here any more.
     assert!(app.find("#panel-bot-info-model-part-bot").is_some(), "{}", app.tree());
+    assert!(app.find("#panel-bot-info-model-part-worker").is_some(), "{}", app.tree());
     assert!(app.find("#panel-bot-info-model-part-thread").is_none(), "{}", app.tree());
     assert!(app.find("#panel-bot-info-thread-default").is_none(), "{}", app.tree());
     assert!(app.find("#panel-bot-info-preset-m1").is_none(), "{}", app.tree());
     assert!(
-        app.find("#panel-bot-info-role-development-implementer").is_some(),
-        "{}",
+        app.find("#panel-bot-info-role-development-implementer").is_none(),
+        "a role row is back in the pane: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-group-worker").is_none(),
+        "the worker card is back: {}",
         app.tree()
     );
 
@@ -539,12 +545,11 @@ fn the_pane_fits_its_least_width() {
     app.click("#panel-bot-info-model >> role:button \"Model\"");
     app.frames(20);
 
-    // Issue #243: the Model section's role rows — one per role the bot's
-    // templates name — stay in the pane's least width too (the thread models
-    // they stood beside are gone with the purpose labels).
+    // The worker's rows stay in the pane's least width too (issues #365): they
+    // are the second half of the Model card, and the pane is narrow first.
     app.scroll("#panel-bot-info-body", 420.);
     app.frames(20);
-    for part in ["#panel-bot-info-role-development-implementer"] {
+    for part in ["#panel-bot-info-worker-model", "#panel-bot-info-worker-read-only"] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
         assert!(at.height > 0., "{part} has no height: {at:?}");
@@ -593,13 +598,13 @@ fn the_pane_does_not_offer_a_model_s_own_options() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issue #106, issue #243: the Model section is one surface — the model the
-/// bot's own conversation runs, then the subbot each of its roles runs. The
-/// standalone Agent line and the harness name as a row of its own are gone:
-/// the picker already names the agent; the thread models are gone with the
-/// purpose labels (a thread runs the subbot it was started as, ADR 0046).
+/// Issues #106, #243 and #365: the Model section is one surface — the model the
+/// bot's own conversation runs, then its worker's, which a thread that names no
+/// subbot runs. The standalone Agent line and the harness name as a row of its
+/// own are gone (the picker already names the agent), and so are the role rows:
+/// a role is the account's, in Settings → Bots.
 #[test]
-fn the_model_section_holds_the_bot_s_model_and_its_roles_together() {
+fn the_model_section_holds_the_bot_s_model_and_its_worker_together() {
     let mut app = pane();
     app.click("#panel-bot-info-gear");
     app.frames(30);
@@ -616,12 +621,12 @@ fn the_model_section_holds_the_bot_s_model_and_its_roles_together() {
         app.find("#panel-bot-info-group-threads").is_none(),
         "a Thread models section is left beside Model: {tree}"
     );
-    // In order, in the one section: the bot's own model, then the roles.
+    // In order, in the one section: the bot's own model, then its worker's.
     let bot = app.bounds("#panel-bot-info-model");
-    let role = app.bounds("#panel-bot-info-role-development-implementer");
+    let worker = app.bounds("#panel-bot-info-worker-model");
     assert!(
-        bot.y < role.y,
-        "the roles are not under the bot's model: {tree}"
+        bot.y < worker.y,
+        "the worker is not under the bot's model: {tree}"
     );
     // No standalone Agent label, and the harness name is not a row of its own.
     for words in ["Agent", "claude-code"] {

@@ -1975,15 +1975,6 @@ impl Sessions {
                     // A bot's conversation runs this, not its chat's config,
                     // and its model picker writes it (issue #18).
                     ("backend", Value::from_json(&b["backend"].to_string()).unwrap_or(Value::Nil)),
-                    // Which subbot fills which workflow role for this bot
-                    // (ADR 0046 §5, issue #241), as its row keeps them. Empty
-                    // (and absent on a row written before bindings existed)
-                    // means every role falls back to the bot's `worker` — said
-                    // as an empty list, so a page reads one shape.
-                    (
-                        "roles",
-                        Value::from_json(&b["roles"].to_string()).unwrap_or(Value::List(vec![].into())),
-                    ),
                     // The projects this bot may work in (ADR 0013), as its row
                     // keeps them: `{spaceId, role?, linkedAt}` each. A project's
                     // name, folder and device are the projects' own (the

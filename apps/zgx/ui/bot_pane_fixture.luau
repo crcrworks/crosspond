@@ -31,9 +31,9 @@ local function note(text: string)
 end
 -- Ada's `worker`, as its own listing answers it (issue #371): the account's
 -- list holds no worker (the engine leaves it out), so the pane reads it here,
--- through `subbots.bot_request` — the call's stand-in, as `roles_request` is
--- for the templates' fold. A write lands on this row, so what the card reads
--- back is the write it made, not the fixture's first guess. (The row is the
+-- through `subbots.bot_request` — the call's stand-in. A write lands on this
+-- row, so what the card reads back is the write it made, not the fixture's
+-- first guess. (The row is the
 -- engine's wire shape — `ownerBotId`, `model.inheritParent` and `binding` — as
 -- `ListSubbots` answers it, since the store maps it like any other.)
 local WORKER: any = {
@@ -80,43 +80,6 @@ ui.actions {
 			end
 		end
 	end,
-	-- A role's subbot at one level (issues #241 and #310): noted
-	-- (`role:<template or every>:<role>:<subbot id>`), then the bot's row written
-	-- as the engine would write it — `WatchBots`' part played here, so a row
-	-- shows the binding the call made. One level only: the same role bound for
-	-- another workflow, or bot-wide, is another binding and stays.
-	["bots.set_role"] = function(arg: any)
-		local role = if type(arg) == "table" and type(arg.role) == "string" then arg.role else ""
-		local template = if type(arg) == "table" and type(arg.template) == "string" and arg.template ~= ""
-			then arg.template
-			else nil
-		local id = if type(arg) == "table" and type(arg.subbot) == "string" then arg.subbot else ""
-		note(`role:{template or "every"}:{role}:{id}`)
-		local rows = {}
-		for _, b in sessions.now:get().bots do
-			local bot = table.clone(b)
-			if b.id == "Ada" then
-				local kept = {}
-				for _, binding in b.roles or {} do
-					local bound = if type(binding.template) == "string" and binding.template ~= ""
-						then binding.template
-						else nil
-					local same = if bound == nil or template == nil
-						then bound == nil and template == nil
-						else string.lower(bound) == string.lower(template)
-					if string.lower(binding.role) ~= string.lower(role) or not same then
-						table.insert(kept, binding)
-					end
-				end
-				if id ~= "" then
-					table.insert(kept, { role = role, subbotId = id, template = template })
-				end
-				bot.roles = kept
-			end
-			table.insert(rows, bot)
-		end
-		sessions.now:set_key({ "bots" }, rows)
-	end,
 }
 
 -- The app's projects and one bot's links, as the pages read them (issue #305):
@@ -149,19 +112,6 @@ subbots.bot_request = function(bot: string): any
 		return answer({ subbots = { WORKER } })
 	end
 	return answer({ subbots = {} })
-end
--- The roles Ada's workflow templates name (issues #307 and #310), as the
--- engine's fold answers them: the bundled `development`, and one YAML of Ada's
--- own that names `reviewer` too — one word, two workflows, so the pane must keep
--- their bindings apart. (A module function, not a `ui.actions` handler: an
--- action settles with nil, and this answer is the data.)
-subbots.roles_request = function(): any
-	return answer({
-		sections = {
-			{ id = "development", title = "Development", bundled = true, roles = { "implementer", "reviewer" } },
-			{ id = "music", title = "Music", bundled = false, roles = { "composer", "reviewer" } },
-		},
-	})
 end
 projects_stub.folders = function(device: string, path: string?): any
 	note(`folders:{device}:{path or "~"}`)
@@ -308,7 +258,7 @@ sessions.now:set(({
 	state = "ready",
 	here = "mac",
 	bots = {
-		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, roles = { { role = "implementer", subbotId = "s10" }, { role = "reviewer", subbotId = "s11", template = "music" }, { role = "composer", subbotId = "s11", template = "arena" } }, projects = { { spaceId = "p1", role = "where it keeps its notes", linkedAt = "2026-01-02T03:04:05Z" } } },
+		{ id = "Ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "z1", backend = { harness = "claude-code", model = "opus-4.5", reasoning = "high" }, projects = { { spaceId = "p1", role = "where it keeps its notes", linkedAt = "2026-01-02T03:04:05Z" } } },
 	},
 	devices = { { id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true } },
 	projects = {
@@ -378,22 +328,6 @@ subbots.seed(({
 		worker = false,
 	},
 }) :: any)
-
--- Every role cleared: the rows show the bot's worker, which is what an
--- unassigned role runs.
-ui.command {
-	id = "test.bot_pane_roles_clear",
-	title = "No role bound",
-	run = function()
-		local rows = {}
-		for _, b in sessions.now:get().bots do
-			local bot = table.clone(b)
-			bot.roles = {}
-			table.insert(rows, bot)
-		end
-		sessions.now:set_key({ "bots" }, rows)
-	end,
-}
 
 -- A project renamed (or moved) in the app's own list — Settings → Devices →
 -- Projects edits the same row the pane reads (issue #305): a link row names the
