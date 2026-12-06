@@ -102,6 +102,47 @@ local TRANSCRIPTS: { [string]: { any } } = {
 			blocks = { { id = "y2:t", kind = "text", text = "The release-note test is in." } },
 		},
 	},
+	-- Ada's own conversation (z1), with mail from another bot in it: Pond
+	-- wrote here, and Ada answered. The mail is a bot's speech, drawn as
+	-- Pond's own speaker card (`role = "user"`, `speaker.kind = "bot"`,
+	-- `mail`), never the person's bubble (issue #112) — and answerable as
+	-- any settled row is (issue #389).
+	z1 = {
+		{ id = "q1", role = "user", text = "Morning, Ada. Did the parser fix land?", at = "9:02 AM", copy = "Morning, Ada. Did the parser fix land?", ms = 1700000000000 },
+		{
+			id = "qa1",
+			role = "assistant",
+			text = "It did: the bracket reads in one pass.",
+			model = "Opus",
+			at = "9:03 AM",
+			copy = "It did: the bracket reads in one pass.",
+			ms = 1700000060000,
+			answers = "q1",
+			blocks = { { id = "qa1:t", kind = "text", text = "It did: the bracket reads in one pass." } },
+		},
+		{
+			id = "q2",
+			role = "user",
+			text = "Ada — the fixture needs the new name, and the notes are stale.",
+			at = "9:10 AM",
+			copy = "Ada — the fixture needs the new name, and the notes are stale.",
+			ms = 1700000400000,
+			speaker = { kind = "bot", name = "Pond" },
+			mail = "message",
+			turn = "q2",
+		},
+		{
+			id = "qa2",
+			role = "assistant",
+			text = "On it: the fixture renamed, the notes brought up to date.",
+			model = "Opus",
+			at = "9:11 AM",
+			copy = "On it: the fixture renamed, the notes brought up to date.",
+			ms = 1700000460000,
+			answers = "q2",
+			blocks = { { id = "qa2:t", kind = "text", text = "On it: the fixture renamed, the notes brought up to date." } },
+		},
+	},
 	-- A reviewer subbot's thread: its own words under its own name.
 	z3 = {
 		{ id = "r1", role = "user", text = "Judge the invoice import against the criteria", at = "10:02 AM", copy = "Judge the invoice import against the criteria", ms = 1700000400000 },
