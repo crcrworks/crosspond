@@ -330,7 +330,7 @@ impl EngineRpc {
         let parent_chat_id = parent.id.clone();
         let bot = bot.clone();
         // The cohort: this turn of the bot's conversation.
-        let parent_turn_id = crate::delegation::current_turn(&self.doc_host, &parent_chat_id);
+        let parent_turn_id = crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &parent_chat_id);
         let in_turn = threads.of_turn(&parent_turn_id);
         if in_turn >= FANOUT_PER_TURN {
             return Err(RpcError::Failed(format!(

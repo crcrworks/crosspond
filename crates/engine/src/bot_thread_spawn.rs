@@ -88,7 +88,7 @@ pub(crate) fn spawn_thread(
     workspace.set_chat_bot(&child_chat_id, &bot.id)?;
     workspace.rename_chat(&child_chat_id, &title)?;
     let now = chrono::Utc::now();
-    let parent_turn_id = crate::delegation::current_turn(doc_host, parent_chat_id);
+    let parent_turn_id = crate::delegation::current_turn(doc_host, Some(sessions), parent_chat_id);
     let thread = threads.insert(BotThread {
         thread_id: crate::new_id(),
         bot_id: bot.id.clone(),
