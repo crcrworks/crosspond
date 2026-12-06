@@ -964,6 +964,57 @@ mod tests {
         assert_eq!(store.get(&task.task_id).unwrap().threads.len(), MAX_THREADS);
     }
 
+    /// A resolved per-task cap that is not the constant is the one enforced
+    /// (issue #406): the ledger is told the number, so the refusal names it and
+    /// the task holds exactly that many.
+    #[test]
+    fn a_task_holds_the_resolved_cap_that_is_not_the_constant() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        // A task created under a tighter cap than the built-in one.
+        let task = store
+            .create(
+                new_task("a narrower fan-out"),
+                &TemplateLibrary::bundled(),
+                2,
+                now,
+            )
+            .unwrap();
+        store
+            .attach_thread(&task.task_id, thread("child-2"), 2, now)
+            .unwrap();
+        let refused = store
+            .attach_thread(&task.task_id, thread("child-3"), 2, now)
+            .unwrap_err();
+        assert!(refused.contains("the limit is 2"), "{refused}");
+        assert_eq!(store.get(&task.task_id).unwrap().threads.len(), 2);
+        // And a wider one holds more than the constant did.
+        let wide = store
+            .create(
+                new_task("a wider fan-out"),
+                &TemplateLibrary::bundled(),
+                MAX_THREADS + 4,
+                now,
+            )
+            .unwrap();
+        for n in 1..=MAX_THREADS as u32 + 3 {
+            store
+                .attach_thread(
+                    &wide.task_id,
+                    thread(&format!("wide-{n}")),
+                    MAX_THREADS + 4,
+                    now,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            store.get(&wide.task_id).unwrap().threads.len(),
+            MAX_THREADS + 4,
+            "a raised cap is the one enforced"
+        );
+    }
+
     /// A two-step template with nothing to hand over and nobody to judge it:
     /// these tests are about the task's status, not about the walk's gates.
     const SHORT_YAML: &str = "\

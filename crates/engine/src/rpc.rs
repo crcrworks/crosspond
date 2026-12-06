@@ -2999,8 +2999,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_WORKTREE_SETTINGS
             // A bot's thread limits are this device's file (issue #406), read
             // and written where the engine that enforces them runs.
-            | methods::GET_BOT_THREAD_LIMIT_DEFAULTS
-            | methods::SET_BOT_THREAD_LIMIT_DEFAULTS
+            | methods::GET_THREAD_LIMITS
+            | methods::SET_THREAD_LIMITS
             | methods::LIST_DRIVES
             | methods::SEARCH_HOME_FOLDERS
             | methods::RELEASE_HOME_FOLDER_SEARCH
@@ -6109,8 +6109,8 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "branch": branch }))
             }
-            methods::GET_BOT_THREAD_LIMIT_DEFAULTS => RpcReply::value(&self.repos.thread_limits()),
-            methods::SET_BOT_THREAD_LIMIT_DEFAULTS => {
+            methods::GET_THREAD_LIMITS => RpcReply::value(&self.repos.thread_limits()),
+            methods::SET_THREAD_LIMITS => {
                 #[derive(serde::Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Params {

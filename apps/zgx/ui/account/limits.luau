@@ -26,7 +26,7 @@
 --   limits.range           the three ranges, as the constants declare them
 --
 -- The device's defaults are the engine's file on this device
--- (`bot-thread-limits.json`), written through `SetBotThreadLimitDefaults`; a
+-- (`thread-limits.json`), written through `SetThreadLimits`; a
 -- bot's own are a field on its synced row, written through
 -- `SetBotThreadLimits`. Both are the person's: no agent writes either.
 
@@ -78,7 +78,7 @@ M.now = ui.shared("bot_thread_limits", {
 function M.load()
 	-- (A host without the action — a fixture's, a test's — keeps what it has
 	-- rather than the page failing.)
-	local ok, promise = pcall(ui.call, "settings.engine", { method = "GetBotThreadLimitDefaults", params = {} })
+	local ok, promise = pcall(ui.call, "settings.engine", { method = "GetThreadLimits", params = {} })
 	if not ok then
 		return
 	end
@@ -98,7 +98,7 @@ end
 -- words when a value is out of range.
 function M.set(settings: Limits): any
 	local promise = ui.call("settings.engine", {
-		method = "SetBotThreadLimitDefaults",
+		method = "SetThreadLimits",
 		params = { settings = settings },
 	})
 	promise:after(function(row: any)

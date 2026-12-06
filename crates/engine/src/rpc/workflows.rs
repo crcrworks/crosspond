@@ -839,7 +839,7 @@ impl EngineRpc {
             let open = threads.open_of_bot(&bot.id);
             if open as u32 >= limits.open_per_bot {
                 return Err(RpcError::Failed(format!(
-                    "{} already has {open} threads running (the limit is {}): wait for one to come                      back before opening a review",
+                    "{} already has {open} threads running (the limit is {}): wait for one to come back before opening a review",
                     bot.name.trim(),
                     limits.open_per_bot
                 )));

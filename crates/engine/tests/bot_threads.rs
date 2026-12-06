@@ -573,11 +573,11 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
     // it, and the refusal says five — not the built-in three.
     let saved = rig
         .rpc(
-            methods::SET_BOT_THREAD_LIMIT_DEFAULTS,
+            methods::SET_THREAD_LIMITS,
             json!({ "settings": { "perTurn": 5 } }),
         )
         .await
-        .expect("setBotThreadLimitDefaults");
+        .expect("setThreadLimits");
     assert_eq!(saved["resolved"]["perTurn"], 5);
     assert_eq!(saved["settings"]["perTurn"], 5);
     for n in 0..5 {
@@ -639,7 +639,7 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
             json!({ "botId": "ada", "perTurn": 9 }),
         ),
         (
-            methods::SET_BOT_THREAD_LIMIT_DEFAULTS,
+            methods::SET_THREAD_LIMITS,
             json!({ "settings": { "perTurn": 0 } }),
         ),
         (
@@ -651,13 +651,65 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
         assert!(error.contains("must be"), "{error}");
     }
     let status = rig
-        .rpc(methods::GET_BOT_THREAD_LIMIT_DEFAULTS, json!({}))
+        .rpc(methods::GET_THREAD_LIMITS, json!({}))
         .await
-        .expect("getBotThreadLimitDefaults");
+        .expect("getThreadLimits");
     assert_eq!(
         status["settings"]["perTurn"], 5,
         "the refused write changed nothing"
     );
+    rig.core.shutdown().await;
+}
+
+/// The open-per-bot cap (issue #406): threads that stay open are counted
+/// across turns, and a spawn that would exceed the resolved cap is refused by
+/// name with that number — not with the per-turn one, which is not what bit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_is_refused_at_the_resolved_open_thread_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    rig.core.doc_host.hold_work();
+
+    // Per turn allows more than open does, so the open cap is what refuses —
+    // and it is named from the device's setting, not the built-in 6.
+    rig.rpc(
+        methods::SET_THREAD_LIMITS,
+        json!({ "settings": { "perTurn": 8, "openPerBot": 2 } }),
+    )
+    .await
+    .expect("setThreadLimits");
+    rig.spawn("ada", "first").await;
+    rig.spawn("ada", "second").await;
+    let refused = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "third" }),
+        )
+        .await
+        .expect_err("the open cap refuses a third open thread");
+    assert!(
+        refused.contains("already has 2 threads running"),
+        "{refused}"
+    );
+    assert!(refused.contains("limit is 2"), "{refused}");
+
+    // The bot's own override narrows it further, and a settled thread gives the
+    // slot back (the cap counts open threads, not every thread ever started).
+    rig.rpc(
+        methods::SET_BOT_THREAD_LIMITS,
+        json!({ "botId": "ada", "openPerBot": 1 }),
+    )
+    .await
+    .expect("setBotThreadLimits");
+    let refused = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "still third" }),
+        )
+        .await
+        .expect_err("the bot's own open cap refuses");
+    assert!(refused.contains("limit is 1"), "{refused}");
     rig.core.shutdown().await;
 }
 

@@ -92,8 +92,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetWorktreeSettings",
     // The thread limits for bots (issue #406): this device's defaults, under
     // each bot's own overrides.
-    "GetBotThreadLimitDefaults",
-    "SetBotThreadLimitDefaults",
+    "GetThreadLimits",
+    "SetThreadLimits",
     "GetTitleSettings",
     "SetTitleSettings",
     "GetNativeSubagents",

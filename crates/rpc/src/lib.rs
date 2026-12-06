@@ -311,7 +311,7 @@ pub mod methods {
     /// written whole so two devices editing at once end on one of their
     /// choices. A field absent is the device's — and the built-in default when
     /// the device has none — and the ranges are
-    /// [`Self::SET_BOT_THREAD_LIMIT_DEFAULTS`]'s. Refused by name: an unknown
+    /// [`Self::SET_THREAD_LIMITS`]'s. Refused by name: an unknown
     /// bot, and a value out of its range. The person's to set, like the bot's
     /// capability set: a bot raising its own fan-out is not a thing this engine
     /// offers.
@@ -905,12 +905,12 @@ pub mod methods {
     pub const LIST_FOLDERS: &str = "ListFolders";
     pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
     pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
-    /// `GetBotThreadLimitDefaults {}` → `{settings, resolved}`: this device's thread
+    /// `GetThreadLimits {}` → `{settings, resolved}`: this device's thread
     /// limits for bots (issue #406) — the tier under a bot's own overrides —
     /// and the numbers a bot with no override is actually held to.
-    pub const GET_BOT_THREAD_LIMIT_DEFAULTS: &str = "GetBotThreadLimitDefaults";
-    /// `SetBotThreadLimitDefaults {settings: {perTurn?, openPerBot?,
-    /// maxPerTask?}}` → the status `GetBotThreadLimitDefaults` answers: this device's defaults. Every
+    pub const GET_THREAD_LIMITS: &str = "GetThreadLimits";
+    /// `SetThreadLimits {settings: {perTurn?, openPerBot?,
+    /// maxPerTask?}}` → the status `GetThreadLimits` answers: this device's defaults. Every
     /// field absent is the built-in default (3, 6, 12); a value out of its
     /// range (1..=8, 1..=24, 1..=48) is refused by name, never clamped, and
     /// there is no zero and no "unlimited" — the caps exist so a bot that
@@ -918,7 +918,7 @@ pub mod methods {
     ///
     /// The person's, not an agent's: raising a bot's fan-out is a decision about
     /// what it may do unattended, which is Settings → Bots'.
-    pub const SET_BOT_THREAD_LIMIT_DEFAULTS: &str = "SetBotThreadLimitDefaults";
+    pub const SET_THREAD_LIMITS: &str = "SetThreadLimits";
     /// The device's browse roots: home plus mounted drives/volumes.
     pub const LIST_DRIVES: &str = "ListDrives";
     /// Folders under the host's home by name (new-project picker).
@@ -2029,11 +2029,11 @@ mod tests {
         // engine that enforces them runs.
         for method in [
             methods::SET_BOT_THREAD_LIMITS,
-            methods::SET_BOT_THREAD_LIMIT_DEFAULTS,
+            methods::SET_THREAD_LIMITS,
         ] {
             assert!(!agent_allowed(method), "{method}");
         }
-        assert!(!local_only(methods::SET_BOT_THREAD_LIMIT_DEFAULTS));
+        assert!(!local_only(methods::SET_THREAD_LIMITS));
         assert!(!local_only(methods::SET_BOT_THREAD_LIMITS));
     }
 

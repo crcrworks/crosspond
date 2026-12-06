@@ -15,7 +15,7 @@
 //!
 //! A value outside its range — a hand-edited file, a row written by a newer
 //! build — resolves to the default rather than being clamped into a number
-//! nobody chose. The file is `bot-thread-limits.json` beside
+//! nobody chose. The file is `thread-limits.json` beside
 //! `worktree-settings.json`, written atomically (a temp file renamed over it) so
 //! a reader finds the old settings or the new ones and never half of each, and a
 //! file that cannot be read costs the settings, not the engine.
@@ -36,7 +36,7 @@ pub(crate) struct ThreadLimitPreferences {
 
 impl ThreadLimitPreferences {
     pub fn open(data_dir: &Path) -> Self {
-        let path = data_dir.join("bot-thread-limits.json");
+        let path = data_dir.join("thread-limits.json");
         // Out-of-range values are dropped here rather than carried: a settings
         // page that shows a number the engine will not honour is a lie, and the
         // resolution would silently ignore it anyway.
@@ -184,7 +184,7 @@ mod tests {
         let prefs = ThreadLimitPreferences::open(tmp.path());
         let original = prefs.status();
         // The file's place taken by a directory: the rename cannot land.
-        std::fs::create_dir(tmp.path().join("bot-thread-limits.json")).unwrap();
+        std::fs::create_dir(tmp.path().join("thread-limits.json")).unwrap();
         assert!(
             prefs
                 .set(BotThreadLimits {
@@ -206,7 +206,7 @@ mod tests {
             r#"{"perTurn":0}"#,
             r#"{"perTurn":99,"openPerBot":2}"#,
         ] {
-            std::fs::write(tmp.path().join("bot-thread-limits.json"), data).unwrap();
+            std::fs::write(tmp.path().join("thread-limits.json"), data).unwrap();
             let prefs = ThreadLimitPreferences::open(tmp.path());
             let limits = prefs.settings();
             assert!(
@@ -222,7 +222,7 @@ mod tests {
         }
         // One field out of range costs that field, not the others.
         std::fs::write(
-            tmp.path().join("bot-thread-limits.json"),
+            tmp.path().join("thread-limits.json"),
             r#"{"perTurn":99,"openPerBot":2}"#,
         )
         .unwrap();

@@ -62,7 +62,7 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
         });
         // This device's thread limits (issue #406): read and written through
         // `settings.engine`, as Settings → Bots does. A write is noted and
-        // echoed back as the status `GetBotThreadLimitDefaults` answers.
+        // echoed back as the status `GetThreadLimits` answers.
         let seen_limits = seen.clone();
         let limits = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({
             "settings": {"perTurn": 3},
@@ -76,11 +76,11 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
                 let json: serde_json::Value =
                     serde_json::from_str(&arg.to_json()).unwrap_or_default();
                 match json["method"].as_str().unwrap_or_default() {
-                    "GetBotThreadLimitDefaults" => {
+                    "GetThreadLimits" => {
                         Ok(Value::from_json(&stored.lock().unwrap().to_string())
                             .unwrap_or(Value::Nil))
                     }
-                    "SetBotThreadLimitDefaults" => {
+                    "SetThreadLimits" => {
                         seen.borrow_mut()
                             .push(("settings.engine".to_owned(), arg.to_json()));
                         let mut settings = json["params"]["settings"].clone();
@@ -827,7 +827,7 @@ fn the_page_holds_this_device_s_thread_limits_and_a_step_writes_them() {
     let asks = called(&calls, "settings.engine");
     let set = asks
         .iter()
-        .find(|a| a["method"] == "SetBotThreadLimitDefaults")
+        .find(|a| a["method"] == "SetThreadLimits")
         .unwrap_or_else(|| panic!("no write: {asks:?}"));
     assert_eq!(set["params"]["settings"]["openPerBot"], 7, "{set}");
     assert_eq!(set["params"]["settings"]["perTurn"], 3, "{set}");
