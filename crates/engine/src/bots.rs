@@ -174,6 +174,28 @@ person's list. When the runtime suggests one for investigation or delegation,\n\
 start a thread instead (`create_thread`, or `start_task` when the work is one\n\
 task to see through).\n";
 
+/// What every run is told about a command that may outlive its turn, in every
+/// situation — a thread does the builds, so this is not the conversation's
+/// alone (issue #392).
+///
+/// The measured failure was a `bash` call that blocked the whole turn, and a
+/// `sleep` spent waiting for work the turn had already started: 31 sleeps over
+/// 77 minutes across 32 threads. Crosspond's own `run_command` already returns
+/// at once with `background: true` and reports through `command_output`; the
+/// guidance is what says so before the model reaches for `bash` (whose Pi
+/// description has no background mode to suggest). It is guidance only — a
+/// `sleep` still sleeps and a blocking `bash` still runs.
+pub const LONG_RUNNING_COMMANDS: &str = "\
+## Commands that outlive the turn\n\n\
+A command that may run past this turn — a full build, a test suite, a server, a watcher — is \
+started with `run_command {background: true}`, which returns an `id` at once, and watched with \
+`command_output {id}`: ask it every few seconds for `running`, `exited` and `stopped`, and read \
+what the command printed. `list_commands` says what is still running; `stop_command` ends one. \
+Never wait by sleeping: a `sleep` long enough to cover a build is a turn spent doing nothing, \
+and a blocking call is killed at the agent's own tool timeout instead of being watched. \
+(`run_command` needs this chat's full access; without it no command runs unattended anyway.) \
+Keep `bash` for the short commands whose end the turn has to see.\n";
+
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
 /// The bot's durable knowledge (inherited by threads it spawns).
@@ -820,6 +842,10 @@ impl BotStore {
                  leave there is what a later turn — or a thread you start — still finds.\n",
             ),
         }
+        // How it runs the work's commands (issue #392): the tool that returns at
+        // once is named here, because the harness's own shell tool blocks and
+        // says nothing about a background mode.
+        out.push_str(&format!("\n{LONG_RUNNING_COMMANDS}\n"));
         // Where else it may work (design 3.6's linked project workspaces): the
         // bot chooses where a piece of work belongs, so the checkouts it can
         // name have to be in front of it, with what it is to each.
@@ -1534,6 +1560,44 @@ mod tests {
         let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("## Other bots"), "{worker}");
         assert!(!worker.contains("`collaboration_say`"), "{worker}");
+    }
+
+    #[test]
+    fn every_prompt_says_how_to_run_a_command_that_outlives_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        // Issue #392: the long-running command is started in the background and
+        // polled, in every situation — a thread is where the builds happen.
+        for main in [true, false] {
+            let prompt = store.prompt(&bot, main).unwrap();
+            assert!(
+                prompt.contains("## Commands that outlive the turn"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("`run_command {background: true}`"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("`command_output {id}`"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("Never wait by sleeping"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("a `sleep` long enough to cover a build is a turn spent doing"),
+                "main={main}: {prompt}"
+            );
+            // The blocking tool it replaces is named for what it is still for.
+            assert!(
+                prompt.contains("Keep `bash` for the short commands"),
+                "main={main}: {prompt}"
+            );
+        }
     }
 
     #[test]
