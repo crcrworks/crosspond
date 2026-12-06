@@ -334,9 +334,10 @@ async fn steering_mode_is_selected_only_while_unconfigured() {
 #[tokio::test]
 async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
     // Issue #337: bots wrote `cd <cwd> && cat …` for commands that only read
-    // where the shell already started. The guidance rides a run's system
-    // prompt, so it has to reach the process on every launch (including a run
-    // with only Crosspond's MCP servers, whose args differ).
+    // where the shell already started. Issue #392: the same shell blocks, so a
+    // long command was run blocking or waited on with `sleep`. Both notes ride
+    // a run's system prompt, so both have to reach the process on every launch
+    // (including a run with only Crosspond's MCP servers, whose args differ).
     for zeron_mcp_only in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let (c, tx, _) = controls();
@@ -381,6 +382,27 @@ async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
             "{note}"
         );
         assert!(note.contains("build output is per-checkout"), "{note}");
+        // Beside it, the note that says which tool owns a command that outlives
+        // the turn (issue #392): `bash` blocks and has no background mode.
+        let background = appends
+            .iter()
+            .find(|note| note.contains("background"))
+            .unwrap_or_else(|| panic!("no background-command note in {appends:?}"));
+        assert!(
+            background.contains("`bash` blocks until its command ends"),
+            "{background}"
+        );
+        assert!(background.contains("has no background mode"), "{background}");
+        assert!(
+            background.contains("`zeron_run_command` with `background: true`"),
+            "{background}"
+        );
+        assert!(background.contains("`zeron_command_output`"), "{background}");
+        // A `sleep` is named as the thing not to wait with.
+        assert!(
+            background.contains("`sleep` is not how to wait for one"),
+            "{background}"
+        );
     }
 }
 
