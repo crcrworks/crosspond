@@ -569,6 +569,8 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 				},
 				-- A message this row answers, chosen (issue #64): the composer
 				-- holds it over the draft until it's sent or called off.
+				-- (Both read as it draws: a row made while its reply streamed
+				-- offers Reply the moment it settles, issue #400.)
 				ui.show(
 					function(): boolean
 						return on_reply ~= nil and not row:get().streaming
@@ -1020,6 +1022,10 @@ type View = {
 	-- quoted as the line that was answered).
 	on_reply: ((t: ReplyRef.Target) -> ())?,
 	answered: ((t: Activity.Tool) -> ())?,
+	-- Whether a line may be answered yet (issue #400): a line inside a reply
+	-- still being written offers none, as the reply's own lane doesn't. Read
+	-- as the line draws, never as its row is built.
+	answering: (() -> boolean)?,
 }
 
 -- A reply's thought being written, for its row (ds/activity's `thought`): the
@@ -1157,8 +1163,10 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				key = `{m.id}:{b.id}`,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
-				-- (A tool or a thought answered from its own line, issue #293.)
+				-- (A tool or a thought answered from its own line, issue #293 —
+				-- and only once the reply they are in has settled, issue #400.)
 				on_reply = if view then view.answered else nil,
+				reply_allowed = if view then view.answering else nil,
 				-- (A long group builds only what's near the view, as a long
 				-- reply does.)
 				window = if view
@@ -1599,8 +1607,10 @@ local function reply(
 				key = m.id,
 				open_subagent = if view then view.open_subagent else nil,
 				pictures = if view then view.shown_pictures else nil,
-				-- (A tool or a thought answered from its own line, issue #293.)
+				-- (A tool or a thought answered from its own line, issue #293 —
+				-- and only once the reply they are in has settled, issue #400.)
 				on_reply = if view then view.answered else nil,
+				reply_allowed = if view then view.answering else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
 					return now().tools or {}
@@ -1666,7 +1676,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered, if view and view.on_reply then view.on_reply else nil),
+			strip(m, row, hovered, if view then view.on_reply else nil),
 		},
 	}
 end
@@ -2958,8 +2968,13 @@ local function Transcript(props: Props): Node
 		-- Whether this row is something to answer at all (issue #293): every
 		-- entry is, the machinery's own rows as much as the words around them
 		-- — only one still being written is not.
+		--
+		-- Read through `get`, not `peek` (issue #400): a row is kept for its
+		-- entry's whole life, so a gate sampled once would answer for how the
+		-- reply stood as the row was made — and a row made while it streamed
+		-- would never offer Reply, however long ago it settled.
 		local function answerable(): boolean
-			return props.on_reply ~= nil and not state:peek().streaming
+			return props.on_reply ~= nil and not state:get().streaming
 		end
 		local function choose_reply()
 			local say = props.on_reply
@@ -3141,7 +3156,20 @@ local function Transcript(props: Props): Node
 		-- (Each row is answerable with the same Reply in its lane: a bot's
 		-- card, the machinery's own rows, the seam a chat moved agents at.
 		-- Issue #293.)
-		local answer = if answerable() then choose_reply else nil
+		--
+		-- The handler is handed over whenever the transcript answers at all,
+		-- and never only where the row stood when it was built: a row made
+		-- while its reply streamed kept a nil handler for its whole life, so
+		-- the one message a person watched being written was the one they
+		-- could not answer once it settled (issue #400). Whether it may be
+		-- answered *now* is the row's own `streaming`, which the lane and the
+		-- line read as they draw (`strip`, `Activity`'s `reply_allowed`).
+		-- (A transcript with no answerer — a subagent's lane — still has
+		-- none, whatever the row's state.)
+		local answer: (() -> ())? = if props.on_reply then choose_reply else nil
+		-- (A line inside a reply: the same, so a transcript that answers
+		-- nothing offers no Reply on a line either.)
+		local answer_block: ((t: Activity.Tool) -> ())? = if props.on_reply then choose_block else nil
 		return ui.row {
 			ref = outer,
 			on_wheel = wheeled,
@@ -3263,7 +3291,7 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered, if answerable() then choose_reply else nil),
+						strip(m, state, hovered, answer),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					-- A bot's own reply (issue #55): its speaker card, with its work
@@ -3284,7 +3312,7 @@ local function Transcript(props: Props): Node
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, answered = if answerable() then choose_block else nil, footer = chips }, true)
+							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, footer = chips }, true)
 						end,
 						},
 					}
@@ -3292,7 +3320,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = if answerable() then choose_reply else nil, answered = if answerable() then choose_block else nil, footer = chips }),
+						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, footer = chips }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it

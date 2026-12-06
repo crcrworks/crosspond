@@ -106,3 +106,31 @@ test("a notice and a wake offer Reply, quoted from their own fields", function()
 	expect(app:has('.composer-reply >> ~"“3 threads came back”"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("a reply watched while it streams offers Reply once it settles", function()
+	local app = open("s2")
+	-- Its row is made while the reply is written: the one message a person
+	-- most wants to answer is the one on screen as it arrives.
+	app:command("start_reply")
+	app:frames(30)
+	app:command("stream_words")
+	app:frames(20)
+	app:hover('~"Here is a longer"')
+	app:frames(10)
+	-- Still being written: no settled text to quote, so no Reply.
+	expect(app:has(".message-reply-action")).to_be(false)
+	-- Settled where it stands — the row is kept, its entry changed — and the
+	-- lane it always had for its time and Copy takes its Reply too (issue
+	-- #400: the gate was read as its row was built, so a row watched being
+	-- written never offered one, however long ago it finished).
+	app:command("end_reply")
+	app:frames(30)
+	expect(app:has('~"Here is a longer"')).to_be(true)
+	app:hover('~"Here is a longer"')
+	app:frames(10)
+	expect(app:has(".message-reply-action")).to_be(true)
+	app:click(".message-reply-action")
+	app:frames(20)
+	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
