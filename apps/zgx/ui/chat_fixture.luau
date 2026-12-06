@@ -984,7 +984,9 @@ do
 	}
 	-- A notice the engine writes between turns (issue #293: every row is
 	-- answerable, and a notice's quote comes from its own fields, never the
-	-- empty text it carries).
+	-- empty text it carries). A thread's result names the thread's own chat,
+	-- as `chat.rs` reads it from the result block: its row's action opens the
+	-- thread, in the sidepane.
 	ui.command {
 		id = "notice_ran",
 		title = "s2 has a notice in its transcript",
@@ -993,7 +995,11 @@ do
 				id = "notice1",
 				role = "notice",
 				text = "",
-				notice = { kind = "result", about = "The parser audit" },
+				notice = { kind = "result", about = "The parser audit", chat = "k1" },
+				detail = "A thread you started finished.\n\n<result thread=\"t1\" chat=\"k1\" status=\"completed\" title=\"The parser audit\">\nNo unsafe paths left.\n</result>",
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice1",
 			}
 		end,
 	}

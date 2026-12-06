@@ -1199,6 +1199,7 @@
     },
     "backstage": {
       "waiting": "Waiting for {to}'s reply",
+      "open_thread": "打开对话",
       "label": "Backstage",
       "more": "{n, plural, one {# more event} other {# more events}}",
       "needs_you": "Needs you",

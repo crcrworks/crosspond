@@ -5881,6 +5881,11 @@ fn notice_row(id: &str, created: f64, label: &zeron_proto::TurnLabel, detail: &s
     match label {
         zeron_proto::TurnLabel::Result { about } => {
             notice = vec![("kind".into(), Value::from("result")), ("about".into(), Value::from(about.as_str()))];
+            // The thread's own chat, so its row opens the thread (a chip's
+            // click) rather than the body the bot was given to read.
+            if let Some(chat) = zeron_proto::bot_thread::result_chat(detail) {
+                notice.push(("chat".into(), Value::from(chat)));
+            }
         }
         zeron_proto::TurnLabel::Mention { chat } => {
             notice = vec![("kind".into(), Value::from("mention"))];
@@ -9711,13 +9716,19 @@ mod tests {
         let flagged = |v: Option<&Value>| matches!(v, Some(Value::Bool(b)) if *b);
         let in_bot = |entry: &Json| message(entry, None, Some("ada")).unwrap();
 
-        // A thread's result: the body is kept for the row's expansion.
-        let done = zeron_proto::TurnLabel::Result { about: "the parser".into() }.message("all green");
+        // A thread's result: the body is kept for the row's expansion, and the
+        // thread's own chat is kept so the row can open the thread itself.
+        let done = zeron_proto::TurnLabel::Result { about: "the parser".into() }.message(
+            "A thread you started finished.\n\n<result thread=\"t\" chat=\"c\" status=\"completed\" title=\"the parser\">\nall green\n</result>",
+        );
         let row = in_bot(&said(&done));
         assert!(is(row.field("role"), "notice"), "{row:?}");
-        assert!(is(row.field("detail"), "all green"), "{row:?}");
         assert!(is(row.field("group"), "result:the parser"), "{row:?}");
+        assert!(is(row.field("notice").and_then(|n| n.field("chat")), "c"), "{row:?}");
         assert!(!flagged(row.field("attention")), "{row:?}");
+        // (A result body without the block names no chat: nothing to open.)
+        let bare = in_bot(&said(&zeron_proto::TurnLabel::Result { about: "the parser".into() }.message("all green")));
+        assert!(!matches!(bare.field("notice").and_then(|n| n.field("chat")), Some(Value::Str(_))), "{bare:?}");
 
         // One that failed is the person's to know about, so it does not fold
         // away unseen; so is a message that never landed.
