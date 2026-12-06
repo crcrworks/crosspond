@@ -1785,7 +1785,7 @@
       },
       "table": {
         "title": "All bots",
-        "description": "One bot's own turns run its model; its threads run the model of the subbot they were started as.",
+        "description": "One bot's own conversation runs its model; its threads run the threads model, and a workflow role runs what its role says — the overall setting, or this bot's override.",
         "terms": "model agent bot picker bulk",
         "hint": "Pick a bot to change its model; pick several to set one model on all of them."
       },
@@ -1820,14 +1820,18 @@
       },
       "roles": {
         "title": "Workflow roles",
-        "description": "Which subbot fills each role a workflow names — implementer, reviewer, … — for every bot. A role is the same job whichever bot's workflow runs it, so it is set once here.",
+        "description": "Which subbot fills each workflow role — implementer, reviewer, … — and the model it runs, for every bot. A role is the same job whichever bot's workflow runs it, so the overall setting is set once here; a bot that needs another model overrides that role in its own settings.",
         "terms": "roles subbot workflow implementer reviewer",
-        "worker": "Worker — the bot itself",
-        "unbound": "Each bot's worker",
+        "worker": "The bot itself",
+        "unbound": "The bot itself",
         "from": "from {templates}",
         "orphan": "No workflow names it now",
         "failed": "That role wasn't set",
-        "note": "A role bound nowhere runs the acting bot's own worker."
+        "note": "A role with no subbot runs the acting bot itself, and a role with no model runs each bot's threads model.",
+        "model_threads": "Model: Each bot's threads model",
+        "model": "Model: {model}",
+        "model_label": "Role model",
+        "model_none": "The threads model"
       }
     },
     "devices": {
@@ -2765,7 +2769,7 @@
       "list": {
         "title": "This profile's subbots",
         "terms": "list subbots retire restore",
-        "description": "Every subbot this profile knows, here and on another device. Each has its own model configuration; what it may do is clamped to the bot it answers for. A bot's worker is the bot's own identity, configured in the bot's own pane, so no worker stands here.",
+        "description": "Every subbot this profile knows, here and on another device. Each has its own instructions, skills, model configuration and memory; what it may do is clamped to the bot it answers for. Only the subbots people made stand here — the model a bot's threads run is set in that bot's own pane.",
         "empty": "No subbots yet. Make one below, or let a bot's pane name the one a role runs."
       },
       "model": {
@@ -3878,17 +3882,18 @@
         "bot_row": "Model"
       },
       "model_part": {
-        "bot": "Bot",
-        "worker": "Worker"
+        "bot": "Conversation",
+        "worker": "Threads",
+        "roles": "Workflow roles"
       },
       "worker": {
-        "summary": "The bot's own identity",
-        "note": "The identity a thread that names no subbot runs — the bot itself.",
+        "summary": "What threads run",
+        "note": "Threads that name no workflow role run this — and so does a role nothing above it sets.",
         "inherited": "The bot's model",
         "read_only": "Read-only",
         "read_only_note": "Its runs may read the files they work on but not write them, whatever the thread says.",
-        "failed": "The worker wasn't changed",
-        "summary_note": "A thread that names no subbot runs this — the bot itself. Its memory and name are the bot's, and it cannot be retired. Which subbot fills a workflow role is set in Settings → Bots."
+        "failed": "The threads' model wasn't changed",
+        "summary_note": "A workflow role nothing above it sets runs this too. Its memory and name are the bot's."
       },
       "mcp": {
         "summary": "{connected} of {total} connected",
@@ -3958,7 +3963,20 @@
           "failed": "The decision wasn't recorded"
         }
       },
-      "running_no_loose": "No thread outside a task."
+      "running_no_loose": "No thread outside a task.",
+      "roles": {
+        "note": "A role runs what the overall setting says unless this bot overrides it. Change a row to run the role on another model here, and clear it to go back to the overall setting.",
+        "override": "This bot overrides the overall setting.",
+        "account": "The overall setting",
+        "thread_model": "the threads model",
+        "inherited": "{layer} → {model}",
+        "inherited_unset": "{layer} → its agent default",
+        "unset": "Overall setting",
+        "default": "The bot itself",
+        "empty": "No workflow names a role yet, so there is nothing to set here.",
+        "failed": "That role wasn't changed for this bot",
+        "subbot_overall": "The overall setting ({subbot})"
+      }
     }
   },
   "files": {

@@ -4959,9 +4959,9 @@ impl RpcService for EngineRpc {
             // surface and gate as naming one in a run. Reading them is free.
             methods::SET_ROLE_BINDING => {
                 self.settings_writer()?;
-                self.set_role_binding(params)
+                Box::pin(self.set_role_binding(params)).await
             }
-            methods::LIST_ROLE_BINDINGS => self.list_role_bindings(),
+            methods::LIST_ROLE_BINDINGS => self.list_role_bindings(params),
             methods::LIST_SHARED_SKILLS => self.list_shared_skills(params),
             methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),

@@ -588,11 +588,13 @@ fn the_bulk_clear_takes_the_selected_bots_off_a_model() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issue #365: the workflow-role bindings are the account's, so they live on this
-/// page — one row per role a template names, a picker of the subbots this profile
-/// has, and no bot in the key. A role nothing binds says so (each bot's own
-/// worker answers), and a binding whose workflow went away still lists so it can
-/// be cleared.
+/// Issues #365 and #387: the workflow-role bindings are the account's, so they
+/// live on this page — one row per role a template names, a picker of the subbots
+/// this profile has, and no bot in the key. A role nothing binds says so (each
+/// bot's own worker answers), and a binding whose workflow went away still lists
+/// so it can be cleared. Each row also says what the role runs: its own model, or
+/// the bot's threads model when it sets none — the same item the bot's pane
+/// shows, where a bot may override one role.
 #[test]
 fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
     let (mut app, calls) = page();
@@ -620,6 +622,18 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
         "the leftover binding does not say it is one: {}",
         app.tree()
     );
+    // What each role runs is on its row: the account's model when it sets one,
+    // the threads model when it inherits (issue #387).
+    assert!(
+        app.tree().contains("Model: Each bot's threads model"),
+        "a role with no model does not say what it runs: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-role-model-implementer").is_some(),
+        "the role's model is not a control: {}",
+        app.tree()
+    );
     // The bound role shows its subbot; the unbound one says each bot's worker.
     assert!(
         app.find("#settings-bots-role-implementer >> \"implementer\"").is_some(),
@@ -627,7 +641,7 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
         app.tree()
     );
     assert!(
-        app.find("#settings-bots-role-reviewer >> \"Each bot's worker\"").is_some(),
+        app.find("#settings-bots-role-reviewer >> \"The bot itself\"").is_some(),
         "the unbound role does not say what answers: {}",
         app.tree()
     );
@@ -646,6 +660,31 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
         wrote[0].get("bot").is_none(),
         "the account's role named a bot: {:?}",
         wrote[0]
+    );
+    // A role's model is the same account's write, and a clear hands it back to
+    // each bot's threads model rather than to nobody.
+    app.click("#settings-bots-role-model-implementer >> role:button");
+    app.frames(20);
+    app.click("#settings-bots-role-model-implementer >> role:tab \"Claude Code\"");
+    app.frames(10);
+    app.click("#settings-bots-role-model-implementer >> role:option ~\"Sonnet 5\"");
+    app.frames(20);
+    let wrote = called(&calls, "roles.set");
+    let model = wrote.last().expect("a role model write");
+    assert_eq!(model["role"], "implementer");
+    assert_eq!(model["harness"], "claude-code");
+    assert_eq!(model["model"], "sonnet-5");
+    assert!(model.get("bot").is_none(), "the account's role named a bot: {model:?}");
+    app.click("#settings-bots-role-model-implementer >> role:button");
+    app.frames(20);
+    app.click("#settings-bots-role-model-implementer-clear");
+    app.frames(20);
+    let wrote = called(&calls, "roles.set");
+    let cleared = wrote.last().expect("a role model clear");
+    assert_eq!(cleared["clearModel"], "true", "{cleared:?}");
+    assert!(
+        cleared.get("subbot").is_none(),
+        "clearing the model touched the identity: {cleared:?}"
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

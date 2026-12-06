@@ -508,61 +508,68 @@ descriptions as functions, and the entry rows in a component over
 `models.now` — a bot made while the app runs, or an entry registered by a tool
 call, shows without reopening the page.
 
-**A workflow role's subbot is the account's** (issues #241, #310 and #365, ADR
-0046 §5). A role is the same job whichever bot's workflow runs it, so the binding
-lives once, account-wide, in Settings → Bots — not on each bot's row. A template
-declares the roles its stages need (`implementer`, `reviewer`, …) and never
-names a subbot; `RoleBinding` is one role and one subbot (`{role, subbotId}`),
-stored as a registry row per role (its id the role lower-cased, per-field LWW) by
-`RegistryDoc::role_bindings` / `set_role_binding`. **Resolution is one step**:
-`role` → the bound subbot, else the acting bot's `worker`. There is no
-per-template level and no bot-wide fallback layer any more (issue #365 removed
-both), so a role nobody bound runs the bot's own `worker`, exactly as every role
-did before bindings existed.
+**A workflow role is filled and tuned per scope** (issues #241, #365, #387, ADR
+0046 §5). A role row carries two facts — the subbot that acts (`subbotId`) and the
+model the role runs (`model`, a whole `BotBinding`) — and both live in the
+account's list (`roles/<role>`), which every bot inherits, or in a bot's override
+of one role (`roles/<botId>/<role>`). The two facts are inherited separately, so
+putting `implementer` on another model does not unassign the subbot that fills it:
 
-`crate::subbots::role(rows, bindings, bot, role)` is that resolution, and both
-callers pass the account's `read_role_bindings()`: a task's work thread runs the
-subbot bound to its entry stage's role (`rpc/tasks.rs`), a review runs the one
-bound to `reviewer` (`rpc/workflows.rs`). A subbot name is resolved the way a
-spawn resolves one (id, unique id prefix, or name) and refused by name when no
-bot may run it; a bound subbot that has since retired or been made unrunnable is
-refused **by name**, saying which role, which subbot and what it lacks, rather
-than falling back to the worker behind the person's back. Naming nobody (or a
-bot's own `worker`) clears the role, since an unbound role is that same fact.
+- **who acts**: the bot's override → the account's `subbotId` → the bot's `worker`;
+- **what it runs**: the bot's override `model` → the account's `model` → the bot's
+  **thread model** (what a thread that names no role runs — the `worker`'s
+  configuration, resolved through the bot's binding → the device's shared bot
+  default → the harness's own) → the acting subbot's own configuration.
 
-The RPC is `SetRoleBinding {role, subbot?}` — no `botId`, because the role is not
-any one bot's — answering the account's list, and `ListRoleBindings {}` reads it:
-every role the bots' templates name, with the subbot bound to it and the templates
-that ask for it, plus any binding whose workflow no longer names the role (empty
-`templates`), kept so it can be cleared. The roles are the only answer to *who
-acts*: the purpose labels that named a thread's model beside them are gone (issue
-#243, ADR 0054).
+`subbots::resolve_role` is that chain in one place, `RoleResolution.layer` names
+the step that answered, and `explanation` is the one line a person or a ledger
+can quote (`implementer: bot override → mock/ada-model`). A role bound to a
+subbot this bot cannot run is still refused **by name** — which role, which
+subbot, what it lacks — never quietly swapped for the worker.
 
-**Settings → Bots binds them, grouped by the account's roles** (issue #365). A
-**Workflow roles** section (its own search anchor) has one row per role the bots'
-templates name, a picker of the subbots this profile has, and a note naming the
-templates that ask for it (`from development, studio`) — or, for a leftover
-binding, that no workflow names it now. The list is read once per page
-(`ListRoleBindings`, through the app's `roles.list`) and a pick writes the
-account's binding (`roles.set` → `SetRoleBinding`); it takes no bot, which is the
-point. A role a person writes into a YAML tomorrow is a row without the page
-knowing its name.
+`SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}` writes
+one scope: no `bot` is the account's answer, a `bot` is that bot's override, and
+each fact is cleared by its own flag so clearing a model leaves the identity
+alone. `ListRoleBindings {bot?}` answers, per role, the account's fields, that
+bot's `overrideSubbotId` / `overrideModel`, and `resolved` (`{layer, subbotId,
+harness, model, reasoning, explanation}`) — or `resolvedError` when the role is
+bound to something the bot cannot run, said in the row rather than failing the
+listing a person is looking at to fix it. A workflow template still names roles
+and never identities or models (decision 5), and there is no per-template level
+(issue #365). A task's entry-stage role and the `reviewer` role resolve through
+this chain, and the thread's row takes the resolved model, so its ledger says
+what it runs.
 
-**The bot's pane is two models** (issues #106, #365; its rows say values, ADR
-0034). The Model group is one section in two parts: **Bot**, the picker that
-writes the bot's binding, then **Worker**, the model a thread that names no
-subbot runs — the identity every unbound role falls back to. The worker keeps the
-one control the engine allows there (its model, and its read-only switch); what
-the engine refuses is one quiet line rather than rows a person cannot change
-(there is no retire, the name is reserved, its memory is the bot's). No role rows
-stand in the pane: it says where they live instead. The picker names the agent,
-so there is no Agent line and no harness row beside it, and the rows say values,
-never how a model is resolved (issue #158). A thread's model is the subbot it was
-started as, so there is no **Thread** part to read here and no registry write
-from the pane (issue #243, ADR 0054); the catalog is the Bots page's. What
-remains on the pane is `SetBotBinding`, `ConfigureSubbot` (the worker's row) and
-`RenameBot` — the bot's own facts — so nothing the pane shows is a second answer
-to what a thread runs.
+**A subbot is a nominated specialist, and the `worker` is a setting's row.** The
+implicit `worker` stays for compatibility — `<botId>:worker` rows, bindings naming
+`worker`, and `workflow_review` all resolve — but the settings surfaces present it
+as a model rather than an identity: a bot's pane calls its row **Threads** (the
+model a thread that names no role runs), and the account's Subbots page lists only
+the identities people made, saying that model belongs to the bot's own pane. The `worker`'s rules (no retire, no rename, the bot's
+memory) stay enforced and stay off those surfaces, since nothing there can change
+them. A subbot runs when a role names it, a thread names it, or a review names
+it — never implicitly as a default actor.
+
+**The pane edits its model and its roles** (issues #106, #387; ADR 0028's rows say
+values, ADR 0034). Its Model group is one section in three parts, each a label and
+a value:
+
+- **Conversation** — `SetBotBinding`, what the bot's own chat runs;
+- **Threads** — the model a thread that names no role runs (the `worker`'s model
+  and read-only switch), which is the layer a role falls back to;
+- **Workflow roles** — the same items Settings → Bots shows for the account, per
+  role, with the value a run of *this bot* resolves to and the layer that
+  answered when the bot did not override. A row the bot overrode writes only this
+  bot; clearing it hands the role back to the layer below.
+
+The picker names the agent, so there is no Agent line and no harness row beside
+it, and the rows say values and the layer, never a resolution essay (issue #158).
+A thread's model is still the subbot it was started as when a role names one, so
+the pane writes no registry entry (issue #243, ADR 0054); the catalog is the Bots
+page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
+`RenameBot` — the bot's own facts — and every one of them is the same call the
+account's page or the settings bot makes, so a surfaced value cannot disagree
+with what a run resolves.
 
 **Saved bindings are lifted once** (issue #365, ADR 0046's amendment): the rows a
 workspace saved on each bot (`Bot.roles`, with its optional `template`) are read

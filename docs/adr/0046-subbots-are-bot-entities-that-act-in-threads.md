@@ -625,3 +625,83 @@ fallback now describes one account-wide binding per role, `SetRoleBinding` /
 `ListRoleBindings`, the Workflow-roles section in Settings → Bots, the pane's two
 models, and the lift-once migration. A spec that still prescribed a removed
 layer would be the one place a contributor is told to rebuild it.
+
+## Amendment (2026-12-06): one inheritance chain for a role's model, and a bot's override of it (issue #387)
+
+Decision 5 made the role binding the account's and resolution `role → the bound
+subbot, else the bot's worker`. Read in use, that answered *who acts* and left
+*what it runs* to the subbot, so the one thing a person wanted — "this bot's
+`implementer` on another model, that one only" — had no expression. The escapes
+were a template copy under another bot's home, a per-run `subbot`, or changing
+every role at once. This amendment adds the missing axis and states the chain in
+one place.
+
+**A role carries two facts, inherited separately.** A binding row holds the subbot
+that fills the role and a model the role runs, and each is resolved down the same
+kind of chain on its own:
+
+| what | chain |
+| --- | --- |
+| who acts | the bot's override → the account's `subbotId` → the acting bot's `worker` |
+| what it runs | the bot's override `model` → the account's `model` → the bot's **thread model** → the acting subbot's own configuration |
+
+The bot's **thread model** is what a thread that names no role runs — the setting
+a person now reads as **Threads** in a bot's pane, which is the row the `worker`
+holds, resolved through the bot's binding → the device's shared bot default → the
+harness's own. So a role with nothing set anywhere runs exactly what every role
+ran before bindings existed, with no migration and no change in what runs.
+
+**The key is `(bot, role)` again, but as one scope narrower, never a second
+level.** The account's row is `<role>`, a bot's override is `<botId>/<role>`. This
+is not the per-bot default and per-template level the 2026-12-05 amendments tried
+and #365 removed: there is still one answer per role per scope, the template
+still names roles and never identities, and the account's answer is a single row
+every bot inherits. It is the axis #365's simplification left out.
+
+**The two settings surfaces are the same items.** Settings → Bots holds the
+account's answer per role — the subbot and the model — and a bot's pane holds the
+same two items per role for that bot, showing what a run of it resolves to, with
+the layer named when the bot did not override (`the overall setting → …`, `the
+threads model → …`). Changing a bot's row writes only that bot; clearing it hands
+the role back to the layer below. `ListRoleBindings {bot}` answers both the
+account's fields and the bot's overrides plus `resolved` — `{layer, subbotId,
+harness, model, reasoning, explanation}` — so a page and a run read one answer,
+and `explanation` is the one line a ledger or a person can quote
+(`implementer: bot override → mock/ada-model`).
+
+**What the run does.** A task's entry-stage role and the `reviewer` role resolve
+through `subbots::resolve_role` (the chain above) and the thread's row takes the
+resolved model, so its ledger says what it runs; the acting subbot is still what
+the thread runs as. A caller that names a subbot in `StartWorkflowReview` keeps
+it, and that subbot's configuration decides its model, as before.
+
+**A subbot is a specialist, not a default actor.** Issue #387's other half is
+naming, not mechanism: the implicit `worker` stays for data compatibility
+(`<botId>:worker` rows, role bindings naming `worker`, and `workflow_review` all
+still resolve), but the settings surfaces present it as a model rather than an
+identity: the pane's row is **Threads** — a setting, not a subbot — and the
+account's Subbots page lists only the identities people made, saying the model a
+bot's threads run is set in that bot's pane, never that the worker is an identity. The rules that made
+the `worker` an exception (no retire, no rename, the bot's memory) stay enforced
+and stay absent from the surfaces, because nothing there can change them. A
+subbot acts when a role names it, a thread names it, or a review names it; nothing
+else runs one implicitly. That is the "explicitly nominated specialist" of the
+issue, reached without rewriting a single stored row.
+
+**What this amends elsewhere.** [0026](0026-a-shared-bot-default-above-the-harnesss-own.md)
+holds: the shared bot default is still the last layer before the harness, now
+reached through the thread model. [0030](0030-a-child-runs-the-model-its-role-names.md)
+holds in its [#243](0054-the-registry-is-a-catalog-not-a-router.md) reading and
+gains this: a role's model is the role's, not the subbot's alone, when a layer
+above the subbot sets one. [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md)
+and [0034](0034-a-bot-pane-s-model-rows-say-values.md) hold with the pane's third
+part: the pane's rows say values, and a role row says the value a run resolves to
+plus the layer that answered. ADRs 0025 and 0054 are untouched: no purpose label
+and no thread-default entry come back — a role is not a label, and the chain's
+third step is the bot's own thread model, which ADR 0054 already made the spawn's
+answer.
+
+**Migration.** None is needed: `worker` rows keep meaning the thread model, the
+account's role rows keep meaning the account's answer, and a bot has no override
+until somebody writes one. A workspace that opens after this reads exactly what it
+ran, and a role's `resolved` line says which layer that was.
