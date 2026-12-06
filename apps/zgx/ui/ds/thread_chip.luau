@@ -32,8 +32,11 @@ export type Chip = {
 }
 
 -- The thread's state as ds/status draws a chat's: working while it works,
--- input while it asks, done/failed once settled, waiting while queued.
-local function kind(t: Chip): status.Kind
+-- input while it asks, done/failed once settled, waiting while queued or
+-- stopped. A status this build does not know (or an empty one) has no state to
+-- draw: it is not `Queued` — that word would claim a thread the engine never
+-- said was waiting (issue #408).
+local function kind(t: Chip): status.Kind?
 	if t.status == "running" then
 		return "working"
 	elseif t.status == "awaitingInput" then
@@ -42,11 +45,16 @@ local function kind(t: Chip): status.Kind
 		return "failed"
 	elseif t.status == "completed" then
 		return "done"
+	elseif t.status == "cancelled" then
+		return "waiting"
+	elseif t.status == "queued" then
+		return "queued"
 	end
-	return "queued"
+	return nil
 end
 
 -- The state's words, where the glyph isn't enough (the pane's rows' words).
+-- An unknown status says nothing rather than borrowing `Queued`'s word.
 local function word(t: Chip): string?
 	if t.status == "running" then
 		return nil
@@ -58,8 +66,10 @@ local function word(t: Chip): string?
 		return locale.s("ds.status.done")
 	elseif t.status == "cancelled" then
 		return locale.s("chat.child_strip.cancelled")
+	elseif t.status == "queued" then
+		return locale.s("chat.child_strip.queued")
 	end
-	return locale.s("chat.child_strip.queued")
+	return nil
 end
 
 -- What it is called: its title, the brief's first line when the row has none,
@@ -107,13 +117,16 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 				open(at.chat, title(at))
 			end
 		end,
-		-- (Its state alone: working is the ring, and moves as the thread does.)
-		status.StatusIcon {
+		-- (Its state alone: working is the ring, and moves as the thread does. A
+		-- status this build does not know draws no state at all.)
+		ui.show(function(): boolean
+			return kind(now()) ~= nil
+		end, status.StatusIcon {
 			kind = function(): status.Kind
-				return kind(now())
+				return kind(now()) or "waiting"
 			end,
 			size = 13,
-		},
+		}),
 		ui.text {
 			function(): string
 				return title(now())

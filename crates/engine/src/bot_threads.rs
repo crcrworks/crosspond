@@ -347,7 +347,8 @@ impl Supervisor {
             }
             // The first message: sent once, by this task, and never again once
             // the child's transcript holds it (its id is the row's).
-            if thread.is_open() && !self.was_sent(&thread) {
+            let started = thread.is_open() && self.was_sent(thread);
+            if thread.is_open() && !started {
                 let at = tokio::time::Instant::now();
                 if let Some((_, due)) = backoff.get(&thread.thread_id)
                     && *due > at
@@ -389,10 +390,19 @@ impl Supervisor {
                 }
                 continue;
             }
+            // A brief that has gone out is no longer queued: the thread runs
+            // until its row (or its transcript) says it ended. A row that never
+            // arrives, goes stale, or reads `Idle` without this thread's own
+            // outcome used to leave it on `Queued` for good (issue #408).
+            if thread.status == BotThreadStatus::Queued {
+                self.threads.update_thread(&thread.thread_id, |thread| {
+                    thread.status = BotThreadStatus::Running;
+                });
+            }
             let row = sessions
                 .iter()
                 .find(|s| s.chat_id == thread.child_chat_id && s.device_id == chat.device_id);
-            let Some(status) = status_of(&thread, row, now) else {
+            let Some(status) = status_of(&thread, row, now, started) else {
                 continue;
             };
             if status.is_settled() {
@@ -685,14 +695,23 @@ fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Option<Str
 
 /// What a child's session row says of its thread. `None`: nothing to go by (no
 /// row yet, or one whose device went quiet), so it stands as it was.
+///
+/// `started` says the thread's brief has gone out (the supervisor's `was_sent`).
+/// A started thread is never `Queued`: once it was dispatched it is running
+/// until a row or its transcript says it ended, so a missing or stale row — or
+/// an `Idle` row without an outcome of this thread's own — cannot leave the
+/// chip on `Queued` (issue #408).
 fn status_of(
     thread: &BotThread,
     row: Option<&zeron_proto::Session>,
     now: chrono::DateTime<Utc>,
+    started: bool,
 ) -> Option<BotThreadStatus> {
-    let row = row?;
+    let Some(row) = row else {
+        return started.then_some(running_or(thread));
+    };
     if zeron_proto::view::session_stale(row, now) {
-        return None;
+        return started.then_some(running_or(thread));
     }
     match row.status {
         SessionStatus::Working => Some(BotThreadStatus::Running),
@@ -720,13 +739,23 @@ fn status_of(
             // No outcome of its own here (an adopted session, or a row this
             // device only reads): a turn it was seen to run and finished
             // writing is done, and the reply is read.
-            if thread.status != BotThreadStatus::Queued
+            if started
                 && row.last_completed_turn.as_deref().is_some_and(|turn| !turn.is_empty())
             {
                 return Some(BotThreadStatus::Completed);
             }
             None
         }
+    }
+}
+
+/// A started thread's state when its row says nothing: running, unless it had
+/// already moved past that (`AwaitingInput` is the child asking, which no row
+/// contradicts). Never `Queued` — a brief that went out has been started.
+fn running_or(thread: &BotThread) -> BotThreadStatus {
+    match thread.status {
+        BotThreadStatus::Queued => BotThreadStatus::Running,
+        status => status,
     }
 }
 
@@ -802,17 +831,17 @@ mod tests {
     fn a_running_child_reads_running_and_a_missing_row_says_nothing() {
         let thread = thread();
         let now = Utc::now();
-        assert_eq!(status_of(&thread, None, now), None);
+        assert_eq!(status_of(&thread, None, now, false), None);
         assert_eq!(
-            status_of(&thread, Some(&row(SessionStatus::Working)), now),
+            status_of(&thread, Some(&row(SessionStatus::Working)), now, false),
             Some(BotThreadStatus::Running)
         );
         assert_eq!(
-            status_of(&thread, Some(&row(SessionStatus::AwaitingInput)), now),
+            status_of(&thread, Some(&row(SessionStatus::AwaitingInput)), now, false),
             Some(BotThreadStatus::AwaitingInput)
         );
         assert_eq!(
-            status_of(&thread, Some(&row(SessionStatus::Errored)), now),
+            status_of(&thread, Some(&row(SessionStatus::Errored)), now, false),
             Some(BotThreadStatus::Failed)
         );
     }
@@ -823,21 +852,64 @@ mod tests {
         thread.status = BotThreadStatus::Running;
         let now = Utc::now();
         let mut idle = row(SessionStatus::Idle);
-        assert_eq!(status_of(&thread, Some(&idle), now), None, "nothing to go by yet");
+        assert_eq!(status_of(&thread, Some(&idle), now, true), None, "nothing to go by yet");
 
         idle.last_turn_outcome = Some(outcome(DoneStatus::Completed, false));
         assert_eq!(
-            status_of(&thread, Some(&idle), now),
+            status_of(&thread, Some(&idle), now, true),
             Some(BotThreadStatus::Completed)
         );
 
         // A stop the engine wrote before it went: next start resumes it.
         idle.last_turn_outcome = Some(outcome(DoneStatus::Interrupted, true));
-        assert_eq!(status_of(&thread, Some(&idle), now), None);
+        assert_eq!(status_of(&thread, Some(&idle), now, true), None);
         idle.last_turn_outcome = Some(outcome(DoneStatus::Interrupted, false));
         assert_eq!(
-            status_of(&thread, Some(&idle), now),
+            status_of(&thread, Some(&idle), now, true),
             Some(BotThreadStatus::Cancelled)
+        );
+    }
+
+    #[test]
+    fn a_started_thread_never_reads_queued_when_its_row_is_missing_or_stale() {
+        let mut thread = thread();
+        thread.status = BotThreadStatus::Queued;
+        thread.sent_at = Some(Utc::now());
+        let now = Utc::now();
+        // The brief went out and the row has not synced here: it is running,
+        // not still queued (issue #408).
+        assert_eq!(
+            status_of(&thread, None, now, true),
+            Some(BotThreadStatus::Running)
+        );
+        let mut stale = row(SessionStatus::Working);
+        stale.updated_at = now - chrono::Duration::hours(2);
+        assert_eq!(
+            status_of(&thread, Some(&stale), now, true),
+            Some(BotThreadStatus::Running)
+        );
+        // A row saying it asks is kept: no missing row contradicts it.
+        thread.status = BotThreadStatus::AwaitingInput;
+        assert_eq!(
+            status_of(&thread, None, now, true),
+            Some(BotThreadStatus::AwaitingInput)
+        );
+    }
+
+    #[test]
+    fn a_started_queued_thread_is_done_once_its_turn_has_completed() {
+        let mut thread = thread();
+        thread.status = BotThreadStatus::Queued;
+        thread.sent_at = Some(Utc::now());
+        let now = Utc::now();
+        let mut idle = row(SessionStatus::Idle);
+        idle.last_completed_turn = Some("turn-1".into());
+        // The outcome landed before this row was written, so only the completed
+        // turn says the thread ended; being queued no longer withholds it.
+        idle.last_turn_outcome = None;
+        assert_eq!(
+            status_of(&thread, Some(&idle), now, true),
+            Some(BotThreadStatus::Completed)
         );
     }
 

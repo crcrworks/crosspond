@@ -148,3 +148,44 @@ test("a reviewer's chip says Done once its verdict lands", function()
 	expect(app:has('.message-assistant >> role:button "Open thread Review · review · Fix the invoice import"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+-- A status the engine has not named (an empty one) or this build does not
+-- know is not `Queued`: the chip draws that state's glyph and word only when
+-- it knows them, and says nothing else (issue #408). A genuinely queued
+-- thread keeps the word.
+test("a chip never calls an unknown or empty status Queued", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("thread_chips_unknown")
+	app:frames(30)
+	expect(app:has('#thread-chip-bu1 >> ~"Queued"')).to_be(false)
+	expect(app:has('#thread-chip-bu2 >> ~"Queued"')).to_be(false)
+	expect(app:has('#thread-chip-bu3 >> ~"Queued"')).to_be(true)
+	-- (They are still chips: the thread is openable, it just names no state.)
+	expect(app:has('role:button "Open thread An empty status"')).to_be(true)
+	expect(app:has('role:button "Open thread A status from a newer engine"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+-- The store re-reads when a review thread — a chat under the implement
+-- thread, one level below the conversation — moves (issue #408).
+test("the thread store's stamp moves when a review thread under a child moves", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	-- (The implement thread is already a child of the conversation: only the
+	-- review thread under it moves in the next step.)
+	app:command("bot_threads")
+	app:frames(5)
+	app:command("thread_stamp_capture")
+	app:frames(5)
+	app:command("thread_stamp_move")
+	app:frames(5)
+	app:command("thread_stamp_compare")
+	app:frames(5)
+	expect(app:state("stamp_probe")).to_be("moved")
+	expect(app:error()).to_be(nil)
+end)
