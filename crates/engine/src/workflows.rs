@@ -3731,6 +3731,16 @@ mod tests {
             ["implementation-report".to_string()]
         );
         assert_eq!(template.produces("fix"), ["fix-report".to_string()]);
+        // Issue #391: the procedure says the primary checkout is not a build
+        // host either, and names the safe shape of a baseline comparison.
+        assert!(
+            skill.contains("build or run tests there"),
+            "the skill never says the clone is not a build host"
+        );
+        assert!(
+            skill.contains("git worktree add --detach <scratch path> <base>"),
+            "the skill never names the baseline's throwaway worktree"
+        );
     }
 
     /// A bot's own workflow is a file in its home (issue #145): the stem is

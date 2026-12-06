@@ -15,7 +15,22 @@ if (process.argv[2] === 'server') {
     process.stdout.write(JSON.stringify({jsonrpc:'2.0', id:msg.id, result})+'\n');
   });
 } else {
-  const {default: extension} = await import(process.argv[2]);
+  const {default: extension, toolCallBound, toolCallTimeoutMessage, TOOL_CALL_FALLBACK_MS} = await import(process.argv[2]);
+  // The transport bound follows the call's own `timeout_secs` (issue #390): a
+  // wait the schema accepts up to 3600 s must not be cut by the bridge, and a
+  // call that names nothing keeps the old fallback.
+  assert.equal(toolCallBound({arguments: {}}), TOOL_CALL_FALLBACK_MS);
+  assert.equal(toolCallBound({arguments: {timeout_secs: 1200}}), 1200_000 + 30_000);
+  assert.equal(toolCallBound({arguments: {timeout_secs: "900"}}), 900_000 + 30_000);
+  assert.equal(toolCallBound({arguments: {timeout_secs: 0}}), TOOL_CALL_FALLBACK_MS);
+  // A batch waits for its longest request, whichever order they came in.
+  assert.equal(toolCallBound({arguments: {requests: [{timeout_secs: 30}, {timeout_secs: 600}]}}), 600_000 + 30_000);
+  assert.equal(toolCallBound({arguments: {timeout_secs: 60, requests: [{timeout_secs: 900}]}}), 900_000 + 30_000);
+  // What a bot reads names the bound it waited and points at get_chat.
+  const cut = toolCallTimeoutMessage({name: 'wait_for_turn'}, 900_000 + 30_000);
+  assert.match(cut, /wait_for_turn/);
+  assert.match(cut, /930 s/);
+  assert.match(cut, /get_chat/);
   for (const chat of ['first', 'second']) {
     process.env.ZERON_PI_MCP = JSON.stringify({name:'zeron',command:process.execPath,args:[process.argv[1],'server'],env:{ZERON_CHAT_ID:chat}});
     const handlers = {}, tools = {};

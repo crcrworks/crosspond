@@ -960,9 +960,17 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.role_bindings()))
     }
 
-    /// Bind `role` to `subbot_id`, or unbind it with `None`.
-    pub fn set_role_binding(&self, role: &str, subbot_id: Option<&str>) -> Result<(), EngineError> {
-        Ok(self.mutate(|doc| doc.set_role_binding(role, subbot_id))?)
+    /// Write one workflow-role binding for the account or for one bot (ADR
+    /// 0046 §5, issues #365 and #387): `subbot` and `model` are each
+    /// `None` to keep the field, `Some(None)` to clear it.
+    pub fn write_role_binding(
+        &self,
+        bot_id: Option<&str>,
+        role: &str,
+        subbot: Option<Option<&str>>,
+        model: Option<Option<&zeron_proto::BotBinding>>,
+    ) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.write_role_binding(bot_id, role, subbot, model))?)
     }
 
     pub fn set_bot_home(&self, bot_id: &str, home: &str) -> Result<bool, EngineError> {

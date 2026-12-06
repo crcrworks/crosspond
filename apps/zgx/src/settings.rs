@@ -112,6 +112,10 @@ const ENGINE_METHODS: &[&str] = &[
     // Whether this window has the keys: banners set to "only when in the
     // background" hold while it does.
     "SetViewportFocus",
+    // This host's direct-sync pairing string, for Settings → Devices (ADR
+    // 0038): read-only, answered by this device's own engine. The string is a
+    // credential — the page masks it, and it never goes to a log.
+    "GetDirectSync",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
@@ -474,6 +478,26 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 .map(|answer| json_value(&answer))
                 .map_err(|error| {
                     // An engine too old for the method: said as what to do.
+                    if error.to_ascii_lowercase().contains("unknown method") {
+                        "outdated".into()
+                    } else {
+                        engine::outcome(&error).into()
+                    }
+                })
+        }
+    });
+    // Settings → Devices: this host's direct-sync string (ADR 0038), the same
+    // one `<data dir>/direct/pairing.txt` holds, and never this page's own
+    // reading of that file: the engine knows the host it advertises. Read-only.
+    host.async_action("settings.direct_sync", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_sync");
+        async move {
+            allowed?;
+            engine::get()
+                .call("GetDirectSync", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| {
                     if error.to_ascii_lowercase().contains("unknown method") {
                         "outdated".into()
                     } else {

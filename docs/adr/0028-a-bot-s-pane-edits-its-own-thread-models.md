@@ -10,7 +10,11 @@ Amended by: [0034](0034-a-bot-pane-s-model-rows-say-values.md) — the rows say
 Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
   the pane's thread-model rows become role assignment (which subbot fills which
   role), and each subbot's model is edited where the subbot is managed (issue
-  #241).
+  #241). **Superseded on that point** by 0046's
+  [2026-12-05 amendment](0046-subbots-are-bot-entities-that-act-in-threads.md#amendment-2026-12-05-a-role-binding-is-the-accounts-and-the-bots-pane-sets-two-models-issue-365):
+  role assignment is the account's and lives in Settings → Bots, and the pane's
+  Model group is the bot's two models (Bot, Worker) with no role rows (issue
+  #365).
 
 ## Context
 

@@ -78,10 +78,20 @@ const CLOUD_HARNESSES: &[HarnessId] = &[
     HarnessId::Antigravity,
     HarnessId::Muse,
 ];
-const DEFAULT_WAIT: Duration = Duration::from_secs(600);
+/// Default length of a blocking wait, in seconds. A wait is a poll, not a
+/// session: the caller is a model turn that can end and be woken by the
+/// thread's own result, and most waits that run long end in "not yet".
+/// Measured over 32 bot threads (issue #390), the median `wait_for_turn` was
+/// 420 s and one call could be most of a turn — so the default is short enough
+/// to be a poll, and a caller that really wants one long wait passes
+/// `timeout_secs` up to [`MAX_WAIT_SECS`].
+const DEFAULT_WAIT_SECS: u64 = 90;
+const DEFAULT_WAIT: Duration = Duration::from_secs(DEFAULT_WAIT_SECS);
 /// A device seen this recently is online (the app's sidebar says the same).
 const ONLINE_SECS: i64 = 70;
-const MAX_WAIT: Duration = Duration::from_secs(3600);
+/// The longest a caller may ask a blocking wait to last, in seconds.
+const MAX_WAIT_SECS: u64 = 3600;
+const MAX_WAIT: Duration = Duration::from_secs(MAX_WAIT_SECS);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -448,7 +458,13 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
-                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear the role, so each bot's own worker answers." }
+                    "bot": { "type": "string", "description": "The bot this is an override for, by id or exact name. Omit for the account's answer, which every bot inherits." },
+                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit (with nothing else named) to clear it, so each acting bot's own worker answers." },
+                    "harness": { "type": "string", "description": "Give the role a model: the agent it runs on (see list_models), with `model` and `reasoning`." },
+                    "model": { "type": "string", "description": "A model id that agent declares; requires `harness`." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
+                    "clearSubbot": { "type": "boolean", "description": "Take the identity away without touching the model the role runs." },
+                    "clearModel": { "type": "boolean", "description": "Hand the model back to the layer below (the bot's thread model) without touching who acts." }
                 },
                 "required": ["role"]
             }),
@@ -567,7 +583,7 @@ fn catalog() -> Vec<ToolDef> {
                     "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "default": DEFAULT_WAIT_SECS, "description": "Seconds a wait blocks (a poll, not a session)." }
                 }
             }),
         },
@@ -588,14 +604,14 @@ fn catalog() -> Vec<ToolDef> {
                 "text": { "type": "string" },
                 "mode": { "type": "string", "enum": ["auto", "run", "steer", "queue"], "default": "auto" },
                 "wait": { "type": "boolean", "default": false },
-                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
+                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "default": DEFAULT_WAIT_SECS, "description": "Seconds a wait blocks (a poll, not a session)." }
             })),
         },
         ToolDef {
             name: "wait_for_turn",
-            description: "Wait for completed, awaitingInput, interrupted, errored, or timedOut. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion. Returns assistant replies when available.",
+            description: "Block until a chat's turn settles: completed, awaitingInput, interrupted, errored, or timedOut. Keep it short (default 90 s): it is a poll, and ending your turn is how a thread tells you its result. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion. Returns assistant replies when available.",
             input_schema: chat_key_schema(json!({
-                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
+                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "default": DEFAULT_WAIT_SECS, "description": "Seconds to wait (a poll)." }
             })),
         },
         ToolDef {
@@ -1341,12 +1357,13 @@ clamped to the bot's at run time. The bot's own `worker` keeps its name and the 
 those are the bot's.";
 
 const SET_ROLE_BINDING_DESCRIPTION: &str = "\
-Say which subbot fills one workflow role — `implementer`, `reviewer`, … — for every bot. The \
-binding is the account's, not one bot's: a role is the same job whichever bot's workflow runs it, \
-so it is said once, and every bot's workflow threads that fill it run that subbot. The role is the \
-one-word name the template uses; naming no subbot clears it, so each acting bot's own worker \
-answers. This is the step that makes \"a bot that develops\" actually work — a role with no subbot \
-falls back to the worker.";
+Say who fills one workflow role — `implementer`, `reviewer`, … — and what it runs. Without `bot` \
+the answer is the account's, which every bot inherits; with `bot` it is that bot's override, so one \
+bot's implementer can run another model without touching any other bot. Who acts (`subbot`) and \
+what it runs (`harness`, `model`, `reasoning`) are separate: name either, or both. A role with no \
+model of its own runs the bot's **thread model** — what a thread that names no role runs — and a \
+role with no subbot runs the acting bot's `worker`. `clearSubbot` / `clearModel` take one fact \
+away and leave the other. This is the step that makes \"a bot that develops\" actually work.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
@@ -6955,6 +6972,49 @@ mod tests {
             .unwrap();
         assert_eq!(waited["turn"]["outcome"], "completed");
         assert_eq!(waited["turn"]["replies"][0]["text"], "hello back");
+    }
+
+    /// Issue #390: a blocking wait is a poll, not a session. The default used to
+    /// be ten minutes, which is most of a bot turn spent on a "not yet" — and
+    /// the schema, the constant and the handler have to say the same thing.
+    #[test]
+    fn a_wait_defaults_to_a_poll_and_its_schemas_say_so() {
+        assert!(
+            (60..=120).contains(&DEFAULT_WAIT_SECS),
+            "the default wait is a poll, not a session: {DEFAULT_WAIT_SECS} s"
+        );
+        assert_eq!(wait_duration(None), Duration::from_secs(DEFAULT_WAIT_SECS));
+        assert_eq!(wait_duration(Some(1)), Duration::from_secs(1));
+        // A caller that really wants one long wait still gets it, up to the
+        // declared ceiling; nothing above it is silently granted.
+        assert_eq!(wait_duration(Some(900)), Duration::from_secs(900));
+        assert_eq!(wait_duration(Some(MAX_WAIT_SECS)), MAX_WAIT);
+        assert_eq!(wait_duration(Some(u64::MAX)), MAX_WAIT);
+
+        for name in ["create_chat", "send_message", "wait_for_turn"] {
+            let def = catalog()
+                .into_iter()
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("`{name}` is listed"));
+            let timeout = &def.input_schema["properties"]["timeout_secs"];
+            assert_eq!(
+                timeout["default"], DEFAULT_WAIT_SECS,
+                "`{name}` declares the default it enforces: {timeout}"
+            );
+            assert_eq!(
+                timeout["maximum"], MAX_WAIT_SECS,
+                "`{name}` declares the ceiling it enforces: {timeout}"
+            );
+        }
+
+        // The wait says what it is for, and that ending the turn is the durable
+        // way to be told (ADR 0006's `[result for …]`).
+        let wait = catalog()
+            .into_iter()
+            .find(|tool| tool.name == "wait_for_turn")
+            .expect("listed");
+        assert!(wait.description.contains("poll"), "{}", wait.description);
+        assert!(wait.description.contains("ending your turn"), "{}", wait.description);
     }
 
     #[tokio::test]

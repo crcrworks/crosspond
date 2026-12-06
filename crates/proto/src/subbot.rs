@@ -36,29 +36,45 @@ use crate::{Bot, BotBinding};
 /// its stages by — never a sentence, and never a subbot's name.
 pub const MAX_ROLE_BYTES: usize = 64;
 
-/// One workflow role, and the subbot that fills it across the account
-/// (ADR 0046 §5, issues #241, #310 and #365).
+/// One workflow role: who fills it and what it runs, for the account or for one
+/// bot on top of the account (ADR 0046 §5, issues #241, #310, #365 and #387).
 ///
-/// The binding is **account-wide**, not per bot: `implementer` is the same job
-/// whichever bot's workflow runs it, so a person says which subbot answers for
-/// it once, in Settings → Bots. A workflow template declares the roles its
-/// stages need and never names a subbot; a role nobody bound falls back to the
-/// bot's own [`WORKER_NAME`], which is what every thread did before subbots
-/// existed.
+/// A role is a job (`implementer`, `reviewer`), not a bot's: `implementer` is
+/// the same job whichever bot's workflow runs it, so the account's answer is
+/// said once, in Settings → Bots. What a bot adds is an **override** — the same
+/// role, one model it runs there — so "this bot's implementer on another model"
+/// needs no template copy and no second role name (issue #387).
 ///
-/// Resolution is by role alone — `role` → the bound subbot, else the bot's
-/// `worker`. The per-template level and the bot-wide fallback that stood here
-/// (issue #310) are gone (issue #365): two levels per role made one workflow
-/// read as two rows saying the same thing, and a run resolve through three
-/// steps a person had to hold in their head.
+/// The two axes are separate, and each is inherited on its own:
+///
+/// - **who acts** (`subbot_id`): a bot's binding → the account's → the bot's
+///   own [`WORKER_NAME`];
+/// - **what it runs** (`model`): a bot's binding → the account's → the bot's
+///   thread model (`worker`), which itself inherits the bot's binding → the
+///   device's shared bot default → the harness's own.
+///
+/// `bot_id` is what makes a row an override: `None` is the account's answer,
+/// `Some(<botId>)` is that bot's. Resolution is by role alone otherwise (issue
+/// #365): there is still no per-template level, and one role reads as one row
+/// per scope rather than two rows saying the same thing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleBinding {
     /// The role, as a template spells it (`implementer`).
     pub role: String,
     /// The subbot that fills it: a bot's own, a shared one, or a bot's implicit
-    /// worker (`<botId>:worker`).
+    /// worker (`<botId>:worker`). Empty on a row that overrides only the model.
+    #[serde(default)]
     pub subbot_id: String,
+    /// The bot this row overrides the account's answer for, or `None` on the
+    /// account's own row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    /// What the role runs, when it does not run what the layer below says:
+    /// the bot's thread model (the account's row), or the bot's own thread
+    /// model (an override). `None` inherits the model, never the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<BotBinding>,
 }
 
 impl RoleBinding {
@@ -84,6 +100,19 @@ impl RoleBinding {
     /// the way every person-typed name here matches.
     pub fn answers(&self, role: &str) -> bool {
         self.role.trim().eq_ignore_ascii_case(role.trim())
+    }
+
+    /// Whether this row is `bot_id`'s override rather than the account's.
+    pub fn overrides(&self, bot_id: &str) -> bool {
+        self.bot_id.as_deref() == Some(bot_id)
+    }
+
+    /// The row's scope in words: the account's, or the bot it is for.
+    pub fn scope_label(&self) -> String {
+        match self.bot_id.as_deref() {
+            Some(bot) => bot.to_string(),
+            None => "every bot".to_string(),
+        }
     }
 }
 

@@ -394,6 +394,17 @@ pub fn result_status(body: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+/// The child chat a `[result for …]` turn's body names, as [`result_body`]
+/// writes it in its `<result … chat="…">` block: the thread the row's action
+/// opens. `None` for a body Crosspond did not write.
+pub fn result_chat(body: &str) -> Option<&str> {
+    let rest = body.get(body.find("<result ")? + "<result ".len()..)?;
+    let rest = rest.get(rest.find(" chat=\"")? + " chat=\"".len()..)?;
+    let end = rest.find('"')?;
+    let chat = &rest[..end];
+    (!chat.is_empty()).then_some(chat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +448,11 @@ mod tests {
         // Not a result body at all: no status to read.
         assert_eq!(result_status("fix the parser"), None);
         assert_eq!(result_status("<result thread=\"t\">"), None);
+        // The child chat the row's action opens.
+        assert_eq!(result_chat(&done), Some("child-1"));
+        assert_eq!(result_chat(&failed), Some("child-1"));
+        assert_eq!(result_chat("fix the parser"), None);
+        assert_eq!(result_chat("<result thread=\"t\">"), None);
     }
 
     #[test]

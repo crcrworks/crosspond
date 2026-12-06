@@ -58,7 +58,7 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
-pub use role_bindings::KIND_ROLE_BINDINGS;
+pub use role_bindings::{KIND_ROLE_BINDINGS, role_binding_id};
 mod repository_looks;
 mod role_bindings;
 mod row_cache;
@@ -1254,6 +1254,28 @@ impl RegistryDoc {
             self.pending_ops()
                 .filter(|op| op.kind == kind && op.id == id),
         )
+    }
+
+    /// Whether `kind` has any row at all under the overlay — **tombstones
+    /// included**. A delete leaves a tombstone, so a reader asking "has this
+    /// account ever written one of these" must not count live rows alone: a
+    /// person who clears every row would otherwise read as a fresh workspace
+    /// and get the one-time migrations run again (issue #365's lift-once
+    /// guarantee).
+    ///
+    /// An authoritative row map that is present at all answers yes (its rows
+    /// may all be tombstoned, and that still means the kind was written here);
+    /// otherwise any pending op of the kind does. A kind nothing was ever
+    /// written to has neither.
+    fn kind_has_any_row(&self, kind: &str) -> bool {
+        if self
+            .authoritative
+            .get(kind)
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            return true;
+        }
+        self.pending_ops().any(|op| op.kind == kind)
     }
 
     /// All live rows of `kind`, overlay applied. Pending ops are grouped by

@@ -868,6 +868,28 @@ mod tests {
     }
 
     #[test]
+    fn the_children_message_carries_the_brief_and_the_build_rule() {
+        // Issue #391: a subbot thread is handed the brief and the thread note, and
+        // the note has to say that builds belong in this thread's folder — the
+        // same rule the parent's prompt states at length, in one clause.
+        let message = child_message(&thread());
+        assert!(message.starts_with("fix the failing test"), "{message}");
+        assert!(
+            message.contains("Builds and test runs belong in that folder too"),
+            "{message}"
+        );
+        assert!(
+            message.contains("build output is per-checkout"),
+            "{message}"
+        );
+        assert!(
+            message.contains("waits on its lock and leaves this one cold"),
+            "{message}"
+        );
+        assert!(message.contains("never a shared clone"), "{message}");
+    }
+
+    #[test]
     fn an_unreadable_store_costs_the_rows_not_the_engine() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("bot-threads.json"), b"{ not json").unwrap();

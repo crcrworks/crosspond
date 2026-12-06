@@ -3919,6 +3919,8 @@ fn role_bindings_are_the_accounts_and_travel() {
         vec![zeron_proto::RoleBinding {
             role: "reviewer".into(),
             subbot_id: "ada-reviewer".into(),
+            bot_id: None,
+            model: None,
         }]
     );
 
@@ -3949,6 +3951,70 @@ fn role_bindings_are_the_accounts_and_travel() {
     assert_eq!(viewer.role_bindings().len(), 1);
 }
 
+/// A bot's own override of one workflow role (issue #387): it is the same role
+/// key, one scope narrower, so the bot's implementer can run another model
+/// while every other bot keeps the account's answer — and the two facts of a
+/// row (who acts, what it runs) are written and cleared apart.
+#[test]
+fn a_bot_overrides_one_role_without_touching_another_bot() {
+    let mut host = RegistryDoc::new("host");
+    let account_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("account-model".into()),
+        reasoning: None,
+    };
+    let ada_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("ada-model".into()),
+        reasoning: None,
+    };
+    host.write_role_binding(
+        None,
+        "implementer",
+        Some(Some("shared-impl")),
+        Some(Some(&account_model)),
+    )
+    .unwrap();
+    host.write_role_binding(
+        Some("ada"),
+        "implementer",
+        None,
+        Some(Some(&ada_model)),
+    )
+    .unwrap();
+
+    // The account's row and Ada's are two rows of one role, each in its scope.
+    assert_eq!(host.account_role_binding("implementer").unwrap().subbot_id, "shared-impl");
+    assert_eq!(
+        host.account_role_binding("implementer").unwrap().model.as_ref().unwrap().model.as_deref(),
+        Some("account-model")
+    );
+    let over = host.bot_role_binding("ada", "implementer").unwrap();
+    assert_eq!(over.model.as_ref().unwrap().model.as_deref(), Some("ada-model"));
+    assert!(over.subbot_id.is_empty(), "a model-only override names no subbot");
+    assert!(host.bot_role_binding("bob", "implementer").is_none());
+    // The id is `(bot, role)`, lower-cased, so case variants land on one row.
+    assert_eq!(crate::registry::role_binding_id(Some("Ada"), " Implementer "), "ada/implementer");
+    assert_eq!(crate::registry::role_binding_id(None, "Implementer"), "implementer");
+
+    // Clearing the model hands the role back to the layer below and keeps the
+    // bot's identity; clearing the identity leaves the account's to answer.
+    host.set_role_model(Some("ada"), "implementer", None).unwrap();
+    assert!(host.bot_role_binding("ada", "implementer").is_none());
+    assert_eq!(
+        host.account_role_binding("implementer").unwrap().model.as_ref().unwrap().model.as_deref(),
+        Some("account-model")
+    );
+    host.write_role_binding(Some("ada"), "implementer", Some(Some("ada-impl")), None)
+        .unwrap();
+    assert_eq!(host.bot_role_binding("ada", "implementer").unwrap().subbot_id, "ada-impl");
+    assert!(host.bot_role_binding("ada", "implementer").unwrap().model.is_none());
+    // A clear of a row nobody wrote is not a write.
+    let before = host.role_bindings().len();
+    host.set_role_model(Some("bob"), "reviewer", None).unwrap();
+    assert_eq!(host.role_bindings().len(), before);
+}
+
 /// A workspace saved before issue #365 kept role bindings on each bot's row,
 /// with an optional template on top of a bot-wide fallback. Opening it lifts
 /// the bot-wide answers into the account's list, once, in bot order, and drops
@@ -3973,6 +4039,8 @@ fn saved_per_bot_role_bindings_are_lifted_once() {
         vec![zeron_proto::RoleBinding {
             role: "reviewer".into(),
             subbot_id: "ada-reviewer".into(),
+            bot_id: None,
+            model: None,
         }],
         "the bot-wide answer is lifted; the per-template one has no level to land on"
     );
@@ -3981,6 +4049,52 @@ fn saved_per_bot_role_bindings_are_lifted_once() {
         .unwrap();
     assert_eq!(host.migrate_legacy_role_bindings(), 0);
     assert_eq!(host.role_subbot("reviewer"), Some("ada-critic".to_string()));
+}
+
+/// The lift is once even when the person **clears every binding** (issue #365's
+/// review). The bot rows keep their legacy `roles` field — nothing writes it any
+/// more, so nothing clears it — and a guard that counted only live role rows
+/// would read a deliberately emptied account as a fresh workspace and lift the
+/// legacy bindings back on every launch. The guard must see the tombstone.
+#[test]
+fn clearing_every_role_binding_does_not_re_lift_the_legacy_ones() {
+    let mut host = RegistryDoc::new("host");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let legacy = serde_json::json!([
+        { "role": "reviewer", "subbotId": "ada-reviewer" },
+        { "role": "implementer", "subbotId": "ada-impl" },
+    ]);
+    host.write(
+        KIND_BOTS,
+        "ada",
+        OpKind::Update,
+        fields([("roles", legacy)]),
+    );
+    assert_eq!(host.migrate_legacy_role_bindings(), 2);
+
+    // The person clears both in Settings → Bots.
+    host.set_role_binding("reviewer", None).unwrap();
+    host.set_role_binding("implementer", None).unwrap();
+    assert!(host.role_bindings().is_empty(), "an emptied account stays empty");
+
+    // The next launch (and the one after it) lifts nothing: the legacy rows are
+    // still on the bot's row, but this account has had role rows and chose none.
+    assert_eq!(host.migrate_legacy_role_bindings(), 0);
+    assert!(host.role_bindings().is_empty(), "nothing resurrects");
+    assert_eq!(host.migrate_legacy_role_bindings(), 0);
+    assert!(host.role_bindings().is_empty());
+
+    // A workspace that never had role rows still lifts: the guard is "has this
+    // account written one", not "is any live one here".
+    let mut fresh = RegistryDoc::new("fresh");
+    fresh.upsert_bot(&bot_row("ada", "fresh")).unwrap();
+    fresh.write(
+        KIND_BOTS,
+        "ada",
+        OpKind::Update,
+        fields([("roles", serde_json::json!([{ "role": "reviewer", "subbotId": "ada-reviewer" }]))]),
+    );
+    assert_eq!(fresh.migrate_legacy_role_bindings(), 1);
 }
 
 /// A role name is one short word, and the proto refuses the rest by name: an
@@ -4006,6 +4120,8 @@ fn a_binding_answers_for_its_role_and_nothing_else() {
     let reviewer = RoleBinding {
         role: "reviewer".into(),
         subbot_id: "critic".into(),
+        bot_id: None,
+        model: None,
     };
     assert!(reviewer.answers("  reviewer "));
     assert!(reviewer.answers(" REVIEWER "));

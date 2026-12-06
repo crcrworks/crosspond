@@ -110,6 +110,11 @@ export type Props = {
 	-- Where it shows (a transcript's list and its scroll): its rows built
 	-- only near the view (`Window`).
 	window: Window?,
+	-- Whether a line may be answered yet (issue #400): a line inside a reply
+	-- still being written offers none, as the reply's own lane doesn't. Read
+	-- as the line draws (never as its row is built), so a line whose reply has
+	-- since settled offers its Reply.
+	reply_allowed: (() -> boolean)?,
 }
 
 -- A transcript's view, for a group windowed in it: `key` names the group
@@ -440,9 +445,19 @@ local ACTIVITY_HOVER = ui.state("activity_hover", "")
 -- row's end, under the pointer only, the same word and tooltip a message's
 -- lane offers. It sits on the fill the transcript is drawn on, so the line
 -- under it never reads through.
-local function reply_action(id: string, on_click: () -> ()): Node
+local function reply_action(id: string, on_click: () -> (), allowed: (() -> boolean)?): Node
 	return ui.presence(function(): string?
-		return if ACTIVITY_HOVER:get() == id then "shown" else nil
+		-- (Both read here, as it draws: the pointer, and whether the reply
+		-- this line stands in has settled — a line built while it streamed
+		-- offers its Reply once it has, issue #400.)
+		local shown = ACTIVITY_HOVER:get() == id
+		if not shown then
+			return nil
+		end
+		if allowed and not allowed() then
+			return nil
+		end
+		return "shown"
 	end, function(): Node
 		return ui.button {
 			label = locale.t("ds.transcript.reply"),
@@ -476,7 +491,8 @@ local function thought_row(
 	writing: Writing?,
 	group: string?,
 	resized: ((size: { w: number, h: number }) -> ())?,
-	on_reply: ((t: Tool) -> ())?
+	on_reply: ((t: Tool) -> ())?,
+	allowed: (() -> boolean)?
 ): Node
 	local id = now().id
 	local line = ui.theme.get("zeron.prose.small.line") :: number
@@ -641,7 +657,7 @@ local function thought_row(
 				items = "center",
 				reply_action(id, function()
 					on_reply(now())
-				end),
+				end, allowed),
 			}
 			else nil,
 	}
@@ -713,11 +729,12 @@ local function row(
 	resized: ((size: { w: number, h: number }) -> ())?,
 	settled: boolean?,
 	pictures: ReplyPicture.Pictures?,
-	on_reply: ((t: Tool) -> ())?
+	on_reply: ((t: Tool) -> ())?,
+	allowed: (() -> boolean)?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
-		return thought_row(now, below, writing, group, resized, on_reply)
+		return thought_row(now, below, writing, group, resized, on_reply, allowed)
 	end
 	local function tint(): string
 		return if now().failed then "$danger" else "$text.secondary"
@@ -935,7 +952,7 @@ local function row(
 				items = "center",
 				reply_action(id, function()
 					on_reply(now())
-				end),
+				end, allowed),
 			}
 			else nil,
 	}
@@ -1107,7 +1124,7 @@ return ui.component(function(props: Props): Node
 					return place() < last_branch:get()
 				end, function(): boolean
 					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_reply)
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_reply, props.reply_allowed)
 			end
 			-- (A call arriving joins as a row joining a `ui.each` does; the rest
 			-- are made as they come into view, as they were.)

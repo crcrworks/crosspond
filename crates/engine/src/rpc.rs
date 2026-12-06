@@ -1026,6 +1026,9 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
+    /// off in a bare test assembly, which serves no listener.
+    direct_sync: crate::direct_sync::DirectSyncStatus,
     engine_info: EngineInfo,
 }
 
@@ -1092,6 +1095,7 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             engine_info,
         }
     }
@@ -1108,6 +1112,12 @@ impl EngineRpc {
         mcp_servers: std::sync::Arc<crate::mcp_servers::McpServers>,
     ) -> Self {
         self.mcp_servers = Some(mcp_servers);
+        self
+    }
+
+    /// What `GetDirectSync` answers: the runtime's live listener (or off).
+    pub fn with_direct_sync(mut self, direct: crate::direct_sync::DirectSyncStatus) -> Self {
+        self.direct_sync = direct;
         self
     }
 
@@ -4076,6 +4086,7 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
             }
+            methods::GET_DIRECT_SYNC => RpcReply::value(&self.direct_sync),
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;
                 self.registry
@@ -5050,9 +5061,9 @@ impl RpcService for EngineRpc {
             // surface and gate as naming one in a run. Reading them is free.
             methods::SET_ROLE_BINDING => {
                 self.settings_writer()?;
-                self.set_role_binding(params)
+                Box::pin(self.set_role_binding(params)).await
             }
-            methods::LIST_ROLE_BINDINGS => self.list_role_bindings(),
+            methods::LIST_ROLE_BINDINGS => self.list_role_bindings(params),
             methods::LIST_SHARED_SKILLS => self.list_shared_skills(params),
             methods::SET_BOT_INSTRUCTIONS => {
                 self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE)

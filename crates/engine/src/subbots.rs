@@ -164,27 +164,133 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
     Ok(subbot)
 }
 
-/// The subbot a workflow role runs as (ADR 0046 §5, issues #241, #310 and
-/// #365): the account's binding for `role`, resolved the way a named subbot is
-/// — refused by name when the bound row is gone, another bot's, retired, or
-/// misconfigured, never quietly swapped for the worker.
+/// What a workflow role runs, and why — the one inheritance chain a person can
+/// read in one line (issue #387).
 ///
-/// `bindings` is the account's list (`RegistryDoc::role_bindings`), not one
-/// bot's: a role is the same job whichever bot's workflow runs it, so the
-/// binding is shared and the resolution is one step. `None` when the role is
-/// unbound: the caller runs the bot's `worker`, which is precisely what every
-/// role did before bindings existed.
+/// The chain is the same for every role and every bot:
+///
+/// 1. the bot's own override (`roles/<botId>/<role>`, its `model`);
+/// 2. the account's answer (`roles/<role>`, its `model`);
+/// 3. the bot's **thread model** — what a thread that names no role runs, which
+///    is the `worker`'s model configuration (itself: the bot's binding → the
+///    device's shared bot default → the harness's own);
+/// 4. nothing above it, so the harness decides.
+///
+/// Who acts is a separate chain on the same rows (the bot's `subbotId`, else the
+/// account's, else the bot's `worker`), so a bot may put `implementer` on another
+/// model without saying who fills it. A role this engine has no row for at all
+/// still runs the bot's thread model, which is what every role did before
+/// bindings existed.
+pub struct RoleResolution {
+    /// The subbot that acts, resolved as a named one is (refused by name when it
+    /// cannot run); the bot's `worker` when no layer named one.
+    pub subbot: Subbot,
+    /// What the run uses: the role's model when a layer set one, else the
+    /// subbot's own configuration.
+    pub binding: BotBinding,
+    /// The layer the model came from: `bot override`, `account default`,
+    /// `thread model`, or `its subbot` when the acting subbot's own
+    /// configuration answered (a named specialist with a model of its own).
+    pub layer: &'static str,
+}
+
+impl RoleResolution {
+    /// One line saying why the run uses this model, for a ledger or a settings
+    /// row: `implementer: bot override → 2 layers above` is not this line; the
+    /// line names the layer and the model.
+    pub fn explanation(&self, role: &str) -> String {
+        let model = self
+            .binding
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(|model| format!("{}/{model}", self.binding.harness.as_str()))
+            .unwrap_or_else(|| format!("{} (agent default)", self.binding.harness.as_str()));
+        format!("{}: {} → {model}", role.trim(), self.layer)
+    }
+}
+
+/// Resolve `role` for `bot` through the one chain (issue #387): the bot's
+/// override → the account's default → the bot's thread model → its subbot.
+///
+/// `bindings` is the whole list (`RegistryDoc::role_bindings`): the account's
+/// rows and each bot's override. `default` is the device's shared bot default,
+/// which the thread model resolves through last. The acting subbot is resolved
+/// first (so a binding this bot cannot run is refused by name, never quietly
+/// replaced); its own model configuration answers when no layer above named a
+/// model, which is how a specialist subbot with a model of its own keeps it.
+pub fn resolve_role(
+    rows: &[Subbot],
+    bindings: &[zeron_proto::RoleBinding],
+    bot: &Bot,
+    role: &str,
+    default: Option<&BotBinding>,
+) -> Result<RoleResolution, EngineError> {
+    let account = bindings
+        .iter()
+        .find(|binding| binding.bot_id.is_none() && binding.answers(role));
+    let over = bindings
+        .iter()
+        .find(|binding| binding.overrides(&bot.id) && binding.answers(role));
+    // Who acts: the bot's override, else the account's, else the worker — each
+    // layer's identity, not the layer below it.
+    let named = over
+        .filter(|binding| !binding.subbot_id.trim().is_empty())
+        .or_else(|| {
+            account.filter(|binding| !binding.subbot_id.trim().is_empty())
+        })
+        .map(|binding| binding.subbot_id.as_str());
+    let subbot = resolve(rows, bot, named).map_err(|error| match (error, named) {
+        (EngineError::Other(message), Some(bound)) => EngineError::Other(format!(
+            "{} fills its `{}` role with {bound}, which it cannot run: {message}",
+            bot.name.trim(),
+            role.trim()
+        )),
+        (other, _) => other,
+    })?;
+    // What it runs: the first layer that names a model.
+    if let Some(model) = over.and_then(|binding| binding.model.clone()) {
+        return Ok(RoleResolution { subbot, binding: model, layer: "bot override" });
+    }
+    if let Some(model) = account.and_then(|binding| binding.model.clone()) {
+        return Ok(RoleResolution { subbot, binding: model, layer: "account default" });
+    }
+    // No layer named a model: the acting subbot's own configuration decides,
+    // and when that inherits, the bot's thread model resolves the rest.
+    let binding = worker_binding(&subbot, bot, default)?;
+    let layer = if !subbot.is_worker() && !subbot.model.inherit_parent {
+        "its subbot"
+    } else {
+        "thread model"
+    };
+    Ok(RoleResolution { subbot, binding, layer })
+}
+
+/// The subbot a workflow role runs as (ADR 0046 §5, issues #241, #310, #365 and
+/// #387): the bot's override first, then the account's binding, resolved as a
+/// named subbot is — refused by name when the bound row is gone, another bot's,
+/// retired, or misconfigured, never quietly swapped for the worker.
+///
+/// `None` when no layer names a subbot: the caller runs the bot's `worker`,
+/// which is precisely what every role did before bindings existed.
 pub fn role(
     rows: &[Subbot],
     bindings: &[zeron_proto::RoleBinding],
     bot: &Bot,
     role: &str,
 ) -> Result<Option<Subbot>, EngineError> {
-    let Some(bound) = bindings
+    let named = bindings
         .iter()
-        .find(|binding| binding.answers(role))
-        .map(|binding| binding.subbot_id.as_str())
-    else {
+        .find(|binding| binding.overrides(&bot.id) && binding.answers(role))
+        .filter(|binding| !binding.subbot_id.trim().is_empty())
+        .or_else(|| {
+            bindings
+                .iter()
+                .find(|binding| binding.bot_id.is_none() && binding.answers(role))
+                .filter(|binding| !binding.subbot_id.trim().is_empty())
+        });
+    let Some(bound) = named.map(|binding| binding.subbot_id.as_str()) else {
         return Ok(None);
     };
     resolve(rows, bot, Some(bound))
@@ -500,12 +606,16 @@ mod tests {
             zeron_proto::RoleBinding {
                 role: "implementer".into(),
                 subbot_id: "mine".into(),
+                bot_id: None,
+                model: None,
             },
             // By the reserved name, and by the id it spells: both are the worker,
             // so the fallback and the binding say the same thing.
             zeron_proto::RoleBinding {
                 role: "reviewer".into(),
                 subbot_id: "worker".into(),
+                bot_id: None,
+                model: None,
             },
         ];
         assert_eq!(
@@ -548,6 +658,108 @@ mod tests {
             error.contains("`reviewer`") && error.contains("bob"),
             "{error}"
         );
+    }
+
+    fn model(name: &str) -> BotBinding {
+        BotBinding {
+            harness: HarnessId::Mock,
+            model: Some(name.into()),
+            reasoning: None,
+        }
+    }
+
+    /// The one chain (issue #387): a bot's override wins, the account's answer
+    /// is inherited by every other bot, and neither needs a subbot named — a
+    /// model-only row overrides what the role runs and nothing else.
+    #[test]
+    fn a_role_runs_the_first_layer_that_names_a_model() {
+        let ada = bot();
+        let mut bob = bot();
+        bob.id = "bob".into();
+        bob.name = "Bob".into();
+        // A role every bot inherits must be filled by a subbot every bot may run.
+        let rows = vec![
+            subbot("mine", "implementer", SubbotScope::Shared, None),
+            subbot("shared", "auditor", SubbotScope::Shared, None),
+        ];
+        let bindings = vec![
+            zeron_proto::RoleBinding {
+                role: "implementer".into(),
+                subbot_id: "mine".into(),
+                bot_id: None,
+                model: Some(model("account-model")),
+            },
+            // Ada's own: another model, and nobody else's implementer moves.
+            zeron_proto::RoleBinding {
+                role: "implementer".into(),
+                subbot_id: String::new(),
+                bot_id: Some("ada".into()),
+                model: Some(model("ada-model")),
+            },
+        ];
+        let ada_impl =
+            resolve_role(&rows, &bindings, &ada, "implementer", None).unwrap();
+        assert_eq!(ada_impl.binding.model.as_deref(), Some("ada-model"));
+        assert_eq!(ada_impl.layer, "bot override");
+        // The identity is the account's: the override named no subbot, so the
+        // role still runs as the subbot the account bound to it.
+        assert_eq!(ada_impl.subbot.id, "mine");
+        assert!(ada_impl
+            .explanation("implementer")
+            .starts_with("implementer: bot override → mock/ada-model"));
+
+        let bob_impl = resolve_role(&rows, &bindings, &bob, "implementer", None).unwrap();
+        assert_eq!(bob_impl.binding.model.as_deref(), Some("account-model"));
+        assert_eq!(bob_impl.layer, "account default");
+
+        // A layer that names a model does not have to name a subbot; a role no
+        // layer mentions runs the bot's thread model, which is the worker's
+        // configuration resolved through the bot's binding and the shared
+        // default.
+        bob.backend = BotBinding {
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+        };
+        let plain = resolve_role(&rows, &bindings, &bob, "reviewer", Some(&model("device-default")))
+            .unwrap();
+        assert_eq!(plain.binding.model.as_deref(), Some("device-default"));
+        assert_eq!(plain.layer, "thread model");
+        assert!(plain.subbot.is_worker());
+
+        // A bot's thread model that pins a model answers before the shared
+        // default does — the worker's own configuration is the layer.
+        let mut configured = Subbot::worker(&bob);
+        configured.model = SubbotModel {
+            inherit_parent: false,
+            binding: Some(model("thread-model")),
+        };
+        let with_worker = resolve_role(&[configured], &bindings, &bob, "reviewer", Some(&model("device-default")))
+            .unwrap();
+        assert_eq!(with_worker.binding.model.as_deref(), Some("thread-model"));
+        assert_eq!(with_worker.layer, "thread model");
+    }
+
+    /// A subbot with a model of its own keeps it when no role layer names one:
+    /// the role's model chain stops at the acting subbot, not at the bot.
+    #[test]
+    fn a_specialists_own_model_is_the_layer_when_no_role_names_one() {
+        let bot = bot();
+        let mut specialist = subbot("writer", "editor", SubbotScope::Own, Some("ada"));
+        specialist.model = SubbotModel {
+            inherit_parent: false,
+            binding: Some(model("editor-model")),
+        };
+        let bindings = vec![zeron_proto::RoleBinding {
+            role: "editor".into(),
+            subbot_id: "writer".into(),
+            bot_id: None,
+            model: None,
+        }];
+        let resolved = resolve_role(&[specialist], &bindings, &bot, "editor", None).unwrap();
+        assert_eq!(resolved.subbot.id, "writer");
+        assert_eq!(resolved.binding.model.as_deref(), Some("editor-model"));
+        assert_eq!(resolved.layer, "its subbot");
     }
 
     #[test]
