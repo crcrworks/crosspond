@@ -96,6 +96,18 @@ cargo test --locked -p zeron-preview
 
 - CI does not cover every crate on every platform. For engine, harness, and sync
   changes, the local suite is the gate, so say in the PR what you ran.
+- The Luau UI suite is the slow one: its ~1,670 tests run one file after another
+  on one thread, and each test mounts the app again, so a whole run costs about
+  6 minutes of CPU (8-13 minutes on a busy machine). While iterating, run the
+  tests you touched by name -- `zgx test ui "sidebar"`, from `apps/zgx`, is the
+  54 of them that name a sidebar, in 20 seconds -- and run the whole suite once
+  before the PR. `scripts/ci/zgx-ui-parallel.py apps/zgx/ui --zgx
+  ~/zgx-cli/bin/zgx -j 8` runs one file per worker instead: about 2 minutes,
+  the same tests and the same `ok`/`FAIL` lines.
+- Run the suite with the release CLI, built at the rev `apps/zgx/Cargo.toml`
+  pins (`~/zgx-cli/bin/zgx`, as CI builds it, with `LUAU_CXXFLAGS=-DNDEBUG`): a
+  `target/debug/zgx` takes four times as long, and a build without that flag
+  says so on every run and is about a fifth slower than it should be.
 - Every bug fix comes with a test that fails without the fix. Every behavior
   change updates or adds the tests that pin it.
 - Tests must be deterministic and offline: no real network, no real agent
