@@ -65,6 +65,7 @@ pub mod deferred;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
+pub mod direct_sync;
 pub mod doc_host;
 mod fs_watch;
 mod git_tree;
@@ -289,6 +290,10 @@ pub struct EngineCore {
     /// caller substitutes one (a test's scripted forge); the RPC service then
     /// keeps the engine's own `gh`.
     forge: std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>,
+    /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
+    /// off until the runtime's listener starts and records the host it
+    /// advertises.
+    direct_sync: std::sync::Mutex<direct_sync::DirectSyncStatus>,
     _agent_ledger: zeron_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
@@ -787,6 +792,7 @@ impl EngineCore {
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
             forge: std::sync::Mutex::new(None),
+            direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             _agent_ledger: agent_ledger,
             _instance_lock: lock,
         })
@@ -794,6 +800,24 @@ impl EngineCore {
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
         self.workspace_scope
+    }
+
+    /// Direct sync as Settings → Devices shows it: off, or the listener's
+    /// port and pin with the pairing string built on the host it advertises.
+    /// A read-only snapshot; calling it changes nothing.
+    pub fn direct_sync(&self) -> direct_sync::DirectSyncStatus {
+        self.direct_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the listener the runtime started (once, at assembly).
+    pub fn set_direct_sync(&self, status: direct_sync::DirectSyncStatus) {
+        *self
+            .direct_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
     }
 
     /// When an update may restart this engine: never under a live run, an open
@@ -985,6 +1009,9 @@ impl EngineCore {
         if let Some(forge) = self.forge() {
             rpc = rpc.with_forge(forge);
         }
+        // Direct sync's read-only view (Settings → Devices): the live
+        // listener, or off. The core holds both, so no new state moves.
+        rpc = rpc.with_direct_sync(self.direct_sync());
         Arc::new(rpc)
     }
 
@@ -1105,18 +1132,24 @@ pub struct Engine {
 pub struct EngineRuntime {
     core: EngineCore,
     host_relay: std::sync::Mutex<Option<zeron_rpc::HostRelay>>,
-    /// The direct listener this runtime serves, when direct sync is on.
-    direct: Option<Arc<zeron_sync::direct::DirectServer>>,
+    /// The direct listener this runtime serves, when direct sync is on, and
+    /// the `host` it was started advertising (ADR 0038: fixed at startup, the
+    /// one the pairing string names).
+    direct: Option<(Arc<zeron_sync::direct::DirectServer>, String)>,
     /// Desktop banners for this engine's sessions (desktop engines only).
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// Start the direct listener and publish its pairing string: to the log, and
 /// to `<data dir>/direct/pairing.txt` (mode 0600) for a person to copy later.
+///
+/// The advertised `host` comes back with the server: it is fixed here, at
+/// assembly, and [`direct_sync::DirectSyncStatus`] shows it rather than
+/// re-deriving it.
 async fn start_direct_listener(
     config: &DirectServeConfig,
     data_dir: &std::path::Path,
-) -> anyhow::Result<zeron_sync::direct::DirectServer> {
+) -> anyhow::Result<(zeron_sync::direct::DirectServer, String)> {
     let identity = zeron_sync::direct::DirectIdentity::load_or_create(data_dir).map_err(|e| {
         anyhow::anyhow!(
             "direct sync material under {}: {e}",
@@ -1142,7 +1175,7 @@ async fn start_direct_listener(
         pairing_file = %zeron_sync::direct::pairing::material_dir(data_dir).join("pairing.txt").display(),
         "direct sync listening (the pairing string is in the file named here)"
     );
-    Ok(server)
+    Ok((server, host))
 }
 
 fn write_pairing_file(
@@ -1227,7 +1260,14 @@ impl EngineRuntime {
     /// The direct listener this runtime serves, when direct sync is on
     /// (diagnostics and tests read its port/fingerprint from here).
     pub fn direct_server(&self) -> Option<&zeron_sync::direct::DirectServer> {
-        self.direct.as_deref()
+        self.direct.as_ref().map(|(server, _)| server.as_ref())
+    }
+
+    /// Direct sync as Settings → Devices shows it: off, or the listener's
+    /// port and pin with the pairing string built on the host it advertises.
+    /// A read-only snapshot; calling it changes nothing.
+    pub fn direct_sync(&self) -> direct_sync::DirectSyncStatus {
+        self.core.direct_sync()
     }
 
     pub fn disconnect_edge(&self) {
@@ -1243,7 +1283,7 @@ impl EngineRuntime {
 
     pub async fn shutdown(&self) {
         self.stop_notifier();
-        if let Some(server) = &self.direct {
+        if let Some((server, _)) = &self.direct {
             server.shutdown().await;
         }
         // While the edge is still reachable: a relaying chat's newest changes may
@@ -1478,9 +1518,10 @@ impl Engine {
         // Direct sync (ADR 0038): this engine stands where the edge stood.
         // Independent of sign-in — a local profile serves the same rooms.
         let direct = match config.direct.as_ref() {
-            Some(direct) => Some(Arc::new(
-                start_direct_listener(direct, &config.data_dir).await?,
-            )),
+            Some(direct) => {
+                let (server, host) = start_direct_listener(direct, &config.data_dir).await?;
+                Some((Arc::new(server), host))
+            }
             None => None,
         };
         // Only an EDGE runtime gets the edge's remote-only machinery (device
@@ -1495,7 +1536,9 @@ impl Engine {
             zeron_sync::net_path::spawn_path_monitor();
         }
         let edge = match &direct {
-            Some(server) => Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?),
+            Some((server, _)) => {
+                Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?)
+            }
             None if edge_enabled => Some(
                 EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
                     .with_device(device_id),
@@ -1527,6 +1570,11 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
+        // What Settings → Devices reads (`GetDirectSync`): the listener started
+        // above, with the host it advertises — never re-derived from the file.
+        if let Some((server, host)) = &direct {
+            core.set_direct_sync(direct_sync::DirectSyncStatus::from_server(server, host));
+        }
         // Agents' commits credit Crosspond (always on Cloud, else per the
         // device's setting).
         core.registry
