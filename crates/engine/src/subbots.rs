@@ -35,8 +35,8 @@ use std::path::PathBuf;
 
 use zeron_proto::{Bot, BotBinding, Subbot, WORKER_NAME};
 
-use crate::bots::BotStore;
 use crate::EngineError;
+use crate::bots::BotStore;
 
 /// The bot's implicit `worker`, with any configuration row's overrides applied.
 ///
@@ -58,7 +58,10 @@ pub fn worker(rows: &[Subbot], bot: &Bot) -> Subbot {
 /// the shared ones, by name.
 pub fn for_bot(rows: &[Subbot], bot: &Bot) -> Vec<Subbot> {
     let mut out = vec![worker(rows, bot)];
-    for row in rows.iter().filter(|row| !row.is_worker() && row.serves(&bot.id)) {
+    for row in rows
+        .iter()
+        .filter(|row| !row.is_worker() && row.serves(&bot.id))
+    {
         out.push(row.clone());
     }
     out[1..].sort_by(|a, b| {
@@ -89,7 +92,11 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
     let found: Option<Subbot> = if let Some(exact) = visible.iter().find(|row| row.id == named) {
         Some((*exact).clone())
     } else {
-        let prefix: Vec<&Subbot> = visible.iter().copied().filter(|row| row.id.starts_with(named)).collect();
+        let prefix: Vec<&Subbot> = visible
+            .iter()
+            .copied()
+            .filter(|row| row.id.starts_with(named))
+            .collect();
         let by_name: Vec<&Subbot> = visible
             .iter()
             .copied()
@@ -126,7 +133,11 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
         return Err(EngineError::Other(format!(
             "no such subbot: {named} ({} has its worker{}; add one before naming it)",
             bot.name.trim(),
-            if visible.is_empty() { "" } else { " and its own" }
+            if visible.is_empty() {
+                ""
+            } else {
+                " and its own"
+            }
         )));
     };
     if !subbot.serves(&bot.id) {
@@ -282,7 +293,9 @@ pub fn role(
     let Some(bound) = named.map(|binding| binding.subbot_id.as_str()) else {
         return Ok(None);
     };
-    resolve(rows, bot, Some(bound)).map(Some).map_err(|error| match error {
+    resolve(rows, bot, Some(bound))
+        .map(Some)
+        .map_err(|error| match error {
         EngineError::Other(message) => EngineError::Other(format!(
             "{} fills its `{}` role with {bound}, which it cannot run: {message}",
             bot.name.trim(),
@@ -297,7 +310,11 @@ pub fn role(
 ///
 /// The block a done or misconfigured subbot raises here is what makes a placed
 /// thread's host refuse the same run its spawner would have.
-pub fn resolve_chat(rows: &[Subbot], bot: &Bot, subbot_id: Option<&str>) -> Result<Subbot, EngineError> {
+pub fn resolve_chat(
+    rows: &[Subbot],
+    bot: &Bot,
+    subbot_id: Option<&str>,
+) -> Result<Subbot, EngineError> {
     resolve(rows, bot, subbot_id)
 }
 
@@ -381,6 +398,8 @@ pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
         projects: bot.projects.clone(),
         skills: subbot.skills_for(bot),
         mcp_servers: subbot.mcp_servers_for(bot),
+        // The bot’s own thread limits ride its row (issue #406).
+        thread_limits: bot.thread_limits,
         // A subbot binds no roles of its own: roles are the parent bot's
         // (ADR 0046 §5), and a run of a subbot is already the actor.
         created_at: subbot.created_at,
@@ -392,7 +411,11 @@ pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
 /// The subbot a chat runs as, from its own row: `None` when the row names no
 /// subbot at all (a chat of no bot, or every chat written before subbots
 /// existed).
-pub fn of_chat(rows: &[Subbot], bot: &Bot, chat: &zeron_proto::Chat) -> Result<Option<Subbot>, EngineError> {
+pub fn of_chat(
+    rows: &[Subbot],
+    bot: &Bot,
+    chat: &zeron_proto::Chat,
+) -> Result<Option<Subbot>, EngineError> {
     match chat.subbot_id.as_deref() {
         None => Ok(None),
         named => Ok(Some(resolve_chat(rows, bot, named)?)),
@@ -435,6 +458,7 @@ mod tests {
             projects: Vec::new(),
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
+            thread_limits: Default::default(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -484,18 +508,32 @@ mod tests {
         // The worker, then the bot's own, then the shared ones: what a bot
         // reaches for most, first.
         assert_eq!(names, vec!["worker", "implementer", "auditor"]);
-        assert_eq!(resolve(&rows, &bot, Some("implementer")).unwrap().id, "mine");
+        assert_eq!(
+            resolve(&rows, &bot, Some("implementer")).unwrap().id,
+            "mine"
+        );
         assert_eq!(resolve(&rows, &bot, Some("auditor")).unwrap().id, "shared");
-        assert_eq!(resolve(&rows, &bot, Some("worker")).unwrap().id, "ada:worker");
-        assert_eq!(resolve(&rows, &bot, Some("ada:worker")).unwrap().id, "ada:worker");
+        assert_eq!(
+            resolve(&rows, &bot, Some("worker")).unwrap().id,
+            "ada:worker"
+        );
+        assert_eq!(
+            resolve(&rows, &bot, Some("ada:worker")).unwrap().id,
+            "ada:worker"
+        );
     }
 
     #[test]
     fn another_bots_own_subbot_is_refused_by_name() {
         let bot = bot();
         let rows = vec![subbot("theirs", "reviewer", SubbotScope::Own, Some("bob"))];
-        let error = resolve(&rows, &bot, Some("reviewer")).unwrap_err().to_string();
-        assert!(error.contains("reviewer") && error.contains("bob"), "{error}");
+        let error = resolve(&rows, &bot, Some("reviewer"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("reviewer") && error.contains("bob"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -503,8 +541,13 @@ mod tests {
         let bot = bot();
         let mut row = subbot("mine", "reviewer", SubbotScope::Own, Some("ada"));
         row.done_at = Some(Utc::now());
-        let error = resolve(&[row], &bot, Some("reviewer")).unwrap_err().to_string();
-        assert!(error.contains("reviewer") && error.contains("done"), "{error}");
+        let error = resolve(&[row], &bot, Some("reviewer"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("reviewer") && error.contains("done"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -536,7 +579,10 @@ mod tests {
         let resolved = worker(&[row], &bot);
         assert_eq!(home_cwd(&resolved, &bot), BotStore::home_cwd("ada"));
         assert_eq!(resolved.skills_for(&bot), bot.skills);
-        assert_eq!(binding(&resolved, &bot).unwrap().model.as_deref(), Some("mock-narrow"));
+        assert_eq!(
+            binding(&resolved, &bot).unwrap().model.as_deref(),
+            Some("mock-narrow")
+        );
         assert!(resolved.read_only);
     }
 

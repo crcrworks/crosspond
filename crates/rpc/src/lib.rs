@@ -324,6 +324,16 @@ pub mod methods {
     /// The bot's *private* skills (`<home>/.agents/skills/<name>`) are the
     /// person's files and are untouched by this call.
     pub const SET_BOT_SKILLS: &str = "SetBotSkills";
+    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
+    /// bot row: this bot's own thread limits, over this device's (issue #406),
+    /// written whole so two devices editing at once end on one of their
+    /// choices. A field absent is the device's — and the built-in default when
+    /// the device has none — and the ranges are
+    /// [`Self::SET_THREAD_LIMITS`]'s. Refused by name: an unknown
+    /// bot, and a value out of its range. The person's to set, like the bot's
+    /// capability set: a bot raising its own fan-out is not a thing this engine
+    /// offers.
+    pub const SET_BOT_THREAD_LIMITS: &str = "SetBotThreadLimits";
     /// `SetBotMcpServers {botId, mcpServers: [serverId]}` → the bot row: the
     /// MCP servers this bot may use, written whole. The ids are the ones
     /// `ListMcpServers` reports (`id`), plus `plugin-<pluginId>` for a plugin's
@@ -913,6 +923,20 @@ pub mod methods {
     pub const LIST_FOLDERS: &str = "ListFolders";
     pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
     pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
+    /// `GetThreadLimits {}` → `{settings, resolved}`: this device's thread
+    /// limits for bots (issue #406) — the tier under a bot's own overrides —
+    /// and the numbers a bot with no override is actually held to.
+    pub const GET_THREAD_LIMITS: &str = "GetThreadLimits";
+    /// `SetThreadLimits {settings: {perTurn?, openPerBot?,
+    /// maxPerTask?}}` → the status `GetThreadLimits` answers: this device's defaults. Every
+    /// field absent is the built-in default (3, 6, 12); a value out of its
+    /// range (1..=8, 1..=24, 1..=48) is refused by name, never clamped, and
+    /// there is no zero and no "unlimited" — the caps exist so a bot that
+    /// delegates has a bound.
+    ///
+    /// The person's, not an agent's: raising a bot's fan-out is a decision about
+    /// what it may do unattended, which is Settings → Bots'.
+    pub const SET_THREAD_LIMITS: &str = "SetThreadLimits";
     /// The device's browse roots: home plus mounted drives/volumes.
     pub const LIST_DRIVES: &str = "ListDrives";
     /// Folders under the host's home by name (new-project picker).
@@ -2016,6 +2040,23 @@ mod tests {
             // The link is a row on the bot, which syncs: a peer's app edits it.
             assert!(!local_only(method), "{method}");
         }
+    }
+
+    #[test]
+    fn a_bots_thread_limits_are_the_persons_to_set() {
+        // Issue #406: a bot's fan-out is a decision about what it may do
+        // unattended, so neither the bot's own override nor this device's
+        // default is an agent's to write — the bound exists to be somebody
+        // else's judgement. Both are the device's file/row, written where the
+        // engine that enforces them runs.
+        for method in [
+            methods::SET_BOT_THREAD_LIMITS,
+            methods::SET_THREAD_LIMITS,
+        ] {
+            assert!(!agent_allowed(method), "{method}");
+        }
+        assert!(!local_only(methods::SET_THREAD_LIMITS));
+        assert!(!local_only(methods::SET_BOT_THREAD_LIMITS));
     }
 
     #[test]

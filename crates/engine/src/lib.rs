@@ -37,31 +37,29 @@ pub fn build_id() -> &'static str {
 }
 pub mod auth;
 pub mod automations;
+pub mod bot_memory;
 pub mod bot_mentions;
 pub mod bot_skills;
-pub mod bot_memory;
+mod bot_thread_limits;
 pub mod bot_thread_spawn;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
-pub mod subbots;
 mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;
 pub mod chat2_host;
-pub mod collaborations;
 mod chat_persistence;
 mod cloud_accounts;
 pub mod cloud_client;
 pub mod cloud_disk;
+pub mod collaborations;
 pub mod commands;
 pub mod commit_credit;
 pub mod commitments;
-pub mod delegation;
-pub mod reply_expectations;
-pub mod orchestration;
 pub mod credentials;
 pub mod deferred;
+pub mod delegation;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
@@ -70,36 +68,37 @@ pub mod doc_host;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
+pub mod heap;
 pub(crate) mod home_index;
+mod hosted_models;
 mod http_error;
 pub mod instance_lock;
-pub mod local_import;
 pub mod keep_running;
-pub mod heap;
+pub mod local_import;
 pub mod managed;
 pub mod mcp_servers;
-mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;
 pub mod model_registry;
+pub mod orchestration;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
 pub mod project_actions;
 pub mod registry;
 pub mod remote_terminals;
+pub mod reply_expectations;
 pub mod repos;
 pub mod rpc;
 pub mod run_journal;
 pub mod runner;
-pub mod wake_trace;
-pub mod wake_update;
 pub mod self_schedule;
-pub mod sign_in_catalog;
 pub mod sessions;
 pub mod settings_bot;
+pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
+pub mod subbots;
 pub mod tasks;
 pub mod terminals;
 pub mod titles;
@@ -108,6 +107,8 @@ mod transcript_history;
 mod update_trial;
 pub mod uploads;
 pub mod voice;
+pub mod wake_trace;
+pub mod wake_update;
 pub mod workflow_publish;
 pub mod workflows;
 pub mod workspace_files;
@@ -116,9 +117,7 @@ pub mod workspace_search;
 mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
-pub use auth::{
-    Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions,
-};
+pub use auth::{Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions};
 pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
     CheckoutDiffSync, DiffFileTextPair, DiffSidecar, DiffSnapshot, TreeSnapshot, TurnSnapshot,
@@ -135,7 +134,6 @@ pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
-pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
@@ -145,6 +143,7 @@ pub use spaces::SpacesSync;
 pub use terminals::Terminals;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
+pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
@@ -476,7 +475,12 @@ impl EngineCore {
                     .into_iter()
                     .filter(|c| c.device_id == device_id)
                     .filter_map(|c| c.cwd)
-                    .chain(spaces.into_iter().filter(|s| s.device_id == device_id).map(|s| s.path))
+                    .chain(
+                        spaces
+                            .into_iter()
+                            .filter(|s| s.device_id == device_id)
+                            .map(|s| s.path),
+                    )
                     .filter(|f| !f.is_empty())
                     .collect();
                 folders.sort();
@@ -489,8 +493,16 @@ impl EngineCore {
         {
             let (data_dir, focus) = (data_dir.to_path_buf(), viewport_focus.clone());
             plugins.set_notifier(move |source, title, body, session| {
-                let title: String = title.lines().next().unwrap_or_default().trim().chars().take(120).collect();
-                desktop_notify::post_for(&data_dir, &focus, source, &title, body, session).to_owned()
+                let title: String = title
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect();
+                desktop_notify::post_for(&data_dir, &focus, source, &title, body, session)
+                    .to_owned()
             });
         }
         // A Cloud machine's token isn't admitted there (edge/src/runner-policy.ts):
@@ -502,7 +514,8 @@ impl EngineCore {
             )));
         }
         sessions.set_plugins(plugins.clone());
-        let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
+        let mcp_servers =
+            mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
         // The workflow ledger is wired before boot recovery: a turn revived
@@ -556,7 +569,8 @@ impl EngineCore {
         // bot asked another. The queue needs it too — a message that can never
         // be delivered closes the wait it opened — so it is wired before the
         // queue starts. The watchdog itself is spawned after the ledger below.
-        let reply_expectations = reply_expectations::ReplyExpectationStore::open(profile.store_root());
+        let reply_expectations =
+            reply_expectations::ReplyExpectationStore::open(profile.store_root());
         // Collaboration threads (issue #159): the membership of the shared
         // transcripts bots are invited into. The queue reads it to stamp a
         // run's identity, and the RPC writes it when a thread opens.
@@ -729,7 +743,9 @@ impl EngineCore {
         }
         // Plugins' agent ops (usage, accounts, models: plugins/agents) reach
         // the engine as Settings and the composer do, and hear what changes.
-        plugins.agents().set_host(Arc::new(plugin_agents::EngineAgentHost {
+        plugins
+            .agents()
+            .set_host(Arc::new(plugin_agents::EngineAgentHost {
             accounts: agent_accounts.clone(),
             registry: registry.clone(),
             data_dir: repos.data_dir().to_path_buf(),
@@ -1430,11 +1446,7 @@ impl Engine {
                             .into(),
                     ));
                 };
-                Ok(EngineProfile::synced(
-                    &config.data_dir,
-                    org_id,
-                    &user.id,
-                ))
+                Ok(EngineProfile::synced(&config.data_dir, org_id, &user.id))
             }
         }
     }
@@ -1674,7 +1686,9 @@ impl Engine {
                 .borrow()
                 .iter()
                 .filter(|chat| chat.device_id == preview_device)
-                .filter_map(|chat| Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?))))
+                .filter_map(|chat| {
+                    Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?)))
+                })
                 .collect(),
             terminals: preview_terminals.chats(),
             reserved_ports: zeron_harness::agent_ports::reserved(),
@@ -1751,9 +1765,10 @@ impl Engine {
         zeron_update::set_before_restart(move || {
             // Only this process's live engine restarts it: with its graph
             // gone there is nothing left to prepare.
-            let (Some(version_change_docs), Some(version_change_registry)) =
-                (version_change_docs.upgrade(), version_change_registry.upgrade())
-            else {
+            let (Some(version_change_docs), Some(version_change_registry)) = (
+                version_change_docs.upgrade(),
+                version_change_registry.upgrade(),
+            ) else {
                 return;
             };
             // No more deltas from here (a debounced registry save is whole
@@ -1804,10 +1819,15 @@ impl Engine {
             // peer's edge stamps it and the peer knows who's asking
             // (`Caller::Peer{device}`); without a key, dials go unstamped.
             let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
-            link_config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+            link_config.caller_proof =
+                Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
                 let (key, signature) =
                     plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
-                Some(zeron_rpc::CallerProof { device: proof_device.clone(), key, signature })
+                    Some(zeron_rpc::CallerProof {
+                        device: proof_device.clone(),
+                        key,
+                        signature,
+                    })
             }));
             let links = zeron_rpc::LinkCache::new(link_config);
             let links_for_presence = links.clone();

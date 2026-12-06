@@ -47,10 +47,7 @@ impl EngineRpc {
     /// than cutting a fresh one (issue #357). It is verified against the
     /// repository's own worktree list by [`super::bot_threads`], the same gate
     /// `SpawnBotThread` uses.
-    pub(super) async fn start_task(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
+    pub(super) async fn start_task(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -78,7 +75,10 @@ impl EngineRpc {
             parent_chat_id: Option<String>,
         }
         let mut p: Params = super::parse_params(params)?;
-        if p.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+        if p.model
+            .as_deref()
+            .is_some_and(|model| !model.trim().is_empty())
+        {
             return Err(RpcError::BadParams(
                 "a task's thread no longer names a model: it runs the subbot it is started as, \
                  so set that subbot's model (ConfigureSubbot) and name the subbot"
@@ -274,8 +274,12 @@ impl EngineRpc {
             added_at: Utc::now(),
         }];
         new.workflow_run_id = run.as_ref().map(|run| run.id.clone());
+        // The per-task cap as this bot resolves it (issue #406): its own
+        // override, else this device's, else the constant — and the refusal
+        // names that number.
+        let limits = self.resolved_thread_limits(&bot);
         let task = store
-            .create(new, &templates, Utc::now())
+            .create(new, &templates, limits.max_per_task as usize, Utc::now())
             .map_err(RpcError::Failed)?;
         tracing::info!(task = %task.task_id, bot = %task.bot_id, thread = %thread.thread_id,
             workflow = task.workflow.as_deref().unwrap_or("none"),

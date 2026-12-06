@@ -22,6 +22,7 @@ local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
 local models = require("@account/models")
 local subbots = require("@account/subbots")
+local limits = require("@account/limits")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
 
@@ -42,6 +43,7 @@ M.TITLE = "Bots"
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
+	{ key = "limits", title = ui.t("settings.bots.limits.title"), terms = ui.t("settings.bots.limits.terms") },
 	{ key = "roles", title = ui.t("settings.bots.roles.title"), terms = ui.t("settings.bots.roles.terms") },
 	{ key = "catalog", title = ui.t("settings.bots.catalog.title"), terms = ui.t("settings.bots.catalog.terms") },
 })
@@ -557,6 +559,83 @@ local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	}
 end)
 
+-- This device's thread limits for bots (issue #406): the tier under each bot's
+-- own overrides. A stepper left at a range's end still writes a number — there
+-- is no "unlimited", because the caps exist so a bot that delegates has a
+-- bound — and each row says what a bot with no override is held to.
+local LimitRows = ui.component(function(): Node
+	ui.effect(function()
+		if limits.now:get().state ~= "ready" then
+			pcall(limits.load)
+		end
+	end)
+	-- A row's own number: what the person chose here, or the built-in default
+	-- when they chose nothing (the stepper has no empty state, and a default
+	-- it cannot show is a default nobody can keep).
+	local function row(key: string, id: string, label: string, description: string): Node
+		local range = (limits.range :: any)[key]
+		local value = ui.use_state(range.default)
+		local seen = ui.use_state("")
+		ui.effect(function()
+			local chosen = (limits.now:get().settings :: any)[key]
+			local want = tostring(if chosen == nil then "default" else chosen)
+			if want == seen:peek() then
+				return
+			end
+			seen:set(want)
+			value:set(if chosen == nil then range.default else chosen)
+		end)
+		return ds.Settings.Row {
+			label = label,
+			description = description,
+			control = ui.div {
+				id = id,
+				w = 132,
+				ds.NumberStepper {
+					value = value,
+					min = range.min,
+					max = range.max,
+					step = 1,
+					size = "sm",
+					name = label,
+					on_change = function(n: number)
+						local next_limits = table.clone(limits.now:peek().settings)
+						;(next_limits :: any)[key] = n
+						limits.set(next_limits):after(function() end, function(err: any)
+							toast.show {
+								title = ui.t("settings.bots.limits.failed"):get(),
+								body = said(err),
+								tone = "danger",
+							}
+							limits.load()
+						end)
+					end,
+				},
+			},
+		}
+	end
+	return ds.Settings.Group {
+		row(
+			"perTurn",
+			"settings-bots-limits-per-turn",
+			ui.t("settings.bots.limits.per_turn"):get(),
+			ui.t("settings.bots.limits.per_turn_description"):get()
+		),
+		row(
+			"openPerBot",
+			"settings-bots-limits-open",
+			ui.t("settings.bots.limits.open_per_bot"):get(),
+			ui.t("settings.bots.limits.open_per_bot_description"):get()
+		),
+		row(
+			"maxPerTask",
+			"settings-bots-limits-max-task",
+			ui.t("settings.bots.limits.max_per_task"):get(),
+			ui.t("settings.bots.limits.max_per_task_description"):get()
+		),
+	}
+end)
+
 -- The role rows as the account's list has them (or the bundled ones before it
 -- has been read), keyed by role so a write does not rebuild them all.
 local function role_rows(): Node
@@ -802,6 +881,13 @@ function M.view(): Node
 					end, ds.Settings.Group { nothing() }),
 				}
 			),
+		},
+		-- The device's thread limits (issue #406), above the per-bot rows that
+		-- override them: one card, because it is not one bot's setting.
+		ds.Settings.Section {
+			title = ui.t("settings.bots.limits.title"),
+			description = ui.t("settings.bots.limits.description"),
+			search.anchor("limits", LimitRows {}),
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.bots.roles.title"),

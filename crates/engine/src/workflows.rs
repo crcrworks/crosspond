@@ -34,9 +34,9 @@ use serde::{Deserialize, Serialize};
 pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishAvailability, PublishDeclaration,
-    PublishStep, REVIEWER_ROLE, Verdict,
-    WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication,
-    WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
+    PublishStep, REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
+    WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep, WorkflowThread,
+    WorkflowVerdict,
 };
 
 /// How many stage transitions one run's history keeps (the audit trail a
@@ -74,7 +74,12 @@ const KEEP_ARTIFACTS: usize = 50;
 /// stage fans out a handful of independent children, not a swarm of hundreds:
 /// each one is a chat the engine builds and pays for.
 const KEEP_FANOUTS: usize = 20;
-const FANOUT_CHILDREN: usize = 8;
+/// The most children one fan-out may name: the ledger's own bound, so a fan-out
+/// cannot outgrow what a join and a stage's evidence were designed for. It is
+/// separate from the per-bot thread limits (issue #406): those bound what a turn
+/// and a bot start, this bounds one stage's children — and a refusal names it
+/// rather than the literal it used to repeat.
+pub const FANOUT_CHILDREN: usize = 8;
 
 /// How much of one child's handover the ledger accepts: the evidence is the
 /// file, and the row is the reference to it.
@@ -2658,10 +2663,7 @@ impl WorkflowStore {
         if Self::check_move(&given, &step.to, step.edge.clone()).is_err() {
             return Ok(None);
         }
-        let Some(url) = run
-            .published_pull_request()
-            .and_then(|row| row.url.clone())
-        else {
+        let Some(url) = run.published_pull_request().and_then(|row| row.url.clone()) else {
             return Ok(None);
         };
         Ok(Some(PersonMerge {
@@ -4366,7 +4368,10 @@ skill: procedure.md
             .expect("the attention is recorded");
         assert_eq!(attention.reason, reason);
         assert_eq!(attention.stage, "review");
-        assert!(attention.for_person, "an exhausted loop is the person's to answer");
+        assert!(
+            attention.for_person,
+            "an exhausted loop is the person's to answer"
+        );
         // It is a row in `workflows.json`, not a wake: reading the ledger again
         // in a new process finds it.
         let reopened = WorkflowStore::open(dir.path());

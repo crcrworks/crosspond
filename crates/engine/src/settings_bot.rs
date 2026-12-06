@@ -494,6 +494,7 @@ pub fn ensure(
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
+        thread_limits: Default::default(),
         created_at: chrono::Utc::now(),
         updated_at: None,
         archived_at: None,
@@ -549,10 +550,7 @@ fn repair_seeded_binding(
     let Some(bot) = bots.iter().find(|bot| bot.id == ID) else {
         return Ok(());
     };
-    if bot.updated_at.is_some()
-        || bot.backend.model.is_some()
-        || bot.backend.reasoning.is_some()
-    {
+    if bot.updated_at.is_some() || bot.backend.model.is_some() || bot.backend.reasoning.is_some() {
         return Ok(());
     }
     let conversation = bot.conversation_chat_id.as_deref().map(|chat_id| {
@@ -692,7 +690,11 @@ mod tests {
             // The convention wants one paragraph per description line; the
             // second `---` closes the frontmatter before any body text.
             let closed = skill.body[4..].find("\n---\n").map(|at| at + 4);
-            assert!(closed.is_some(), "{}'s frontmatter never closes", skill.name);
+            assert!(
+                closed.is_some(),
+                "{}'s frontmatter never closes",
+                skill.name
+            );
         }
     }
 
@@ -707,7 +709,10 @@ mod tests {
             assert!(INSTRUCTIONS.contains(tool), "instructions miss {tool}");
         }
         for concept in ["BOTS.md", "MEMORY.md", "memory/", "Projects"] {
-            assert!(INSTRUCTIONS.contains(concept), "instructions miss {concept}");
+            assert!(
+                INSTRUCTIONS.contains(concept),
+                "instructions miss {concept}"
+            );
         }
         // Not a form: the instructions say the tools are the way.
         assert!(INSTRUCTIONS.contains("no form"), "{INSTRUCTIONS}");
@@ -800,21 +805,31 @@ mod tests {
     fn settings_describes_itself_as_the_settings_surface_first() {
         // What it is, before what it does: configuration, not bot creation.
         assert!(
-            INSTRUCTIONS.starts_with("# Settings\n\nYou are Settings, the settings surface for Crosspond."),
+            INSTRUCTIONS
+                .starts_with("# Settings\n\nYou are Settings, the settings surface for Crosspond."),
             "{INSTRUCTIONS}"
         );
         // The tools are settings jobs, and creation is one of them.
         assert!(INSTRUCTIONS.contains("## Settings jobs"), "{INSTRUCTIONS}");
-        assert!(INSTRUCTIONS.contains("one of those settings jobs"), "{INSTRUCTIONS}");
+        assert!(
+            INSTRUCTIONS.contains("one of those settings jobs"),
+            "{INSTRUCTIONS}"
+        );
         assert!(INSTRUCTIONS.contains("not your identity"), "{INSTRUCTIONS}");
         // "What are you for?" is answered with the surface, not with bots.
         assert!(INSTRUCTIONS.contains("answer as the settings surface"));
         assert!(INSTRUCTIONS.contains("configure Crosspond"));
         // The self-description this replaced — bots *are* the job — cannot
         // come back.
-        assert!(!INSTRUCTIONS.contains("the way bots get made"), "{INSTRUCTIONS}");
+        assert!(
+            !INSTRUCTIONS.contains("the way bots get made"),
+            "{INSTRUCTIONS}"
+        );
         assert!(!INSTRUCTIONS.contains("## What you do"), "{INSTRUCTIONS}");
-        assert!(!INSTRUCTIONS.contains("main job is making bots"), "{INSTRUCTIONS}");
+        assert!(
+            !INSTRUCTIONS.contains("main job is making bots"),
+            "{INSTRUCTIONS}"
+        );
     }
 
     #[test]
@@ -842,7 +857,10 @@ mod tests {
         assert_eq!(seed_harness(Mock, &[Pi]), Mock);
         assert_eq!(seed_harness(Mock, &[]), Mock);
         // Deterministic: the same device list always answers the same way.
-        assert_eq!(seed_harness(ClaudeCode, &[Devin, Pi]), seed_harness(ClaudeCode, &[Devin, Pi]));
+        assert_eq!(
+            seed_harness(ClaudeCode, &[Devin, Pi]),
+            seed_harness(ClaudeCode, &[Devin, Pi])
+        );
     }
 
     /// Issue #363: dev-type bots created by Settings should track work and

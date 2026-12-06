@@ -185,6 +185,9 @@ struct ReposInner {
     data_dir: PathBuf,
     device_id: String,
     worktrees: crate::worktree_settings::WorktreePreferences,
+    /// This device's thread limits for bots (issue #406), the tier under a
+    /// bot's own overrides.
+    thread_limits: crate::bot_thread_limits::ThreadLimitPreferences,
     http: reqwest::Client,
     github_avatars: std::sync::Mutex<HashMap<String, String>>,
     github_avatar_pages: std::sync::Mutex<HashSet<String>>,
@@ -251,6 +254,7 @@ impl Repos {
                     worktrees_root,
                     environment_override,
                 ),
+                thread_limits: crate::bot_thread_limits::ThreadLimitPreferences::open(data_dir),
                 http: reqwest::Client::builder()
                     .timeout(GITHUB_AVATAR_TIMEOUT)
                     .user_agent("Comet-Git-History")
@@ -273,6 +277,24 @@ impl Repos {
         settings: zeron_proto::WorktreeSettings,
     ) -> Result<zeron_proto::WorktreeSettingsStatus, EngineError> {
         self.inner.worktrees.set(settings).await
+    }
+
+    /// This device's thread limits for bots (issue #406): what a bot with no
+    /// override is held to, and what Settings → Bots shows.
+    pub fn thread_limits(&self) -> zeron_proto::BotThreadLimitsStatus {
+        self.inner.thread_limits.status()
+    }
+
+    /// The device tier alone, as a spawn resolves it (no status allocation).
+    pub fn thread_limit_settings(&self) -> zeron_proto::BotThreadLimits {
+        self.inner.thread_limits.settings()
+    }
+
+    pub async fn set_thread_limits(
+        &self,
+        settings: zeron_proto::BotThreadLimits,
+    ) -> Result<zeron_proto::BotThreadLimitsStatus, EngineError> {
+        self.inner.thread_limits.set(settings).await
     }
 
     // ── registry (repos.json) ───────────────────────────────────────────────
@@ -412,7 +434,9 @@ impl Repos {
         {
             return Ok(None);
         }
-        let remote = self.git(&["remote", "get-url", "origin"], Some(path)).await?;
+        let remote = self
+            .git(&["remote", "get-url", "origin"], Some(path))
+            .await?;
         Ok(parse_github_remote(&remote).map(|(owner, name)| format!("{owner}/{name}")))
     }
 
