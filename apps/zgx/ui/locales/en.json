@@ -1865,7 +1865,24 @@
       "remove_confirm": "Remove device",
       "couldnt_remove": "Couldn't remove it",
       "online_now": "It's online now. Quit Crosspond on it, then try again.",
-      "offline_title": "Can't show your devices"
+      "offline_title": "Can't show your devices",
+      "direct_sync": {
+        "title": "Direct sync",
+        "terms": "direct sync pairing string pair phone ios host listener token pin local network tailscale",
+        "search_label": "Direct sync pairing string",
+        "on": "Listening on {host}:{port}",
+        "off": "Off",
+        "off_description": "Set ZERON_DIRECT_SYNC=1 and restart Crosspond on this computer to serve its chats to devices you pair, without an account.",
+        "off_host": "Set ZERON_DIRECT_SYNC_HOST to the address those devices reach (a tailnet name or LAN IP), so the pairing string names one a phone can open.",
+        "reveal": "Reveal the pairing string",
+        "hide": "Hide the pairing string",
+        "copy": "Copy pairing string",
+        "copied": "Copied",
+        "loopback": "This string names 127.0.0.1, so only this computer can use it. Set ZERON_DIRECT_SYNC_HOST to an address a phone can reach, then restart Crosspond.",
+        "how": "Paste it into Crosspond on the other device, in Connect to a Host.",
+        "unavailable": "This computer is running an older Crosspond, which can't show the pairing string.",
+        "failed": "Couldn't read the pairing string"
+      }
     },
     "projects": {
       "title": "Projects",

@@ -3239,9 +3239,19 @@ local function Transcript(props: Props): Node
 					-- backstage row to open. The header names them (issue #55);
 					-- the label and the machinery note under it are not on the
 					-- page (`chat.rs` cuts the note, never the words).
+					--
+					-- Its foot, as the conversation's own bot's card has one: the
+					-- lane holding its time, its Reply and its Copy. The one row
+					-- mail kept out of the lane was the one worth answering
+					-- (issue #389), which is the point of a reply reference.
 					elseif mine and m.speaker and m.speaker.kind == "bot" then ui.column {
 						w_full = true,
-						BotMessage { m = m },
+						BotMessage {
+							m = m,
+							footer = function(): Node
+								return lane(m, state, hovered, answer)
+							end,
+						},
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
 					}

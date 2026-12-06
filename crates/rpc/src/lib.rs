@@ -81,6 +81,13 @@ pub mod methods {
     /// (`{enabled, cloud}`; set with `{enabled}`).
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";
     pub const SET_COMMIT_CREDIT: &str = "SetCommitCredit";
+    /// Direct sync as this engine serves it (ADR 0038, Settings → Devices):
+    /// `{}` → `{enabled, host?, port?, fingerprint?, pairing?, loopback}`,
+    /// `pairing` the `crosspond-sync://host:port?token=…&pin=…` a device
+    /// pastes, and absent while the listener is off. Read-only: nothing is
+    /// minted, revoked or moved. The string carries this host's bearer, so it
+    /// is answered over this device's local IPC only ([`crate::local_only`]).
+    pub const GET_DIRECT_SYNC: &str = "GetDirectSync";
     /// Which providers on this device run without their own subagents
     /// (`{switchable, off}`; set with `{harness, enabled}`).
     pub const GET_NATIVE_SUBAGENTS: &str = "GetNativeSubagents";
@@ -1412,6 +1419,10 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
+            // This host's direct-sync pairing string carries its bearer: a
+            // paired peer asking through the relay would be handed the
+            // credential the relay itself authenticates with.
+            | methods::GET_DIRECT_SYNC
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.
@@ -2016,6 +2027,20 @@ mod tests {
         // The files live on the device that runs the bot's turns: a search
         // aimed at that device is forwarded like any other read of its folders.
         assert!(!local_only(methods::MEMORY_SEARCH));
+    }
+
+    #[test]
+    fn this_hosts_pairing_string_never_crosses_the_relay() {
+        // The string carries the bearer the direct listener authenticates
+        // with, so it is answered over this device's own IPC alone: not to a
+        // paired peer through the relay, and not to an agent's token either
+        // (never on the allow-list, which is what keeps it the app's).
+        assert!(local_only(methods::GET_DIRECT_SYNC));
+        assert!(peer_refused(
+            methods::GET_DIRECT_SYNC,
+            &serde_json::Value::Null
+        ));
+        assert!(!agent_allowed(methods::GET_DIRECT_SYNC));
     }
 
     #[test]

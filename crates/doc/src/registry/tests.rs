@@ -3667,6 +3667,52 @@ fn saved_per_bot_role_bindings_are_lifted_once() {
     assert_eq!(host.role_subbot("reviewer"), Some("ada-critic".to_string()));
 }
 
+/// The lift is once even when the person **clears every binding** (issue #365's
+/// review). The bot rows keep their legacy `roles` field — nothing writes it any
+/// more, so nothing clears it — and a guard that counted only live role rows
+/// would read a deliberately emptied account as a fresh workspace and lift the
+/// legacy bindings back on every launch. The guard must see the tombstone.
+#[test]
+fn clearing_every_role_binding_does_not_re_lift_the_legacy_ones() {
+    let mut host = RegistryDoc::new("host");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let legacy = serde_json::json!([
+        { "role": "reviewer", "subbotId": "ada-reviewer" },
+        { "role": "implementer", "subbotId": "ada-impl" },
+    ]);
+    host.write(
+        KIND_BOTS,
+        "ada",
+        OpKind::Update,
+        fields([("roles", legacy)]),
+    );
+    assert_eq!(host.migrate_legacy_role_bindings(), 2);
+
+    // The person clears both in Settings → Bots.
+    host.set_role_binding("reviewer", None).unwrap();
+    host.set_role_binding("implementer", None).unwrap();
+    assert!(host.role_bindings().is_empty(), "an emptied account stays empty");
+
+    // The next launch (and the one after it) lifts nothing: the legacy rows are
+    // still on the bot's row, but this account has had role rows and chose none.
+    assert_eq!(host.migrate_legacy_role_bindings(), 0);
+    assert!(host.role_bindings().is_empty(), "nothing resurrects");
+    assert_eq!(host.migrate_legacy_role_bindings(), 0);
+    assert!(host.role_bindings().is_empty());
+
+    // A workspace that never had role rows still lifts: the guard is "has this
+    // account written one", not "is any live one here".
+    let mut fresh = RegistryDoc::new("fresh");
+    fresh.upsert_bot(&bot_row("ada", "fresh")).unwrap();
+    fresh.write(
+        KIND_BOTS,
+        "ada",
+        OpKind::Update,
+        fields([("roles", serde_json::json!([{ "role": "reviewer", "subbotId": "ada-reviewer" }]))]),
+    );
+    assert_eq!(fresh.migrate_legacy_role_bindings(), 1);
+}
+
 /// A role name is one short word, and the proto refuses the rest by name: an
 /// empty one has nothing to bind, and a sentence is a subbot's business.
 #[test]

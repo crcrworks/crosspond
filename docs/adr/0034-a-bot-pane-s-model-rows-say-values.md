@@ -7,6 +7,11 @@
 - Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
   when 0028's rows become role assignment, this ADR's rule transfers to them:
   each row says the value it holds (which subbot fills the role) — child #241.
+- Amended again by 0046's
+  [2026-12-05 amendment](0046-subbots-are-bot-entities-that-act-in-threads.md#amendment-2026-12-05-a-role-binding-is-the-accounts-and-the-bots-pane-sets-two-models-issue-365):
+  the pane's two rows are the bot's model and its `worker`'s, and a role's row
+  in Settings → Bots says the subbot bound to it (issue #365). The rule — a row
+  says the value it holds — is unchanged.
 
 ## Context
 

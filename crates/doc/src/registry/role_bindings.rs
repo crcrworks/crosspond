@@ -119,10 +119,14 @@ impl RegistryDoc {
     /// per workflow — in bot-id order, first writer wins, and drops the
     /// template-scoped ones with a log line naming what went (their workflows'
     /// roles revert to the bot-wide answer, or the worker). It is idempotent and
-    /// a no-op once any role row exists, so a workspace that already has an
-    /// account-level binding keeps it.
+    /// a no-op once any role row exists — **a tombstone counts**, so a person who
+    /// clears every binding in Settings → Bots gets an empty account, not the
+    /// legacy ones lifted again on the next launch (issue #365's review): the
+    /// bot rows keep their old `roles` field (nothing writes it any more, so
+    /// nothing clears it), and a live-rows-only guard would re-lift them every
+    /// time. `kind_has_any_row` is what sees the tombstone.
     pub fn migrate_legacy_role_bindings(&mut self) -> usize {
-        if !self.overlay_rows(KIND_ROLE_BINDINGS).is_empty() {
+        if self.kind_has_any_row(KIND_ROLE_BINDINGS) {
             return 0;
         }
         let mut bots: Vec<String> = self

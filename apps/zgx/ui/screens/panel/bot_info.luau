@@ -784,7 +784,7 @@ local BotProjects = ui.component(function(props: { bot: string }): Node
 	-- The links the bot's row holds, followed as `WatchBots` moves it (the
 	-- settings view is built once, so the list is this component's own
 	-- `ui.each` — a write landing adds or drops a row without the pane being
-	-- rebuilt, as the roles' rows do).
+	-- rebuilt).
 	local links = ui.computed(function(): { sessions.BotProject }
 		return link_of(props.bot)
 	end)

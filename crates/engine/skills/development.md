@@ -83,8 +83,11 @@ because the thread a run walks must be placed in a project to get its checkout.
 
 **The primary checkout is a source, not a desk.** `<your home>/repos/<name>` is
 where the worktrees are cut from: read it, diff it, fetch it — do not edit it,
-do not commit on its branch, do not run the implementation there. Every edit
-happens in the worktree the thread runs in. The thread's own turn starts its run
+do not commit on its branch, do not run the implementation there, and do not
+build or run tests there. Every edit happens in the worktree the thread runs in,
+and so does every `cargo`, `zgx` and `scripts/ci` run: build output is
+per-checkout, so a build in the clone waits on the lock of any other thread
+building there and leaves the worktree cold. The thread's own turn starts its run
 in that checkout, so the run records it (`workflow_state` → `cwd`); a task
 started from your conversation records its thread's worktree the same way once
 the host has made it. The review thread reads there too: the reviewer stands in

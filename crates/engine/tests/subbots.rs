@@ -391,8 +391,9 @@ async fn a_bot_with_no_yaml_of_its_own_shows_its_worker_and_the_bundled_roles() 
         "{templates}"
     );
 
-    // The host's fold (`apps/zgx/src/subbots.rs`'s `bots.roles`): one entry per
-    // role, its templates in the library's order, deduplicated.
+    // The account's role listing (`ListRoleBindings`, through the app's
+    // `roles.list`): one entry per role, its templates in the library's order,
+    // deduplicated — the same fold Settings → Bots draws its rows from.
     let mut roles: Vec<(String, Vec<String>)> = Vec::new();
     for template in offered {
         let id = template["id"].as_str().unwrap_or_default().trim().to_owned();

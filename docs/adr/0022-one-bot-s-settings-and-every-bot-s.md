@@ -11,7 +11,10 @@ Amended by: [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md) — the
 Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
   Settings gains a Subbots section beside Bots and the per-bot surface gains
   role assignment; one editor per entry still holds, for bindings instead of
-  purpose labels (issue #241).
+  purpose labels (issue #241). The per-bot half is **superseded** by 0046's
+  [2026-12-05 amendment](0046-subbots-are-bot-entities-that-act-in-threads.md#amendment-2026-12-05-a-role-binding-is-the-accounts-and-the-bots-pane-sets-two-models-issue-365):
+  role assignment is the account's, on the Bots page, and the bot's pane keeps
+  its two models (issue #365). One editor per entry still holds.
 
 ## Context
 

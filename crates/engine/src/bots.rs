@@ -174,6 +174,28 @@ person's list. When the runtime suggests one for investigation or delegation,\n\
 start a thread instead (`create_thread`, or `start_task` when the work is one\n\
 task to see through).\n";
 
+/// What every run is told about a command that may outlive its turn, in every
+/// situation — a thread does the builds, so this is not the conversation's
+/// alone (issue #392).
+///
+/// The measured failure was a `bash` call that blocked the whole turn, and a
+/// `sleep` spent waiting for work the turn had already started: 31 sleeps over
+/// 77 minutes across 32 threads. Crosspond's own `run_command` already returns
+/// at once with `background: true` and reports through `command_output`; the
+/// guidance is what says so before the model reaches for `bash` (whose Pi
+/// description has no background mode to suggest). It is guidance only — a
+/// `sleep` still sleeps and a blocking `bash` still runs.
+pub const LONG_RUNNING_COMMANDS: &str = "\
+## Commands that outlive the turn\n\n\
+A command that may run past this turn — a full build, a test suite, a server, a watcher — is \
+started with `run_command {background: true}`, which returns an `id` at once, and watched with \
+`command_output {id}`: ask it every few seconds for `running`, `exited` and `stopped`, and read \
+what the command printed. `list_commands` says what is still running; `stop_command` ends one. \
+Never wait by sleeping: a `sleep` long enough to cover a build is a turn spent doing nothing, \
+and a blocking call is killed at the agent's own tool timeout instead of being watched. \
+(`run_command` needs this chat's full access; without it no command runs unattended anyway.) \
+Keep `bash` for the short commands whose end the turn has to see.\n";
+
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
 /// The bot's durable knowledge (inherited by threads it spawns).
@@ -738,21 +760,31 @@ impl BotStore {
             // wrong folder. The folder printed is the one the run will really
             // start in — the worktree when the thread has one — because a bot
             // told it stands in the clone `cd`s into the worktree before every
-            // command it runs.
+            // command it runs. It says why the isolation matters, not just that
+            // the edits belong there (issue #391): "do not work in it" read as a
+            // rule about editing, and threads built in the shared clone, where
+            // `target/` is one lock every other thread at once waits on.
             if let Some(project) = workspace {
                 match project.checkout.as_deref() {
                     Some(checkout) => out.push_str(&format!(
                         "\nYou were started in the project {}, in its own checkout `{checkout}` \
-                         (the project's folder is `{clone}`): this is where the work goes. Your \
-                         commands already start there, so there is no need to `cd` into it, and the \
-                         project's own folder is a source — do not work in it.\n",
+                         (the project's folder is `{clone}`): this is where the work goes, and the \
+                         only folder a build or a test run should happen in. Build output lives in \
+                         each checkout's own `target/`, and the project's folder is shared by every \
+                         thread running at once, so a build there waits on another thread's lock and \
+                         both rebuild from cold. Your commands already start there, so there is no \
+                         need to `cd` into it. The project's own folder is a source — read history \
+                         or compare branches there, never build or edit in it — and a baseline you \
+                         must build is a throwaway worktree of its own (`git worktree add --detach \
+                         /tmp/base origin/main`), not that shared folder.\n",
                         project.name,
                         clone = project.path,
                     )),
                     None => out.push_str(&format!(
                         "\nYou were started in the project {} (`{}`): this is that checkout, not \
                          the home, so the work belongs there and its branch is the project's. Your \
-                         commands already start there, so there is no need to `cd` into it.\n",
+                         commands already start there, so there is no need to `cd` into it, and it is \
+                         where a build or test run belongs.\n",
                         project.name, project.path
                     )),
                 }
@@ -810,6 +842,10 @@ impl BotStore {
                  leave there is what a later turn — or a thread you start — still finds.\n",
             ),
         }
+        // How it runs the work's commands (issue #392): the tool that returns at
+        // once is named here, because the harness's own shell tool blocks and
+        // says nothing about a background mode.
+        out.push_str(&format!("\n{LONG_RUNNING_COMMANDS}\n"));
         // Where else it may work (design 3.6's linked project workspaces): the
         // bot chooses where a piece of work belongs, so the checkouts it can
         // name have to be in front of it, with what it is to each.
@@ -959,7 +995,11 @@ when you have nothing else to do: you are woken with it.\n";
 pub fn thread_brief_note() -> &'static str {
     "This is a thread a bot started. Its brief is above; the approach is yours.\n\
      Your harness already starts every command in this thread's working folder: \
-do not `cd` into it before each one, and do not work anywhere else.\n\
+do not `cd` into it before each one, and do not work anywhere else. Builds and \
+test runs belong in that folder too: build output is per-checkout, so a build in \
+a clone another chat shares waits on its lock and leaves this one cold. A \
+baseline you must build comes from a throwaway worktree (`git worktree add \
+--detach /tmp/base origin/main`), never a shared clone.\n\
      Your final reply is your result: it goes back to the bot that started you \
 by itself, quoted, and that bot answers the person from it. So end with what \
 changed or what you found, not with a plan — and do not message the bot to \
@@ -1318,6 +1358,42 @@ mod tests {
             in_worktree.contains("no need to `cd` into it"),
             "{in_worktree}"
         );
+        // Isolation is stated by what it is for, not only as a rule about
+        // edits (issue #391): builds and test runs belong in the thread's own
+        // checkout, because `target/` is per-checkout and the project's folder
+        // is one shared clone every thread at once would build in.
+        assert!(
+            in_worktree.contains("the only folder a build or a test run should happen in"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("each checkout's own `target/`"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("shared by every thread running at once"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("waits on another thread's lock"),
+            "{in_worktree}"
+        );
+        // Reading there is allowed; building and editing are not, and a
+        // baseline is named as a throwaway worktree rather than the clone.
+        assert!(
+            in_worktree.contains("read history or compare branches there, never build or edit"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("git worktree add --detach /tmp/base origin/main"),
+            "{in_worktree}"
+        );
+        // The same rule reaches a thread whose checkout is the project's own
+        // folder (a non-git project, where there is no worktree to cut).
+        assert!(
+            in_project.contains("where a build or test run belongs"),
+            "{in_project}"
+        );
         assert!(
             !in_worktree.contains("your home is your working folder"),
             "{in_worktree}"
@@ -1484,6 +1560,44 @@ mod tests {
         let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("## Other bots"), "{worker}");
         assert!(!worker.contains("`collaboration_say`"), "{worker}");
+    }
+
+    #[test]
+    fn every_prompt_says_how_to_run_a_command_that_outlives_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        // Issue #392: the long-running command is started in the background and
+        // polled, in every situation — a thread is where the builds happen.
+        for main in [true, false] {
+            let prompt = store.prompt(&bot, main).unwrap();
+            assert!(
+                prompt.contains("## Commands that outlive the turn"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("`run_command {background: true}`"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("`command_output {id}`"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("Never wait by sleeping"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("a `sleep` long enough to cover a build is a turn spent doing"),
+                "main={main}: {prompt}"
+            );
+            // The blocking tool it replaces is named for what it is still for.
+            assert!(
+                prompt.contains("Keep `bash` for the short commands"),
+                "main={main}: {prompt}"
+            );
+        }
     }
 
     #[test]
