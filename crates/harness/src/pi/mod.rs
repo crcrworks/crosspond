@@ -83,11 +83,19 @@ fn no_mcp_arg(version: Option<semver::Version>) -> Option<String> {
 /// command the person came to read and costs tokens. The note states the
 /// fact and forbids nothing — a command that genuinely works in another
 /// directory still changes into it.
+///
+/// It also says a build belongs where the shell starts (issue #391): build
+/// output is per-checkout, so reaching into another checkout of the same
+/// repository to build waits on that checkout's lock without reusing this
+/// one's output.
 const BASH_CWD_NOTE: &str = "\
 Shell commands already start in this chat's working directory. Read and write files with the \
 path alone (`cat src/main.rs`, `sed -n '1,80p' NOTES.md`, an absolute path) instead of writing \
 `cd <that same directory> && …` first: the `cd` repeats where the command already runs and hides \
-the command itself. Use `cd` only when a command genuinely has to work in another directory.";
+the command itself. Use `cd` only when a command genuinely has to work in another directory, and \
+build or test in the folder the shell starts in: build output is per-checkout, so a build in \
+another checkout of the same repository waits on that checkout's lock and does not reuse this \
+one's output.";
 
 impl PiHarness {
     pub fn new() -> Self {
