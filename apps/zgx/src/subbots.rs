@@ -111,26 +111,52 @@ pub fn install(host: &ScriptHost) {
             .await?;
         Ok(value(&saved))
     });
-    // The account's workflow-role bindings (ADR 0046 §5, issues #241, #310 and
-    // #365): every role the bots' templates name, the subbot bound to it, and
-    // the templates that ask for it — read from the engine, which folds the
-    // templates of the bots on this device (the bundled `development` plus
-    // whatever each bot's home declares), so a role a person wrote into a
-    // template is assignable without this page knowing its name.
-    host.async_action("roles.list", |_| async move {
-        let found = engine::get().call("ListRoleBindings", json!({})).await?;
+    // The workflow-role bindings (ADR 0046 §5, issues #241, #310, #365 and
+    // #387): every role the bots' templates name, the account's answer for it,
+    // one bot's override, and — when a bot asked — what a run of it resolves to.
+    // Read from the engine, which folds the templates of the bots on this device
+    // (the bundled `development` plus whatever each bot's home declares), so a
+    // role a person wrote into a template is assignable without this page
+    // knowing its name.
+    host.async_action("roles.list", |arg| async move {
+        let mut params = json!({});
+        // `bot` asks for one bot's view: the account's answers, that bot's
+        // overrides, and the one resolved line per role.
+        if let Some(bot) = arg.field("bot").map(text).filter(|bot| !bot.trim().is_empty()) {
+            params["bot"] = Json::from(bot);
+        }
+        let found = engine::get().call("ListRoleBindings", params).await?;
         Ok(value(&found))
     });
-    // One role, one subbot (or none, so each bot's own `worker` answers): the
-    // binding is the account's, not one bot's, so no bot is named.
+    // One role's write: without `bot` the account's answer, with it one bot's
+    // override — who fills it (`subbot`) and what it runs (`harness`/`model`/
+    // `reasoning`) said separately, and each taken away by its own clear.
     host.async_action("roles.set", |arg| async move {
         let role = arg.field("role").map(text).unwrap_or_default();
         if role.trim().is_empty() {
             return Err("a role binding needs a role".into());
         }
         let mut params = json!({ "role": role });
-        if let Some(subbot) = arg.field("subbot").map(text).filter(|s| !s.trim().is_empty()) {
-            params["subbot"] = Json::from(subbot);
+        for key in ["bot", "subbot"] {
+            if let Some(v) = arg.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+                params[key] = Json::from(v);
+            }
+        }
+        for key in ["clearSubbot", "clearModel"] {
+            if arg.field(key).map(text).as_deref() == Some("true") {
+                params[key] = Json::from(true);
+            }
+        }
+        let harness = arg.field("harness").map(text).unwrap_or_default();
+        if !harness.trim().is_empty() {
+            let mut binding: serde_json::Map<String, Json> = serde_json::Map::new();
+            binding.insert("harness".into(), Json::from(harness));
+            for key in ["model", "reasoning"] {
+                if let Some(v) = arg.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+                    binding.insert(key.into(), Json::from(v));
+                }
+            }
+            params["model"] = Json::Object(binding);
         }
         let saved = engine::get().call("SetRoleBinding", params).await?;
         Ok(value(&saved))

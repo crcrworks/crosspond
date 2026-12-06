@@ -458,7 +458,13 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
-                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear the role, so each bot's own worker answers." }
+                    "bot": { "type": "string", "description": "The bot this is an override for, by id or exact name. Omit for the account's answer, which every bot inherits." },
+                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit (with nothing else named) to clear it, so each acting bot's own worker answers." },
+                    "harness": { "type": "string", "description": "Give the role a model: the agent it runs on (see list_models), with `model` and `reasoning`." },
+                    "model": { "type": "string", "description": "A model id that agent declares; requires `harness`." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
+                    "clearSubbot": { "type": "boolean", "description": "Take the identity away without touching the model the role runs." },
+                    "clearModel": { "type": "boolean", "description": "Hand the model back to the layer below (the bot's thread model) without touching who acts." }
                 },
                 "required": ["role"]
             }),
@@ -1351,12 +1357,13 @@ clamped to the bot's at run time. The bot's own `worker` keeps its name and the 
 those are the bot's.";
 
 const SET_ROLE_BINDING_DESCRIPTION: &str = "\
-Say which subbot fills one workflow role — `implementer`, `reviewer`, … — for every bot. The \
-binding is the account's, not one bot's: a role is the same job whichever bot's workflow runs it, \
-so it is said once, and every bot's workflow threads that fill it run that subbot. The role is the \
-one-word name the template uses; naming no subbot clears it, so each acting bot's own worker \
-answers. This is the step that makes \"a bot that develops\" actually work — a role with no subbot \
-falls back to the worker.";
+Say who fills one workflow role — `implementer`, `reviewer`, … — and what it runs. Without `bot` \
+the answer is the account's, which every bot inherits; with `bot` it is that bot's override, so one \
+bot's implementer can run another model without touching any other bot. Who acts (`subbot`) and \
+what it runs (`harness`, `model`, `reasoning`) are separate: name either, or both. A role with no \
+model of its own runs the bot's **thread model** — what a thread that names no role runs — and a \
+role with no subbot runs the acting bot's `worker`. `clearSubbot` / `clearModel` take one fact \
+away and leave the other. This is the step that makes \"a bot that develops\" actually work.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
