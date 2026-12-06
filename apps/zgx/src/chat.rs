@@ -7527,6 +7527,16 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
                     && chat["parentChatId"].as_str().is_some_and(|p| !p.is_empty()),
             ),
         ),
+        // The subbot this chat's words belong to (ADR 0046, issue #385): the
+        // one it names, or the bot's implicit `worker` (`<botId>:worker`) for
+        // a thread that names none. A thread's transcript names that identity
+        // over the words it wrote, never only the bot it answers to. Absent
+        // for the bot's own conversations and the person's chats, where `bot`
+        // is the whole answer.
+        (
+            "subbot",
+            crate::sessions::thread_identity(&chat).as_deref().map_or(Value::Nil, Value::from),
+        ),
         ("effort", s(&config["reasoning"])),
         ("fast", Value::Bool(fast)),
         ("options", options),
@@ -8878,6 +8888,62 @@ mod tests {
             json!({ "id": "c", "deviceId": "mac", "parentChatId": "ada-chat", "config": { "harness": "pi" } }),
         );
         assert!(!is_thread(&chats), "an ordinary child is nobody's thread");
+    }
+
+    /// A thread says which subbot its words are (issue #385): the one it was
+    /// started as, or — naming none — the bot's implicit `worker`, whose id is
+    /// `<botId>:worker`. The bot's own conversation and a side chat carry
+    /// none, so the bot's name is the whole answer there.
+    #[test]
+    fn a_thread_says_the_subbot_it_runs_as() {
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let subbot = |chats: &Chats| {
+            session_value(chats, &open, false)
+                .field("subbot")
+                .map(text)
+                .filter(|s| !s.is_empty())
+        };
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "botChatKind": "thread",
+                    "parentChatId": "ada-chat", "subbotId": "rev-1",
+                    "config": { "harness": "pi" } }),
+        );
+        assert_eq!(subbot(&chats).as_deref(), Some("rev-1"));
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "botChatKind": "thread",
+                    "parentChatId": "ada-chat", "config": { "harness": "pi" } }),
+        );
+        assert_eq!(
+            subbot(&chats).as_deref(),
+            Some("ada:worker"),
+            "a thread that names no subbot runs the bot's worker, and says so"
+        );
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "botChatKind": "thread",
+                    "parentChatId": "ada-chat", "childKind": "side",
+                    "config": { "harness": "pi" } }),
+        );
+        assert_eq!(subbot(&chats), None, "a side chat under a bot is not a thread of its subbots");
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "botChatKind": "chat",
+                    "config": { "harness": "pi" } }),
+        );
+        assert_eq!(subbot(&chats), None, "the bot's own conversation is the bot speaking");
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "parentChatId": "ada-chat",
+                    "config": { "harness": "pi" } }),
+        );
+        assert_eq!(
+            subbot(&chats).as_deref(),
+            Some("ada:worker"),
+            "a row written before the kind existed was a thread when it had a parent"
+        );
     }
 
     /// A new chat shows the agent and model it was sent with from its first

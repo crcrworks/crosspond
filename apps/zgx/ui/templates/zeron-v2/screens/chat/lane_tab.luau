@@ -17,6 +17,8 @@ local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+-- The subbot identities a thread's words are named by (issue #385).
+local subbots = require("@account/subbots")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
@@ -870,6 +872,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			lanes.watch(slot, chat, data.frozen == true, data.parent)
 		end
 	end)
+	-- (A thread's lane names the subbot it runs as, issue #385: read once as
+	-- the tab opens, so its card says the implementer or the reviewer.)
+	pcall(subbots.ensure)
 	-- The transcript as the chat page has it (screens/chat/session), its
 	-- composer docked over its foot the same way (screens/chat/dock): the
 	-- send's runway and glide, the working row and the jump-to-latest pill
@@ -952,12 +957,14 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		-- chat's own bot is the fallback only where the lane *is* a chat with a
 		-- person to talk to: a subagent's transcript is not turned into cards
 		-- of a bot that never spoke in it.
-		speaker = if tab.kind == "subagent"
-			then nil
-			else function(): T.Speaker?
-				local s = view.session:get()
-				return sessions.bot_speaker(if s then s.bot else nil)
-			end,
+		speaker = function(): T.Speaker?
+			local s = view.session:get()
+			-- (A subagent's lane is a thread's: its words are the bot's only
+			-- where the thread names no subbot — a workflow's implementer or
+			-- reviewer says itself, issue #385 — and a side chat is one of the
+			-- person's, whose bot the row names as ever.)
+			return sessions.chat_speaker(if s then s.bot else nil, if s then s.subbot else nil)
+		end,
 		speaker_of = sessions.speaker_by_id,
 		draft = view.draft,
 		offset = offset,
