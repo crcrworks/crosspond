@@ -1025,7 +1025,9 @@ do
 	}
 	-- A notice the engine writes between turns (issue #293: every row is
 	-- answerable, and a notice's quote comes from its own fields, never the
-	-- empty text it carries).
+	-- empty text it carries). A thread's result names the thread's own chat,
+	-- as `chat.rs` reads it from the result block: its row's action opens the
+	-- thread, in the sidepane.
 	ui.command {
 		id = "notice_ran",
 		title = "s2 has a notice in its transcript",
@@ -1034,7 +1036,55 @@ do
 				id = "notice1",
 				role = "notice",
 				text = "",
-				notice = { kind = "result", about = "The parser audit" },
+				notice = { kind = "result", about = "The parser audit", chat = "k1" },
+				detail = "A thread you started finished.\n\n<result thread=\"t1\" chat=\"k1\" status=\"completed\" title=\"The parser audit\">\nNo unsafe paths left.\n</result>",
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice1",
+			}
+		end,
+	}
+	-- A run of one thread's results, as `coalesce_backstage` builds it
+	-- (`chat.rs`): the first event's id, the newest event's words and time, and
+	-- every event kept in `events`. The row is the run, not one thread: it
+	-- keeps its own fold, and its words say how many came back.
+	ui.command {
+		id = "notice_ran_twice",
+		title = "s2 has a run of a thread's results in its transcript",
+		run = function()
+			local first = {
+				id = "notice-run-1",
+				role = "notice",
+				text = "",
+				notice = { kind = "result", about = "The parser audit", chat = "k1" },
+				detail = "A thread you started finished.\n\n<result thread=\"t1\" chat=\"k1\" status=\"completed\" title=\"The parser audit\">\nFirst pass clean.\n</result>",
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice-run-2",
+				at = "9:10 AM",
+			}
+			local newest = {
+				id = "notice-run-2",
+				role = "notice",
+				text = "",
+				notice = { kind = "result", about = "The parser audit", chat = "k2" },
+				detail = "A thread you started finished.\n\n<result thread=\"t2\" chat=\"k2\" status=\"completed\" title=\"The parser audit\">\nNo unsafe paths left.\n</result>",
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice-run-2",
+				at = "9:40 AM",
+			}
+			store.messages:push {
+				id = "notice-run-1",
+				role = "notice",
+				text = "",
+				notice = newest.notice,
+				detail = newest.detail,
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice-run-2",
+				at = newest.at,
+				events = { first, newest },
 			}
 		end,
 	}

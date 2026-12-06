@@ -1198,7 +1198,8 @@
       "a_bot": "A bot"
     },
     "backstage": {
-      "waiting": "Waiting for {to}'s reply"
+      "waiting": "Waiting for {to}'s reply",
+      "open_thread": "Open thread"
     },
     "task_chip": {
       "open": "Open task {title}",

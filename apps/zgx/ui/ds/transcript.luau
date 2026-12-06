@@ -309,7 +309,8 @@ export type Props = {
 	-- in). Settled ones stay: they are the transcript's record, not a running
 	-- indicator. Without it, no chips.
 	threads_of: ((turn: string) -> { ThreadChip.Chip })?,
-	-- What a chip's click opens: the thread's child chat, as the tray's and the
+	-- What a chip's click opens, and a finished thread's backstage row's action
+	-- too (its `Open thread`): the thread's child chat, as the tray's and the
 	-- sidebar's rows open one (`lanes.open`).
 	on_open_thread: ((chat: string, title: string) -> ())?,
 }
@@ -490,7 +491,7 @@ end
 -- leaves — the time and the toggle stand inside the row's own width, and the
 -- row runs the message's whole measure. Under the pointer only, and it never
 -- moves the line it answers. Issue #293.
-local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ())?): Node
+local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ())?, room: boolean?): Node
 	if on_reply == nil then
 		return row
 	end
@@ -500,7 +501,9 @@ local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ()
 		row,
 		ui.div {
 			absolute = true,
-			right = 0,
+			-- (Clear of the row's own action where it has one — a finished
+			-- thread's Open thread — so the two stand side by side.)
+			right = if room then ui.raw(96, "its Open thread, at the row's end") else 0,
 			top = 0,
 			h = 20,
 			items = "center",
@@ -3129,6 +3132,13 @@ local function Transcript(props: Props): Node
 		local open_thread = props.on_open_thread
 		local spawned = if m.role == "assistant" and m.answers ~= nil and m.answers ~= "" then m.answers else nil
 		local chips: Node? = nil
+		-- (The machinery's Reply stands clear of its own action where it has
+		-- one: a finished thread's Open thread, as a chip's does.)
+		local opens_thread = false
+		if (m.role == "notice" or m.role == "wake") and open_thread ~= nil then
+			local at = Backstage.thread_of(m)
+			opens_thread = at ~= nil
+		end
 		if spawned ~= nil and threads_of ~= nil and open_thread ~= nil then
 			-- (One row of the turn carries them: its first reply, which a reply
 			-- written later in the same turn never moves.)
@@ -3239,7 +3249,7 @@ local function Transcript(props: Props): Node
 					-- (The machinery that woke it: backstage coordination, a compact
 					-- row the reader opens for the rest — never the person's words
 					-- and never the bot speaking. Issue #57.)
-					elseif m.role == "notice" then mechanical(Backstage { m = m }, hovered, answer)
+					elseif m.role == "notice" then mechanical(Backstage { m = m, open_thread = open_thread }, hovered, answer, opens_thread)
 					elseif m.role == "automation" then AutomationCard {
 						m = m,
 						footer = function(): Node
@@ -3248,10 +3258,10 @@ local function Transcript(props: Props): Node
 					}
 					elseif m.role == "wake" then mechanical(ui.column {
 						w_full = true,
-						Backstage { m = m },
+						Backstage { m = m, open_thread = open_thread },
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
-					}, hovered, answer)
+					}, hovered, answer, opens_thread)
 					-- Mail from another bot (issue #112): the sender speaking, in
 					-- their own card — never the person's bubble, and not a
 					-- backstage row to open. The header names them (issue #55);
