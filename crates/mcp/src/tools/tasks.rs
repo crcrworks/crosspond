@@ -41,6 +41,10 @@ pub(super) struct StartTaskArgs {
     brief: String,
     /// `development` to walk a procedure, omitted for a plain task.
     workflow: Option<String>,
+    /// The named route the run walks (`feature`, `bug-fix`, `perf`, `why`,
+    /// `refactoring`, `swarm-race`), when the workflow declares paths (issue
+    /// #419).
+    path: Option<String>,
     /// Required with a workflow: the acceptance criteria, frozen at the start.
     criteria: Option<Vec<String>>,
     /// One of the bot's linked projects (id, unique id prefix, or its name).
@@ -103,6 +107,7 @@ impl Tools {
                     "title": title,
                     "brief": args.brief.trim(),
                     "workflow": args.workflow,
+                    "path": args.path,
                     "criteria": args.criteria,
                     "project": args.project,
                     "worktree": args.worktree,

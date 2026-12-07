@@ -1,40 +1,134 @@
-# The `development` workflow (issue #420, ADR 0071).
+# The `development` workflow (issue #420, ADR 0071; paths and outcomes #419).
 #
-# This file is the only copy of the default method's stage list and
+# This file is the only copy of the default method's stage list, routes and
 # transitions. The engine ships it, seeds it into a bot's home as
 # `workflows/development.yaml` (with `development.md` beside it), and then reads
 # the bot's copy: edit it there to change that bot's method, and the edit takes
 # effect on the next run with no release. A bot that has no copy is answered by
 # this one, and `workflow_templates` says so with `bundled: true`.
 #
-# The vocabulary is ADR 0021 / 0030 / 0060 / 0061: stages, the entry and the
-# terminal stage, counted loop edges with their limits, per-stage contracts, and
-# the transitions the engine takes itself. Validation is shape only.
+# The vocabulary is ADR 0021 / 0030 / 0060 / 0061, amended by 0073: stages, the
+# entry and the terminal stage, counted loop edges with their limits, per-stage
+# contracts, named `paths` a run may take, named `outcomes` a judged stage may be
+# given, and the transitions the engine takes itself. Validation is shape only:
+# names over the ledger's own facts, never a predicate.
 
 title: Development
 entry: implement
 terminal: done
-stages: [implement, review, fix, merge-proposal, done]
+stages:
+  # The default route, and every other route's stages: one file, so a method is
+  # a path a run takes rather than a workflow a bot picks before it knows the
+  # work (issue #419).
+  - implement
+  - review
+  - fix
+  - merge-proposal
+  - done
+  # `bug-fix`: reproduce it, name the cause, or say there is none.
+  - reproduce
+  - root-cause
+  # `perf`: a baseline, an attempt, a measurement that may end the run.
+  - baseline
+  - change
+  - measure
+  # `why`: evidence, a chain of why, a cause, a decision not to change.
+  - observe
+  - interrogate
+  - cause
+  - decide
+  # `refactoring`: characterize when the code has no coverage, then restructure.
+  - characterize
+  - restructure
+  # `swarm-race`: independent attempts, synthesized before review.
+  - attempt
+  - synthesize
 
 # Who says done (ADR 0068): `auto` takes the reviewer's verdict on the last
 # judged stage (`merge-proposal`); a method that wants the person's own word
 # declares `confirm`.
 mergeMode: auto
 
+# The named routes (issue #419). A run freezes the path it started on beside its
+# criteria; a stage outside that path is not entered, not offered by
+# `next_stages` and not recorded in history. The routes are names over the
+# stages and transitions above — not a graph of their own — and naming none walks
+# the template's own entry and every stage (what `development` always did).
+#
+# A stage two routes share has one contract, so its routes all have to land
+# inside both paths. `root-cause` is `bug-fix`'s and `cause` is `why`'s: the two
+# methods certify the same kind of evidence but route it differently (a defect
+# goes to `fix`; a confirmed cause goes to the decision), and a stage cannot have
+# one contract per path.
+paths:
+  - name: feature
+    entry: implement
+    stages: [implement, review, fix, merge-proposal, done]
+  - name: bug-fix
+    entry: reproduce
+    stages: [reproduce, root-cause, fix, review, merge-proposal, done]
+  - name: perf
+    entry: baseline
+    # `review` and `fix` are in the route for the proposal's own rounds: the
+    # measurement decides whether a change is proposed at all, and a proposal
+    # sent back walks the same fix/review loop every other route does.
+    stages: [baseline, change, measure, review, fix, merge-proposal, done]
+  - name: why
+    entry: observe
+    stages: [observe, interrogate, cause, decide, done]
+  - name: refactoring
+    entry: characterize
+    stages: [characterize, restructure, review, fix, merge-proposal, done]
+  - name: swarm-race
+    entry: attempt
+    stages: [attempt, synthesize, review, fix, merge-proposal, done]
+
 loops:
-  # One round of the procedure. `review-fix` is the only capped edge: three
-  # rounds, then the stage waits for the person (ADR 0023).
+  # The default route's rounds: `review-fix` is the one capped edge (ADR 0023).
   - edge: implement-review
   - edge: review-fix
     limit: 3
   - edge: fix-review
   - edge: review-merge
   - edge: merge-done
+  # `bug-fix`
+  - edge: reproduce-root-cause
+  - edge: root-cause-fix
+  - edge: root-cause-done
+  - edge: root-cause-reproduce
+    limit: 2
+  # `perf`
+  - edge: baseline-change
+  - edge: change-measure
+  - edge: measure-change
+    limit: 3
+  - edge: measure-merge
+  - edge: measure-done
+  # `why`
+  - edge: observe-interrogate
+  - edge: interrogate-cause
+  - edge: cause-decide
+  - edge: cause-done
+  - edge: cause-interrogate
+    limit: 2
+  - edge: decide-done
+  - edge: decide-cause
+    limit: 2
+  # `refactoring`
+  - edge: characterize-restructure
+  - edge: restructure-review
+  # `swarm-race`
+  - edge: attempt-synthesize
+  - edge: synthesize-review
 
 # The deliverables are the handover between stages; the judgement is where the
 # work is certified rather than done. A contract names the *role* that runs its
 # stage, never a subbot (ADR 0046) — the same template runs under whatever
 # binding each bot has.
+#
+# A stage that lists `outcomes` is judged with one of those names instead of the
+# bare `advance`/`loopBack`: each name is routed by an `on: outcome` transition,
+# and a name the stage does not declare is refused with nothing moved.
 contracts:
   - stage: implement
     role: implementer
@@ -43,7 +137,7 @@ contracts:
     # Independent attempts at the same change, joined before it is handed over
     # as one report.
     fanout: true
-    # The task is filed as an issue when the run starts (`publish-issue` on the
+    # The task is filed as an issue when the run starts (`publish-issue` on an
     # entry stage), and the work is pushed as a pull request when this stage is
     # left (issue #362), so the move into review happens on a published branch
     # with `Closes #<issue>` in its body.
@@ -88,12 +182,104 @@ contracts:
     judged: false
     fanout: false
 
+  # `bug-fix`: the reproduction is the evidence, and the root cause is judged
+  # with the two outcomes that decide whether the run goes on to a fix at all
+  # (issue #248's no-change, generalized by #419).
+  - stage: reproduce
+    role: implementer
+    produces: [repro-report]
+    publishes: [publish-issue]
+
+  - stage: root-cause
+    role: implementer
+    produces: [root-cause-report]
+    judged: true
+    fanout: true
+    # `defect`: the cause is named and a fix is the work. `no-change`: nothing
+    # is broken, and the run ends with the report as its conclusion. `escalate`
+    # is the person's word, a wait rather than a move.
+    outcomes: [defect, no-change, escalate]
+
+  # `perf`: the measurement is judged, and the budget being already met ends the
+  # run with the measurement rather than a change nobody needed.
+  - stage: baseline
+    role: implementer
+    produces: [baseline-report]
+    publishes: [publish-issue]
+
+  - stage: change
+    role: implementer
+    produces: [change-report]
+    fanout: true
+
+  - stage: measure
+    role: implementer
+    produces: [measurement-report]
+    judged: true
+    # `improved`: the number moved and the change is proposed. `budget-met`: the
+    # number was already inside the budget, so the measurement is the result and
+    # there is nothing to merge. `needs-more-work`: another round.
+    outcomes: [improved, budget-met, needs-more-work, escalate]
+    publishes: [publish-pr]
+
+  # `why`: an investigation that may conclude "no change" (issue #248).
+  - stage: observe
+    role: implementer
+    produces: [evidence-report]
+    publishes: [publish-issue]
+
+  - stage: interrogate
+    role: implementer
+    produces: [why-chain]
+    fanout: true
+
+  - stage: cause
+    role: implementer
+    produces: [cause-report]
+    judged: true
+    fanout: true
+    outcomes: [confirmed, no-change, escalate]
+
+  - stage: decide
+    role: reviewer
+    produces: [decision-report]
+    judged: true
+    outcomes: [conclusion, needs-more-evidence, escalate]
+
+  # `refactoring`: characterization is the stage a run with coverage skips only
+  # by not naming it — a stage is in a path or it is not.
+  - stage: characterize
+    role: implementer
+    produces: [characterization-report]
+    publishes: [publish-issue]
+
+  - stage: restructure
+    role: implementer
+    produces: [refactor-report]
+    fanout: true
+    publishes: [publish-pr]
+
+  # `swarm-race`: independent attempts joined into one synthesis.
+  - stage: attempt
+    role: implementer
+    produces: [attempt-report]
+    fanout: true
+    publishes: [publish-issue]
+
+  - stage: synthesize
+    role: implementer
+    produces: [synthesis-report]
+    publishes: [publish-pr]
+
 # Where the engine walks the run itself (issue #301): each transition declares
 # the trigger that fires it, so the happy path costs the run's chat no turn.
 # `deliverables` is the handover, `advance` and `loopBack` are the judgment's
-# two answers. A move a declared transition cannot make — a capped loop, a
-# `confirm` merge without the person's verdict — wakes the run's chat.
+# two words, and `outcome` takes one of a stage's declared names (issue #419).
+# A move a declared transition cannot make — a capped loop, a `confirm` merge
+# without the person's verdict, a destination the run's path excludes — wakes
+# the run's chat.
 transitions:
+  # The default route.
   - from: implement
     on: deliverables
     to: review
@@ -118,3 +304,110 @@ transitions:
     on: loopBack
     to: fix
     edge: review-fix
+
+  # `bug-fix`
+  - from: reproduce
+    on: deliverables
+    to: root-cause
+    edge: reproduce-root-cause
+  - from: root-cause
+    on: outcome
+    outcome: defect
+    to: fix
+    edge: root-cause-fix
+  - from: root-cause
+    on: outcome
+    outcome: no-change
+    to: done
+    edge: root-cause-done
+  - from: root-cause
+    on: loopBack
+    to: reproduce
+    edge: root-cause-reproduce
+
+  # `perf`
+  - from: baseline
+    on: deliverables
+    to: change
+    edge: baseline-change
+  - from: change
+    on: deliverables
+    to: measure
+    edge: change-measure
+  - from: measure
+    on: outcome
+    outcome: improved
+    to: merge-proposal
+    edge: measure-merge
+  - from: measure
+    on: outcome
+    outcome: budget-met
+    to: done
+    edge: measure-done
+  - from: measure
+    on: outcome
+    outcome: needs-more-work
+    to: change
+    edge: measure-change
+  - from: measure
+    on: loopBack
+    to: change
+    edge: measure-change
+
+  # `why`
+  - from: observe
+    on: deliverables
+    to: interrogate
+    edge: observe-interrogate
+  - from: interrogate
+    on: deliverables
+    to: cause
+    edge: interrogate-cause
+  - from: cause
+    on: outcome
+    outcome: confirmed
+    to: decide
+    edge: cause-decide
+  - from: cause
+    on: outcome
+    outcome: no-change
+    to: done
+    edge: cause-done
+  - from: cause
+    on: loopBack
+    to: interrogate
+    edge: cause-interrogate
+  - from: decide
+    on: outcome
+    outcome: conclusion
+    to: done
+    edge: decide-done
+  - from: decide
+    on: outcome
+    outcome: needs-more-evidence
+    to: cause
+    edge: decide-cause
+  - from: decide
+    on: loopBack
+    to: cause
+    edge: decide-cause
+
+  # `refactoring`
+  - from: characterize
+    on: deliverables
+    to: restructure
+    edge: characterize-restructure
+  - from: restructure
+    on: deliverables
+    to: review
+    edge: restructure-review
+
+  # `swarm-race`
+  - from: attempt
+    on: deliverables
+    to: synthesize
+    edge: attempt-synthesize
+  - from: synthesize
+    on: deliverables
+    to: review
+    edge: synthesize-review

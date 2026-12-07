@@ -90,6 +90,9 @@ pub struct NewTask {
     pub title: String,
     /// The bundled workflow attached (`development`), or none: a plain task.
     pub workflow: Option<String>,
+    /// The named route the run walks (issue #419), when the task named one:
+    /// refused by name at `prepare` when the template does not declare it.
+    pub path: Option<String>,
     /// The acceptance criteria, required with a workflow and frozen with it.
     pub criteria: Vec<String>,
     /// The threads it starts with (usually one, already written down by the
@@ -578,6 +581,9 @@ pub struct Prepared {
     pub title: String,
     /// The workflow's canonical id (`development`, or a file stem).
     pub workflow: Option<String>,
+    /// The named route's canonical spelling (issue #419), when the task named
+    /// one the template declares.
+    pub path: Option<String>,
     /// The template itself, frozen into the run when the task starts one: the
     /// copy is taken once, here, so the thread and the run agree (issue #145).
     pub template: Option<WorkflowTemplate>,
@@ -613,6 +619,46 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
             }
             None => (None, None),
         };
+    // The named route (issue #419): a path the template does not declare, or one
+    // named without a workflow, is refused by name before any work exists.
+    let path = match new
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        Some(named) => {
+            let Some(template) = template.as_ref() else {
+                return Err(format!(
+                    "`{named}` is a path of a workflow and this task names none: name the \
+                     workflow it belongs to, or start it without a path"
+                ));
+            };
+            let declared = template.path_names();
+            Some(
+                template
+                    .path_name(named)
+                    .ok_or_else(|| {
+                        if declared.is_empty() {
+                            format!(
+                                "`{named}` is not a path of the {} workflow: it declares none, so \
+                                 a task walks its stages ({})",
+                                template.id,
+                                template.stages.join(", ")
+                            )
+                        } else {
+                            format!(
+                                "`{named}` is not a path of the {} workflow: it declares {}",
+                                template.id,
+                                declared.join(", ")
+                            )
+                        }
+                    })?
+                    .to_string(),
+            )
+        }
+        None => None,
+    };
     let criteria = clean_criteria(&new.criteria);
     if workflow.is_some() && criteria.is_empty() {
         return Err(
@@ -624,6 +670,7 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
     Ok(Prepared {
         title,
         workflow,
+        path,
         template,
         criteria,
     })
@@ -725,6 +772,7 @@ mod tests {
             parent_turn_id: Some("turn-1".into()),
             title: title.into(),
             workflow: None,
+            path: None,
             criteria: vec![],
             threads: vec![thread("child-1")],
             workflow_run_id: None,
@@ -1050,6 +1098,7 @@ stages:
                     chat_id: Some(format!("child-{minted}")),
                     cwd: None,
                     workflow: "short".into(),
+                    path: None,
                     template: templates.get("short").map(|entry| entry.template.clone()),
                     criteria: vec!["tests pass".into()],
                     note: None,

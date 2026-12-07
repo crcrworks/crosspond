@@ -986,19 +986,24 @@ person.
   unfinished run — a second start is refused by name — and a restart reopens the
   ledger as it was.
 - **The template is data, and a bot can write its own.** The types are
-  `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, StageContract}`:
-  `id, title, entry, terminal, stages, mergeMode, loops, contracts`, where a
-  loop is `edge, limit?` and a contract is `stage, role?, produces, judged,
-  fanout, publishes` (`role` is ADR 0046 §5's role — never a subbot — and absent
-  when a workflow names none; `publishes` is the forge steps the engine takes at
-  that stage's gate — ADR 0061, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
+  `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, WorkflowPath,
+  StageContract}`:
+  `id, title, entry, terminal, stages, mergeMode, loops, paths, contracts`, where a
+  loop is `edge, limit?`, a path is `name, entry, stages` (a named route a run
+  freezes at start — ADR 0073, issue #419) and a contract is `stage, role?,
+  produces, judged, fanout, outcomes, publishes` (`role` is ADR 0046 §5's role —
+  never a subbot — and absent when a workflow names none; `outcomes` are the
+  named words a judged stage's verdict may use, each routed by an `on: outcome`
+  transition; `publishes` is the forge steps the engine takes at that stage's
+  gate — ADR 0061, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
   `auto` (the default) takes the reviewer's verdict on the last judged stage,
   `confirm` refuses the move into the terminal stage until the person's own
-  verdict is on the run. The bundled `development` is built in code
-  (`crates/engine/src/workflows.rs`) and is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
-  terminal `done`, with the five counted edges — `implement-review`,
-  `review-fix` (capped at 3, and `advance` refuses the fourth crossing — ADR
-  0023), `fix-review`, `review-merge`, `merge-done`. A bot's own templates are
+  verdict is on the run. The default `development` is a
+  shipped file (`crates/engine/workflows/development.yaml`, seeded into a bot's
+  home — ADR 0072) and carries the five methods as named paths — `feature`
+  (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
+  `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
+  set (ADR 0073). A bot's own templates are
   `<home>/workflows/<id>.yaml`, parsed into the same type, with the procedure as
   a sibling markdown (`<id>.md`, or the file's `skill:`); `TemplateLibrary`
   offers the bundled one plus every file that loads, keeps the rest with their
@@ -1183,9 +1188,11 @@ person.
   draws all of it from the ledger rather than deciding from prose; a verdict the
   person wrote is drawn as theirs, never as the reviewer's certification.
 - **The engine takes the declared transition** (ADR 0060, issue #301). The
-  template declares `transitions: [{from, on, to, edge?}]` with three triggers —
-  `deliverables` (the stage handed over everything its contract produces),
-  `advance` (its judgment passed) and `loopBack` — and the engine executes the
+  template declares `transitions: [{from, on, outcome?, to, edge?}]` with four
+  triggers — `deliverables` (the stage handed over everything its contract
+  produces), `advance` (its judgment passed), `loopBack`, and `outcome` (the
+  verdict named one of the stage's declared outcomes — issue #419) — and the
+  engine executes the
   one a write fires: `workflow_artifact`, `workflow_verdict` and a fan-out join
   each record their row and then step the run, so the bot's context holds the
   work and not the walk. A judged stage whose evidence is complete gets its

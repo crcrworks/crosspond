@@ -544,9 +544,9 @@ pub mod methods {
     /// closed. A closed row is not closed twice (the record of how it ended is
     /// not rewritten).
     pub const CLOSE_COMMITMENT: &str = "CloseCommitment";
-    /// `StartWorkflow {task?, chatId?, workflow?, criteria?, note?}` → the run:
-    /// open the thin machine layer under a skill-driven procedure (issue #46,
-    /// ADR 0021).
+    /// `StartWorkflow {task?, chatId?, workflow?, path?, criteria?, note?}` →
+    /// the run: open the thin machine layer under a skill-driven procedure
+    /// (issue #46, ADR 0021).
     ///
     /// The run is written at the workflow's entry stage, and the acceptance
     /// criteria it was given are **frozen** with it — a later
@@ -554,10 +554,12 @@ pub mod methods {
     /// before the work started. `workflow` is a template id the bot offers —
     /// the bundled `development`, or its own `<home>/workflows/<id>.yaml` — and
     /// the template is copied into the run, so editing the file afterwards does
-    /// not change a run in flight (ADR 0030). There is still no transition
-    /// graph: the bot follows the procedure's markdown and records each move,
-    /// and the ledger keeps the position, the loop counts and the criteria. A
-    /// task has one unfinished run; starting a second is refused by name.
+    /// not change a run in flight (ADR 0030). `path` names a route the template
+    /// declares (`feature`, `bug-fix`, …): the run starts where that route
+    /// starts, freezes the name with the criteria, and never enters a stage the
+    /// route excludes (ADR 0073) — a name the template does not declare is
+    /// refused by name. A task has one unfinished run; starting a second is
+    /// refused by name.
     ///
     /// An agent may start a run only for the chat it is running in: the engine
     /// replaces `chatId` with that chat and derives the task id from it unless
@@ -626,15 +628,20 @@ pub mod methods {
     /// while a declared deliverable is missing, on a stage that declares no
     /// judgment, and while this stage already has an unspent verdict.
     pub const START_WORKFLOW_REVIEW: &str = "StartWorkflowReview";
-    /// `RecordWorkflowVerdict {verdict, reason, inputs?, run? | task?, judge?}`
-    /// → the run: record a judgment of the stage the run is in (issue #87).
+    /// `RecordWorkflowVerdict {verdict, outcome?, reason, inputs?, scores?,
+    /// run? | task?, judge?}` → the run: record a judgment of the stage the run
+    /// is in (issue #87).
     ///
     /// The verdict is `advance`, `loopBack` or `escalate`, with the reason and
     /// the artifact names it rested on; the ledger keeps it with the thread and
-    /// subbot that produced it. A verdict from any chat but the run's recorded
-    /// review thread is refused by name — separation is identity, not
-    /// instruction text — and one is spent by the move it allowed. `escalate` is a durable outcome: the
-    /// run does not move on it, and the person decides.
+    /// subbot that produced it. A judged stage that declares `outcomes` (issue
+    /// #419) also takes `outcome`, one of its declared names, and the template
+    /// routes it to its own next stage — a name the stage does not declare is
+    /// refused by name with nothing moved or counted. A verdict from any chat
+    /// but the run's recorded review thread is refused by name — separation is
+    /// identity, not instruction text — and one is spent by the move it allowed.
+    /// `escalate` is a durable outcome: the run does not move on it, and the
+    /// person decides.
     pub const RECORD_WORKFLOW_VERDICT: &str = "RecordWorkflowVerdict";
     /// `StartWorkflowFanOut {run? | task?, children, join?, quorum?}` →
     /// `{fanout, run}`: build independent child executions of the stage the run
@@ -2049,10 +2056,7 @@ mod tests {
         // default is an agent's to write — the bound exists to be somebody
         // else's judgement. Both are the device's file/row, written where the
         // engine that enforces them runs.
-        for method in [
-            methods::SET_BOT_THREAD_LIMITS,
-            methods::SET_THREAD_LIMITS,
-        ] {
+        for method in [methods::SET_BOT_THREAD_LIMITS, methods::SET_THREAD_LIMITS] {
             assert!(!agent_allowed(method), "{method}");
         }
         assert!(!local_only(methods::SET_THREAD_LIMITS));

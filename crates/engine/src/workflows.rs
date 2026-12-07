@@ -99,8 +99,8 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
 pub use zeron_proto::workflow::{
-    MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop, WorkflowTemplate,
-    WorkflowTransition,
+    MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop, WorkflowPath,
+    WorkflowTemplate, WorkflowTransition,
 };
 
 /// The shipped `development` procedure, as data: the bot reads it with the
@@ -346,6 +346,8 @@ struct RawTemplate {
     /// Anything else is a load error rather than a silently changed run.
     merge_mode: Option<MergeMode>,
     loops: Vec<RawLoop>,
+    /// The named routes a run may take (issue #419).
+    paths: Vec<RawPath>,
     contracts: Vec<RawContract>,
     transitions: Vec<RawTransition>,
     skill: Option<String>,
@@ -369,8 +371,22 @@ struct RawLoop {
 struct RawTransition {
     from: String,
     on: String,
+    /// The declared outcome this transition routes (issue #419), on `on:
+    /// outcome`.
+    outcome: Option<String>,
     to: String,
     edge: Option<String>,
+}
+
+/// One named path as the file spells it (issue #419): `name`, where it starts,
+/// and the stages it may occupy. Closed vocabulary: a name and a stage list,
+/// never a condition.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct RawPath {
+    name: String,
+    entry: String,
+    stages: Vec<String>,
 }
 
 /// One stage contract as the file spells it, for the same reason.
@@ -384,6 +400,9 @@ struct RawContract {
     produces: Vec<String>,
     judged: bool,
     fanout: bool,
+    /// The named outcomes this stage's judgment may name (issue #419).
+    #[serde(default)]
+    outcomes: Vec<String>,
     /// The forge steps the engine takes when this stage is left (issue #292),
     /// spelled as the ledger names them (`publish-pr`, `post-review`). A step
     /// this engine does not know is a load error rather than a stage that
@@ -721,11 +740,29 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                         .collect(),
                     judged: contract.judged,
                     fanout: contract.fanout,
+                    outcomes: contract
+                        .outcomes
+                        .iter()
+                        .map(|outcome| outcome.trim().to_string())
+                        .collect(),
                     publishes,
                 });
             }
             contracts
         },
+        paths: raw
+            .paths
+            .into_iter()
+            .map(|path| WorkflowPath {
+                name: path.name.trim().to_string(),
+                entry: path.entry.trim().to_string(),
+                stages: path
+                    .stages
+                    .iter()
+                    .map(|stage| stage.trim().to_string())
+                    .collect(),
+            })
+            .collect(),
         transitions: raw
             .transitions
             .into_iter()
@@ -734,7 +771,8 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                 let on = TransitionOn::parse(&step.on).ok_or_else(|| {
                     format!(
                         "`{id}` declares transition {} with `on: {}`: use `deliverables` (the \
-                         stage's deliverables are in), `advance` or `loopBack` (the verdict)",
+                         stage's deliverables are in), `advance` or `loopBack` (the verdict), or \
+                         `outcome` with an `outcome:` name the stage declares",
                         index + 1,
                         step.on.trim()
                     )
@@ -742,6 +780,12 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                 Ok(WorkflowTransition {
                     from: step.from.trim().to_string(),
                     on,
+                    outcome: step
+                        .outcome
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|outcome| !outcome.is_empty())
+                        .map(str::to_string),
                     to: step.to.trim().to_string(),
                     edge: step
                         .edge
@@ -837,10 +881,70 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
             ));
         }
     }
+    // The named routes (issue #419): a path names a start and a stage set, and
+    // both have to be stages the template declares. A path that names a stage
+    // the template does not have is a load error, so a run started on it lands
+    // nowhere rather than on a stage no contract describes.
+    for (index, path) in template.paths.iter().enumerate() {
+        if path.name.is_empty() {
+            return Err(format!("`{id}` declares a path with no name"));
+        }
+        if template.paths[..index]
+            .iter()
+            .any(|other| other.name.eq_ignore_ascii_case(&path.name))
+        {
+            return Err(format!(
+                "`{id}` declares path `{}` twice: a run starting on one has one route",
+                path.name
+            ));
+        }
+        if path.entry.is_empty() {
+            return Err(format!(
+                "`{id}` declares path `{}` with no `entry`: where a run on it starts",
+                path.name
+            ));
+        }
+        if !template.knows(&path.entry) {
+            return Err(format!(
+                "`{id}` starts path `{}` at `{}` and does not declare that stage: its stages \
+                 are {}",
+                path.name,
+                path.entry,
+                template.stages.join(", ")
+            ));
+        }
+        if path.stages.is_empty() {
+            return Err(format!(
+                "`{id}` declares path `{}` with no stages: the set a run on it may occupy",
+                path.name
+            ));
+        }
+        if !template.path_includes(Some(&path.name), &path.entry) {
+            return Err(format!(
+                "`{id}` starts path `{}` at `{}` and leaves that stage out of the path: its \
+                 stages are {}",
+                path.name,
+                path.entry,
+                path.stages.join(", ")
+            ));
+        }
+        for stage in &path.stages {
+            if !template.knows(stage) {
+                return Err(format!(
+                    "`{id}` names `{stage}` in path `{}` and does not declare that stage: its \
+                     stages are {}",
+                    path.name,
+                    template.stages.join(", ")
+                ));
+            }
+        }
+    }
     // Transitions the engine takes itself (issue #301): every one has to name
     // stages the template declares and an edge it counts, and a stage may
     // declare one transition per trigger — two would be a machine with two next
     // steps and no rule to pick one, which is a graph this layer does not walk.
+    // The one trigger with more than one route is `outcome` (issue #419): it
+    // routes *names*, and each name is its own transition.
     for (index, step) in template.transitions.iter().enumerate() {
         if !template.knows(&step.from) {
             return Err(format!(
@@ -865,10 +969,62 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 step.from
             ));
         }
-        if template.transitions[..index]
-            .iter()
-            .any(|other| other.on == step.on && other.from.eq_ignore_ascii_case(&step.from))
-        {
+        // An `outcome` transition routes a declared name (issue #419): a name
+        // the stage does not declare is a step nothing ever fires, and a name
+        // on any other trigger means nothing at all.
+        if step.on == TransitionOn::Outcome {
+            let Some(outcome) = step.outcome.as_deref() else {
+                return Err(format!(
+                    "`{id}` declares an `outcome` transition out of `{}` with no `outcome:` \
+                     name: the route names the declared outcome it takes",
+                    step.from
+                ));
+            };
+            if !template
+                .outcomes(&step.from)
+                .iter()
+                .any(|declared| declared.eq_ignore_ascii_case(outcome))
+            {
+                let declared = template.outcomes(&step.from);
+                return Err(if declared.is_empty() {
+                    format!(
+                        "`{id}` routes `outcome: {outcome}` out of `{}`, which declares no \
+                         `outcomes`: name the words its judgment may use in its contract, or \
+                         route `advance`/`loopBack`",
+                        step.from
+                    )
+                } else {
+                    format!(
+                        "`{id}` routes `outcome: {outcome}` out of `{}`, which does not declare \
+                         it: its outcomes are {}",
+                        step.from,
+                        declared.join(", ")
+                    )
+                });
+            }
+            if template.transitions[..index]
+                .iter()
+                .any(|other| other.routes(&step.from, outcome))
+            {
+                return Err(format!(
+                    "`{id}` declares `outcome: {outcome}` twice out of `{}`: a name has one \
+                     next stage",
+                    step.from
+                ));
+            }
+        } else if step.outcome.is_some() {
+            return Err(format!(
+                "`{id}` declares `outcome:` on a `{}` transition out of `{}`: only `on: \
+                 outcome` routes a named outcome",
+                step.on.as_str(),
+                step.from
+            ));
+        }
+        if template.transitions[..index].iter().any(|other| {
+            other.on == step.on
+                && other.from.eq_ignore_ascii_case(&step.from)
+                && step.on != TransitionOn::Outcome
+        }) {
             return Err(format!(
                 "`{id}` declares two `{}` transitions out of `{}`: a trigger has one next stage",
                 step.on.as_str(),
@@ -924,21 +1080,55 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 ));
             }
         }
+        // The named outcomes (issue #419): a name has to be a word, and each one
+        // once — the same rule a deliverable's name follows. An unjudged stage
+        // that declares outcomes is a contract nothing reads, so it is refused
+        // here rather than left as a declaration no judgment ever names.
+        for (position, outcome) in contract.outcomes.iter().enumerate() {
+            if outcome.is_empty() {
+                return Err(format!(
+                    "`{id}` declares an unnamed outcome on `{}`",
+                    contract.stage
+                ));
+            }
+            if contract.outcomes[..position]
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(outcome))
+            {
+                return Err(format!(
+                    "`{id}` declares outcome `{outcome}` twice on stage `{}`",
+                    contract.stage
+                ));
+            }
+        }
+        if !contract.outcomes.is_empty() && !contract.judged {
+            return Err(format!(
+                "`{id}` declares `outcomes` on `{}`, which declares no judgment: an outcome is \
+                 a named verdict, so the stage that lists them is judged",
+                contract.stage
+            ));
+        }
         // `publish-issue` files the task, which is a thing a run has once
         // (issue #362): declared on a stage after the entry stage it would run
         // when the work is already under way, and a second issue beside the
         // first is the duplicate the step exists to prevent. The entry stage is
-        // where `StartWorkflow` runs it.
+        // where `StartWorkflow` runs it — the template's own, or a path's, since
+        // a run started on a path begins wherever that path begins (issue #419).
+        let is_a_start = contract.stage.eq_ignore_ascii_case(template.entry.trim())
+            || template
+                .paths
+                .iter()
+                .any(|path| contract.stage.eq_ignore_ascii_case(path.entry.trim()));
         if contract
             .publishes
             .iter()
             .any(|declared| declared.step == PublishStep::Issue)
-            && !contract.stage.eq_ignore_ascii_case(template.entry.trim())
+            && !is_a_start
         {
             return Err(format!(
-                "`{id}` publishes `publish-issue` on `{}`, and that is not its entry stage \
+                "`{id}` publishes `publish-issue` on `{}`, and that is not an entry stage \
                  (`{}`): the issue is filed when the run starts, so the step belongs on the \
-                 stage the run is started in",
+                 stage a run is started in",
                 contract.stage,
                 template.entry.trim()
             ));
@@ -985,6 +1175,32 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
              nothing",
             contract.stage
         ));
+    }
+    // A declared outcome must have a route (issue #419): a word a judgment may
+    // name with no transition to take it is a verdict the run would sit on. The
+    // exception is `escalate` — the person's word — which is a durable wait
+    // rather than a move, and is what a stage names when an outcome is not its
+    // to decide.
+    for contract in &template.contracts {
+        if !contract.judged {
+            continue;
+        }
+        for outcome in &contract.outcomes {
+            let escalates = outcome.eq_ignore_ascii_case(Verdict::Escalate.as_str())
+                || outcome.eq_ignore_ascii_case("escalate");
+            let routed = template
+                .transitions
+                .iter()
+                .any(|step| step.routes(&contract.stage, outcome));
+            if !routed && !escalates {
+                return Err(format!(
+                    "`{id}` declares outcome `{outcome}` on `{}` and has no transition routing \
+                     it: give it `on: outcome` with `outcome: {outcome}` and its `to`, or name \
+                     `escalate` among the outcomes when that word is the person's to decide",
+                    contract.stage
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1041,6 +1257,12 @@ pub struct NewRun {
     /// of the chat row.
     pub cwd: Option<String>,
     pub workflow: String,
+    /// The named route the run walks (issue #419): `feature`, `bug-fix`,
+    /// `perf`, `why`, `swarm-race`. The engine refuses a name the template does
+    /// not declare, and starts the run at the path's entry with the path frozen
+    /// beside the criteria. `None` is the template's own default route, which is
+    /// what every run did before paths existed.
+    pub path: Option<String>,
     /// The template the caller resolved for this bot (`TemplateLibrary`), when
     /// it resolved one: it is frozen into the run as it stood at birth (issue
     /// #145). `None` takes the bundled `<workflow>`.
@@ -1243,6 +1465,10 @@ impl WorkflowStore {
     /// is **copied into the run** (issue #145): editing the file afterwards does
     /// not change a run in flight, because every later write validates against
     /// the copy this run froze.
+    ///
+    /// A run started on a named **path** (issue #419) begins where that path
+    /// begins and freezes the name beside the criteria; a name the template does
+    /// not declare is refused by name, with nothing written.
     pub fn start(&self, new: NewRun, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
         let workflow = new.workflow.trim();
         let template = match new.template {
@@ -1267,6 +1493,38 @@ impl WorkflowStore {
         if task_id.is_empty() {
             return Err("a workflow run needs a task: which task it is walking".into());
         }
+        let mut path = new
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string);
+        if let Some(named) = path.as_deref() {
+            let declared = template.path_names();
+            let Some(canonical) = template.path_name(named) else {
+                return Err(if declared.is_empty() {
+                    format!(
+                        "`{named}` is not a path of the {} workflow: it declares none, so a run \
+                         walks its stages ({})",
+                        template.id,
+                        template.stages.join(", ")
+                    )
+                } else {
+                    format!(
+                        "`{named}` is not a path of the {} workflow: it declares {}",
+                        template.id,
+                        declared.join(", ")
+                    )
+                });
+            };
+            // Canonical spelling, so `Bug-Fix` and `bug-fix` are one frozen
+            // name rather than two rows a later read cannot tell apart.
+            path = Some(canonical.to_string());
+        }
+        let entry = template
+            .entry_of(path.as_deref())
+            .unwrap_or(&template.entry)
+            .to_string();
         let criteria = clean_criteria(&new.criteria);
         let note = clean_note(new.note);
         let cwd = new
@@ -1300,14 +1558,14 @@ impl WorkflowStore {
             // The thread the entry stage runs in, recorded by role (ADR 0046
             // §7, issue #240): a run's chat is its implementer's, and the
             // reviewer's thread is recorded when the review is asked for.
-            let threads: Vec<WorkflowThread> = match (&chat_id, template.role_of(&template.entry)) {
+            let threads: Vec<WorkflowThread> = match (&chat_id, template.role_of(&entry)) {
                 (Some(chat), Some(role)) => vec![WorkflowThread {
                     role: role.to_string(),
                     chat_id: chat.clone(),
                     subbot_id: None,
                     started_at: now,
                     sent_at: Some(now),
-                    briefed_stage: Some(template.entry.clone()),
+                    briefed_stage: Some(entry.clone()),
                     briefed_visit: Some(1),
                 }],
                 _ => Vec::new(),
@@ -1318,14 +1576,15 @@ impl WorkflowStore {
                 chat_id,
                 cwd,
                 workflow: template.id.clone(),
+                path: path.clone(),
                 template: Some(template.clone()),
-                stage: template.entry.clone(),
+                stage: entry.clone(),
                 criteria_frozen_at: (!criteria.is_empty()).then_some(now),
                 criteria,
                 loops: Default::default(),
                 history: vec![WorkflowStep {
                     from: None,
-                    to: template.entry.to_string(),
+                    to: entry,
                     edge: None,
                     note,
                     verdict: None,
@@ -1535,6 +1794,7 @@ impl WorkflowStore {
         &self,
         id: &str,
         verdict: Verdict,
+        outcome: Option<&str>,
         reason: &str,
         inputs: &[String],
         scores: &[WorkflowScore],
@@ -1631,6 +1891,57 @@ impl WorkflowStore {
                     }
                 ));
             }
+            // The word a stage's judgment may use (issue #419): a stage that
+            // declares `outcomes` is judged with one of them, and a word it does
+            // not declare is refused by name here — nothing is moved or counted,
+            // and the refusal lists the names it may use.
+            let outcome = outcome
+                .as_deref()
+                .map(str::trim)
+                .filter(|outcome| !outcome.is_empty())
+                .map(str::to_string);
+            let mut outcome = outcome;
+            let declared_outcomes = template.outcomes(&run.stage);
+            if declared_outcomes.is_empty() {
+                // A stage that declares no outcomes is judged with the three
+                // words it always had: a name is not among them, and is refused
+                // rather than stored as a word nothing routes (issue #419).
+                if let Some(word) = outcome.as_deref() {
+                    return Err(format!(
+                        "`{word}` is not an outcome of stage `{}`: it declares none, and is \
+                         judged with `advance`, `loopBack` or `escalate` — a named outcome is a \
+                         word the stage lists, and nothing was moved or counted",
+                        run.stage
+                    ));
+                }
+            }
+            if !declared_outcomes.is_empty() {
+                let Some(word) = outcome.as_deref() else {
+                    return Err(format!(
+                        "stage `{}` declares the outcomes {}: a verdict on it names one of them \
+                         (`outcome`), because the stage routes each name to its own next step",
+                        run.stage,
+                        declared_outcomes.join(", ")
+                    ));
+                };
+                if !declared_outcomes
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(word))
+                {
+                    return Err(format!(
+                        "`{word}` is not an outcome of stage `{}`: it declares {} — a word the \
+                         stage does not declare routes nowhere, and nothing was moved or counted",
+                        run.stage,
+                        declared_outcomes.join(", ")
+                    ));
+                }
+                // The word stands as the template spells it, so a caller's
+                // `No-Change` is the declared `no-change`.
+                outcome = declared_outcomes
+                    .iter()
+                    .find(|known| known.eq_ignore_ascii_case(word))
+                    .cloned();
+            }
             // Identity, not a claim (ADR 0046 §8): a verdict from an agent
             // counts only from the reviewer thread this run recorded. The work
             // chat is refused by name — it is the one context that cannot
@@ -1715,6 +2026,7 @@ impl WorkflowStore {
                 id: format!("verdict-{}", crate::new_id()),
                 stage,
                 verdict,
+                outcome,
                 reason,
                 inputs,
                 scores: cleaned_scores,
@@ -2438,6 +2750,20 @@ impl WorkflowStore {
                 run.stage
             ));
         }
+        // A stage the run's path excludes is not entered (issue #419): the
+        // name exists in the template, but a run on `feature` does not walk
+        // `measure`, and a hand `advance` is refused by name rather than
+        // allowed to record a stage the path says the run never occupies.
+        // (`path_includes` on a run that named none is true for every stage —
+        // what it walked before paths existed.)
+        if !template.path_includes(run.path.as_deref(), stage) {
+            return Err(format!(
+                "`{stage}` is not on the `{}` path this run walks: it may occupy {} — a stage \
+                 the path excludes is not entered, not offered and not recorded",
+                run.path.as_deref().unwrap_or_default(),
+                template.stages_of(run.path.as_deref()).join(", ")
+            ));
+        }
         // Output contracts (issue #87): a stage hands over what it declared,
         // and the store refuses the move while one is missing — naming it —
         // so the next stage and the judge read a deliverable, not a summary.
@@ -2509,11 +2835,26 @@ impl WorkflowStore {
                     run.stage
                 ));
             };
-            if !verdict.verdict.allows_a_move() {
+            if !verdict.allows_a_move() {
                 return Err(format!(
                     "the judgment of stage `{}` escalated ({}): {} — this waits for the \
                      person, and the run does not move on an escalated verdict",
                     run.stage, verdict.id, verdict.reason
+                ));
+            }
+            // A named outcome is routed by the template, not by the hand: the
+            // `to` a caller asks for has to be the one the name's transition
+            // lands on, so a stage cannot be walked somewhere its outcome does
+            // not say (issue #419).
+            if let Some(outcome) = verdict.outcome.as_deref()
+                && let Some(route) = template.outcome_transition(&verdict.stage, outcome)
+                && !route.to.eq_ignore_ascii_case(stage)
+            {
+                return Err(format!(
+                    "the judgment of stage `{}` was `{outcome}` ({}): the {} workflow routes \
+                     that name to `{}`, and this move names `{stage}` — take the step the \
+                     declared outcome takes",
+                    run.stage, verdict.id, template.id, route.to
                 ));
             }
             verdict_id = Some(verdict.id);
@@ -2588,17 +2929,22 @@ impl WorkflowStore {
                 template.id, stage, run.stage
             ));
         };
-        // Only `advance` is the person's word that the work is done
-        // (issue #312 review): `loopBack` asks for another round and
-        // `escalate` is a question, so neither may carry the run into
-        // its terminal stage.
-        if verdict.verdict != Verdict::Advance {
+        // Only `advance` — or a named outcome the template routes to this
+        // terminal stage — is the person's word that the work is done (issue
+        // #312 review, #419): `loopBack` asks for another round and `escalate`
+        // is a question, so neither may carry the run into its terminal stage.
+        let routes_here = verdict
+            .outcome
+            .as_deref()
+            .and_then(|outcome| template.outcome_transition(&verdict.stage, outcome))
+            .is_some_and(|route| route.to.eq_ignore_ascii_case(stage));
+        if verdict.verdict != Verdict::Advance && !routes_here {
             return Err(format!(
                 "the person's verdict on stage `{}` is `{}` ({}): {} — the run moves \
                  into `{}` only on their `advance`; a `loopBack` asks for another round \
                  (fix, then review again) and an `escalate` keeps the run where it is",
                 run.stage,
-                verdict.verdict.as_str(),
+                verdict.word(),
                 verdict.id,
                 verdict.reason,
                 stage
@@ -3024,6 +3370,7 @@ fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRu
         id: "person-word".into(),
         stage: stage.to_string(),
         verdict: Verdict::Advance,
+        outcome: None,
         reason: String::new(),
         inputs: Vec::new(),
         scores: Vec::new(),
@@ -3117,6 +3464,7 @@ mod tests {
             chat_id: Some(chat.into()),
             cwd: None,
             workflow: "development".into(),
+            path: None,
             template: None,
             criteria: vec!["tests pass".into(), "the issue's list is covered".into()],
             note: None,
@@ -3142,6 +3490,36 @@ mod tests {
         out
     }
 
+    /// Leave an unjudged stage the way the engine will: hand over its
+    /// deliverables, then take the `deliverables` transition it declares.
+    fn walked(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
+        let run = hand_over(store, run, now);
+        let template = template_of(&run);
+        let step = template
+            .transition(&run.stage, TransitionOn::Deliverables)
+            .expect("the stage declares a deliverables step");
+        store
+            .advance(&run.id, &step.to, step.edge.as_deref(), None, now)
+            .unwrap()
+    }
+
+    /// The reviewer thread's pass on a judged stage, without moving the run:
+    /// what a test that hands the route a named outcome starts from.
+    fn reviewed_impl(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
+        if !template_of(run).is_judged(&run.stage) {
+            return run.clone();
+        }
+        if store
+            .get(&run.id)
+            .is_some_and(|now| now.unspent_verdict(&run.stage).is_none())
+        {
+            store
+                .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+                .expect("a review is allowed");
+        }
+        run.clone()
+    }
+
     /// Ask for, and get, a pass from a context that is not this run's chat.
     fn judged(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
         if !template_of(run).is_judged(&run.stage) {
@@ -3159,6 +3537,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "checked every frozen criterion",
                 &[],
                 &[],
@@ -3226,7 +3605,7 @@ mod tests {
         assert!(frozen.criteria_frozen());
         assert!(
             store
-            .freeze_criteria(&run.id, &["other".into()], now)
+                .freeze_criteria(&run.id, &["other".into()], now)
                 .is_err()
         );
     }
@@ -3283,6 +3662,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::LoopBack,
+                None,
                 "the same finding is still open",
                 &[],
                 &[],
@@ -3342,6 +3722,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::LoopBack,
+                None,
                 "still open",
                 &[],
                 &[],
@@ -3401,6 +3782,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "checked every frozen criterion",
                 &[],
                 &[],
@@ -3468,6 +3850,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Escalate,
+                None,
                 "I have not looked at the numbers",
                 &[],
                 &[],
@@ -3494,6 +3877,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::LoopBack,
+                None,
                 "not yet: rework the numbers",
                 &[],
                 &[],
@@ -3518,6 +3902,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "I merged it",
                 &[],
                 &[],
@@ -3707,33 +4092,143 @@ mod tests {
         assert_eq!(template.title, "Development");
         assert_eq!(template.entry, "implement");
         assert_eq!(template.terminal, "done");
+        // Issue #419: one template carries the five methods as named paths, so
+        // the stage set is every route's stages and the default route is the
+        // `feature` one.
         assert_eq!(
-            template.stages,
-            ["implement", "review", "fix", "merge-proposal", "done"]
-        );
-        assert_eq!(template.merge_mode, MergeMode::Auto);
-        // The edges the markdown's procedure counts, with the one cap.
-        let mut edges: Vec<(&str, Option<u32>)> = template
-            .loops
-            .iter()
-            .map(|looped| (looped.edge.as_str(), looped.limit))
-            .collect();
-        edges.sort();
-        assert_eq!(
-            edges,
+            template.path_names(),
             [
-                ("fix-review", None),
-                ("implement-review", None),
-                ("merge-done", None),
-                ("review-fix", Some(3)),
-                ("review-merge", None),
+                "feature",
+                "bug-fix",
+                "perf",
+                "why",
+                "refactoring",
+                "swarm-race"
             ]
         );
+        assert_eq!(
+            template.path("feature").map(|path| path.stages.clone()),
+            Some(
+                ["implement", "review", "fix", "merge-proposal", "done"]
+                    .iter()
+                    .map(|stage| stage.to_string())
+                    .collect::<Vec<String>>()
+            )
+        );
+        assert_eq!(template.entry_of(Some("bug-fix")), Some("reproduce"));
+        assert_eq!(template.entry_of(Some("why")), Some("observe"));
+        assert_eq!(template.merge_mode, MergeMode::Auto);
+        // The edges the markdown's procedure counts, with the one cap.
+        // Every path's loop is counted, and only `review-fix` and the two
+        // evidence loops are capped (ADR 0023).
+        for edge in [
+            "implement-review",
+            "review-fix",
+            "fix-review",
+            "review-merge",
+            "merge-done",
+            "reproduce-root-cause",
+            "root-cause-fix",
+            "root-cause-done",
+            "root-cause-reproduce",
+            "baseline-change",
+            "change-measure",
+            "measure-change",
+            "measure-merge",
+            "measure-done",
+            "observe-interrogate",
+            "interrogate-cause",
+            "cause-decide",
+            "cause-done",
+            "cause-interrogate",
+            "decide-done",
+            "decide-cause",
+            "characterize-restructure",
+            "restructure-review",
+            "attempt-synthesize",
+            "synthesize-review",
+        ] {
+            assert!(
+                template.knows_edge(edge),
+                "the workflow does not count `{edge}`"
+            );
+        }
+        assert_eq!(template.loop_limit("review-fix"), Some(3));
+        assert_eq!(template.loop_limit("measure-change"), Some(3));
+        assert_eq!(template.loop_limit("cause-interrogate"), Some(2));
+        assert_eq!(template.loop_limit("decide-cause"), Some(2));
+        assert_eq!(template.loop_limit("implement-review"), None);
         // The engine takes every transition the shipped file declares, so the
         // file is the whole orchestration and not a stage list with a walk in
         // code.
-        assert_eq!(template.transitions.len(), 6);
-        assert_eq!(template.contracts.len(), 5);
+        assert_eq!(
+            template.transitions.len(),
+            28,
+            "every stage's step is declared, routes included"
+        );
+        assert_eq!(template.contracts.len(), 18);
+        // Issue #419: the named outcomes are the routes a judgment may take,
+        // and each one has a transition of its own.
+        assert_eq!(
+            template.outcomes("root-cause"),
+            [
+                "defect".to_string(),
+                "no-change".to_string(),
+                "escalate".to_string(),
+            ]
+        );
+        assert_eq!(
+            template.outcomes("cause"),
+            [
+                "confirmed".to_string(),
+                "no-change".to_string(),
+                "escalate".to_string(),
+            ]
+        );
+        assert_eq!(
+            template
+                .outcome_transition("root-cause", "no-change")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("measure", "budget-met")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("decide", "conclusion")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        // The refused cases the loader answers with a name.
+        let mut broken = development_template();
+        broken.transitions.push(WorkflowTransition {
+            from: "measure".into(),
+            on: TransitionOn::Outcome,
+            outcome: Some("good-enough".into()),
+            to: "done".into(),
+            edge: None,
+        });
+        let refused = validate_template(&broken).expect_err("an undeclared outcome routes nothing");
+        assert!(refused.contains("good-enough"), "{refused}");
+        let mut broken = development_template();
+        broken
+            .transitions
+            .retain(|step| !step.routes("measure", "budget-met"));
+        let refused = validate_template(&broken)
+            .expect_err("a declared outcome with no route is a load error");
+        assert!(refused.contains("budget-met"), "{refused}");
+        let mut broken = development_template();
+        broken.paths.push(WorkflowPath {
+            name: "nowhere".into(),
+            entry: "implement".into(),
+            stages: vec!["implement".into(), "shipping".into()],
+        });
+        let refused = validate_template(&broken).expect_err("a path naming an undeclared stage");
+        assert!(refused.contains("shipping"), "{refused}");
         for stage in &template.stages {
             assert!(
                 skill.contains(stage.as_str()),
@@ -3805,8 +4300,12 @@ mod tests {
     fn the_shipped_development_is_a_build_asset_the_engine_reads() {
         // The constants are the crate's own files, so a change to the method is
         // a file edit rather than a Rust release.
+        assert!(DEVELOPMENT_YAML.contains("stages:"));
+        assert!(DEVELOPMENT_YAML.contains("  - implement\n"));
+        assert!(DEVELOPMENT_YAML.contains("paths:"));
         assert!(
-            DEVELOPMENT_YAML.contains("stages: [implement, review, fix, merge-proposal, done]")
+            DEVELOPMENT_YAML.contains("stages: [implement, review, fix, merge-proposal, done]"),
+            "the default route is the one `development` always walked"
         );
         assert!(DEVELOPMENT_YAML.contains("mergeMode: auto"));
         assert!(DEVELOPMENT_YAML.contains("edge: review-fix"));
@@ -4537,6 +5036,7 @@ skill: procedure.md
                 produces: vec!["report".into()],
                 judged: false,
                 fanout: false,
+                outcomes: Vec::new(),
                 publishes: Vec::new(),
             }))
             .contains("`shipping`")
@@ -4548,6 +5048,7 @@ skill: procedure.md
                 produces: vec!["duplicate".into()],
                 judged: false,
                 fanout: false,
+                outcomes: Vec::new(),
                 publishes: Vec::new(),
             }))
             .contains("two contracts")
@@ -4564,6 +5065,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "nowhere".into(),
                 on: TransitionOn::Advance,
+                outcome: None,
                 to: "done".into(),
                 edge: None,
             }))
@@ -4573,6 +5075,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "review".into(),
                 on: TransitionOn::Advance,
+                outcome: None,
                 to: "later".into(),
                 edge: None,
             }))
@@ -4582,6 +5085,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "merge-proposal".into(),
                 on: TransitionOn::Advance,
+                outcome: None,
                 to: "done".into(),
                 edge: None,
             }))
@@ -4591,6 +5095,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "done".into(),
                 on: TransitionOn::Deliverables,
+                outcome: None,
                 to: "fix".into(),
                 edge: Some("done-nowhere".into()),
             }))
@@ -4603,6 +5108,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "review".into(),
                 on: TransitionOn::Deliverables,
+                outcome: None,
                 to: "fix".into(),
                 edge: Some("review-fix".into()),
             }))
@@ -4769,6 +5275,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "looks good to me",
                 &[],
                 &[],
@@ -4787,6 +5294,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "every criterion checked",
                 &[],
                 &[],
@@ -4843,6 +5351,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Escalate,
+                None,
                 "the criterion about data loss cannot be checked here",
                 &[],
                 &[],
@@ -4870,6 +5379,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "I read the report and accept it",
                 &[],
                 &[],
@@ -4970,6 +5480,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "read the report",
                 &[],
                 &[],
@@ -4988,6 +5499,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "looks good to me",
                 &[],
                 &[],
@@ -5004,6 +5516,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "read the report",
                 &[],
                 &[],
@@ -5024,6 +5537,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "read the report",
                 &[],
                 &[],
@@ -5333,6 +5847,7 @@ skill: procedure.md
                 .record_verdict(
                     &run.id,
                     Verdict::LoopBack,
+                    None,
                     "one criterion fails and one is only partly met",
                     &[],
                     &[
@@ -5437,6 +5952,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "scored it",
                 &[],
                 &[WorkflowScore {
@@ -5460,6 +5976,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "scored it",
                 &[],
                 &[WorkflowScore {
@@ -5479,6 +5996,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "scored it",
                 &[],
                 &[WorkflowScore {
@@ -5498,5 +6016,186 @@ skill: procedure.md
             store.get(&run.id).unwrap().verdicts.is_empty(),
             "nothing was recorded"
         );
+    }
+
+    /// The route a run takes (issue #419): a named path starts the run where it
+    /// starts, freezes the name, and a stage it excludes is refused by name with
+    /// nothing moved or counted.
+    #[test]
+    fn a_run_on_a_path_starts_where_it_starts_and_walks_only_its_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut new = new_run("chat:t1", "t1");
+        new.path = Some("Bug-Fix".into());
+        let run = store.start(new, now).unwrap();
+        assert_eq!(
+            run.stage, "reproduce",
+            "the path's entry, not the template's"
+        );
+        assert_eq!(run.path.as_deref(), Some("bug-fix"), "canonical spelling");
+        let template = template_of(&run);
+        // `next_stages` on the path offers only what the path contains.
+        assert_eq!(
+            template.next_stages_on(run.path.as_deref(), &run.stage),
+            vec!["root-cause"]
+        );
+        assert!(
+            !template
+                .next_stages_on(run.path.as_deref(), &run.stage)
+                .iter()
+                .any(|stage| *stage == "measure" || *stage == "characterize"),
+            "a `bug-fix` run is never offered another route's stage"
+        );
+        // The stage the path excludes is refused by name, before anything moves.
+        let refused = store
+            .advance(&run.id, "measure", Some("reproduce-root-cause"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("measure"), "{refused}");
+        assert!(refused.contains("bug-fix"), "{refused}");
+        assert_eq!(store.get(&run.id).unwrap().stage, "reproduce");
+        assert_eq!(
+            store
+                .get(&run.id)
+                .unwrap()
+                .loops
+                .get("reproduce-root-cause"),
+            None
+        );
+        // A path the template does not declare is refused at start, by name.
+        let mut unknown = new_run("chat:t2", "t2");
+        unknown.path = Some("hotfix".into());
+        let refused = store.start(unknown, now).unwrap_err();
+        assert!(refused.contains("hotfix"), "{refused}");
+        assert!(
+            refused.contains("bug-fix"),
+            "the refusal lists the paths: {refused}"
+        );
+        assert!(store.of_task("chat:t2").is_none(), "no run was written");
+        // A run that names no path walks every stage, as it always did.
+        let feature = store.start(new_run("chat:t3", "t3"), now).unwrap();
+        assert_eq!(feature.path, None);
+        assert_eq!(feature.stage, "implement");
+    }
+
+    /// A named outcome routes a judged stage's verdict to its declared next
+    /// stage (issue #419), including a terminal one; a word the stage does not
+    /// declare is refused by name with nothing written.
+    #[test]
+    fn a_named_outcome_routes_the_judged_stage_and_an_undeclared_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut new = new_run("chat:t1", "t1");
+        new.path = Some("bug-fix".into());
+        let run = store.start(new, now).unwrap();
+        let run = walked(&store, &run, now);
+        assert_eq!(run.stage, "root-cause");
+        let run = hand_over(&store, &run, now);
+        let run = reviewed_impl(&store, &run, now);
+        assert_eq!(run.stage, "root-cause", "the review is what moves it");
+        // The word the stage does not declare is refused, and nothing changes.
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("good-enough"),
+                "it will do",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("good-enough"), "{refused}");
+        assert!(refused.contains("no-change"), "{refused}");
+        assert!(
+            store.get(&run.id).unwrap().verdicts.is_empty(),
+            "nothing recorded"
+        );
+        // A declared `no-change` ends the run at `done`, through the route.
+        let recorded = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("no-change"),
+                "nothing is broken; the report is the answer",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let verdict = recorded.verdicts.last().unwrap();
+        assert_eq!(verdict.outcome.as_deref(), Some("no-change"));
+        assert_eq!(verdict.word(), "no-change");
+        let template = template_of(&recorded);
+        let step = template
+            .outcome_transition(&recorded.stage, "no-change")
+            .expect("the route");
+        assert_eq!(step.to, "done");
+        let done = store
+            .advance(&recorded.id, &step.to, step.edge.as_deref(), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert_eq!(done.loop_count("root-cause-done"), 1);
+        assert!(
+            done.history.iter().all(|step| step.to != "fix"),
+            "a no-change run never enters `fix`: {:?}",
+            done.history
+        );
+    }
+
+    /// A verdict naming a stage's outcome takes only the step that name routes
+    /// to (issue #419): a hand `advance` to some other stage is refused by name.
+    #[test]
+    fn a_named_outcome_only_moves_the_run_where_it_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut new = new_run("chat:t1", "t1");
+        new.path = Some("perf".into());
+        let run = store.start(new, now).unwrap();
+        let run = walked(&store, &run, now);
+        assert_eq!(run.stage, "change");
+        let run = walked(&store, &run, now);
+        assert_eq!(run.stage, "measure");
+        let run = hand_over(&store, &run, now);
+        let run = reviewed_impl(&store, &run, now);
+        let judged = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("budget-met"),
+                "the baseline was already inside the budget",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let refused = store
+            .advance(
+                &judged.id,
+                "merge-proposal",
+                Some("measure-merge"),
+                None,
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("budget-met"), "{refused}");
+        assert!(refused.contains("done"), "{refused}");
+        assert_eq!(store.get(&judged.id).unwrap().stage, "measure");
+        let done = store
+            .advance(&judged.id, "done", Some("measure-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert!(done.history.iter().all(|step| step.to != "merge-proposal"));
     }
 }
