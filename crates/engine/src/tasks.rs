@@ -18,7 +18,8 @@
 //! Two invariants are enforced here rather than by a caller:
 //!
 //! - **A task with a workflow freezes its criteria at creation.** The templates
-//!   it may name are the bot's own (`<home>/workflows/*.yaml`) plus the bundled
+//!   it may name are the bot's own (`<home>/workflows/*.yaml`) plus the seeded
+//!   `development` (or the engine's own copy of it, issue #420)
 //!   `development` ([`WorkflowTemplate`], ADR 0030); when one is named the
 //!   criteria must be stated, and from then on no write may rewrite them: the
 //!   goal agreed before the work started cannot quietly get easier. A
@@ -35,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use zeron_proto::task::{MAX_THREADS, Task, TaskStatus, TaskThread};
+use zeron_proto::task::{Task, TaskStatus, TaskThread};
 
 use crate::workflows::{TemplateLibrary, WorkflowRun, WorkflowStore, WorkflowTemplate};
 
@@ -89,6 +90,9 @@ pub struct NewTask {
     pub title: String,
     /// The bundled workflow attached (`development`), or none: a plain task.
     pub workflow: Option<String>,
+    /// The named route the run walks (issue #419), when the task named one:
+    /// refused by name at `prepare` when the template does not declare it.
+    pub path: Option<String>,
     /// The acceptance criteria, required with a workflow and frozen with it.
     pub criteria: Vec<String>,
     /// The threads it starts with (usually one, already written down by the
@@ -266,13 +270,18 @@ impl TaskStore {
     /// A task that attaches a workflow must state its acceptance criteria: they
     /// are frozen here, at creation, and no later write may change them. A
     /// workflow this bot's templates do not offer (`templates`: its own YAML
-    /// plus the bundled ones), an empty title, and a task with no thread are
+    /// plus the engine's own `development`), an empty title, and a task with no thread are
     /// refused by name — a container with nothing in it is not a task, it is a
     /// note.
+    /// `max_threads` is the resolved per-task cap (issue #406): the person's
+    /// device setting or the bot's own override, never a constant read here —
+    /// the ledger is told what it holds to, so a refusal names the number that
+    /// is actually enforced.
     pub fn create(
         &self,
         new: NewTask,
         templates: &TemplateLibrary,
+        max_threads: usize,
         now: DateTime<Utc>,
     ) -> Result<Task, String> {
         let prepared = prepare(&new, templates)?;
@@ -296,13 +305,13 @@ impl TaskStore {
                     .into(),
             );
         }
-        if threads.len() > MAX_THREADS {
+        if threads.len() > max_threads {
             return Err(format!(
-                "a task holds at most {MAX_THREADS} threads: {} is several tasks",
+                "a task holds at most {max_threads} threads: {} is several tasks",
                 threads.len()
             ));
         }
-        check_threads(&threads)?;
+        check_threads(&threads, max_threads)?;
         threads.shrink_to_fit();
         let task = Task {
             task_id: new.task_id.trim().to_string(),
@@ -329,10 +338,13 @@ impl TaskStore {
 
     /// Add a thread to an open task: the second thread of a fan-out, or one
     /// started later for the same work.
+    /// `max_threads` is the resolved per-task cap (issue #406), as [`Self::create`]
+    /// takes it.
     pub fn attach_thread(
         &self,
         task_id: &str,
         thread: TaskThread,
+        max_threads: usize,
         now: DateTime<Utc>,
     ) -> Result<Task, String> {
         self.update(move |state| {
@@ -348,14 +360,11 @@ impl TaskStore {
                 ));
             }
             if task.holds_chat(&thread.chat_id) {
-                return Err(format!(
-                    "chat {} is already this task's",
-                    thread.chat_id
-                ));
+                return Err(format!("chat {} is already this task's", thread.chat_id));
             }
-            if task.threads.len() >= MAX_THREADS {
+            if task.threads.len() >= max_threads {
                 return Err(format!(
-                    "task {task_id} already holds {} threads (the limit is {MAX_THREADS}): that is \
+                    "task {task_id} already holds {} threads (the limit is {max_threads}): that is \
                      several tasks",
                     task.threads.len()
                 ));
@@ -460,11 +469,7 @@ impl TaskStore {
         let workflow = Some(run.workflow.clone());
         let run_id = run.id.clone();
         self.update(move |state| {
-            let Some(task) = state
-                .tasks
-                .iter_mut()
-                .find(|task| task.task_id == task_id)
-            else {
+            let Some(task) = state.tasks.iter_mut().find(|task| task.task_id == task_id) else {
                 return Ok(None);
             };
             if task.workflow.as_deref() != workflow.as_deref() {
@@ -576,6 +581,9 @@ pub struct Prepared {
     pub title: String,
     /// The workflow's canonical id (`development`, or a file stem).
     pub workflow: Option<String>,
+    /// The named route's canonical spelling (issue #419), when the task named
+    /// one the template declares.
+    pub path: Option<String>,
     /// The template itself, frozen into the run when the task starts one: the
     /// copy is taken once, here, so the thread and the run agree (issue #145).
     pub template: Option<WorkflowTemplate>,
@@ -584,7 +592,8 @@ pub struct Prepared {
 
 /// Validate what a caller states, without writing anything.
 ///
-/// `templates` is what the task's bot offers (the bundled ones plus the YAML in
+/// `templates` is what the task's bot offers (the seeded `development`, the
+/// engine's own copy of it, plus the YAML in
 /// its home): a workflow id it does not offer is refused by name before any
 /// work exists.
 pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, String> {
@@ -595,14 +604,61 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
     if title.is_empty() {
         return Err("a task needs a title: one line saying what the work is".into());
     }
-    let (workflow, template) =
-        match new.workflow.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+    let (workflow, template) = match new
+        .workflow
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
             Some(id) => {
                 let entry = templates.get(id).ok_or_else(|| templates.unknown(id))?;
-                (Some(entry.template.id.clone()), Some(entry.template.clone()))
+            (
+                Some(entry.template.id.clone()),
+                Some(entry.template.clone()),
+            )
             }
             None => (None, None),
         };
+    // The named route (issue #419): a path the template does not declare, or one
+    // named without a workflow, is refused by name before any work exists.
+    let path = match new
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        Some(named) => {
+            let Some(template) = template.as_ref() else {
+                return Err(format!(
+                    "`{named}` is a path of a workflow and this task names none: name the \
+                     workflow it belongs to, or start it without a path"
+                ));
+            };
+            let declared = template.path_names();
+            Some(
+                template
+                    .path_name(named)
+                    .ok_or_else(|| {
+                        if declared.is_empty() {
+                            format!(
+                                "`{named}` is not a path of the {} workflow: it declares none, so \
+                                 a task walks its stages ({})",
+                                template.id,
+                                template.stages.join(", ")
+                            )
+                        } else {
+                            format!(
+                                "`{named}` is not a path of the {} workflow: it declares {}",
+                                template.id,
+                                declared.join(", ")
+                            )
+                        }
+                    })?
+                    .to_string(),
+            )
+        }
+        None => None,
+    };
     let criteria = clean_criteria(&new.criteria);
     if workflow.is_some() && criteria.is_empty() {
         return Err(
@@ -614,14 +670,15 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
     Ok(Prepared {
         title,
         workflow,
+        path,
         template,
         criteria,
     })
 }
 
-/// The threads a task may hold: at least one, at most [`MAX_THREADS`], each
-/// once.
-fn check_threads(threads: &[TaskThread]) -> Result<(), String> {
+/// The threads a task may hold: at least one, at most `max_threads` (the
+/// resolved per-task cap, issue #406), each once.
+fn check_threads(threads: &[TaskThread], max_threads: usize) -> Result<(), String> {
     if threads.is_empty() {
         return Err(
             "a task holds the threads doing its work: start one (start_task starts the thread \
@@ -629,9 +686,9 @@ fn check_threads(threads: &[TaskThread]) -> Result<(), String> {
                 .into(),
         );
     }
-    if threads.len() > MAX_THREADS {
+    if threads.len() > max_threads {
         return Err(format!(
-            "a task holds at most {MAX_THREADS} threads: {} is several tasks",
+            "a task holds at most {max_threads} threads: {} is several tasks",
             threads.len()
         ));
     }
@@ -665,9 +722,9 @@ fn clean_criteria(criteria: &[String]) -> Vec<String> {
 /// [`KEEP_PER_BOT`].
 fn prune(state: &mut State) {
     let cutoff = Utc::now() - KEEP_CLOSED;
-    state.tasks.retain(|task| {
-        task.is_open() || task.closed_at.is_none_or(|closed| closed > cutoff)
-    });
+    state
+        .tasks
+        .retain(|task| task.is_open() || task.closed_at.is_none_or(|closed| closed > cutoff));
     let mut kept: HashMap<String, usize> = HashMap::new();
     let mut keep: Vec<bool> = state
         .tasks
@@ -691,11 +748,12 @@ fn prune(state: &mut State) {
 mod tests {
     use super::*;
     use crate::workflows::NewRun;
+    use zeron_proto::task::MAX_THREADS;
 
     /// The store as the bundled templates see it: what these tests' tasks
     /// attach (`development`), with no bot home to read (issue #145).
     fn create(store: &TaskStore, new: NewTask, now: DateTime<Utc>) -> Result<Task, String> {
-        store.create(new, &TemplateLibrary::bundled(), now)
+        store.create(new, &TemplateLibrary::bundled(), MAX_THREADS, now)
     }
 
     fn thread(chat: &str) -> TaskThread {
@@ -714,6 +772,7 @@ mod tests {
             parent_turn_id: Some("turn-1".into()),
             title: title.into(),
             workflow: None,
+            path: None,
             criteria: vec![],
             threads: vec![thread("child-1")],
             workflow_run_id: None,
@@ -774,20 +833,40 @@ mod tests {
         new.workflow = Some("release-train".into());
         new.criteria = vec!["done".into()];
         let refused = create(&store, new, now).unwrap_err();
-        assert!(refused.contains("no such workflow `release-train`"), "{refused}");
+        assert!(
+            refused.contains("no such workflow `release-train`"),
+            "{refused}"
+        );
         assert!(refused.contains("development"));
 
-        let refused = create(&store, NewTask { title: "  ".into(), ..new_task("x") }, now)
+        let refused = create(
+            &store,
+            NewTask {
+                title: "  ".into(),
+                ..new_task("x")
+            },
+            now,
+        )
             .unwrap_err();
         assert!(refused.contains("needs a title"), "{refused}");
 
-        let refused = create(&store, NewTask { threads: vec![], ..new_task("x") }, now)
+        let refused = create(
+            &store,
+            NewTask {
+                threads: vec![],
+                ..new_task("x")
+            },
+            now,
+        )
             .unwrap_err();
         assert!(refused.contains("holds the threads"), "{refused}");
 
         let refused = create(
             &store,
-            NewTask { threads: vec![thread("c"), thread("c")], ..new_task("x") },
+            NewTask {
+                threads: vec![thread("c"), thread("c")],
+                ..new_task("x")
+            },
             now,
         )
         .unwrap_err();
@@ -800,14 +879,20 @@ mod tests {
         let store = TaskStore::open(dir.path());
         let now = Utc::now();
         let task = create(&store, new_task("fix the parser"), now).unwrap();
-        store.attach_thread(&task.task_id, thread("child-2"), now).unwrap();
+        store
+            .attach_thread(&task.task_id, thread("child-2"), MAX_THREADS, now)
+            .unwrap();
         let closed = store
             .set_status(&task.task_id, TaskStatus::Done, now)
             .unwrap();
         assert_eq!(closed.status, TaskStatus::Done);
         assert!(!closed.is_open());
         assert!(closed.closed_at.is_some());
-        assert_eq!(closed.threads.len(), 2, "closing keeps the work: {closed:?}");
+        assert_eq!(
+            closed.threads.len(),
+            2,
+            "closing keeps the work: {closed:?}"
+        );
         // The row and its threads are on disk as they were.
         let back = TaskStore::open(dir.path()).get(&task.task_id).unwrap();
         assert_eq!(back.threads.len(), 2);
@@ -819,7 +904,7 @@ mod tests {
             .unwrap_err();
         assert!(refused.contains("does not move again"), "{refused}");
         let refused = store
-            .attach_thread(&task.task_id, thread("child-3"), now)
+            .attach_thread(&task.task_id, thread("child-3"), MAX_THREADS, now)
             .unwrap_err();
         assert!(refused.contains("closed"), "{refused}");
     }
@@ -850,13 +935,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = TaskStore::open(dir.path());
         let task = create(&store, new_task("fix the invoice import"), Utc::now()).unwrap();
-        assert_eq!(store.resolve(&task.task_id, None).unwrap().task_id, task.task_id);
+        assert_eq!(
+            store.resolve(&task.task_id, None).unwrap().task_id,
+            task.task_id
+        );
         assert_eq!(
             store.resolve(&task.task_id[..12], None).unwrap().task_id,
             task.task_id
         );
         assert_eq!(
-            store.resolve("Fix the Invoice Import", None).unwrap().task_id,
+            store
+                .resolve("Fix the Invoice Import", None)
+                .unwrap()
+                .task_id,
             task.task_id
         );
         assert!(store.resolve("nothing like it", None).is_err());
@@ -869,10 +960,28 @@ mod tests {
         other.parent_chat_id = "bee-chat".into();
         other.threads = vec![thread("child-9")];
         let bee = create(&store, other, Utc::now()).unwrap();
-        assert_eq!(store.resolve("fix the invoice import", Some("ada")).unwrap().task_id, task.task_id);
-        assert_eq!(store.resolve("fix the invoice import", Some("bee")).unwrap().task_id, bee.task_id);
-        assert!(store.resolve(&bee.task_id, Some("ada")).is_err(), "not this bot's id either");
-        assert_eq!(store.resolve(&bee.task_id, None).unwrap().task_id, bee.task_id);
+        assert_eq!(
+            store
+                .resolve("fix the invoice import", Some("ada"))
+                .unwrap()
+                .task_id,
+            task.task_id
+        );
+        assert_eq!(
+            store
+                .resolve("fix the invoice import", Some("bee"))
+                .unwrap()
+                .task_id,
+            bee.task_id
+        );
+        assert!(
+            store.resolve(&bee.task_id, Some("ada")).is_err(),
+            "not this bot's id either"
+        );
+        assert_eq!(
+            store.resolve(&bee.task_id, None).unwrap().task_id,
+            bee.task_id
+        );
     }
 
     #[test]
@@ -883,21 +992,77 @@ mod tests {
         let task = create(&store, new_task("fan out"), now).unwrap();
         // Each thread once: the same chat twice is one thread, not two.
         let twice = store
-            .attach_thread(&task.task_id, thread("child-1"), now)
+            .attach_thread(&task.task_id, thread("child-1"), MAX_THREADS, now)
             .unwrap_err();
         assert!(twice.contains("already this task's"), "{twice}");
         // Up to the limit, then no more.
         for n in 2..=MAX_THREADS as u32 {
             store
-                .attach_thread(&task.task_id, thread(&format!("child-{n}")), now)
+                .attach_thread(
+                    &task.task_id,
+                    thread(&format!("child-{n}")),
+                    MAX_THREADS,
+                    now,
+                )
                 .unwrap();
         }
         assert_eq!(store.get(&task.task_id).unwrap().threads.len(), MAX_THREADS);
         let refused = store
-            .attach_thread(&task.task_id, thread("child-more"), now)
+            .attach_thread(&task.task_id, thread("child-more"), MAX_THREADS, now)
             .unwrap_err();
         assert!(refused.contains("the limit is"), "{refused}");
         assert_eq!(store.get(&task.task_id).unwrap().threads.len(), MAX_THREADS);
+    }
+
+    /// A resolved per-task cap that is not the constant is the one enforced
+    /// (issue #406): the ledger is told the number, so the refusal names it and
+    /// the task holds exactly that many.
+    #[test]
+    fn a_task_holds_the_resolved_cap_that_is_not_the_constant() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(dir.path());
+        let now = Utc::now();
+        // A task created under a tighter cap than the built-in one.
+        let task = store
+            .create(
+                new_task("a narrower fan-out"),
+                &TemplateLibrary::bundled(),
+                2,
+                now,
+            )
+            .unwrap();
+        store
+            .attach_thread(&task.task_id, thread("child-2"), 2, now)
+            .unwrap();
+        let refused = store
+            .attach_thread(&task.task_id, thread("child-3"), 2, now)
+            .unwrap_err();
+        assert!(refused.contains("the limit is 2"), "{refused}");
+        assert_eq!(store.get(&task.task_id).unwrap().threads.len(), 2);
+        // And a wider one holds more than the constant did.
+        let wide = store
+            .create(
+                new_task("a wider fan-out"),
+                &TemplateLibrary::bundled(),
+                MAX_THREADS + 4,
+                now,
+            )
+            .unwrap();
+        for n in 1..=MAX_THREADS as u32 + 3 {
+            store
+                .attach_thread(
+                    &wide.task_id,
+                    thread(&format!("wide-{n}")),
+                    MAX_THREADS + 4,
+                    now,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            store.get(&wide.task_id).unwrap().threads.len(),
+            MAX_THREADS + 4,
+            "a raised cap is the one enforced"
+        );
     }
 
     /// A two-step template with nothing to hand over and nobody to judge it:
@@ -933,6 +1098,7 @@ stages:
                     chat_id: Some(format!("child-{minted}")),
                     cwd: None,
                     workflow: "short".into(),
+                    path: None,
                     template: templates.get("short").map(|entry| entry.template.clone()),
                     criteria: vec!["tests pass".into()],
                     note: None,
@@ -945,7 +1111,7 @@ stages:
         new.workflow = Some("short".into());
         new.criteria = vec!["tests pass".into()];
         new.workflow_run_id = Some(run.id.clone());
-        let task = store.create(new, &templates, now).unwrap();
+        let task = store.create(new, &templates, MAX_THREADS, now).unwrap();
         (task, workflows, run.id)
     }
 
@@ -970,7 +1136,9 @@ stages:
         );
         // The run finishes; the task follows, once, with the stage it finished
         // in.
-        let run = workflows.advance(&run_id, "shipped", None, None, now).unwrap();
+        let run = workflows
+            .advance(&run_id, "shipped", None, None, now)
+            .unwrap();
         assert!(crate::workflows::template_of(&run).is_finished(&run.stage));
         let closed = store
             .reconcile_run(&run, standing_of(&run), now)
@@ -998,7 +1166,9 @@ stages:
         store
             .set_status(&other.task_id, TaskStatus::Cancelled, now)
             .unwrap();
-        let mid = workflows.advance(&other_run, "mid", None, None, now).unwrap();
+        let mid = workflows
+            .advance(&other_run, "mid", None, None, now)
+            .unwrap();
         assert_eq!(
             store.reconcile_run(&mid, standing_of(&mid), now).unwrap(),
             None
@@ -1075,7 +1245,9 @@ stages:
             .advance(&other_run, "mid", None, None, now)
             .unwrap();
         assert_eq!(
-            store.reconcile_run(&moved, standing_of(&moved), now).unwrap(),
+            store
+                .reconcile_run(&moved, standing_of(&moved), now)
+                .unwrap(),
             None
         );
         assert_eq!(
@@ -1098,7 +1270,9 @@ stages:
         // The run finished while nothing was listening (the ledger is the only
         // writer of its own row).
         workflows.advance(&run_id, "mid", None, None, now).unwrap();
-        workflows.advance(&run_id, "shipped", None, None, now).unwrap();
+        workflows
+            .advance(&run_id, "shipped", None, None, now)
+            .unwrap();
         assert_eq!(
             store.get(&task.task_id).unwrap().status,
             TaskStatus::InProgress

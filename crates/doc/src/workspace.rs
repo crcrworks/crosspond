@@ -303,7 +303,11 @@ impl WorkspaceDoc {
         set_opt_ms(&row, "lastSeenAt", chat.last_seen_at)?;
         row.insert("unreadCount", i64::from(chat.unread_count))?;
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
-        set_opt_str(&row, "childKind", chat.child_kind.map(zeron_proto::ChildKind::as_str))?;
+        set_opt_str(
+            &row,
+            "childKind",
+            chat.child_kind.map(zeron_proto::ChildKind::as_str),
+        )?;
         self.doc.commit();
         Ok(())
     }
@@ -885,6 +889,11 @@ pub(crate) struct RawBot {
     /// The MCP servers this bot is attached to, by server id (ADR 0023).
     #[serde(default)]
     mcp_servers: Vec<String>,
+    /// This bot's own thread limits, over this device's (issue #406). Absent on
+    /// rows written before the setting existed, and on every row of a peer that
+    /// does not know it: the device's default, then the built-in one.
+    #[serde(default)]
+    thread_limits: zeron_proto::BotThreadLimits,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -905,6 +914,7 @@ impl From<RawBot> for Bot {
             projects: raw.projects,
             skills: raw.skills,
             mcp_servers: raw.mcp_servers,
+            thread_limits: raw.thread_limits,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),
             archived_at: raw.archived_at.map(dt),

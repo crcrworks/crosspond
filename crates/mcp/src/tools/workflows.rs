@@ -1,6 +1,7 @@
 //! A task's workflow position, from the chat walking it: `workflow_state`
 //! (read, or start), `advance` (record a stage transition), `workflow_criteria`
-//! (read, or freeze once) and `workflow_skill` (the bundled procedure).
+//! (read, or freeze once) and `workflow_skill` (the procedure, a file in the
+//! bot's home).
 //!
 //! Two of these are issue #87's primitives, and they are what makes a stage
 //! mean something rather than a claim: `workflow_artifact` hands over the
@@ -35,8 +36,8 @@ pub(super) const WORKFLOW_STATE: &str = "workflow_state";
 pub(super) const WORKFLOW_ADVANCE: &str = "advance";
 pub(super) const WORKFLOW_CRITERIA: &str = "workflow_criteria";
 pub(super) const WORKFLOW_SKILL: &str = "workflow_skill";
-/// What this bot can choose from: the bundled template and its own YAML
-/// (issue #145).
+/// What this bot can choose from: the seeded `development` and its own YAML
+/// (issues #145, #420).
 pub(super) const WORKFLOW_TEMPLATES: &str = "workflow_templates";
 /// Hand over a stage's declared deliverable (issue #87).
 pub(super) const WORKFLOW_ARTIFACT: &str = "workflow_artifact";
@@ -122,6 +123,10 @@ pub(super) struct WorkflowStateArgs {
     action: Option<String>,
     /// For `start`: the bundled workflow (`development` when omitted).
     workflow: Option<String>,
+    /// For `start`: the named route the run walks (`feature`, `bug-fix`,
+    /// `perf`, `why`, `refactoring`, `swarm-race`), when the workflow declares
+    /// paths (issue #419).
+    path: Option<String>,
     /// For `start`: the acceptance criteria, which the engine freezes.
     criteria: Option<Vec<String>>,
     /// For `start`: a task name of your own (`chat:<this chat>` when omitted).
@@ -272,6 +277,10 @@ pub(super) struct WorkflowScoreArgs {
 pub(super) struct WorkflowVerdictArgs {
     /// `advance`, `loopBack` or `escalate`.
     verdict: String,
+    /// The named outcome the stage declares (`no-change`, `budget-met`), for a
+    /// judged stage whose contract lists `outcomes`. A name the stage does not
+    /// declare is refused by name, nothing moved.
+    outcome: Option<String>,
     /// What you checked and what you found, in your words.
     reason: String,
     /// The deliverable names this verdict rests on.
@@ -303,8 +312,14 @@ impl Tools {
             match action.as_str() {
                 "get" | "read" | "state" => self.read_workflow_state().await,
                 "start" | "begin" | "open" => {
-                    self.start_workflow(args.workflow, args.criteria, args.task, args.note)
-                        .await
+                    self.start_workflow(
+                        args.workflow,
+                        args.path,
+                        args.criteria,
+                        args.task,
+                        args.note,
+                    )
+                    .await
                 }
                 other => anyhow::bail!("unknown action `{other}`: use `get` or `start`"),
             }
@@ -342,6 +357,7 @@ impl Tools {
     async fn start_workflow(
         &self,
         workflow: Option<String>,
+        path: Option<String>,
         criteria: Option<Vec<String>>,
         task: Option<String>,
         note: Option<String>,
@@ -365,6 +381,7 @@ impl Tools {
                 methods::START_WORKFLOW,
                 json!({
                     "workflow": workflow,
+                    "path": path,
                     "criteria": criteria,
                     "task": task,
                     "note": note,
@@ -474,7 +491,7 @@ impl Tools {
             .await?;
         Ok(json!({
             "workflow": reply,
-            "note": "The procedure as bundled data: read it before you start, and follow it stage by stage. Your position lives in the engine (`workflow_state`), never in your memory of this conversation.",
+            "note": "The procedure as data — a file in your home you can edit: read it before you start, and follow it stage by stage. Your position lives in the engine (`workflow_state`), never in your memory of this conversation.",
         }))
     }
 
@@ -505,7 +522,7 @@ impl Tools {
             Ok(json!({
                 "templates": reply["templates"],
                 "rejected": reply["rejected"],
-                "note": "The workflows this bot can attach to a task: the bundled ones plus every `workflows/<id>.yaml` in its home. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
+                "note": "The workflows this bot can attach to a task: `development` (seeded into your home; `bundled` says when the engine's copy answered instead) plus every other `workflows/<id>.yaml` in its home. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
             }))
         })
     }
@@ -941,6 +958,7 @@ impl Tools {
                 methods::RECORD_WORKFLOW_VERDICT,
                 json!({
                     "verdict": verdict,
+                    "outcome": args.outcome,
                     "reason": args.reason,
                     "inputs": args.inputs.unwrap_or_default(),
                     "scores": scores,

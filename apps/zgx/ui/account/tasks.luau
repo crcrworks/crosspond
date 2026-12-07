@@ -81,6 +81,9 @@ export type Run = {
 export type Verdict = {
 	id: string,
 	verdict: string,
+	-- (Issue #419: the named outcome a judged stage's verdict used, when its
+	-- contract lists `outcomes` — the word the template's route took.)
+	outcome: string?,
 	reason: string,
 	judge: string,
 	-- (The person's own word: a verdict written from no thread at all.)

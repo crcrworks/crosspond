@@ -12,6 +12,16 @@
 #   scripts/ci/test-zgx.sh ui [zgx]  zgx test ui (the Luau UI tests), with the
 #                                    zgx CLI given or on PATH; fails on any FAIL
 #                                    not listed, and names listed ones that pass
+#
+# The whole Luau suite this runs is about 1 600 tests and tens of minutes: it is
+# CI's gate and a PR's, not the loop you work in. Locally, run only what you
+# touched, from apps/zgx, with the name filter — a substring of test names only,
+# never a file name or path, and a filter that names no test prints
+# `0 passed, 0 failed` and exits 0:
+#
+#   zgx test ui <name filter>
+#   zgx test ui "Cloud machine: the rate"   # one test, in under a second
+#
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 known="$root/scripts/ci/zgx-known-failures.txt"

@@ -88,13 +88,17 @@ pub(super) const DROPPED_DECLARATION_BUDGET: usize = 1536;
 /// the surface, and dropping the largest declarations is how it gets under it;
 /// the per-declaration budget above only decides which declarations go first.
 ///
-/// 52,528 is the bot conversation's surface with every property description
+/// 53,200 is the bot conversation's surface with every property description
 /// taken — the smallest this server can make it while still offering all 75
-/// tools — and sits 2,275 bytes (4%) under the 54,803 the harness was seen to
-/// keep, so a measure that is not bytes is still given room. Shapes with more
-/// tools (the settings bot's) may need more than words can save: [`fit_surface`]
-/// then says so in the log rather than letting the harness shed in silence.
-pub(super) const DROPPED_SURFACE_BUDGET: usize = 52_528;
+/// tools — plus 558 bytes of headroom, and sits 1,603 bytes (2.9%) under the
+/// 54,803 the harness was seen to keep, so a measure that is not bytes is still
+/// given room. The bot conversation's floor moved from 52,528 to 52,642 when
+/// `wait_for_turn` took a sentence saying a wait is a poll (issue #390); the
+/// budget follows it rather than leaving the plainest shape to the harness's own
+/// tolerance. Shapes with more tools (the settings bot's) may need more than
+/// words can save: [`fit_surface`] then says so in the log rather than letting
+/// the harness shed in silence.
+pub(super) const DROPPED_SURFACE_BUDGET: usize = 53_200;
 
 /// Does this harness drop a tool declaration it finds too large (issue #107)?
 ///
@@ -435,6 +439,11 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::MESSAGE_BOT, "expects_reply") => Some("This asks for an answer."),
         (super::MESSAGE_BOT, "expectation_id") => Some("The wait this reply closes."),
         (super::WORKFLOW_STATE, "note" | "task") => Some("For start."),
+        // Issue #419: the route a run walks, and the named outcome a verdict
+        // may use — each named in short because the full text is over the
+        // budget the compacted declaration fits.
+        (super::WORKFLOW_STATE, "path") => Some("For start: the route it walks."),
+        (super::WORKFLOW_VERDICT, "outcome") => Some("A name the stage declares."),
         (super::bots_admin::CREATE_BOT, "purpose") => Some("What the bot looks after."),
         (super::bots_admin::CREATE_BOT, "projects") => Some("The projects it works in."),
         (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "bot") => Some("Its id, prefix, or name."),
@@ -502,7 +511,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "sandbox" | "access" => Some("No wider than this chat's."),
             "plan" => Some("Plan before changing."),
             "cloud" => Some("A Cloud machine."),
-            "timeout_secs" => Some("Seconds to wait."),
+            "timeout_secs" => Some("Seconds to wait: a poll, not a session (90 by default)."),
             "requests" => Some("One per chat."),
             "id" => Some("Its id, from the listing tool."),
             "readOnly" => Some("Default true."),
@@ -1102,17 +1111,17 @@ mod tests {
             );
             over.push(shape);
         }
-        // (A delegated child's own surface cannot be brought under the budget
-        // with its declarations as they stand, like the five above: the bot
-        // and thread tools it is offered alone are over. Trimming them is the
-        // work this list records.)
+        // (A delegated child's own surface reached 52,852 bytes with every
+        // description gone and the budget moved to 53,200 for issue #390, so
+        // it fits now; the five below still cannot be brought under it with
+        // their declarations as they stand. Trimming them is the work this
+        // list records.)
         let known = [
             "settings bot conversation",
             "settings bot as a delegating parent",
             "review",
             "child",
             "delegating parent",
-            "delegated child",
         ];
         assert_eq!(
             over, known,

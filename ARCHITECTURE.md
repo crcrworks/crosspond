@@ -268,7 +268,7 @@ its home and its memory stay as reference, and nothing new starts under it.
 placed on another device resolves its actor from (ADR 0030).
 
 Who makes them: the person in the app, or the settings bot in its own
-conversation, from `create_subbot`, `configure_subbot` and `set_bot_role`
+conversation, from `create_subbot`, `configure_subbot` and `set_role_binding`
 (issue #306, below). An agent caller reaches that surface only there, exactly
 as for `CreateBot`; every refusal — a taken id, another bot's own, the
 reserved `worker`, a skill outside the parent's ceiling — is the RPC's, so the
@@ -425,13 +425,14 @@ content stands in from its edge under the group's hairline: profile, projects
 go, a pick of the rest, and **New project…**, which opens the new-project
 palette for this bot so a folder is added and linked in one pass, issue #305),
 model
-(the bot's binding, then the roles its workflow threads run — the Roles rows
-below), MCP servers, skills (the agent's own
+(the bot's binding, then the worker's model its threads run when no role says
+otherwise — **Bot** and **Worker**, issue #365), MCP servers, skills (the agent's own
 list for this conversation, through `chat.invocations`), memory and
 automations — and the gear or the back control returns. The profile's name is
 a field (`RenameBot`); the model group's binding picker and effort write
-`SetBotBinding`. A thread's model is the subbot it was started as, so the group
-has no thread rows to read beside the roles — the thread default and the
+`SetBotBinding`, and its worker's picker writes `ConfigureSubbot` on that
+`worker` row. A thread's model is the subbot it was started as, so the group has
+no thread rows to read beside its two models — the thread default and the
 purpose labels are gone (issue #243, ADR 0054) and the catalog is edited on the
 Bots page below. Narrow first: every value wraps
 under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
@@ -478,20 +479,22 @@ it, and a form that makes another — the same `CreateSubbot` / `ConfigureSubbot
 `SetSubbotDone` the engine offers. It is a page rather than a fourth group in a
 bot's pane because a subbot belongs to the account, not to one bot: it is never
 in the person's bot list and has no conversation to type in, which is what the
-page says where **Bots** says a bot's own. Which bot runs which subbot is the
-bot's row, so the page and the pane read the same rows (`ListSubbots`,
-`WatchBots`) and write through the same calls (`SetBotRole` below).
+page says where **Bots** says a bot's own. Which subbot runs a workflow role is
+the **account's**, not one bot's (issue #365), so this page lists the identities
+and Settings → Bots binds them: the page reads the rows (`ListSubbots`) and the
+bindings (`ListRoleBindings`), and both write through the engine's own calls
+(`SetRoleBinding` below).
 
 **A bot's `worker` is read in that bot's pane, not in the account's list**
 (issues #307 and #316). It is the identity every bot has — a thread that names
 no subbot runs it — and it is a subbot with an id (`<botId>:worker`) and,
 whenever somebody configured it, a row of its own. `ListSubbots {botId}` names
-it first for its bot, and the bot's own pane shows it there, after the Model
-group whose roles may name other subbots, with what the engine allows said
-plainly: no retire (a retired worker would leave the default missing), no name
-field (the name is reserved), no memory pick (the worker reads and writes its
-bot's memory) — each said in words instead, while its model and its read-only
-capability, which the engine does allow, stay editable. `ListSubbots` with no
+it first for its bot, and the bot's own pane shows it as the **Worker** half of
+its Model card (issue #365), with what the engine allows said plainly: no retire
+(a retired worker would leave the default missing), no name field (the name is
+reserved), no memory pick (the worker reads and writes its bot's memory) — each
+said in words instead, while its model and its read-only capability, which the
+engine does allow, stay editable. `ListSubbots` with no
 bot lists the identities people made: a worker row is the bot's own, so it is
 never one of them — an archived bot's included. Because the app draws no pane
 for an archived bot (archiving is not something the app offers; an API or MCP
@@ -505,59 +508,79 @@ descriptions as functions, and the entry rows in a component over
 `models.now` — a bot made while the app runs, or an entry registered by a tool
 call, shows without reopening the page.
 
-**The pane assigns the subbot a workflow role runs** (issue #241, ADR 0046 §5).
-A bot's row carries its bindings (`Bot.roles`, one `RoleBinding {role,
-subbotId, template?}` each), so the pane's rows and what a workflow thread
-actually runs are one fact rather than two. **A binding is per workflow as well
-as per role** (issue #310): two templates may each name a `reviewer` and mean two
-subbots, so `template` names the workflow a binding answers for and a binding
-naming none is the bot-wide fallback. Resolution is `(template, role)` →
-`(role)` → the bot's `worker`, so a template with no binding of its own still
-runs what the bot said for the role name. A pick writes the whole list
-(`SetBotRole {botId, template?, role, subbot?}`); a *write* naming a template
-this bot's library does not offer is refused by name — a binding against a
-workflow nobody runs would be a write that never answers — while a *clear* is
-not, because the level a row already holds has to stay removable after its
-workflow was renamed or dropped, which is what the leftover row is for. A subbot
-name is resolved the way a spawn resolves one (id, unique id prefix, or name) and
-refused by name when this bot may not run it, and naming nobody (or the bot's own
-`worker`) clears that level, since an unbound level already falls back to the next
-and two spellings of that would be one too many. A binding whose subbot has since retired or been made
-unrunnable stays listed so it can be cleared, and the run refuses it by name,
-saying which role, which subbot and what it lacks, rather than falling back to
-the worker behind the person's back.
-The roles are the only answer to *who acts* now: the purpose labels that named
-a thread's model beside them are gone (issue #243, ADR 0054), so the pane
-cannot read as two competing answers to one question.
+**A workflow role is filled and tuned per scope** (issues #241, #365, #387, ADR
+0046 §5). A role row carries two facts — the subbot that acts (`subbotId`) and the
+model the role runs (`model`, a whole `BotBinding`) — and both live in the
+account's list (`roles/<role>`), which every bot inherits, or in a bot's override
+of one role (`roles/<botId>/<role>`). The two facts are inherited separately, so
+putting `implementer` on another model does not unassign the subbot that fills it:
 
-**The rows are grouped the way the bot's workflows are** (issues #307 and #310):
-one section per template its library offers — the bundled `development` first,
-then its own `workflows/*.yaml` — each listing that template's roles with their
-pickers, then **Every workflow**, the fallback offered for every role its
-templates name so one can be set before a workflow wants it, then any binding no
-workflow names any more, so it can be cleared. Nothing in the pane knows a
-template's name: a YAML added tomorrow is a section, and a role written into one
-is assignable without the pane knowing it. A template's row that binds nothing of
-its own says which level answers (`Every workflow: <subbot>`), because a picker
-reading `Worker` while the workflow runs somebody else would be a second,
-different answer. Clearing a leftover row is the one write a template does not
-have to still offer. The templates are read once per pane (`ListWorkflowTemplates`)
-and handed to the rows as sections (`bots.roles` answers `{sections}`, one
-`{id, title, bundled, roles}` per template) — one answer to *which roles, where*,
-never a fact each row asks for, and no per-role fold beside it that could
-disagree.
+- **who acts**: the bot's override → the account's `subbotId` → the bot's `worker`;
+- **what it runs**: the bot's override `model` → the account's `model` → the bot's
+  **thread model** (what a thread that names no role runs — the `worker`'s
+  configuration, resolved through the bot's binding → the device's shared bot
+  default → the harness's own) → the acting subbot's own configuration.
 
-**The pane edits its model and its roles** (issue #106, ADR 0028; its rows say
-values, ADR 0034). Its Model group is one section in two parts: **Bot**, the
-picker that writes the bot's binding, then **Roles**, one section per workflow
-with the picker per role that names the subbot filling it there (and the
-bot-wide fallback the section above it). The picker
-names the agent, so there is no Agent line and no harness row beside it, and the
-rows say values, never how a model is resolved (issue #158). A thread's model is
-the subbot it was started as, so there is no **Thread** part to read here and no
-registry write from the pane (issue #243, ADR 0054); the catalog is the Bots
-page's. What remains on the pane is `SetBotBinding` and `RenameBot` — the bot's
-own facts — so nothing the pane shows is a second answer to what a thread runs.
+`subbots::resolve_role` is that chain in one place, `RoleResolution.layer` names
+the step that answered, and `explanation` is the one line a person or a ledger
+can quote (`implementer: bot override → mock/ada-model`). A role bound to a
+subbot this bot cannot run is still refused **by name** — which role, which
+subbot, what it lacks — never quietly swapped for the worker.
+
+`SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}` writes
+one scope: no `bot` is the account's answer, a `bot` is that bot's override, and
+each fact is cleared by its own flag so clearing a model leaves the identity
+alone. `ListRoleBindings {bot?}` answers, per role, the account's fields, that
+bot's `overrideSubbotId` / `overrideModel`, and `resolved` (`{layer, subbotId,
+harness, model, reasoning, explanation}`) — or `resolvedError` when the role is
+bound to something the bot cannot run, said in the row rather than failing the
+listing a person is looking at to fix it. A workflow template still names roles
+and never identities or models (decision 5), and there is no per-template level
+(issue #365). A task's entry-stage role and the `reviewer` role resolve through
+this chain, and the thread's row takes the resolved model, so its ledger says
+what it runs.
+
+**A subbot is a nominated specialist, and the `worker` is a setting's row.** The
+implicit `worker` stays for compatibility — `<botId>:worker` rows, bindings naming
+`worker`, and `workflow_review` all resolve — but the settings surfaces present it
+as a model rather than an identity: a bot's pane calls its row **Threads** (the
+model a thread that names no role runs), and the account's Subbots page lists only
+the identities people made, saying that model belongs to the bot's own pane. The `worker`'s rules (no retire, no rename, the bot's
+memory) stay enforced and stay off those surfaces, since nothing there can change
+them. A subbot runs when a role names it, a thread names it, or a review names
+it — never implicitly as a default actor.
+
+**The pane edits its model and its roles** (issues #106, #387; ADR 0028's rows say
+values, ADR 0034). Its Model group is one section in three parts, each a label and
+a value:
+
+- **Conversation** — `SetBotBinding`, what the bot's own chat runs;
+- **Threads** — the model a thread that names no role runs (the `worker`'s model
+  and read-only switch), which is the layer a role falls back to;
+- **Workflow roles** — the same items Settings → Bots shows for the account, per
+  role, with the value a run of *this bot* resolves to and the layer that
+  answered when the bot did not override. A row the bot overrode writes only this
+  bot; clearing it hands the role back to the layer below.
+
+The picker names the agent, so there is no Agent line and no harness row beside
+it, and the rows say values and the layer, never a resolution essay (issue #158).
+A thread's model is still the subbot it was started as when a role names one, so
+the pane writes no registry entry (issue #243, ADR 0054); the catalog is the Bots
+page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
+`RenameBot` — the bot's own facts — and every one of them is the same call the
+account's page or the settings bot makes, so a surfaced value cannot disagree
+with what a run resolves.
+
+**Saved bindings are lifted once** (issue #365, ADR 0046's amendment): the rows a
+workspace saved on each bot (`Bot.roles`, with its optional `template`) are read
+by `RegistryDoc::migrate_legacy_role_bindings` as the workspace opens. It no-ops
+once the account has written any role row — **a tombstone counts**, so clearing
+every binding does not re-lift the legacy ones on the next launch; otherwise it
+lifts the template-less rows (the layer that actually answered a role) in bot-id
+order, first writer wins, and drops the per-template ones with a log line, since
+there is no level for them to land on. The old field stays on peers' rows and is read by nothing,
+so an upgraded device neither rewrites another's rows nor resurrects what it
+dropped.
 
 `bots` is a `control.Live` (a list, a state or a function): `ds.Sidebar` reads
 it with `control.value` into one computed and the rows loop that, never the prop
@@ -917,11 +940,17 @@ next look, typed `refs` to what it depends on, and how its last wake went.
 
 A bot building something already follows a procedure in prose. Issue #43 sketched
 the heavy form for it — a YAML workflow compiler and a transition graph — which
-puts judgement in the engine; v1 inverts that. The **procedure is a bundled
-skill** (`crates/engine/skills/development.md`: implement → review → fix, three
-rounds at most, then a merge proposal, then done), and the engine keeps only the
-**machine layer**: which stage a task is in, how many times each loop edge ran,
-and the acceptance criteria it started with. Nothing in the engine decides a
+puts judgement in the engine; v1 inverts that. The procedure states the
+*method's norms* as well as its stages — ground before you build, the smallest
+diff that meets the criteria, proof-based adversarial review, a judgement that
+names its principle (ADR 0071, issue #414) — so the markdown, not a person's
+memory, carries the standard. The **procedure is a file in the bot's home**
+(`workflows/development.md`, shipped as
+`crates/engine/workflows/development.md` and seeded there with
+`development.yaml` beside it: implement → review → fix, three rounds at most,
+then a merge proposal, then done — issue #420, ADR 0072), and the engine keeps
+only the **machine layer**: which stage a task is in, how many times each loop
+edge ran, and the acceptance criteria it started with. Nothing in the engine decides a
 judgment: a move is the template's declared transition (ADR 0060 below), and a
 verdict, a cap and the person's merge word stay with the reviewer and the
 person.
@@ -957,19 +986,24 @@ person.
   unfinished run — a second start is refused by name — and a restart reopens the
   ledger as it was.
 - **The template is data, and a bot can write its own.** The types are
-  `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, StageContract}`:
-  `id, title, entry, terminal, stages, mergeMode, loops, contracts`, where a
-  loop is `edge, limit?` and a contract is `stage, role?, produces, judged,
-  fanout, publishes` (`role` is ADR 0046 §5's role — never a subbot — and absent
-  when a workflow names none; `publishes` is the forge steps the engine takes at
-  that stage's gate — ADR 0061, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
+  `zeron_proto::workflow::{WorkflowTemplate, WorkflowLoop, WorkflowPath,
+  StageContract}`:
+  `id, title, entry, terminal, stages, mergeMode, loops, paths, contracts`, where a
+  loop is `edge, limit?`, a path is `name, entry, stages` (a named route a run
+  freezes at start — ADR 0073, issue #419) and a contract is `stage, role?,
+  produces, judged, fanout, outcomes, publishes` (`role` is ADR 0046 §5's role —
+  never a subbot — and absent when a workflow names none; `outcomes` are the
+  named words a judged stage's verdict may use, each routed by an `on: outcome`
+  transition; `publishes` is the forge steps the engine takes at that stage's
+  gate — ADR 0061, issue #292). `mergeMode` is who says done (ADR 0058, issue #298):
   `auto` (the default) takes the reviewer's verdict on the last judged stage,
   `confirm` refuses the move into the terminal stage until the person's own
-  verdict is on the run. The bundled `development` is built in code
-  (`crates/engine/src/workflows.rs`) and is entry `implement`, stages `implement, review, fix, merge-proposal, done`,
-  terminal `done`, with the five counted edges — `implement-review`,
-  `review-fix` (capped at 3, and `advance` refuses the fourth crossing — ADR
-  0023), `fix-review`, `review-merge`, `merge-done`. A bot's own templates are
+  verdict is on the run. The default `development` is a
+  shipped file (`crates/engine/workflows/development.yaml`, seeded into a bot's
+  home — ADR 0072) and carries the five methods as named paths — `feature`
+  (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
+  `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
+  set (ADR 0073). A bot's own templates are
   `<home>/workflows/<id>.yaml`, parsed into the same type, with the procedure as
   a sibling markdown (`<id>.md`, or the file's `skill:`); `TemplateLibrary`
   offers the bundled one plus every file that loads, keeps the rest with their
@@ -1041,11 +1075,10 @@ person.
   review of the current visit is still out: the thread was briefed for it and no
   verdict has been recorded.
   The role resolves to a subbot the caller may name (id, prefix or name); omitted,
-  it is the subbot this bot's row binds to `reviewer` **for the run's own
-  template** (ADR 0046 §5, issues #241 and #310), else the bot-wide binding for
-  that role, else its `worker` — the binding decides, not a name, and a binding
-  this bot cannot run is refused by name rather than quietly replaced by the
-  worker. A
+  it is the subbot the **account** binds to `reviewer` (ADR 0046 §5, issues #241,
+  #310 and #365) — one binding per role, whichever template names it — else this
+  bot's `worker`. The binding decides, not a name, and a binding this bot cannot
+  run is refused by name rather than quietly replaced by the worker. A
   review runs on that subbot's own model configuration, not on a registry
   purpose label. `escalate` leaves the run
   where it is and waits for the person, who records their own verdict through
@@ -1155,9 +1188,11 @@ person.
   draws all of it from the ledger rather than deciding from prose; a verdict the
   person wrote is drawn as theirs, never as the reviewer's certification.
 - **The engine takes the declared transition** (ADR 0060, issue #301). The
-  template declares `transitions: [{from, on, to, edge?}]` with three triggers —
-  `deliverables` (the stage handed over everything its contract produces),
-  `advance` (its judgment passed) and `loopBack` — and the engine executes the
+  template declares `transitions: [{from, on, outcome?, to, edge?}]` with four
+  triggers — `deliverables` (the stage handed over everything its contract
+  produces), `advance` (its judgment passed), `loopBack`, and `outcome` (the
+  verdict named one of the stage's declared outcomes — issue #419) — and the
+  engine executes the
   one a write fires: `workflow_artifact`, `workflow_verdict` and a fan-out join
   each record their row and then step the run, so the bot's context holds the
   work and not the walk. A judged stage whose evidence is complete gets its
@@ -1432,11 +1467,12 @@ picker) and `DeleteBot`, which it had before. Crosspond's MCP server offers
 `configure_bot_capabilities`
 and `delete_bot` in that conversation alone, and `list_shared_skills` to anyone.
 Since issue #306 the same surface carries the subbot lifecycle of ADR 0046 —
-`create_subbot`, `configure_subbot`, `set_bot_role` and `list_subbots` — so
+`create_subbot`, `configure_subbot`, `set_role_binding` and `list_subbots` — so
 "make a bot that develops" is a conversation and not an app errand: the bot,
 the folder it works in (registered by the same conversation, ADR 0057), its
-subbots, and the role bindings that put them in the template's stages are made
-in one sitting, with no clicks in between. Those tools mint the id and resolve a bot or subbot by the
+subbots, and the account's role bindings that put them in the template's stages
+are made in one sitting, with no clicks in between (`set_role_binding` takes the
+role and the subbot, never a bot — issue #365). Those tools mint the id and resolve a bot or subbot by the
 name the person used; everything else is the RPC's own — the parent bot as the
 ceiling, refusals by name, and `worker` as the unbound role (a bot's listing
 names it first, as that bot's own identity; the account's list holds no worker,
@@ -1625,7 +1661,7 @@ Engine async runtime is **tokio** throughout:
   - **Native drivers:** Claude Code (`claude` stream-json), Codex (`codex app-server` JSON-RPC), Cursor (pinned `@cursor/sdk` shim), OpenCode (`opencode serve` HTTP/SSE), Pi (JSONL RPC), Muse Code (`muse serve` MSP JSON-RPC).
   - **Shared ACP driver (`AcpHarness`):** Devin (`devin acp`), Grok (`grok agent stdio`), Hermes (`hermes acp`), fx (`fx acp`), Antigravity (`agy_acp_server`).
   - Explicit user-triggered CLI installation (`crates/harness/README.md`).
-  - **What a run's own shell already does is the harness's to say:** a launch may append a sentence to the run's system prompt where the harness knows something the model would otherwise work around — Claude Code is told when to call `wait_on_background` (`--append-system-prompt`), and every Pi run is told its `bash` tool already starts in the chat's working directory, so a command that reads or writes there takes the path alone instead of `cd <that directory> && …` (ADR 0064). The bot prompt (`BotStore::assemble`) stays harness-blind, and nothing in the transcript changes.
+  - **What a run's own shell already does is the harness's to say:** a launch may append a sentence to the run's system prompt where the harness knows something the model would otherwise work around — Claude Code is told when to call `wait_on_background` (`--append-system-prompt`), every Pi run is told its `bash` tool already starts in the chat's working directory, so a command that reads or writes there takes the path alone instead of `cd <that directory> && …` (ADR 0064), and that `bash` blocks and has no background mode, so a command that may outlive the turn is started with `run_command {background: true}` and watched with `command_output` rather than waited on with `sleep` (ADR 0071). The bot prompt (`BotStore::assemble`) stays harness-blind: what a harness's own shell does is the harness's note, while the shape of a long-running command (`LONG_RUNNING_COMMANDS`) is stated once for every harness. Nothing in the transcript changes.
 - **Repos, worktrees & diffs:** `git` subprocess operations, managed worktrees under `~/.zeron/worktrees`, filesystem watchers (`notify`) + periodic repair, bounded checkout diffs (3 MiB cap, sha256) published to workspace registry summaries and diff sidecars, workspace search via `fff-search`.
 - **Terminals (`crates/engine/src/terminals/`):** `portable-pty` sessions (1 MB replay buffer, detach ≠ close, Job Objects on Windows), plus direct WebRTC peer-to-peer links (`zeron-term-link`) for remote terminals with seamless relay fallback and numbered/acknowledged input.
 - **Plugin host & MCP server:** Ed25519 signature verification, snapshot staging, headless plugin services (`service.luau`), guardrails (`zeron-plugin-guard`), and Zeron's MCP server (`crates/mcp`) exposing chat, device, plugin, template, theme, visual, and command tools to agents. The surface is filtered per identity (`zeron_mcp::offered`) and, for a harness that drops an oversized declaration instead of surfacing it, compacted to a per-declaration budget — same tools, same schemas, fewer words (ADR 0029).

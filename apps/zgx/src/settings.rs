@@ -90,6 +90,10 @@ const ENGINE_METHODS: &[&str] = &[
     "SetCommitCredit",
     "GetWorktreeSettings",
     "SetWorktreeSettings",
+    // The thread limits for bots (issue #406): this device's defaults, under
+    // each bot's own overrides.
+    "GetThreadLimits",
+    "SetThreadLimits",
     "GetTitleSettings",
     "SetTitleSettings",
     "GetNativeSubagents",
@@ -108,41 +112,81 @@ const ENGINE_METHODS: &[&str] = &[
     // Whether this window has the keys: banners set to "only when in the
     // background" hold while it does.
     "SetViewportFocus",
+    // This host's direct-sync pairing string, for Settings → Devices (ADR
+    // 0038): read-only, answered by this device's own engine. The string is a
+    // credential — the page masks it, and it never goes to a log.
+    "GetDirectSync",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
-    host.async_action("account.me", |_| { let allowed = crate::plugins::preview::refuse("account.me"); async move { allowed?; me("GET", None).await } });
+    host.async_action("account.me", |_| {
+        let allowed = crate::plugins::preview::refuse("account.me");
+        async move {
+            allowed?;
+            me("GET", None).await
+        }
+    });
     host.async_action("account.rename", |name| {
         let body = json!({ "name": text(&name) });
-        { let allowed = crate::plugins::preview::refuse("account.rename"); async move { allowed?; me("PATCH", Some(body)).await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.rename");
+            async move {
+                allowed?;
+                me("PATCH", Some(body)).await
+            }
+        }
     });
     host.async_action("account.set_title", |title| {
         let body = json!({ "title": text(&title) });
-        { let allowed = crate::plugins::preview::refuse("account.set_title"); async move { allowed?; me("PATCH", Some(body)).await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.set_title");
+            async move {
+                allowed?;
+                me("PATCH", Some(body)).await
+            }
+        }
     });
     host.async_action("account.photo_size", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.photo_size"); async move { allowed?;
-            let (w, h) = off_thread(move || picture(&path).map(|(w, h, _)| (w, h))).await.ok_or("failed")??;
-            Ok(Value::record([("w", Value::from(w as f64)), ("h", Value::from(h as f64))]))
-        } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.photo_size");
+            async move {
+                allowed?;
+                let (w, h) = off_thread(move || picture(&path).map(|(w, h, _)| (w, h)))
+                    .await
+                    .ok_or("failed")??;
+                Ok(Value::record([
+                    ("w", Value::from(w as f64)),
+                    ("h", Value::from(h as f64)),
+                ]))
+            }
+        }
     });
     host.async_action("account.set_photo", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
         let (x, y, side) = (num("x"), num("y"), num("side"));
-        { let allowed = crate::plugins::preview::refuse("account.set_photo"); async move { allowed?;
-            let png = off_thread(move || square_png(&path, x, y, side)).await.ok_or("failed")??;
+        {
+            let allowed = crate::plugins::preview::refuse("account.set_photo");
+            async move {
+                allowed?;
+                let png = off_thread(move || square_png(&path, x, y, side))
+                    .await
+                    .ok_or("failed")??;
             match edge_bytes("PUT", "/auth/me/photo".into(), png, "image/png").await? {
                 (200, body) => Ok(me_value(&body)),
                 (413, _) => Err("too_large".into()),
                 (status, body) => Err(outcome(status, &body).into()),
             }
-        } }
+            }
+        }
     });
     host.async_action("account.photo_file", |args| {
         let url = args.field("url").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.photo_file"); async move { allowed?;
+        {
+            let allowed = crate::plugins::preview::refuse("account.photo_file");
+            async move {
+                allowed?;
             let Some(dir) = engine::data_dir().map(|d| d.join("photos")) else {
                 return Ok(Value::Nil);
             };
@@ -151,7 +195,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 Some(Ok(path)) => Value::from(path.to_string_lossy().as_ref()),
                 _ => Value::Nil,
             })
-        } }
+            }
+        }
     });
     // An image for something of yours (a project's icon): the square cut
     // as a photo's is, smaller (a tile is never past 128 points), kept by
@@ -160,23 +205,35 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let path = args.field("path").map(text).unwrap_or_default();
         let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
         let (x, y, side) = (num("x"), num("y"), num("side"));
-        { let allowed = crate::plugins::preview::refuse("account.upload_image"); async move { allowed?;
-            let png = off_thread(move || square_png_at(&path, x, y, side, &[IMAGE_SIDE, 192])).await.ok_or("failed")??;
+        {
+            let allowed = crate::plugins::preview::refuse("account.upload_image");
+            async move {
+                allowed?;
+                let png = off_thread(move || square_png_at(&path, x, y, side, &[IMAGE_SIDE, 192]))
+                    .await
+                    .ok_or("failed")??;
             match edge_bytes("PUT", "/auth/me/images".into(), png, "image/png").await? {
-                (200, body) => body["url"].as_str().map(Value::from).ok_or_else(|| "failed".to_string()),
+                    (200, body) => body["url"]
+                        .as_str()
+                        .map(Value::from)
+                        .ok_or_else(|| "failed".to_string()),
                 (413, _) => Err("too_large".into()),
                 // An edge without images of yours yet (production, before
                 // its deploy): said plainly, so an emoji or a color is chosen.
                 (404 | 405, _) => Err("unavailable".into()),
                 (status, body) => Err(outcome(status, &body).into()),
             }
-        } }
+            }
+        }
     });
     // One of those let go of (replaced): only an image of the edge's own,
     // by its key; anything else is left alone.
     host.async_action("account.delete_image", |args| {
         let url = args.field("url").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.delete_image"); async move { allowed?;
+        {
+            let allowed = crate::plugins::preview::refuse("account.delete_image");
+            async move {
+                allowed?;
             let Some(key) = image_key(&url) else {
                 return Ok(Value::Bool(false));
             };
@@ -184,44 +241,66 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 (200, _) => Ok(Value::Bool(true)),
                 _ => Ok(Value::Bool(false)),
             }
-        } }
+            }
+        }
     });
-    host.async_action("account.remove_photo", |_| { let allowed = crate::plugins::preview::refuse("account.remove_photo"); async move { allowed?;
+    host.async_action("account.remove_photo", |_| {
+        let allowed = crate::plugins::preview::refuse("account.remove_photo");
+        async move {
+            allowed?;
         match edge("DELETE", "/auth/me/photo".into(), None).await? {
             (200, body) => Ok(me_value(&body)),
             (status, body) => Err(outcome(status, &body).into()),
         }
-    } });
+        }
+    });
     // Deleting the account is the engine's, with the ticket of a sign-in
     // made just now (R16): the bearer alone can't, so no local agent can.
     host.async_action("account.delete", |args| {
         let confirm = args.field("confirm").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.delete"); async move {
+        {
+            let allowed = crate::plugins::preview::refuse("account.delete");
+            async move {
             allowed?;
-            delete_account(&confirm).await.map(|()| Value::Bool(true)).map_err(String::from)
-        } }
+                delete_account(&confirm)
+                    .await
+                    .map(|()| Value::Bool(true))
+                    .map_err(String::from)
+            }
+        }
     });
     host.async_action("account.delete_signed_in", |args| {
         let confirm = args.field("confirm").map(text).unwrap_or_default();
-        { let allowed = crate::plugins::preview::refuse("account.delete_signed_in"); async move {
+        {
+            let allowed = crate::plugins::preview::refuse("account.delete_signed_in");
+            async move {
             allowed?;
-            delete_signed_in(&confirm).await.map(|()| Value::Bool(true)).map_err(String::from)
-        } }
+                delete_signed_in(&confirm)
+                    .await
+                    .map(|()| Value::Bool(true))
+                    .map_err(String::from)
+            }
+        }
     });
     host.action("account.cancel_step_up", |_| {
         STEP_UP.with(|n| n.set(n.get() + 1));
     });
-    host.async_action("account.signing_keys", |_| { let allowed = crate::plugins::preview::refuse("account.signing_keys"); async move {
+    host.async_action("account.signing_keys", |_| {
+        let allowed = crate::plugins::preview::refuse("account.signing_keys");
+        async move {
         allowed?;
         let answer = engine::get()
             .call("PluginSigningKey", json!({ "keys": true }))
             .await
             .map_err(|error| engine::outcome(&error))?;
         Ok(json_value(&signing_keys(&answer)))
-    } });
+        }
+    });
     host.async_action("account.revoke_key", |key| {
         let key = text(&key);
-        { let allowed = crate::plugins::preview::refuse("account.revoke_key"); async move {
+        {
+            let allowed = crate::plugins::preview::refuse("account.revoke_key");
+            async move {
             allowed?;
             if key.trim().is_empty() {
                 return Err("invalid".into());
@@ -231,38 +310,81 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 .await
                 .map(|_| Value::Bool(true))
                 .map_err(|error| engine::outcome(&error).into())
-        } }
+            }
+        }
     });
     host.async_action("account.members", |org| {
         let path = format!("/auth/orgs/{}/members", encode_path(&text(&org)));
-        { let allowed = crate::plugins::preview::refuse("account.members"); async move { allowed?; list(path, "members").await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.members");
+            async move {
+                allowed?;
+                list(path, "members").await
+            }
+        }
     });
     host.async_action("account.invitations", |org| {
         let path = format!("/auth/orgs/{}/invitations", encode_path(&text(&org)));
-        { let allowed = crate::plugins::preview::refuse("account.invitations"); async move { allowed?; list(path, "invitations").await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.invitations");
+            async move {
+                allowed?;
+                list(path, "invitations").await
+            }
+        }
     });
     host.async_action("account.remove_member", |args| {
         let path = item(&args, "members", None);
-        { let allowed = crate::plugins::preview::refuse("account.remove_member"); async move { allowed?; done("DELETE", path, None).await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.remove_member");
+            async move {
+                allowed?;
+                done("DELETE", path, None).await
+            }
+        }
     });
     host.async_action("account.set_role", |args| {
         let path = item(&args, "members", None);
         let body = json!({ "role": args.field("role").map(text).unwrap_or_default() });
-        { let allowed = crate::plugins::preview::refuse("account.set_role"); async move { allowed?; done("PATCH", path, Some(body)).await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.set_role");
+            async move {
+                allowed?;
+                done("PATCH", path, Some(body)).await
+            }
+        }
     });
     host.async_action("account.revoke_invite", |args| {
         let path = item(&args, "invitations", None);
-        { let allowed = crate::plugins::preview::refuse("account.revoke_invite"); async move { allowed?; done("DELETE", path, None).await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.revoke_invite");
+            async move {
+                allowed?;
+                done("DELETE", path, None).await
+            }
+        }
     });
     host.async_action("account.resend_invite", |args| {
         let path = item(&args, "invitations", Some("resend"));
-        { let allowed = crate::plugins::preview::refuse("account.resend_invite"); async move { allowed?; done("POST", path, None).await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.resend_invite");
+            async move {
+                allowed?;
+                done("POST", path, None).await
+            }
+        }
     });
     host.async_action("account.rename_org", |args| {
         let org = args.field("organization_id").map(text).unwrap_or_default();
         let path = format!("/auth/orgs/{}", encode_path(&org));
         let body = json!({ "name": args.field("name").map(text).unwrap_or_default() });
-        { let allowed = crate::plugins::preview::refuse("account.rename_org"); async move { allowed?; done("PATCH", path, Some(body)).await } }
+        {
+            let allowed = crate::plugins::preview::refuse("account.rename_org");
+            async move {
+                allowed?;
+                done("PATCH", path, Some(body)).await
+            }
+        }
     });
     // Banners are the engine's (crates/engine desktop_notify): it reads
     // these three from `ui-settings.json` in its data folder whenever one
@@ -284,12 +406,20 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.async_action("notifications.set", |args| {
         let mut changes = serde_json::Map::new();
-        for (field, key) in [("desktop", BANNERS), ("background_only", BACKGROUND_ONLY), ("agent_updates", AGENT_UPDATES)] {
+        for (field, key) in [
+            ("desktop", BANNERS),
+            ("background_only", BACKGROUND_ONLY),
+            ("agent_updates", AGENT_UPDATES),
+        ] {
             if let Some(Value::Bool(on)) = args.field(field) {
                 changes.insert(key.into(), Json::Bool(*on));
             }
         }
-        async move { write_ui_settings(changes).map(|()| Value::Nil).map_err(|()| "failed".to_string()) }
+        async move {
+            write_ui_settings(changes)
+                .map(|()| Value::Nil)
+                .map_err(|()| "failed".to_string())
+        }
     });
     // A session's chime, the shipping app's own: "done", "request" (an
     // agent waiting on you) or "attention" (failed, or the connection gone).
@@ -312,7 +442,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 return Err("invalid".to_string());
             }
             let dir = engine::data_dir().ok_or("failed")?.join(WALLPAPER_DIR);
-            let kept = off_thread(move || keep_wallpaper(&path, &dir, screen_pixels())).await.ok_or("failed")??;
+            let kept = off_thread(move || keep_wallpaper(&path, &dir, screen_pixels()))
+                .await
+                .ok_or("failed")??;
             Ok(Value::record([
                 ("path", Value::from(kept.path.as_str())),
                 ("name", Value::from(kept.name.as_str())),
@@ -335,13 +467,37 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             if !ENGINE_METHODS.contains(&method.as_str()) {
                 return Err("refused".into());
             }
-            let params = if params.is_object() { params } else { json!({}) };
+            let params = if params.is_object() {
+                params
+            } else {
+                json!({})
+            };
             engine::get()
                 .call(&method, params)
                 .await
                 .map(|answer| json_value(&answer))
                 .map_err(|error| {
                     // An engine too old for the method: said as what to do.
+                    if error.to_ascii_lowercase().contains("unknown method") {
+                        "outdated".into()
+                    } else {
+                        engine::outcome(&error).into()
+                    }
+                })
+        }
+    });
+    // Settings → Devices: this host's direct-sync string (ADR 0038), the same
+    // one `<data dir>/direct/pairing.txt` holds, and never this page's own
+    // reading of that file: the engine knows the host it advertises. Read-only.
+    host.async_action("settings.direct_sync", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_sync");
+        async move {
+            allowed?;
+            engine::get()
+                .call("GetDirectSync", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| {
                     if error.to_ascii_lowercase().contains("unknown method") {
                         "outdated".into()
                     } else {
@@ -389,7 +545,12 @@ fn screen_pixels() -> Option<(u32, u32)> {
 fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
     let (sw, sh) = screen?;
     let scale = (sw as f64 / w.max(1) as f64).max(sh as f64 / h.max(1) as f64);
-    (scale < 1.).then(|| (((w as f64 * scale).ceil() as u32).max(1), ((h as f64 * scale).ceil() as u32).max(1)))
+    (scale < 1.).then(|| {
+        (
+            ((w as f64 * scale).ceil() as u32).max(1),
+            ((h as f64 * scale).ceil() as u32).max(1),
+        )
+    })
 }
 
 /// `path` copied into `dir` under a name of its own (a new name each time,
@@ -397,7 +558,11 @@ fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
 /// picture: written beside it, then moved into place. A picture larger than
 /// it takes to cover `screen` is kept at that size (a PNG), so the window
 /// never holds more of it than it can show.
-fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> Result<KeptWallpaper, String> {
+fn keep_wallpaper(
+    path: &str,
+    dir: &std::path::Path,
+    screen: Option<(u32, u32)>,
+) -> Result<KeptWallpaper, String> {
     let source = std::path::Path::new(path);
     let meta = std::fs::metadata(source).map_err(|_| "not_found".to_string())?;
     if meta.len() > WALLPAPER_MAX_BYTES {
@@ -407,7 +572,12 @@ fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>)
     let image = zgx_gpu::assets::decode_image(&bytes).map_err(|_| "invalid".to_string())?;
     let (mut w, mut h) = (image.width(), image.height());
     std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;
-    let mut ext = source.extension().and_then(|e| e.to_str()).filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("png").to_ascii_lowercase();
+    let mut ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("png")
+        .to_ascii_lowercase();
     let mut bytes = bytes;
     if let Some((nw, nh)) = kept_size(w, h, screen) {
         let full = image::RgbaImage::from_raw(w, h, image.pixels().to_vec()).ok_or("invalid")?;
@@ -417,24 +587,45 @@ fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>)
             let mut encoder = png::Encoder::new(&mut png, nw, nh);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            encoder.write_header().and_then(|mut w| w.write_image_data(small.as_raw())).map_err(|_| "failed".to_string())?;
+            encoder
+                .write_header()
+                .and_then(|mut w| w.write_image_data(small.as_raw()))
+                .map_err(|_| "failed".to_string())?;
         }
         (bytes, w, h, ext) = (png, nw, nh, "png".to_string());
     }
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
     let target = dir.join(format!("new-chat-{stamp:x}-{}.{ext}", std::process::id()));
     let temp = target.with_extension(format!("{ext}.tmp"));
-    if std::fs::write(&temp, &bytes).and_then(|()| std::fs::rename(&temp, &target)).is_err() {
+    if std::fs::write(&temp, &bytes)
+        .and_then(|()| std::fs::rename(&temp, &target))
+        .is_err()
+    {
         let _ = std::fs::remove_file(&temp);
         return Err("failed".into());
     }
-    let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(KeptWallpaper { path: target.to_string_lossy().into_owned(), name, w, h })
+    let name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(KeptWallpaper {
+        path: target.to_string_lossy().into_owned(),
+        name,
+        w,
+        h,
+    })
 }
 
 /// `keep_wallpaper` for another module's test: its path and size.
 #[cfg(test)]
-pub(crate) fn keep_wallpaper_for_tests(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> (String, u32, u32) {
+pub(crate) fn keep_wallpaper_for_tests(
+    path: &str,
+    dir: &std::path::Path,
+    screen: Option<(u32, u32)>,
+) -> (String, u32, u32) {
     let kept = keep_wallpaper(path, dir, screen).unwrap();
     (kept.path, kept.w, kept.h)
 }
@@ -468,7 +659,9 @@ static SOUND_ATTENTION: &[u8] = include_bytes!("../sounds/attention.wav");
 /// The engine's `ui-settings.json` (the shipping app's file, in the engine's
 /// data folder), or none.
 fn ui_settings_path() -> Option<std::path::PathBuf> {
-    engine::get().ipc_endpoint().map(|(_, dir)| dir.join("ui-settings.json"))
+    engine::get()
+        .ipc_endpoint()
+        .map(|(_, dir)| dir.join("ui-settings.json"))
 }
 
 /// The file as it stands: `None` when there is none yet; an error when it
@@ -493,7 +686,10 @@ fn write_ui_settings(changes: serde_json::Map<String, Json>) -> Result<(), ()> {
     write_settings_at(&ui_settings_path().ok_or(())?, changes)
 }
 
-fn write_settings_at(path: &std::path::Path, changes: serde_json::Map<String, Json>) -> Result<(), ()> {
+fn write_settings_at(
+    path: &std::path::Path,
+    changes: serde_json::Map<String, Json>,
+) -> Result<(), ()> {
     let mut prefs = read_settings_at(path)?.unwrap_or_else(|| json!({}));
     let object = prefs.as_object_mut().ok_or(())?;
     for (key, value) in changes {
@@ -519,7 +715,13 @@ pub fn play(data: &[u8]) {
         use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
         // SAFETY: with SND_MEMORY the first argument is the WAV's bytes,
         // which `data` keeps alive for the whole (synchronous) play.
-        unsafe { PlaySoundW(data.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_SYNC | SND_NODEFAULT) };
+        unsafe {
+            PlaySoundW(
+                data.as_ptr().cast(),
+                std::ptr::null_mut(),
+                SND_MEMORY | SND_SYNC | SND_NODEFAULT,
+            )
+        };
     }
     #[cfg(not(windows))]
     play_file(data);
@@ -548,7 +750,8 @@ fn play_file(data: &[u8]) {
 fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("zeron-zgx-sound-{}-{id}.wav", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("zeron-zgx-sound-{}-{id}.wav", std::process::id()));
     std::fs::write(&path, data).ok()?;
     Some(path)
 }
@@ -557,7 +760,11 @@ fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
 fn item(args: &Value, kind: &str, then: Option<&str>) -> String {
     let org = args.field("organization_id").map(text).unwrap_or_default();
     let id = args.field("id").map(text).unwrap_or_default();
-    let mut path = format!("/auth/orgs/{}/{kind}/{}", encode_path(&org), encode_path(&id));
+    let mut path = format!(
+        "/auth/orgs/{}/{kind}/{}",
+        encode_path(&org),
+        encode_path(&id)
+    );
     if let Some(then) = then {
         path.push('/');
         path.push_str(then);
@@ -594,7 +801,10 @@ async fn delete_signed_in(confirm: &str) -> Result<(), Outcome> {
         n.set(n.get() + 1);
         n.get()
     });
-    let answer = engine::get().call("StepUp", json!({})).await.map_err(|error| engine::outcome(&error))?;
+    let answer = engine::get()
+        .call("StepUp", json!({}))
+        .await
+        .map_err(|error| engine::outcome(&error))?;
     let url = answer["url"].as_str().unwrap_or_default();
     if !url.starts_with("https://") {
         return Err("failed");
@@ -698,7 +908,10 @@ const IMAGE_SIDE: u32 = 256;
 
 /// The edge's key in one of its image URLs (`…/auth/avatars/<32 hex>`).
 fn image_key(url: &str) -> Option<&str> {
-    let key = url.strip_prefix("https://")?.split_once("/auth/avatars/")?.1;
+    let key = url
+        .strip_prefix("https://")?
+        .split_once("/auth/avatars/")?
+        .1;
     (key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(key)
 }
 
@@ -713,14 +926,25 @@ fn photo_file(dir: &std::path::Path, url: &str) -> Result<std::path::PathBuf, St
     if !url.starts_with("https://") || url.chars().any(char::is_control) {
         return Err("invalid".into());
     }
-    let name: String = Sha256::digest(url.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let name: String = Sha256::digest(url.as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let path = dir.join(format!("{name}.img"));
     if path.is_file() {
         return Ok(path);
     }
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).user_agent("zeron-zgx").build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("zeron-zgx")
+        .build();
     let response = agent.get(url).call().map_err(|_| "failed".to_string())?;
-    if !response.content_type().to_ascii_lowercase().starts_with("image/") {
+    if !response
+        .content_type()
+        .to_ascii_lowercase()
+        .starts_with("image/")
+    {
         return Err("invalid".into());
     }
     let mut bytes = Vec::new();
@@ -758,7 +982,12 @@ fn square_png_at(path: &str, x: f64, y: f64, side: f64, sides: &[u32]) -> Result
     let square = image::imageops::crop_imm(&rgba, x, y, side, side).to_image();
     for &target in sides {
         let out = if side > target {
-            image::imageops::resize(&square, target, target, image::imageops::FilterType::Lanczos3)
+            image::imageops::resize(
+                &square,
+                target,
+                target,
+                image::imageops::FilterType::Lanczos3,
+            )
         } else {
             square.clone()
         };
@@ -823,7 +1052,11 @@ fn signing_keys(answer: &Json) -> Json {
         .unwrap_or_default();
     let new_keys: Vec<Json> = answer["new_keys"]
         .as_array()
-        .map(|rows| rows.iter().filter_map(|row| row["key"].as_str().map(|key| json!(key))).collect())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row["key"].as_str().map(|key| json!(key)))
+                .collect()
+        })
         .unwrap_or_default();
     json!({ "keys": keys, "new_keys": new_keys })
 }
@@ -859,7 +1092,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn every_sound_registers_with_the_system_sound_server() {
-        for data in [SOUND_DONE, SOUND_REQUEST, SOUND_ATTENTION, crate::appshots::SOUND] {
+        for data in [
+            SOUND_DONE,
+            SOUND_REQUEST,
+            SOUND_ATTENTION,
+            crate::appshots::SOUND,
+        ] {
             let path = sound_file(data).expect("write the sound");
             let registered = crate::system_sound::register(&path);
             let _ = std::fs::remove_file(&path);
@@ -912,8 +1150,16 @@ mod tests {
     #[test]
     fn delete_answers_are_said_as_words() {
         assert_eq!(delete_answer(&json!({ "ok": true })), Ok(()));
-        let refused = |code: &str| delete_answer(&json!({ "ok": false, "error": code, "message": "…" }));
-        for code in ["step_up_required", "signed_out", "offline", "invalid", "last_admin", "busy"] {
+        let refused =
+            |code: &str| delete_answer(&json!({ "ok": false, "error": code, "message": "…" }));
+        for code in [
+            "step_up_required",
+            "signed_out",
+            "offline",
+            "invalid",
+            "last_admin",
+            "busy",
+        ] {
             assert_eq!(refused(code), Err(code));
         }
         assert_eq!(refused("upstream"), Err("try_again"));
@@ -924,7 +1170,10 @@ mod tests {
     #[test]
     fn keys_read_as_the_scripts_do() {
         let item = snake(&json!({ "joinedAt": "2026-10-31", "id": "om_1", "expiresAt": 1 }));
-        assert_eq!(item, json!({ "joined_at": "2026-10-31", "id": "om_1", "expires_at": 1 }));
+        assert_eq!(
+            item,
+            json!({ "joined_at": "2026-10-31", "id": "om_1", "expires_at": 1 })
+        );
     }
 
     #[test]
@@ -936,11 +1185,17 @@ mod tests {
         changes.insert("notificationsEnabled".into(), Json::Bool(false));
         // None yet: made, with ours.
         write_settings_at(&path, changes.clone()).unwrap();
-        assert_eq!(read_settings_at(&path).unwrap(), Some(json!({ "notificationsEnabled": false })));
+        assert_eq!(
+            read_settings_at(&path).unwrap(),
+            Some(json!({ "notificationsEnabled": false }))
+        );
         // The shipping app's keys stay.
         std::fs::write(&path, r#"{"theme":"dark","notificationsEnabled":true}"#).unwrap();
         write_settings_at(&path, changes.clone()).unwrap();
-        assert_eq!(read_settings_at(&path).unwrap(), Some(json!({ "theme": "dark", "notificationsEnabled": false })));
+        assert_eq!(
+            read_settings_at(&path).unwrap(),
+            Some(json!({ "theme": "dark", "notificationsEnabled": false }))
+        );
         // Not settings (half written, or another shape): refused, untouched.
         std::fs::write(&path, "{\"theme\": ").unwrap();
         assert!(write_settings_at(&path, changes.clone()).is_err());
@@ -962,17 +1217,30 @@ mod tests {
             let mut encoder = png::Encoder::new(&mut png, 200, 90);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            encoder.write_header().unwrap().write_image_data(&[230, 100, 25, 255].repeat(200 * 90)).unwrap();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[230, 100, 25, 255].repeat(200 * 90))
+                .unwrap();
         }
         std::fs::write(&path, &png).unwrap();
         let kept = keep_wallpaper(path.to_str().unwrap(), &kept_dir, None).unwrap();
-        assert_eq!((kept.name.as_str(), kept.w, kept.h), ("Orange.PNG", 200, 90));
+        assert_eq!(
+            (kept.name.as_str(), kept.w, kept.h),
+            ("Orange.PNG", 200, 90)
+        );
         assert!(kept.path.ends_with(".png") && kept.path.starts_with(kept_dir.to_str().unwrap()));
         assert_eq!(std::fs::read(&kept.path).unwrap(), png);
         // Not a picture, or not there: refused, nothing kept.
         std::fs::write(dir.join("notes.txt"), "hello").unwrap();
-        assert_eq!(keep_wallpaper(dir.join("notes.txt").to_str().unwrap(), &kept_dir, None).unwrap_err(), "invalid");
-        assert_eq!(keep_wallpaper(dir.join("gone.png").to_str().unwrap(), &kept_dir, None).unwrap_err(), "not_found");
+        assert_eq!(
+            keep_wallpaper(dir.join("notes.txt").to_str().unwrap(), &kept_dir, None).unwrap_err(),
+            "invalid"
+        );
+        assert_eq!(
+            keep_wallpaper(dir.join("gone.png").to_str().unwrap(), &kept_dir, None).unwrap_err(),
+            "not_found"
+        );
         assert_eq!(std::fs::read_dir(&kept_dir).unwrap().count(), 1);
         // Larger than the screen needs: kept just covering it, as a PNG.
         let small = keep_wallpaper(path.to_str().unwrap(), &kept_dir, Some((100, 30))).unwrap();
@@ -980,11 +1248,18 @@ mod tests {
         assert!(small.path.ends_with(".png"));
         let shrunk = zgx_gpu::assets::decode_image(&std::fs::read(&small.path).unwrap()).unwrap();
         assert_eq!((shrunk.width(), shrunk.height()), (100, 45));
-        assert_eq!(&shrunk.pixels()[..4], &[230, 100, 25, 255], "its colours kept");
+        assert_eq!(
+            &shrunk.pixels()[..4],
+            &[230, 100, 25, 255],
+            "its colours kept"
+        );
         forget_wallpaper(&small.path, &kept_dir);
         // No larger than it: kept as it is.
         assert_eq!(kept_size(200, 90, Some((400, 300))), None);
-        assert_eq!(kept_size(4000, 3000, Some((3456, 2234))), Some((3456, 2592)));
+        assert_eq!(
+            kept_size(4000, 3000, Some((3456, 2234))),
+            Some((3456, 2592))
+        );
         // Forgetting touches only a kept copy: the original stays.
         forget_wallpaper(path.to_str().unwrap(), &kept_dir);
         assert!(path.is_file());
@@ -996,10 +1271,19 @@ mod tests {
     #[test]
     fn an_image_key_is_only_the_edge_s() {
         let key = "0123456789abcdef0123456789abcdef";
-        assert_eq!(image_key(&format!("https://edge.zeron.sh/auth/avatars/{key}")), Some(key));
-        assert_eq!(image_key(&format!("http://edge.zeron.sh/auth/avatars/{key}")), None);
+        assert_eq!(
+            image_key(&format!("https://edge.zeron.sh/auth/avatars/{key}")),
+            Some(key)
+        );
+        assert_eq!(
+            image_key(&format!("http://edge.zeron.sh/auth/avatars/{key}")),
+            None
+        );
         assert_eq!(image_key("https://edge.zeron.sh/auth/avatars/../me"), None);
-        assert_eq!(image_key(&format!("https://edge.zeron.sh/auth/avatars/{key}x")), None);
+        assert_eq!(
+            image_key(&format!("https://edge.zeron.sh/auth/avatars/{key}x")),
+            None
+        );
         assert_eq!(image_key("https://example.net/icon.png"), None);
     }
 
@@ -1013,7 +1297,11 @@ mod tests {
         let mut raw = Vec::with_capacity((w * h * 4) as usize);
         for _ in 0..h {
             for x in 0..w {
-                raw.extend_from_slice(if x < w / 2 { &[220, 30, 30, 255] } else { &[30, 30, 220, 255] });
+                raw.extend_from_slice(if x < w / 2 {
+                    &[220, 30, 30, 255]
+                } else {
+                    &[30, 30, 220, 255]
+                });
             }
         }
         let mut file = Vec::new();
@@ -1021,7 +1309,11 @@ mod tests {
             let mut encoder = png::Encoder::new(&mut file, w, h);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            encoder.write_header().unwrap().write_image_data(&raw).unwrap();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&raw)
+                .unwrap();
         }
         std::fs::write(&path, file).unwrap();
         let path = path.to_str().unwrap();
@@ -1035,20 +1327,37 @@ mod tests {
         let last = image.pixels().len() - 4;
         assert_eq!(&image.pixels()[last..], &[30, 30, 220, 255]);
         // A small square stays its size.
-        let small = zgx_gpu::assets::decode_image(&square_png(path, 0.0, 0.0, 100.0).unwrap()).unwrap();
+        let small =
+            zgx_gpu::assets::decode_image(&square_png(path, 0.0, 0.0, 100.0).unwrap()).unwrap();
         assert_eq!((small.width(), small.height()), (100, 100));
         assert_eq!(&small.pixels()[..4], &[220, 30, 30, 255]);
-        assert_eq!(square_png("relative.png", 0.0, 0.0, 10.0), Err("invalid".into()));
+        assert_eq!(
+            square_png("relative.png", 0.0, 0.0, 10.0),
+            Err("invalid".into())
+        );
         // Only https photos are fetched; one already kept is the file.
-        assert_eq!(photo_file(&dir, "http://example.net/a.png"), Err("invalid".into()));
-        assert_eq!(photo_file(&dir, "file:///etc/passwd"), Err("invalid".into()));
+        assert_eq!(
+            photo_file(&dir, "http://example.net/a.png"),
+            Err("invalid".into())
+        );
+        assert_eq!(
+            photo_file(&dir, "file:///etc/passwd"),
+            Err("invalid".into())
+        );
         let kept_url = "https://example.net/kept.png";
         let kept: String = {
             use sha2::{Digest, Sha256};
-            Sha256::digest(kept_url.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+            Sha256::digest(kept_url.as_bytes())
+                .iter()
+                .take(16)
+                .map(|b| format!("{b:02x}"))
+                .collect()
         };
         std::fs::write(dir.join(format!("{kept}.img")), b"x").unwrap();
-        assert_eq!(photo_file(&dir, kept_url), Ok(dir.join(format!("{kept}.img"))));
+        assert_eq!(
+            photo_file(&dir, kept_url),
+            Ok(dir.join(format!("{kept}.img")))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

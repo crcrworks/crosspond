@@ -142,9 +142,23 @@ pub(super) struct ConfigureSubbotArgs {
 pub(super) struct SetRoleBindingArgs {
     /// The role, as a workflow template spells it (`implementer`, `reviewer`).
     role: String,
-    /// The subbot that fills it, by id or unique name. Omitted clears it, so the
-    /// acting bot's own `worker` answers.
+    /// The subbot that fills it, by id or unique name. Omitted keeps whatever
+    /// the role has (and, with nothing else named, clears it).
     subbot: Option<String>,
+    /// The bot this is an override for, by id or exact name. Omitted: the
+    /// account's answer, which every bot inherits.
+    bot: Option<String>,
+    /// What the role runs in this scope — the agent it runs on. Omitted keeps
+    /// the model a layer already set.
+    harness: Option<zeron_proto::HarnessId>,
+    model: Option<String>,
+    reasoning: Option<zeron_proto::ReasoningLevel>,
+    /// Take the identity away without touching the model.
+    #[serde(default)]
+    clear_subbot: bool,
+    /// Hand the model back to the layer below, without touching the identity.
+    #[serde(default)]
+    clear_model: bool,
 }
 
 #[derive(Deserialize)]
@@ -537,39 +551,69 @@ impl Tools {
         }))
     }
 
-    /// `set_role_binding`: which subbot fills one workflow role for the whole
-    /// account (ADR 0046 §5, issues #241, #310 and #365). Naming none clears it,
-    /// so each acting bot's own `worker` answers. A role is one word the
-    /// template names a stage by; the binding is the account's, not one bot's.
+    /// `set_role_binding`: which subbot fills one workflow role, and what it
+    /// runs — for the account, or for one bot on top of it (ADR 0046 §5,
+    /// issues #241, #310, #365 and #387). A role is one word the template names a
+    /// stage by; the account's answer is the default every bot inherits, and a
+    /// bot's is that bot's override.
     pub(super) async fn set_role_binding(&self, args: SetRoleBindingArgs) -> anyhow::Result<Value> {
         let role = args.role.trim();
         anyhow::ensure!(!role.is_empty(), "name the role to fill, one word like `reviewer`");
         // Naming a bot's `worker` is the person saying "nobody in particular",
-        // which the engine writes as no binding at all — and it refuses a worker
+        // which the engine writes as no identity at all — and it refuses a worker
         // as a subbot to bind, so it is normalized here rather than passed on to
         // be refused.
         let subbot = match args.subbot.as_deref().map(str::trim) {
             Some(named) if !named.is_empty() => {
                 if named == zeron_proto::WORKER_NAME
                     || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
-        {
+                {
                     None
                 } else {
                     Some(self.resolve_subbot_id(named, None).await?)
                 }
-        }
+            }
             _ => None,
         };
+        let scope = match args.bot.as_deref().map(str::trim).filter(|bot| !bot.is_empty()) {
+            Some(bot) => Some(self.resolve_bot_id(bot).await?),
+            None => None,
+        };
         let mut params = json!({ "role": role });
+        if let Some(bot) = scope.as_deref() {
+            params["bot"] = json!(bot);
+        }
         if let Some(subbot) = subbot {
             params["subbot"] = json!(subbot);
+        } else if args.clear_subbot || (args.harness.is_none() && args.model.is_none() && !args.clear_model) {
+            params["clearSubbot"] = json!(true);
+        }
+        if args.clear_model {
+            params["clearModel"] = json!(true);
+        }
+        if let Some(harness) = args.harness {
+            let mut binding = serde_json::Map::new();
+            binding.insert("harness".into(), json!(harness));
+            if let Some(model) = args.model.as_ref() {
+                binding.insert("model".into(), json!(model));
+            }
+            if let Some(reasoning) = args.reasoning.as_ref() {
+                binding.insert("reasoning".into(), json!(reasoning));
+            }
+            params["model"] = Value::Object(binding);
+        } else if args.model.is_some() || args.reasoning.is_some() {
+            anyhow::bail!("a role's model needs the agent it runs on: name `harness` with it");
         }
         let saved = self.subbot_call(methods::SET_ROLE_BINDING, params).await?;
         Ok(json!({
             "roles": saved["roles"],
-            "note": "Bound. Every bot's workflow threads that fill this role run that subbot now \
-                     — the role is the account's, not one bot's. Naming no subbot clears it, so \
-                     each bot's own worker answers.",
+            "note": if scope.is_some() {
+                "Set. Only this bot's workflows run that on the role — every other bot keeps \
+                 the account's answer or its own thread model."
+            } else {
+                "Set. Every bot inherits it; a bot that overrode the role keeps its own answer. \
+                 Naming no subbot leaves the role to each bot's worker."
+            },
         }))
     }
 

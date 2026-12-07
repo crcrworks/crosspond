@@ -4,6 +4,10 @@
   `crates/engine/src/rpc/workflows.rs`, `WorkflowRun.attention`)
 - Date: 2026-12-04
 - Issue: [#301](https://github.com/crcrworks/crosspond/issues/301)
+- Amended by: [0073](0073-a-template-declares-paths-and-outcomes.md) — a fourth
+  trigger, `on: outcome`, routes one of a judged stage's declared names to its
+  own destination, and `check_move` now consults the template's transitions for
+  a move a verdict's named outcome allows (issue #419).
 - Builds on: [0021](0021-lightweight-workflows.md) (the thin machine layer),
   [0046](0046-a-workflow-names-roles-not-subbots.md) (the reviewer subbot),
   [0058](0058-a-workflow-says-who-says-done.md) (the person's last word)

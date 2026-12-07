@@ -311,7 +311,7 @@ pub fn merge_text(run: &WorkflowRun, stage: &str) -> String {
     if let Some(verdict) = run.published_verdict(stage) {
         body.push_str(&format!(
             "\nThe judgment that certified the work: `{}` by {} (`{}`).\n",
-            verdict.verdict.as_str(),
+            verdict.word(),
             verdict.judge,
             verdict.id
         ));
@@ -336,7 +336,7 @@ pub fn review_text(
     let mut body = String::new();
     body.push_str(&format!(
         "**`{stage}` verdict: `{}`** — workflow run `{}` (`{}`), stage visit {visit}\n\n{}\n",
-        verdict.verdict.as_str(),
+        verdict.word(),
         run.id,
         template.title,
         verdict.reason.trim()
@@ -408,6 +408,7 @@ pub(crate) fn started_run(criteria: &[&str], note: Option<&str>) -> WorkflowRun 
         chat_id: Some("ada".into()),
         cwd: None,
         workflow: "development".into(),
+        path: None,
         template: None,
         stage: "implement".into(),
         criteria: criteria.iter().map(|c| c.to_string()).collect(),
@@ -536,6 +537,7 @@ mod tests {
             chat_id: Some("ada".into()),
             cwd: None,
             workflow: "development".into(),
+            path: None,
             stage: "merge-proposal".into(),
             criteria: vec!["the merge is the person's".into()],
             criteria_frozen_at: Some(now),
@@ -554,6 +556,7 @@ mod tests {
                     id: "verdict-reviewer".into(),
                     stage: "merge-proposal".into(),
                     verdict: Verdict::Advance,
+                    outcome: None,
                     reason: "the proposal matches what was reviewed".into(),
                     inputs: Vec::new(),
                     scores: Vec::new(),
@@ -566,6 +569,7 @@ mod tests {
                     id: "verdict-person".into(),
                     stage: "merge-proposal".into(),
                     verdict: Verdict::Advance,
+                    outcome: None,
                     reason: "approved: merge it".into(),
                     inputs: Vec::new(),
                     scores: Vec::new(),
@@ -597,6 +601,7 @@ mod tests {
                 .collect(),
             merge_mode: Default::default(),
             loops: Vec::new(),
+            paths: Vec::new(),
             transitions: Vec::new(),
             contracts: vec![StageContract {
                 stage: "merge-proposal".into(),
@@ -604,6 +609,7 @@ mod tests {
                 produces: vec!["merge-proposal".into()],
                 judged: true,
                 fanout: false,
+                outcomes: Vec::new(),
                 publishes: vec![
                     PublishDeclaration::skip(PublishStep::Review),
                     PublishDeclaration::skip(PublishStep::Merge),

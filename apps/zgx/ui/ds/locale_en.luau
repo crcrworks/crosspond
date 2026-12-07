@@ -968,6 +968,7 @@ return {
 	["ds.speaker_card.label"] = "{name}'s message",
 	["ds.speaker_card.a_bot"] = "A bot",
 	["ds.backstage.waiting"] = "Waiting for {to}'s reply",
+	["ds.backstage.open_thread"] = "Open thread",
 	["ds.task_chip.open"] = "Open task {title}",
 	["ds.task_chip.open_thread"] = "Open thread {title}",
 	["ds.task_chip.a_thread"] = "A thread",

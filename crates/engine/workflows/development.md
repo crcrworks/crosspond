@@ -1,37 +1,91 @@
 # Development workflow
 
-A procedure for one task of code work: implement, review, fix, propose the merge.
-The **engine keeps your position and walks the stages**; you keep the work. The
-template declares each stage's transition, so the engine moves the run when a
-stage's deliverables land, opens the reviewer for a judged stage, and sends you
-back to `fix` on a `loopBack`. You do not narrate the walk: record what the
-stage hands over, and read the position back with `workflow_state` rather than
-holding the stage, the fix round or the acceptance criteria in your head over a
-restart. The engine wakes you only when a step is yours — a loop at its cap, an
-escalated verdict, a decision that belongs to the person — and the wake says
-what the ledger refused. If a call is refused, the refusal names the reason:
-read it and correct the call, do not work around it.
+One procedure for a task of code work, in the shape of the work it turns out to
+be: `feature`, `bug-fix`, `perf`, `why`, `refactoring` or `swarm-race`. A **path**
+chooses which stages the run may occupy (issue #419); the **engine keeps your
+position and walks the stages**; you keep the work. The template declares each
+stage's transition, so the engine moves the run when a stage's deliverables land,
+opens the reviewer for a judged stage, and takes the step a verdict's word routes
+to. You do not narrate the walk: record what the stage hands over, and read the
+position back with `workflow_state` rather than holding the stage, the fix round,
+the path or the acceptance criteria in your head over a restart. The engine wakes
+you only when a step is yours — a loop at its cap, an escalated verdict, a
+decision that belongs to the person — and the wake says what the ledger refused.
+If a call is refused, the refusal names the reason: read it and correct the call,
+do not work around it.
 
-Stages: `implement` → `review` → `fix` (loop) → `merge-proposal` → `done`.
+## The paths
 
-This procedure is one of the workflows you can walk, not the only one: the
-engine holds templates as data, so a method is a file. `workflow_templates`
-lists what you offer — the bundled `development` plus every
+Start a run on a path by naming it (`workflow_state` action `start` with
+`path: "bug-fix"`, or `start_task`'s `path`). The path is frozen with the
+criteria, and a stage it leaves out is **not entered, not offered by
+`nextStages`, and not recorded in history**: a `feature` run never sees
+`reproduce` or `measure`, however the template declares them. A name the
+template does not declare is refused by name at the start; naming none walks the
+template's own entry and every stage, which is the `feature` route and what this
+workflow always did.
+
+| path | starts at | stages it may occupy | choose it when |
+| --- | --- | --- | --- |
+| `feature` (the default) | `implement` | `implement` → `review` → `fix` → `merge-proposal` → `done` | something new is built or changed to a stated goal |
+| `bug-fix` | `reproduce` | `reproduce` → `root-cause` → `fix` → `review` → `merge-proposal` → `done` | it is broken and the cause is not named yet |
+| `perf` | `baseline` | `baseline` → `change` → `measure` → `review` → `fix` → `merge-proposal` → `done` | a number is the criterion, and a measurement can end the run |
+| `why` | `observe` | `observe` → `interrogate` → `cause` → `decide` → `done` | the answer is an explanation, and "do not change it" is a valid one |
+| `refactoring` | `characterize` | `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
+| `swarm-race` | `attempt` | `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `done` | several independent attempts are compared before one is kept |
+
+A path is a name over stages the template already declares, never a condition:
+it does not read a score or an artifact, and it cannot add a stage its file does
+not have. Its whole job is to say where the run starts and what it may occupy.
+
+## The judged stages, and the words a judgment may use
+
+`review` and `merge-proposal` are judged on every path, and so is the stage that
+certifies a route's evidence: `root-cause` on `bug-fix`, `cause` and `decide` on
+`why`, and `measure` on `perf`. A judged stage's move needs a verdict from a context that
+did not do the work — the reviewer subbot's thread of this task, read-only, with
+the frozen criteria and your deliverables in hand. The engine opens that thread
+and briefs it as soon as the judged stage's deliverables are recorded, so it is
+already reading while you stop; you do not open it. That thread records the
+verdict with `workflow_verdict` and writes nothing else. You cannot judge your
+own stage: the engine refuses a verdict from the chat walking the run, and this
+chat is not offered the verdict tool at all — identity, not an obstacle to work
+around.
+
+A stage may list **outcomes**: named words its judgment can use, each routed by
+the template to its own next stage (`workflow_state` → `contract.outcomes`).
+`root-cause` on `bug-fix` declares `defect` (→ `fix`), `no-change` (→ `done`) and
+`escalate` (a wait for the person); `cause` on `why` declares `confirmed` (→
+`decide`), `no-change` (→ `done`) and `escalate`. `measure` declares
+`improved` (→ `merge-proposal`), `budget-met` (→ `done`), `needs-more-work` (→
+`change`) and `escalate`; `decide` declares `conclusion` (→ `done`),
+`needs-more-evidence` (→ `cause`) and `escalate`. The reviewer passes one as
+`outcome`:
+
+- `workflow_verdict` with `verdict` (which still says whether the work stood:
+  `advance` for one of the route's yes-words, `loopBack` for another round) and
+  `outcome` naming the declared word. The engine takes the step that word routes
+  to — including `done`, for the no-change conclusion.
+- A word the stage does not declare is **refused by name, and nothing is moved or
+  counted**. So is an `outcome` on a stage that lists none.
+- A stage that lists none is judged with the three words it always had:
+  `advance`, `loopBack`, `escalate`.
+
+The words a verdict routes are the stage's evidence, not its prose: "no defect
+after all" is `no-change` on `root-cause`, with the report that shows it; "the
+budget was met before the change" is `budget-met` on `measure`, with the
+measurement.
+
+This procedure is one of the workflows you can walk, not the only one: the engine
+holds templates as data, so a method is a file. `workflow_templates` lists what
+you offer — your home's `workflows/development.yaml`, plus every other
 `<your home>/workflows/<id>.yaml` you (or your person) wrote — with its stages,
-edges and contracts, and names any file that did not load and why. Pick the one
-that fits the task before you start it, and read its procedure with
-`workflow_skill`; a template you write is the same data the bundled one is, so
-no release is needed to run a new method.
-
-Two stages are **judged**: `review` and `merge-proposal`. Their move needs a
-verdict from a context that did not do the work — the reviewer subbot's thread
-of this task, read-only, with the frozen criteria and your deliverables in hand.
-The engine opens that thread and briefs it as soon as the judged stage's
-deliverables are recorded, so it is already reading while you stop; you do not
-open it. That thread records the verdict with `workflow_verdict` and writes
-nothing else. You cannot judge your own stage: the engine refuses a verdict from
-the chat walking the run, and this chat is not offered the verdict tool at all —
-identity, not an obstacle to work around.
+paths, edges and contracts, and names any file that did not load and why. Pick
+the one that fits the task before you start it, and read its procedure with
+`workflow_skill`; the engine ships `development` only to seed it into your home
+(and to answer for it if that file is missing or broken, which `bundled` says),
+so a method — the default included — is a file, and no release is needed to
+change one.
 
 Each stage declares what it hands over. A stage does not move while one of its
 deliverables is missing: the refusal names the one it is owed, and
@@ -49,6 +103,47 @@ where one is walked (a bot's task, opened with `start_task` in its own
 conversation, walked by the thread that task starts). Say that to the person and
 let their bot start the task; do not do the stages here as if a run recorded
 them, and do not `start` one — that chat is handed no tool to move it.
+
+## The norms every stage keeps
+
+The stages below are the machine's; these four are the work's, and they hold at
+every stage rather than in one. They are pstack's norms in this procedure's
+words.
+
+**Ground before you build.** Before the first line of code, say in your own words
+what the task is for and what change it asks for, from the request, the frozen
+criteria, and the record of how this code got this way — the issue, the commits
+and pull requests, `git log` and `git blame` on the lines you are about to
+touch. An assumption the record can settle is not a question for the person. Name
+the premise the change rests on in one sentence, so the review can test it rather
+than orbit it; and when the record contradicts the criteria, that is a question
+for the person, not a criterion to reinterpret.
+
+**The smallest diff that meets the criteria.** Subtract before you add. No
+speculative guard, abstraction, flag, retry or fallback the criteria do not
+demand, and no second way to do what the repository already does one way. Every
+added line is traceable to a criterion or to a proof a criterion needs, and every
+removed line to a reason it was dead. A diff that grew because the approach was
+wrong is a reason to rethink the approach, not to keep writing. A change that is
+several independent steps is several units that each end in a check, and each one
+is verified before the next begins; a choice an experiment can settle is settled
+by running it, not by asking.
+
+**Proof, not prose.** A claim that something works is worth exactly its evidence:
+the command, what it printed, and the real artifact it ran against — never "it
+compiles", a summary of a run, or a self-report. A check that came out
+inconclusive is not a pass, and difficulty is not proof. A correction that
+recurs becomes a check, a lint or a script that runs again: the thing a reviewer
+can rerun is worth more than the paragraph that says it passed.
+
+**A judgement names its principle.** When a choice could have gone another way,
+say in plain words which principle decided it and what it changed ("no fallback
+here: the state it would catch should never exist, and catching it would hide
+what made it"), not as a tag or a slogan. Preferences and taste are the person's;
+a choice an experiment can settle is yours to settle.
+
+Where a stage section below narrows one of these, the narrower rule wins; these
+are what the procedure falls back on.
 
 ## 0. Intake — a repository URL becomes a project and a thread
 
@@ -83,8 +178,11 @@ because the thread a run walks must be placed in a project to get its checkout.
 
 **The primary checkout is a source, not a desk.** `<your home>/repos/<name>` is
 where the worktrees are cut from: read it, diff it, fetch it — do not edit it,
-do not commit on its branch, do not run the implementation there. Every edit
-happens in the worktree the thread runs in. The thread's own turn starts its run
+do not commit on its branch, do not run the implementation there, and do not
+build or run tests there. Every edit happens in the worktree the thread runs in,
+and so does every `cargo`, `zgx` and `scripts/ci` run: build output is
+per-checkout, so a build in the clone waits on the lock of any other thread
+building there and leaves the worktree cold. The thread's own turn starts its run
 in that checkout, so the run records it (`workflow_state` → `cwd`); a task
 started from your conversation records its thread's worktree the same way once
 the host has made it. The review thread reads there too: the reviewer stands in
@@ -143,7 +241,7 @@ the project has no worktree to work in.
 2. `workflow_state` with `action: "start"`, the task's acceptance criteria (one
    item per line, as the person stated them) and, optionally, a `task` name. The
    engine writes the run at `implement` and **freezes** the criteria — and, on
-   the bundled `development`, **files the issue** the work is done against (see
+   seeded `development`, **files the issue** the work is done against (see
    §2, *The engine files the issue*). If the person already has an issue, put
    its number in the criteria or the start `note` (`#292`,
    `crcrworks/crosspond#292`, or the full URL) and the engine adopts that issue
@@ -154,6 +252,10 @@ the project has no worktree to work in.
    is a new task and a new run — not a rewrite of this one.
 4. Read the frozen criteria before every judgement below. They are the only
    standard of done you have.
+5. Ground the work: the intent in your own words, the record you read to find
+   it, and the premise in one sentence (the norms above). A criterion you cannot
+   restate without guessing is a criterion to ask about before the work, not
+   after it.
 
 ## 2. `implement` — and hand over `implementation-report`
 
@@ -186,14 +288,17 @@ When every criterion is met and you have run the checks the repository asks for,
 record the deliverable with `workflow_artifact`:
 
 - `name: "implementation-report"`;
-- `content`: what changed and where (the files, the branch, the commits), why
-  this approach, what you ran and what it printed, what you left undone and
-  why — and **unrelated / pre-existing failures**: every check that stayed red
-  for reasons your change did not cause, named with the base-side run that
-  showed it (or `unconfirmed`, when no clean baseline existed). That line is
-  what lets the reviewer stop where you stopped instead of re-chasing the
-  base's reds. Link the diff and the test output instead of pasting them; a
-  report nobody can check is not a report;
+- `content`: the intent and the record you read to ground it, the premise the
+  change rests on, what changed and where (the files, the branch, the commits),
+  why this approach and the smallest change that meets the criteria — including
+  what you deliberately did not add — what you ran and what it printed, what you
+  left undone and why. A choice a principle decided is named in plain words, with
+  the choice it changed. End with **unrelated / pre-existing failures**: every
+  check that stayed red for reasons your change did not cause, named with the
+  base-side run that showed it (or `unconfirmed`, when no clean baseline
+  existed). That line is what lets the reviewer stop where you stopped instead
+  of re-chasing the base's reds. Link the diff and the test output instead of
+  pasting them; a report nobody can check is not a report;
 - `summary`: one line.
 
 Recording it is the handover: the engine moves the run to `review` on the
@@ -201,7 +306,7 @@ Recording it is the handover: the engine moves the run to `review` on the
 stage reads the artifact, and so does the judge.
 
 **The engine files the issue.** `implement` is the run's entry stage, and the
-bundled `development` declares `publish-issue` there, so the engine files the
+`development` declares `publish-issue` there, so the engine files the
 task as an issue **when the run starts** — from the frozen criteria, before you
 do any work — and records its URL on the run. You do not run `gh issue create`,
 and you do not file a second issue for the same task: two issues for one run is
@@ -242,7 +347,23 @@ the ledger claiming a URL whose head it does not know.
 reviewer's thread for it and briefs it with the frozen criteria and the
 artifacts above — never your transcript — and the verdict moves the run: an
 `advance` to `merge-proposal`, a `loopBack` to `fix`. Your part is to read what
-came back and do the next stage's work:
+came back and do the next stage's work.
+
+**What a review is here: an attempt to break the change, and only proof counts.**
+The reviewer's brief restates this, and the two must not drift. Read the report's
+intent first and hold the change up against it: the question is not "is this
+tidy", it is "does this change do the task, and where does it break". Then go
+looking — the case the criteria imply that the report never exercised, the
+boundary the change moved, the state it assumed cannot happen, the claim in the
+report the tree contradicts. A finding is a finding only when a run proves it:
+the command, what it printed, and what the criteria require instead. Rerun the
+verification the report says it ran; a sentence saying it passed is not the pass.
+Drop what you could not reproduce — a repro you could not run belongs in `reason`
+as a question, not as a scored failure — and "no verified findings" is a
+legitimate `advance`. An inconclusive check is not a pass. Judge the diff as well
+as the behaviour: the smallest change that meets the criteria is the standard, so
+a line no criterion needs is a finding, while style, naming and structure that
+would need a future change to matter are not this round's.
 
 - The reviewer thread is the reviewer subbot's own chat of this task, read-only,
   a child of this one. The thread persists across this task's review rounds, so
@@ -333,10 +454,21 @@ chat's checkout, so two writers without one are a race, not a fan-out.
 
 ## 4. `fix` — and hand over `fix-report`
 
-Change exactly what the findings name, and nothing that they do not. Re-run what
-the repository asks for — §2's scope still holds, so a red the findings did not
-name is confirmed on the base at most once, in a second tree, and reported —
-then record the deliverable with `workflow_artifact`:
+Change exactly what the findings name, and nothing that they do not. Each
+finding's repro is also the fix's check: run the command it printed and put the
+new output beside the old, for every finding. A finding you will not fix is
+refuted by a run — what the repro actually shows — not by an argument. Fix the
+cause the repro names, not the place the symptom surfaced: if what triggered it
+is a legitimate state, handle it where the code broke; if it should never exist,
+find what produced it rather than adding a guard that hides it. When two rounds
+have failed on the same premise, write that premise down and test it before the
+third fix assumes it again — and do not ask for a fourth round on an untested
+premise. The minimal-diff rule still holds: a fix that reworks more than the
+finding named is a second change in a fix's clothes.
+
+Re-run what the repository asks for — §2's scope still holds, so a red the
+findings did not name is confirmed on the base at most once, in a second tree,
+and reported — then record the deliverable with `workflow_artifact`:
 
 - `name: "fix-report"`;
 - `content`: for each finding, what you changed and where — or why it is not a
@@ -354,13 +486,20 @@ that reports progress it did not make.
 
 ## 5. `merge-proposal` — hand over `merge-proposal`, then it is judged
 
-Write the proposal the person will actually decide on: what changed, why, what
-was verified (commands and their result), what remains uncertain, and the links
-(a pull request, a branch, a commit). Record it with `workflow_artifact`:
+Write the proposal the person will actually decide on: the intent it serves,
+what changed, why, what was verified (the commands and their output), what the
+review refuted, what remains uncertain or unproven, and the links (a pull
+request, a branch, a commit). Record it with `workflow_artifact`:
 
 - `name: "merge-proposal"`;
 - `content`: the proposal itself;
 - `summary`: one line.
+
+The proposal is the decision the person is asked to make, so it carries what
+proves the change and not what argues for it: for each criterion, the check that
+showed it; the diff; and, named plainly, what is verified, what was refuted and
+what is still open. "Verified" means a run a reader can point at, not a judgement
+you formed after reading — and nothing is presented as agreed before they say so.
 
 Do not merge anything yourself unless the person asked you to, and do not
 describe the proposal as already agreed. `merge-proposal` is judged too:
@@ -439,9 +578,125 @@ have it recorded, and read the run back; the merge follows from the ledger.
 the record of how the task went — every artifact it handed over, every verdict
 it was given, and the word that ended it.
 
+## The route sections
+
+Each path's stages are described below, in the vocabulary every path shares. A
+`feature` run reads §2, §3, §4, §5 and §6. A `bug-fix` run starts in §7 and then
+joins §3 (`review`), §4 (`fix`), §5 and §6 — its `reproduce` hands over a
+reproduction, and its `root-cause` is judged with the outcomes above. `perf`,
+`why`, `refactoring` and `swarm-race` have the sections §8–§11 in the same shape:
+they start where their path starts, their judged stages route as their
+`outcomes` say, and the run ends in `done` either through `merge-proposal` (a
+change is proposed and merged) or directly from the concluding stage (there is
+no change to merge, and the artifact is the answer).
+
+A run that ends on a conclusion — `root-cause`'s or `cause`'s `no-change`,
+`measure`'s `budget-met`, `decide`'s `conclusion` — reaches `done` with its
+artifact as the conclusion document. The engine runs **no publish step** on that
+move, whatever the stage's contract lists: a conclusion is not a change being
+proposed, so there is nothing to open a pull request for. Do not run
+`gh pr create` for one, and do not describe the run as having merged anything:
+the report is the result the person asked for.
+
+## 7. `bug-fix`: `reproduce` → `root-cause` → `fix`
+
+- **`reproduce`** hands over `repro-report`: a failing check that is the bug,
+  run, with the command and what it printed, and the smallest reproduction you
+  found. A bug you cannot reproduce is not one to fix: make the report and stop
+  for the person rather than guessing at a cause. The engine files the issue on
+  this stage (it is the entry stage), as `implement` does on `feature`.
+- **`root-cause`** is judged, and it is where the path branches. Hand over
+  `root-cause-report` (the cause, the mechanism, the experiment that excluded the
+  alternatives, the blast radius) and the reviewer passes one of the declared
+  outcomes: `defect` sends the run to `fix`, `no-change` ends it in `done` with
+  the report as the conclusion, and `escalate` waits for the person. `loopBack`
+  sends it back to `reproduce` for a better reproduction (twice at most).
+- **`fix`** and the rest are §4, §3, §5 and §6: the fix is reviewed on the
+  `review-fix`/`fix-review` loop with the same three-round cap.
+
+A `bug-fix` run does not `characterize` or `measure`: the reproduction is its
+baseline and its failing check is its proof.
+
+## 8. `perf`: `baseline` → `change` → `measure`
+
+- **`baseline`** hands over `baseline-report`: the number as it stands, measured
+  the way the budget will be (the command, the environment, the run), because a
+  baseline taken differently from the measurement is two numbers. The issue is
+  filed here.
+- **`change`** hands over `change-report`: the smallest change that could move
+  the number, with the reasoning about why it addresses the cost.
+- **`measure`** is judged and branches. Hand over `measurement-report` — the same
+  measurement, on the change, beside the baseline — and the reviewer passes
+  `improved` (→ `merge-proposal`, and the pull request is opened by this stage's
+  `publish-pr`), `budget-met` (→ `done`: the number was already inside the
+  budget, so the measurement is the result and the change is not proposed),
+  `needs-more-work` (→ `change`, up to three rounds) or `escalate`. A `perf` run
+  that ends on `budget-met` has no pull request and merges nothing: the engine
+  runs no publish step on a conclusion, because there is no change to propose.
+  The path includes `review` and `fix` because the proposal's own rounds use them:
+  a `merge-proposal` the reviewer sends back goes to `fix`, then `review`, then
+  the proposal again — the same loop every other path walks, entered only after
+  the measurement says the change is worth proposing.
+
+## 9. `why`: `observe` → `interrogate` → `cause` → `decide`
+
+The investigation, where the deliverable is the explanation and "do not change
+this" is a legitimate conclusion (issue #248).
+
+- **`observe`** hands over `evidence-report`: what was run, what it printed,
+  timestamps, values, and the conditions that did and did not reproduce. No
+  hypothesis yet — a guess placed first bends every later observation.
+- **`interrogate`** hands over `why-chain`: each link a question, an answer, the
+  evidence for it, and the next question; ended by the experiment that tells the
+  candidate causes apart.
+- **`cause`** is judged, with the outcomes `confirmed` (→ `decide`), `no-change`
+  (→ `done`: the investigation's conclusion is that nothing needs changing) and
+  `escalate`. It is `bug-fix`'s `root-cause` in everything but its name and its
+  routes: that one sends a defect to `fix`, and this one hands a confirmed cause
+  to the decision. `loopBack` sends it back to `interrogate` for more evidence
+  (twice at most).
+- **`decide`** is judged: hand over `decision-report` — change or accept, the
+  smallest fix if changing, the risk and how it is watched if accepting, and the
+  evidence the decision rests on — and the reviewer passes `conclusion`
+  (→ `done`: the decision is the result), `needs-more-evidence` (→ `cause`,
+  twice at most) or `escalate`.
+
+A `why` run opens no pull request: `observe` files the issue, and the rule holds
+— never `gh pr create` for an investigation.
+
+## 10. `refactoring`: `characterize` → `restructure` → `review`
+
+- **`characterize`** hands over `characterization-report`: the checks that pin
+  the behaviour you are about to move, run before the move. It is the entry
+  stage, so the issue is filed here. A run whose code already has coverage does
+  not skip this stage by omitting the work: the path either has it or the task is
+  a `feature`. If the coverage exists and is named, the report says which checks
+  it is.
+- **`restructure`** hands over `refactor-report`: the shape change, the checks
+  that prove behaviour did not change, and what deliberately did not move.
+  `publish-pr` opens the pull request here.
+- **`review`**, **`fix`**, **`merge-proposal`** and **`done`** are §3–§6.
+
+## 11. `swarm-race`: `attempt` → `synthesize` → `review`
+
+- **`attempt`** fans out: several independent attempts at the same work, each a
+  child that cannot see the others (`workflow_fanout`, `join: all`), and hands
+  over `attempt-report` joining what each produced. The issue is filed here.
+- **`synthesize`** hands over `synthesis-report`: which attempt was kept and why,
+  what was taken from the others, and what was rejected. `publish-pr` opens the
+  pull request here.
+- **`review`**, **`fix`**, **`merge-proposal`** and **`done`** are §3–§6. The
+  reviewer judges the synthesis, not each attempt: comparing attempts is this
+  stage's work, and a reviewer asked to rank them again is doing it twice.
+
 ## Rules the engine enforces (so you do not have to)
 
 - The stage is one the workflow declares; a run in `done` does not move again.
+- The run's path is the set of stages it may occupy: a stage the path excludes is
+  refused by name, and a path the workflow does not declare is refused at the
+  start. A run that named no path walks every stage, as before #419.
+- A judged stage's verdict names one of the outcomes it declares when it declares
+  any, and an undeclared name is refused with nothing moved or counted.
 - The template declares each transition (`deliverables`, `advance`, `loopBack`),
   and the engine takes the declared step itself. A step the ledger refuses — a
   fix loop past its cap, a `confirm` merge without the person's verdict — is
@@ -471,7 +726,7 @@ it was given, and the word that ended it.
   question to the person: their own verdict answers it, supersedes it, and is
   what the next move is made on.
 - The move into the terminal stage is the reviewer's verdict on an `auto`
-  template (the default, and the bundled `development`): its `advance` on the
+  template (the default, and the `development` you have at home): its `advance` on the
   last judged stage finishes the run. When the template is `mergeMode: confirm`
   the move is the person's word instead: the refusal names the stage it wants a
   person verdict for, and only the person's `advance` allows the move — their
@@ -509,10 +764,13 @@ it landed, the URL, the issue's number when it is one, the chat whose move ran
 it, and the verdict it carried. A step already published for this stage visit is
 not run again: a retried move reuses the URL. What the step acts on is the
 **move**, not only the stage: `merge-pr` runs on the move the decision allows
-(the person's `advance` out of a `confirm` stage into the terminal one, or an
-`auto` template's advance), and not on the `loopBack` that sends the proposal
-back for another round — publishing the certification the person reads is not
-merging on it, and a rejected proposal merges nothing.
+(the person's `advance` out of a `confirm` stage into the terminal one, an
+`auto` template's advance, or a named outcome routed there), and not on the
+`loopBack` that sends the proposal back for another round — publishing the
+certification the person reads is not merging on it, and a rejected proposal
+merges nothing. A **conclusion** — a named outcome routed into the terminal
+stage — runs no step at all: the run ends on the artifact it handed over, and a
+change nobody made is not proposed to the forge.
 - A step can say what to do when there is nowhere to publish to
 (`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
 `skipped: true` in the ledger and the stage moves, `fail` refuses the move

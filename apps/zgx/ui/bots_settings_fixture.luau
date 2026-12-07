@@ -170,7 +170,7 @@ subbots.roles_request = function(): any
 			ui.after(0, function()
 				ok({
 					roles = {
-						{ role = "implementer", subbotId = "s1", templates = { "development" } },
+						{ role = "implementer", subbotId = "s1", model = { harness = "claude-code", model = "opus-4.5" }, templates = { "development" } },
 						{ role = "reviewer", templates = { "development" } },
 						{ role = "composer", subbotId = "s2", templates = {} },
 					},

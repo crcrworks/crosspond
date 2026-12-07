@@ -7,6 +7,7 @@
 //! a scripted harness that records every prompt it runs and answers with a
 //! reply that names the prompt.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,20 +15,70 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::json;
+use tokio::sync::{mpsc, watch};
 
 use zeron_engine::EngineCore;
 use zeron_engine::HarnessRegistry;
 use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_mcp::{Crosspond, Delegation, Origin, Tools};
+use zeron_proto::bot_thread::BotThreadStatus;
 use zeron_proto::{
-    AgentEvent, Device, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+    AgentEvent, Device, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
+    SteeringMode,
 };
 use zeron_rpc::methods;
 
-/// Records every prompt, and answers `done: <first line of the prompt>`.
+/// Gates a test opens by name: a prompt carrying `WAIT <name>` holds its turn
+/// until the test says it may end, so a steer can land in a live turn.
+#[derive(Default)]
+struct Gates {
+    inner: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+impl Gates {
+    fn receiver(&self, name: &str) -> watch::Receiver<bool> {
+        self.inner
+            .lock()
+            .unwrap()
+            .entry(name.to_owned())
+            .or_insert_with(|| watch::channel(false).0)
+            .subscribe()
+    }
+
+    fn open(&self, name: &str) {
+        drop(self.receiver(name));
+        if let Some(gate) = self.inner.lock().unwrap().get(name) {
+            gate.send_replace(true);
+        }
+    }
+}
+
+/// Records every prompt, and answers `done: <which side>` (plus a `SAY <words>`
+/// marker the prompt carries, so a test can tell one turn's answer from the
+/// next).
 struct Recorder {
     prompts: Arc<Mutex<Vec<String>>>,
+    gates: Arc<Gates>,
+}
+
+/// The reply a prompt calls for: `done: <side>` and, when the prompt names one,
+/// the `SAY <words>` marker after it.
+fn reply(prompt: &str, side: &str) -> String {
+    match prompt.lines().find_map(|line| line.trim().strip_prefix("SAY ")) {
+        Some(marker) => format!("done: {side} — {marker}"),
+        None => format!("done: {side}"),
+    }
+}
+
+fn done(status: DoneStatus) -> AgentEvent {
+    AgentEvent::Done {
+        status,
+        result: None,
+        error: None,
+        session_id: Some("bot-thread".into()),
+    }
 }
 
 #[async_trait]
@@ -39,10 +90,10 @@ impl Harness for Recorder {
         "Recorder"
     }
     fn supports_steering(&self) -> bool {
-        false
+        true
     }
     fn steering_mode(&self) -> SteeringMode {
-        SteeringMode::TurnBoundary
+        SteeringMode::StepBoundary
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[ReasoningLevel::Minimal, ReasoningLevel::High]
@@ -64,43 +115,208 @@ impl Harness for Recorder {
     async fn run(
         &self,
         request: RunRequest,
-        _controls: RunControls,
+        mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
         // The reply says which side of the loop it is: a thread's prompt
         // carries the note about how its result returns, a bot's does not.
-        let first = if request.prompt.contains("This is a thread a bot started.") {
-            "the thread's answer".to_string()
+        let side = if request.prompt.contains("This is a thread a bot started.") {
+            "the thread's answer"
         } else {
-            "the bot's answer".to_string()
+            "the bot's answer"
         };
-        let events = vec![
-            Ok(AgentEvent::TextDelta {
-                text: format!("done: {first}"),
-            }),
-            Ok(AgentEvent::Done {
-                status: DoneStatus::Completed,
-                result: None,
-                error: None,
-                session_id: Some("bot-thread".into()),
-            }),
-        ];
-        Ok(futures::stream::iter(events).boxed())
+        let wait = request.prompt.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("WAIT ")
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        });
+        let Some(wait) = wait else {
+            let events = vec![
+                Ok(AgentEvent::TextDelta {
+                    text: reply(&request.prompt, side),
+                }),
+                Ok(done(DoneStatus::Completed)),
+            ];
+            return Ok(futures::stream::iter(events).boxed());
+        };
+        // A turn that is held open: a steer is read mid-turn and answered in
+        // place, and the last words after it are the reply the supervisor
+        // reads when the test lets the turn end.
+        let (tx, rx) = mpsc::channel(16);
+        let gates = self.gates.clone();
+        let prompts = self.prompts.clone();
+        tokio::spawn(async move {
+            let mut gate = gates.receiver(&wait);
+            let _ = tx
+                .send(Ok(AgentEvent::TextDelta {
+                    text: format!("working on {wait}"),
+                }))
+                .await;
+            let has_marker = request
+                .prompt
+                .lines()
+                .any(|line| line.trim().starts_with("SAY "));
+            while !*gate.borrow() {
+                tokio::select! {
+                    steer = controls.steering.recv() => {
+                        let Some(steer) = steer else { return };
+                        prompts.lock().unwrap().push(steer.prompt.clone());
+                        let _ = tx
+                            .send(Ok(AgentEvent::Steered {
+                                assistant_message_id: None,
+                                next_assistant_message_id: None,
+                            }))
+                            .await;
+                        let _ = tx
+                            .send(Ok(AgentEvent::TextDelta {
+                                text: reply(&steer.prompt, side),
+                            }))
+                            .await;
+                    }
+                    _ = gate.changed() => {}
+                    _ = controls.interrupt.cancelled() => {
+                        let _ = tx.send(Ok(done(DoneStatus::Interrupted))).await;
+                        return;
+                    }
+                }
+            }
+            // A plain held turn answers with the prompt's own marker when it
+            // names one; a steered turn's last words are the steer's answer.
+            if has_marker {
+                let _ = tx
+                    .send(Ok(AgentEvent::TextDelta {
+                        text: reply(&request.prompt, side),
+                    }))
+                    .await;
+            }
+            let _ = tx.send(Ok(done(DoneStatus::Completed))).await;
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
     }
 }
 
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
+    gates: Arc<Gates>,
+    /// A parked run lets go of its turn (the joined-turn test).
+    release: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+/// A run that parks mid-turn until the test lets it end, so a message can join
+/// it the way a steer does. Its mailbox is read (a steer accepted into it is
+/// consumed), but the turn stays open.
+struct ParkedRecorder {
+    prompts: Arc<Mutex<Vec<String>>>,
+    started: Arc<tokio::sync::Semaphore>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+#[async_trait]
+impl Harness for ParkedRecorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Parked recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        self.started.add_permits(1);
+        // Consume the message that joins the turn (the steer), then hold the
+        // turn open until the test releases it.
+        let _ = controls.steering.recv().await;
+        let _ = self.release.acquire().await;
+        let events = vec![
+            Ok(AgentEvent::TextDelta {
+                text: "done: the bot's answer".into(),
+            }),
+            Ok(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("joined-turn".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
 }
 
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
         let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let gates: Arc<Gates> = Arc::default();
+        Self::with_recorder(
+            dir,
+            Arc::new(Recorder {
+                prompts: prompts.clone(),
+                gates: gates.clone(),
+            }),
+            prompts,
+            gates,
+        )
+    }
+
+    /// A rig whose first run parks mid-turn, plus the signals to wait for its
+    /// start and let it end.
+    fn parked(dir: &std::path::Path) -> (Self, Arc<tokio::sync::Semaphore>) {
+        let started = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let rig = Self::with_recorder(
+            dir,
+            Arc::new(ParkedRecorder {
+                prompts: prompts.clone(),
+                started: started.clone(),
+                release: release.clone(),
+            }),
+            prompts,
+            Arc::default(),
+        );
+        (Self { release: Some(release), ..rig }, started)
+    }
+
+    /// Assemble around a harness and keep the prompts it is asked to run.
+    fn with_recorder(
+        dir: &std::path::Path,
+        harness: Arc<dyn Harness>,
+        prompts: Arc<Mutex<Vec<String>>>,
+        gates: Arc<Gates>,
+    ) -> Self {
         let registry = HarnessRegistry::new();
-        registry.register(Arc::new(Recorder {
-            prompts: prompts.clone(),
-        }));
+        registry.register(harness);
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
@@ -118,7 +334,25 @@ impl Rig {
                 retry: Duration::from_millis(20),
             });
         }
-        Self { core, prompts }
+        Self {
+            core,
+            prompts,
+            gates,
+            release: None,
+        }
+    }
+
+    /// The tools a bot's own conversation runs with, speaking as that chat.
+    fn tools(&self, chat: &str, bot: &str, delegation: Delegation) -> Tools {
+        Tools::new(Arc::new(Crosspond::with_client(
+            zeron_rpc::memory_client(self.core.rpc_service()),
+            Origin {
+                chat_id: Some(chat.to_owned()),
+                bot_id: Some(bot.to_owned()),
+                delegation,
+                ..Default::default()
+            },
+        )))
     }
 
     async fn rpc(
@@ -211,7 +445,8 @@ impl Rig {
 
     /// A project (a `Space` row) on this device, as a client creates one.
     async fn space(&self, space_id: &str, name: &str, path: &str) {
-        self.space_on(space_id, name, path, Some(&self.core.device_id)).await;
+        self.space_on(space_id, name, path, Some(&self.core.device_id))
+            .await;
     }
 
     /// The same row on `device` (or on an unnamed device: `None` keeps this
@@ -233,7 +468,10 @@ impl Rig {
     }
 
     fn ran_containing(&self, needle: &str) -> usize {
-        self.ran().iter().filter(|prompt| prompt.contains(needle)).count()
+        self.ran()
+            .iter()
+            .filter(|prompt| prompt.contains(needle))
+            .count()
     }
 
     /// How many times a thread (not the bot) was run for `brief`: a thread's
@@ -256,11 +494,12 @@ impl Rig {
                     .core
                     .doc_host
                     .bot_threads()
-                    .map(|t| {
-                        t.pending_dump()
-                    })
+                    .map(|t| t.pending_dump())
                     .unwrap_or_default();
-                panic!("timed out waiting: {what}\nsessions: {rows:?}\nthreads: {threads:?}\nprompts: {:?}", self.ran());
+                panic!(
+                    "timed out waiting: {what}\nsessions: {rows:?}\nthreads: {threads:?}\nprompts: {:?}",
+                    self.ran()
+                );
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -302,14 +541,21 @@ async fn a_bot_thread_runs_and_its_result_comes_back_once() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat_id = rig.bot("ada").await;
-    let spawned = rig.spawn("ada", "fix the failing parser test in pond").await;
+    let spawned = rig
+        .spawn("ada", "fix the failing parser test in pond")
+        .await;
     let child = spawned["childChatId"].as_str().unwrap().to_string();
     assert_eq!(spawned["title"], "fix the failing parser test in pond");
     assert_eq!(spawned["status"], "queued");
 
     // The child is the bot's: identity and memory from the bot's home, its
     // conversation as the parent, the bot's binding as its config.
-    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    let row = rig
+        .core
+        .workspace
+        .chat(&child)
+        .unwrap()
+        .expect("the child chat");
     assert_eq!(row.bot_id.as_deref(), Some("ada"));
     assert_eq!(row.parent_chat_id.as_deref(), Some(chat_id.as_str()));
     assert_eq!(row.child_kind, Some(zeron_proto::ChildKind::Subagent));
@@ -339,10 +585,10 @@ async fn a_bot_thread_runs_and_its_result_comes_back_once() {
     // Its result arrives in the bot's conversation as `[result for …]`, quoted,
     // and the bot answers it in its own turn.
     rig.wait_for("the bot was told", |rig| {
-        rig.ran()
-            .iter()
-            .any(|prompt| prompt.contains("[result for the failing parser test")
-                || prompt.contains("[result for fix the failing parser test"))
+        rig.ran().iter().any(|prompt| {
+            prompt.contains("[result for the failing parser test")
+                || prompt.contains("[result for fix the failing parser test")
+        })
     })
     .await;
     let result_prompt = rig
@@ -375,7 +621,12 @@ async fn a_bot_thread_runs_and_its_result_comes_back_once() {
     // Exactly once each: the thread ran, and the bot was told. (Counted by
     // their own markers: the bot's prompt quotes the label set, so the brief's
     // words appear in both.)
-    assert_eq!(rig.thread_runs("fix the failing parser test"), 1, "{:?}", rig.ran());
+    assert_eq!(
+        rig.thread_runs("fix the failing parser test"),
+        1,
+        "{:?}",
+        rig.ran()
+    );
     assert_eq!(
         rig.ran_containing("[result for fix the failing parser test"),
         1,
@@ -463,7 +714,12 @@ async fn a_thread_written_before_a_restart_runs_on_the_next_boot() {
     // Still once, after everything settled.
     tokio::time::sleep(Duration::from_millis(500)).await;
     // Exactly once each: the thread ran, and the bot was told.
-    assert_eq!(rig.thread_runs("look at the flaky sync test"), 1, "{:?}", rig.ran());
+    assert_eq!(
+        rig.thread_runs("look at the flaky sync test"),
+        1,
+        "{:?}",
+        rig.ran()
+    );
     assert_eq!(
         rig.ran_containing("[result for look at the flaky sync test"),
         1,
@@ -537,6 +793,160 @@ async fn a_bot_is_told_when_it_has_started_enough_threads() {
     rig.core.shutdown().await;
 }
 
+/// Both tiers of the thread limits (issue #406): the device's defaults are the
+/// tier under a bot's own overrides, and a refusal interpolates the number
+/// actually enforced rather than the constant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    rig.core.doc_host.hold_work();
+
+    // The device default names five per turn; a bot that names none is held to
+    // it, and the refusal says five — not the built-in three.
+    let saved = rig
+        .rpc(
+            methods::SET_THREAD_LIMITS,
+            json!({ "settings": { "perTurn": 5 } }),
+        )
+        .await
+        .expect("setThreadLimits");
+    assert_eq!(saved["resolved"]["perTurn"], 5);
+    assert_eq!(saved["settings"]["perTurn"], 5);
+    for n in 0..5 {
+        rig.spawn("ada", &format!("task {n}")).await;
+    }
+    let refused = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "one more" }),
+        )
+        .await
+        .expect_err("the device's limit refuses a sixth");
+    assert!(refused.contains("limit is 5"), "{refused}");
+
+    // The bot's own override wins over the device's, in both directions, and
+    // the next turn's cohort reads the new number.
+    let row = rig
+        .rpc(
+            methods::SET_BOT_THREAD_LIMITS,
+            json!({ "botId": "ada", "perTurn": 2, "openPerBot": 7 }),
+        )
+        .await
+        .expect("setBotThreadLimits");
+    assert_eq!(row["threadLimits"]["perTurn"], 2);
+    assert_eq!(
+        row["threadLimits"].get("maxPerTask"),
+        None,
+        "a field the caller left out is not overridden: {row}"
+    );
+    // The device's per-turn is five and the bot's is two: a fresh cohort is
+    // refused after the second thread, by the resolved two.
+    rig.core.doc_host.lift_quiesce();
+    rig.rpc(
+        methods::WAKE_BOT,
+        json!({ "botId": "ada", "text": "carry on" }),
+    )
+    .await
+    .expect("wakeBot");
+    rig.wait_for("the bot's own turn started", |rig| {
+        rig.ran().iter().any(|prompt| prompt.ends_with("carry on"))
+    })
+    .await;
+    rig.core.doc_host.hold_work();
+    rig.spawn("ada", "next one").await;
+    rig.spawn("ada", "next two").await;
+    let refused = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "next three" }),
+        )
+        .await
+        .expect_err("the bot's own limit refuses the third");
+    assert!(refused.contains("limit is 2"), "{refused}");
+
+    // Out of range is refused, at both tiers, and changes nothing.
+    for (method, params) in [
+        (
+            methods::SET_BOT_THREAD_LIMITS,
+            json!({ "botId": "ada", "perTurn": 9 }),
+        ),
+        (
+            methods::SET_THREAD_LIMITS,
+            json!({ "settings": { "perTurn": 0 } }),
+        ),
+        (
+            methods::SET_BOT_THREAD_LIMITS,
+            json!({ "botId": "ada", "maxPerTask": 49 }),
+        ),
+    ] {
+        let error = rig.rpc(method, params).await.expect_err("out of range");
+        assert!(error.contains("must be"), "{error}");
+    }
+    let status = rig
+        .rpc(methods::GET_THREAD_LIMITS, json!({}))
+        .await
+        .expect("getThreadLimits");
+    assert_eq!(
+        status["settings"]["perTurn"], 5,
+        "the refused write changed nothing"
+    );
+    rig.core.shutdown().await;
+}
+
+/// The open-per-bot cap (issue #406): threads that stay open are counted
+/// across turns, and a spawn that would exceed the resolved cap is refused by
+/// name with that number — not with the per-turn one, which is not what bit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_is_refused_at_the_resolved_open_thread_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    rig.core.doc_host.hold_work();
+
+    // Per turn allows more than open does, so the open cap is what refuses —
+    // and it is named from the device's setting, not the built-in 6.
+    rig.rpc(
+        methods::SET_THREAD_LIMITS,
+        json!({ "settings": { "perTurn": 8, "openPerBot": 2 } }),
+    )
+    .await
+    .expect("setThreadLimits");
+    rig.spawn("ada", "first").await;
+    rig.spawn("ada", "second").await;
+    let refused = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "third" }),
+        )
+        .await
+        .expect_err("the open cap refuses a third open thread");
+    assert!(
+        refused.contains("already has 2 threads running"),
+        "{refused}"
+    );
+    assert!(refused.contains("limit is 2"), "{refused}");
+
+    // The bot's own override narrows it further, and a settled thread gives the
+    // slot back (the cap counts open threads, not every thread ever started).
+    rig.rpc(
+        methods::SET_BOT_THREAD_LIMITS,
+        json!({ "botId": "ada", "openPerBot": 1 }),
+    )
+    .await
+    .expect("setBotThreadLimits");
+    let refused = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "still third" }),
+        )
+        .await
+        .expect_err("the bot's own open cap refuses");
+    assert!(refused.contains("limit is 1"), "{refused}");
+    rig.core.shutdown().await;
+}
+
 /// What a spawn refuses: an unknown bot, an archived one, and a brief that says
 /// nothing. Nothing is written by them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -545,7 +955,10 @@ async fn a_thread_that_cannot_start_is_refused_by_name() {
     let rig = Rig::new(dir.path());
     let chat_id = rig.bot("ada").await;
     let unknown = rig
-        .rpc(methods::SPAWN_BOT_THREAD, json!({ "botId": "nobody", "brief": "hi" }))
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "nobody", "brief": "hi" }),
+        )
         .await
         .expect_err("no such bot");
     assert!(unknown.contains("no such bot"), "{unknown}");
@@ -571,7 +984,10 @@ async fn a_thread_that_cannot_start_is_refused_by_name() {
         .await
         .expect_err("an archived bot starts nothing");
     assert!(archived.contains("archived"), "{archived}");
-    assert!(rig.threads(&chat_id).await.is_empty(), "a refused spawn writes nothing");
+    assert!(
+        rig.threads(&chat_id).await.is_empty(),
+        "a refused spawn writes nothing"
+    );
     rig.core.shutdown().await;
 }
 
@@ -782,7 +1198,13 @@ async fn a_child_thread_starts_no_grandchild() {
     let child = spawned["childChatId"].as_str().unwrap().to_string();
     // The child is the bot's as far as its run is concerned…
     assert_eq!(
-        rig.core.workspace.chat(&child).unwrap().unwrap().bot_id.as_deref(),
+        rig.core
+            .workspace
+            .chat(&child)
+            .unwrap()
+            .unwrap()
+            .bot_id
+            .as_deref(),
         Some("ada")
     );
 
@@ -796,7 +1218,10 @@ async fn a_child_thread_starts_no_grandchild() {
         .await
         .expect_err("a child starts nothing");
     assert!(refused.contains("is not ada's conversation"), "{refused}");
-    assert!(refused.contains("child thread cannot start one"), "{refused}");
+    assert!(
+        refused.contains("child thread cannot start one"),
+        "{refused}"
+    );
     let listed = rig
         .as_agent(&child, methods::LIST_BOT_THREADS, json!({}))
         .await
@@ -871,9 +1296,15 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
         )
         .await
         .expect_err("an unlinked project is refused");
-    assert!(refused.contains("not linked to the project pond"), "{refused}");
+    assert!(
+        refused.contains("not linked to the project pond"),
+        "{refused}"
+    );
     assert!(refused.contains("LinkBotProject"), "{refused}");
-    assert!(rig.threads(&chat_id).await.is_empty(), "a refusal writes nothing");
+    assert!(
+        rig.threads(&chat_id).await.is_empty(),
+        "a refusal writes nothing"
+    );
 
     // Linked: the next prompt assembly lists it, with its role.
     let linked = rig
@@ -883,7 +1314,9 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
         )
         .await
         .expect("link the project");
-    let links = linked["projects"].as_array().expect("the row carries its links");
+    let links = linked["projects"]
+        .as_array()
+        .expect("the row carries its links");
     assert_eq!(links.len(), 1);
     assert_eq!(links[0]["spaceId"], "pond-space");
     assert_eq!(links[0]["role"], "the engine");
@@ -909,7 +1342,10 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
         .expect_err("no such project");
     assert!(unknown.contains("no such project"), "{unknown}");
     let archived = rig
-        .rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
+        .rpc(
+            methods::SET_BOT_ARCHIVED,
+            json!({ "botId": "ada", "archived": true }),
+        )
         .await
         .expect("archive");
     assert_eq!(archived["archivedAt"].is_string(), true);
@@ -921,11 +1357,17 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
         .await
         .expect_err("an archived bot's links do not change");
     assert!(refused.contains("is archived"), "{refused}");
-    rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": false }))
+    rig.rpc(
+        methods::SET_BOT_ARCHIVED,
+        json!({ "botId": "ada", "archived": false }),
+    )
         .await
         .expect("unarchive");
     // The bot's own turn reads the list from its row.
-    rig.rpc(methods::WAKE_BOT, json!({ "botId": "ada", "text": "which projects?" }))
+    rig.rpc(
+        methods::WAKE_BOT,
+        json!({ "botId": "ada", "text": "which projects?" }),
+    )
         .await
         .expect("wakeBot");
     rig.wait_for("the prompt lists the linked project", |rig| {
@@ -948,7 +1390,12 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
     let child = spawned["childChatId"].as_str().unwrap().to_string();
     assert_eq!(spawned["workspace"]["spaceId"], "pond-space");
     assert_eq!(spawned["workspace"]["name"], "pond");
-    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    let row = rig
+        .core
+        .workspace
+        .chat(&child)
+        .unwrap()
+        .expect("the child chat");
     assert_eq!(row.space_id.as_deref(), Some("pond-space"));
     assert_eq!(
         row.cwd.as_deref(),
@@ -998,7 +1445,10 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
 
     // And with no project, a thread still shares the home (#19's half).
     let home = rig.spawn("ada", "tidy the notes").await;
-    assert!(home["workspace"].is_null(), "no workspace recorded: the home");
+    assert!(
+        home["workspace"].is_null(),
+        "no workspace recorded: the home"
+    );
     rig.core.shutdown().await;
 }
 
@@ -1014,14 +1464,18 @@ async fn a_spawn_in_a_project_that_cannot_work_here_is_refused_by_name() {
     let there = dir.path().join("elsewhere");
     std::fs::create_dir_all(&here).unwrap();
     std::fs::create_dir_all(&there).unwrap();
-    rig.space("pond-space", "pond", &here.to_string_lossy()).await;
+    rig.space("pond-space", "pond", &here.to_string_lossy())
+        .await;
     // A project on another device: the link is a row fact like any other (a
     // peer's app can write it), but a thread of this bot can only run where the
     // bot runs, so this is where the spawn has to refuse it. It is the second
     // project called `pond`, so naming it by its name fits two.
     rig.space_on("pond-remote", "pond", "/srv/remote", Some("remote-device"))
         .await;
-    for (project, role) in [("pond-space", "the engine"), ("pond-remote", "the build box")] {
+    for (project, role) in [
+        ("pond-space", "the engine"),
+        ("pond-remote", "the build box"),
+    ] {
         rig.rpc(
             methods::LINK_BOT_PROJECT,
             json!({ "botId": "ada", "project": project, "role": role }),
@@ -1037,7 +1491,10 @@ async fn a_spawn_in_a_project_that_cannot_work_here_is_refused_by_name() {
         )
         .await
         .expect_err("a project on another device cannot be this thread's cwd");
-    assert!(elsewhere.contains("is a project on remote-device"), "{elsewhere}");
+    assert!(
+        elsewhere.contains("is a project on remote-device"),
+        "{elsewhere}"
+    );
 
     let ambiguous = rig
         .rpc(
@@ -1046,7 +1503,10 @@ async fn a_spawn_in_a_project_that_cannot_work_here_is_refused_by_name() {
         )
         .await
         .expect_err("a name that fits two is refused rather than guessed");
-    assert!(ambiguous.contains("fits 2 of ada's projects"), "{ambiguous}");
+    assert!(
+        ambiguous.contains("fits 2 of ada's projects"),
+        "{ambiguous}"
+    );
 
     // The role the person gave it is a way to name it, as the name is.
     let by_role = rig
@@ -1060,7 +1520,8 @@ async fn a_spawn_in_a_project_that_cannot_work_here_is_refused_by_name() {
 
     // Link another project, then lose its row: the spawn says so instead of
     // starting the work in the home.
-    rig.space("gone-space", "gone", &there.to_string_lossy()).await;
+    rig.space("gone-space", "gone", &there.to_string_lossy())
+        .await;
     rig.rpc(
         methods::LINK_BOT_PROJECT,
         json!({ "botId": "ada", "project": "gone-space" }),
@@ -1135,7 +1596,12 @@ async fn a_thread_without_a_project_inherits_its_parents_project() {
     // it inherits its folder.
     let spawned = rig.spawn("ada", "fix the parser").await;
     let child = spawned["childChatId"].as_str().unwrap().to_string();
-    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    let row = rig
+        .core
+        .workspace
+        .chat(&child)
+        .unwrap()
+        .expect("the child chat");
     assert_eq!(
         row.space_id.as_deref(),
         Some("pond-space"),
@@ -1161,7 +1627,9 @@ async fn a_thread_without_a_project_inherits_its_parents_project() {
         .find(|prompt| prompt.contains("This is a thread a bot started."))
         .expect("the thread's prompt");
     assert!(
-        prompt.contains(&format!("You were started in the project pond (`{project_path}`)")),
+        prompt.contains(&format!(
+            "You were started in the project pond (`{project_path}`)"
+        )),
         "{prompt}"
     );
     assert!(
@@ -1172,7 +1640,8 @@ async fn a_thread_without_a_project_inherits_its_parents_project() {
     // A named project still wins over the inherited one.
     let other = dir.path().join("site");
     std::fs::create_dir_all(&other).unwrap();
-    rig.space("site-space", "site", &other.to_string_lossy()).await;
+    rig.space("site-space", "site", &other.to_string_lossy())
+        .await;
     rig.rpc(
         methods::LINK_BOT_PROJECT,
         json!({ "botId": "ada", "project": "site" }),
@@ -1249,7 +1718,12 @@ async fn a_spawn_that_names_a_model_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat_id = rig.bot("ada").await;
-    rig.register("review", None, Some("mock-1"), Some(ReasoningLevel::Minimal))
+    rig.register(
+        "review",
+        None,
+        Some("mock-1"),
+        Some(ReasoningLevel::Minimal),
+    )
         .await;
 
     let error = rig
@@ -1259,7 +1733,11 @@ async fn a_spawn_that_names_a_model_is_refused_by_name() {
     assert!(error.contains("no longer names a model"), "{error}");
     assert!(error.contains("ConfigureSubbot"), "{error}");
     // Nothing started: no thread row, and no run.
-    assert!(rig.threads(&chat_id).await.is_empty(), "{:?}", rig.threads(&chat_id).await);
+    assert!(
+        rig.threads(&chat_id).await.is_empty(),
+        "{:?}",
+        rig.threads(&chat_id).await
+    );
     assert_eq!(rig.ran_containing("read the diff"), 0);
 
     // The registry itself is untouched by the refusal: it is the person's
@@ -1395,7 +1873,12 @@ async fn an_entry_registered_for_another_bot_is_not_this_bot_s() {
     let ada = rig.bot("ada").await;
     rig.bot("bo").await;
     // Bo's own arrangement, written by the person; a shared one beside it.
-    rig.register("review", Some("bo"), Some("mock-1"), Some(ReasoningLevel::Minimal))
+    rig.register(
+        "review",
+        Some("bo"),
+        Some("mock-1"),
+        Some(ReasoningLevel::Minimal),
+    )
         .await;
     rig.register("review", None, Some("mock-1"), Some(ReasoningLevel::High))
         .await;
@@ -1416,7 +1899,11 @@ async fn an_entry_registered_for_another_bot_is_not_this_bot_s() {
 
     // An agent may register for itself and for everyone, never for another bot.
     let as_ada = |params: serde_json::Value| {
-        rig.as_agent(&ada, methods::SET_MODEL_REGISTRY_ENTRY, json!({ "entry": params }))
+        rig.as_agent(
+            &ada,
+            methods::SET_MODEL_REGISTRY_ENTRY,
+            json!({ "entry": params }),
+        )
     };
     as_ada(json!({ "label": "mine", "harness": "mock" }))
         .await
@@ -1443,7 +1930,12 @@ async fn an_entry_cannot_be_rewritten_by_its_id_from_another_scope() {
     let ada = rig.bot("ada").await;
     rig.bot("bo").await;
     let bo = rig
-        .register("review", Some("bo"), Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .register(
+            "review",
+            Some("bo"),
+            Some("mock-1"),
+            Some(ReasoningLevel::Minimal),
+        )
         .await;
     let bo_id = bo["id"].as_str().unwrap().to_string();
 
@@ -1501,7 +1993,12 @@ async fn an_entry_is_written_retuned_listed_and_deleted() {
     let rig = Rig::new(dir.path());
     rig.bot("ada").await;
     let first = rig
-        .register(" review ", None, Some("mock-1"), Some(ReasoningLevel::Minimal))
+        .register(
+            " review ",
+            None,
+            Some("mock-1"),
+            Some(ReasoningLevel::Minimal),
+        )
         .await;
     assert_eq!(first["label"], "review");
     assert_eq!(rig.entries().await.len(), 1);
@@ -1515,7 +2012,10 @@ async fn an_entry_is_written_retuned_listed_and_deleted() {
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["reasoning"], "high");
 
-    rig.rpc(methods::DELETE_MODEL_REGISTRY_ENTRY, json!({ "entry": "review" }))
+    rig.rpc(
+        methods::DELETE_MODEL_REGISTRY_ENTRY,
+        json!({ "entry": "review" }),
+    )
         .await
         .expect("deleteModelRegistryEntry");
     assert!(rig.entries().await.is_empty());
@@ -1651,8 +2151,14 @@ async fn a_follow_up_thread_can_attach_to_an_existing_worktree() {
         )
         .await
         .expect_err("a folder that is no worktree is refused");
-    assert!(not_a_worktree.contains("not a linked git worktree"), "{not_a_worktree}");
-    assert!(rig.threads(&chat_id).await.is_empty(), "a refusal writes nothing");
+    assert!(
+        not_a_worktree.contains("not a linked git worktree"),
+        "{not_a_worktree}"
+    );
+    assert!(
+        rig.threads(&chat_id).await.is_empty(),
+        "a refusal writes nothing"
+    );
 
     // With no project at all there are no worktrees to attach to.
     let projectless = rig
@@ -1681,7 +2187,12 @@ async fn a_follow_up_thread_can_attach_to_an_existing_worktree() {
         .await
         .expect("attach to the existing worktree");
     let child = spawned["childChatId"].as_str().unwrap().to_string();
-    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    let row = rig
+        .core
+        .workspace
+        .chat(&child)
+        .unwrap()
+        .expect("the child chat");
     assert_eq!(
         row.cwd.as_deref(),
         Some(canonical.as_str()),
@@ -1737,7 +2248,433 @@ async fn a_follow_up_thread_can_attach_to_an_existing_worktree() {
         2,
         "the run reused the attached worktree: {listed}"
     );
-    let row = rig.core.workspace.chat(&child).unwrap().expect("the child chat");
+    let row = rig
+        .core
+        .workspace
+        .chat(&child)
+        .unwrap()
+        .expect("the child chat");
     assert_eq!(row.cwd.as_deref(), Some(canonical.as_str()));
+    rig.core.shutdown().await;
+}
+
+/// A message that joins a live run (a steer) is a newer user entry without
+/// opening a new turn: the run still answers the prompt it was dispatched
+/// with, and every assistant entry it writes carries that id in `answers`. A
+/// thread spawned while the steer runs must be keyed to the same message, or
+/// its chip matches no assistant row and never shows (issue #408).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_spawned_during_a_joined_run_is_keyed_to_the_turns_own_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rig, started) = Rig::parked(dir.path());
+    let chat_id = rig.bot("ada").await;
+    rig.core
+        .sessions
+        .dispatch(
+            &chat_id,
+            HarnessId::Mock,
+            RunRequest {
+                prompt: "opening".into(),
+                reply_to: None,
+                mcp: None,
+                env: Default::default(),
+                harness: Some(HarnessId::Mock),
+                model: Some("mock-1".into()),
+                reasoning: Some(ReasoningLevel::High),
+                model_options: Default::default(),
+                cwd: "/tmp".into(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                auto_approve: false,
+                access: Default::default(),
+                plan: false,
+                code_mode: false,
+                zeron_mcp_only: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                extra_mcp: Vec::new(),
+            },
+            Some("m-open".into()),
+        )
+        .await
+        .expect("the opening turn starts");
+    started.acquire().await.unwrap().forget();
+
+    // A steer joins the run: `m-join` becomes the newest user entry, but the
+    // run keeps answering `m-open`.
+    assert_eq!(
+        rig.core
+            .sessions
+            .steer(&chat_id, "joined", Some("m-join".into()))
+            .await
+            .expect("the steer is accepted"),
+        zeron_engine::SteerOutcome::Accepted
+    );
+    rig.wait_for("the joining message is in the transcript", |rig| {
+        rig.core
+            .doc_host
+            .open(&chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.role == zeron_doc::MessageRole::User)
+                    .is_some_and(|entry| entry.id == "m-join")
+            })
+    })
+    .await;
+
+    // The thread is spawned while the run is live: its turn is the prompt that
+    // opened the run, not the steer that joined it.
+    let spawned = rig.spawn("ada", "audit the flaky test").await;
+    assert_eq!(
+        spawned["parentTurnId"], "m-open",
+        "the spawn is keyed to the run's own prompt: {spawned}"
+    );
+
+    // Let the turn end; the reply it writes answers the same message the thread
+    // is keyed to, which is what puts a chip on that row.
+    let release = rig.release.clone().expect("a parked rig has a release");
+    release.add_permits(1);
+    rig.wait_for("the run's reply is written", |rig| {
+        rig.core
+            .doc_host
+            .open(&chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.role == zeron_doc::MessageRole::Assistant && entry.answers.as_deref() == Some("m-open"))
+            })
+    })
+    .await;
+    rig.core.sessions.shutdown().await;
+}
+
+/// A follow-up on a thread that has settled reopens its row and its answer
+/// comes back to the bot as another `[result for …]` (issue #409). A bot's
+/// thread is not a delegated task even when async delegation is on: one chat,
+/// one supervisor, one wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_in_a_settled_thread_reopens_it_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "the first investigation").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let first_message = spawned["messageId"].as_str().unwrap().to_string();
+
+    rig.wait_for("the first result", |rig| {
+        rig.ran_containing("[result for the first investigation") == 1
+    })
+    .await;
+    let first_result = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[result for the first investigation"))
+        .expect("the first result turn");
+    let settled = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(settled.status, BotThreadStatus::Completed);
+    assert!(settled.result_turn_id.is_some(), "the first result was reported");
+
+    // The follow-up the bot's own instructions call for, through the tool it
+    // uses. It holds (`WAIT second`) so the reopened row can be read while the
+    // new turn is in flight.
+    let follow_up = rig.tools(&chat_id, "ada", Delegation::Parent);
+    let sent = follow_up
+        .call(
+            "send_message",
+            json!({
+                "chat": child,
+                "text": "WAIT second\n\nSAY the second answer",
+            }),
+        )
+        .await
+        .expect("send_message");
+    assert_eq!(sent["sent"]["delivery"], "run", "{sent}");
+    assert!(
+        sent.get("taskId").is_none(),
+        "a bot's thread is the thread supervisor's, not a delegated task: {sent}"
+    );
+    assert!(
+        rig.core.sessions.delegations().of_parent(&chat_id).is_empty(),
+        "no delegated task was recorded for the thread"
+    );
+
+    // The row is open again under the follow-up's own message id, owing its
+    // answer — instead of staying Done with nothing to report.
+    let reopened = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert!(reopened.is_open(), "{reopened:?}");
+    assert_ne!(reopened.message_id, first_message);
+    assert!(reopened.settled_at.is_none());
+    assert!(reopened.result_turn_id.is_none());
+
+    rig.gates.open("second");
+    rig.wait_for("the second result", |rig| {
+        rig.ran_containing("[result for the first investigation") == 2
+    })
+    .await;
+    let second_result = rig
+        .ran()
+        .into_iter()
+        .filter(|prompt| prompt.contains("[result for the first investigation"))
+        .last()
+        .expect("the second result turn");
+    assert!(
+        second_result.contains("— the second answer"),
+        "the second turn's words are what came back: {second_result}"
+    );
+    assert_ne!(second_result, first_result);
+
+    // Exactly one more turn in the thread, and no second report.
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        rig.ran_containing("SAY the second answer"),
+        1,
+        "{:?}",
+        rig.ran()
+    );
+    assert_eq!(
+        rig.ran_containing("[result for the first investigation"),
+        2,
+        "{:?}",
+        rig.ran()
+    );
+    let done = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(done.status, BotThreadStatus::Completed);
+    assert!(done.result_turn_id.is_some());
+    assert_ne!(done.result_turn_id, reopened.result_turn_id);
+    assert_ne!(done.message_id, first_message);
+    rig.core.shutdown().await;
+}
+
+/// A steer that lands in a thread that is still working is part of the same
+/// turn: the result is what the child said *after* it, not the words before
+/// the bot's own message (issue #409).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_into_a_working_thread_reports_the_words_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig
+        .spawn("ada", "the long investigation\n\nWAIT one")
+        .await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+
+    // The thread is working and held open when the steer arrives.
+    rig.wait_for("the thread is running", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .unwrap()
+            .of_child(&child)
+            .is_some_and(|row| row.status == BotThreadStatus::Running)
+    })
+    .await;
+    let follow_up = rig.tools(&chat_id, "ada", Delegation::Off);
+    let sent = follow_up
+        .call(
+            "send_message",
+            json!({ "chat": child, "text": "SAY after the steer" }),
+        )
+        .await
+        .expect("send_message");
+    assert_eq!(sent["sent"]["delivery"], "steer", "{sent}");
+    rig.wait_for("the steer was read", |rig| {
+        rig.ran_containing("SAY after the steer") == 1
+    })
+    .await;
+    // The steer did not reopen the row: the turn it joins is the open one.
+    let open = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert!(open.is_open(), "{open:?}");
+
+    rig.gates.open("one");
+    rig.wait_for("the result came back", |rig| {
+        rig.ran_containing("[result for the long investigation") == 1
+    })
+    .await;
+    let result = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[result for the long investigation"))
+        .expect("the result turn");
+    assert!(
+        result.contains("— after the steer"),
+        "the post-steer words are the result: {result}"
+    );
+    assert!(
+        !result.contains("working on one"),
+        "the words from before the steer are not: {result}"
+    );
+    rig.core.shutdown().await;
+}
+
+/// A person typing into a thread that has finished is a new turn in that
+/// thread, as the bot's own follow-up is: the row reopens and the answer comes
+/// back to the bot's conversation (issue #409).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_typing_in_a_settled_thread_reopens_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "the first look").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    rig.wait_for("the first result", |rig| {
+        rig.ran_containing("[result for the first look") == 1
+    })
+    .await;
+
+    let message_id = rig
+        .core
+        .doc_host
+        .queue_message(&child, "SAY what the person asked", Vec::new())
+        .expect("the composer's queued row");
+    rig.wait_for("the second result", |rig| {
+        rig.ran_containing("[result for the first look") == 2
+    })
+    .await;
+    let row = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(row.message_id, message_id, "the new turn's own message");
+    assert_eq!(row.status, BotThreadStatus::Completed);
+    let result = rig
+        .ran()
+        .into_iter()
+        .filter(|prompt| prompt.contains("[result for the first look"))
+        .last()
+        .expect("the second result turn");
+    assert!(
+        result.contains("— what the person asked"),
+        "the person's turn answered: {result}"
+    );
+    assert_eq!(
+        rig.ran_containing("[result for the first look"),
+        2,
+        "{:?}",
+        rig.ran()
+    );
+    rig.core.shutdown().await;
+}
+
+/// A `Steer` sent to a thread that has already settled has no live turn to
+/// join: it reopens the row under its own message id and becomes a new turn
+/// through `deliver_prompt`'s NotSteerable fallback (issue #409).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_into_a_settled_thread_starts_a_turn_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "the first steerable look").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let first_message = spawned["messageId"].as_str().unwrap().to_string();
+    rig.wait_for("the first result", |rig| {
+        rig.ran_containing("[result for the first steerable look") == 1
+    })
+    .await;
+
+    let tools = rig.tools(&chat_id, "ada", Delegation::Off);
+    let sent = tools
+        .call(
+            "send_message",
+            json!({
+                "chat": child,
+                "mode": "steer",
+                "text": "WAIT third\n\nSAY after the settled steer",
+            }),
+        )
+        .await
+        .expect("send_message");
+    assert_eq!(sent["sent"]["delivery"], "steer", "{sent}");
+
+    // The row reopens under the steer's message and stays Running: a started
+    // thread is never Queued, and the fallback dispatched a real turn.
+    rig.wait_for("the steer reopened the row", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .unwrap()
+            .of_child(&child)
+            .is_some_and(|row| row.continued && row.message_id != first_message)
+    })
+    .await;
+    let reopened = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(reopened.status, BotThreadStatus::Running, "{reopened:?}");
+    assert!(reopened.settled_at.is_none());
+    assert!(reopened.result_turn_id.is_none());
+
+    rig.gates.open("third");
+    rig.wait_for("the second result", |rig| {
+        rig.ran_containing("[result for the first steerable look") == 2
+    })
+    .await;
+    let result = rig
+        .ran()
+        .into_iter()
+        .filter(|prompt| prompt.contains("[result for the first steerable look"))
+        .last()
+        .expect("the second result turn");
+    assert!(
+        result.contains("— after the settled steer"),
+        "the steer's turn answered: {result}"
+    );
+    assert!(
+        rig.ran_containing("after the settled steer") >= 1,
+        "the steer's prompt reached the harness: {:?}",
+        rig.ran()
+    );
+    let done = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(done.status, BotThreadStatus::Completed);
+    assert_eq!(
+        rig.ran_containing("[result for the first steerable look"),
+        2,
+        "{:?}",
+        rig.ran()
+    );
     rig.core.shutdown().await;
 }

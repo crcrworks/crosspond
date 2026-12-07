@@ -1,35 +1,43 @@
-//! The account's workflow-role bindings (ADR 0046 §5, issues #241 and #365):
-//! which subbot fills `implementer`, `reviewer`, … — one row per role, shared
-//! by every bot's workflows.
+//! Workflow-role bindings (ADR 0046 §5, issues #241, #310, #365 and #387): which
+//! subbot fills `implementer`, `reviewer`, … and what that role runs — the
+//! account's answer, and one bot's override of it.
 //!
-//! A role is the same job whichever bot runs it, so the binding is the
-//! account's, not one bot's: a person says which subbot answers for
-//! `reviewer` once, in Settings → Bots, and every bot's workflow runs it. The
-//! per-bot list a bot's row used to carry (issues #241, #310) is gone with it,
-//! and so is the three-step resolution (a template's own binding → the
-//! bot-wide one → the worker): one role, one answer, and an unbound role is
-//! the acting bot's `worker`.
+//! The key is `(bot, role)`: the account's row is `<role>` (no bot) and a bot's
+//! override is `<botId>/<role>`. A row holds two independent facts — the subbot
+//! that acts (`subbotId`) and the model the role runs (`model`) — so a bot can
+//! put `implementer` on another model without also saying who fills it, and one
+//! role's model inheritance is read apart from its identity's.
 //!
-//! A `roles` row is one role (its id the role name, lower-cased) holding the
-//! subbot's id, per-field LWW like every other row: the person's devices write
-//! it, and every run reads it.
+//! There is no per-template level (issue #365): a template names roles, and the
+//! account answers each once. What issue #387 adds is the bot axis, which is
+//! what "this bot's implementer only" needed.
+//!
+//! Per-field LWW like every other row: the person's devices write it, and every
+//! run reads it.
 
 use super::*;
 
 pub const KIND_ROLE_BINDINGS: &str = "roles";
 
+/// The row id one binding is written under: `<botId>/<role>` for an override,
+/// `<role>` for the account's answer. Both halves trimmed and lower-cased, so
+/// two devices writing one role's case variants land on one row.
+pub fn role_binding_id(bot_id: Option<&str>, role: &str) -> String {
+    let role = role.trim().to_lowercase();
+    match bot_id.map(str::trim).filter(|bot| !bot.is_empty()) {
+        Some(bot) => format!("{}/{}", bot.to_lowercase(), role),
+        None => role,
+    }
+}
+
 impl RegistryDoc {
-    /// Every bound role, by the role as it was written, sorted so a listing
-    /// reads the same on every call.
+    /// Every binding — the account's and each bot's override — sorted by role
+    /// then scope, so a listing reads the same on every call.
     pub fn role_bindings(&self) -> Vec<zeron_proto::RoleBinding> {
         let mut bindings: Vec<zeron_proto::RoleBinding> = self
             .overlay_rows(KIND_ROLE_BINDINGS)
             .into_iter()
             .filter_map(|row| {
-                let subbot_id = row.fields.get("subbotId")?.as_str()?.trim().to_owned();
-                if subbot_id.is_empty() {
-                    return None;
-                }
                 let role = row
                     .fields
                     .get("role")
@@ -40,60 +48,167 @@ impl RegistryDoc {
                 if role.is_empty() {
                     return None;
                 }
-                Some(zeron_proto::RoleBinding { role, subbot_id })
+                // A row someone wrote by hand with no subbot is a model-only
+                // override; the identity then falls to the layer below.
+                let subbot_id = row
+                    .fields
+                    .get("subbotId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                let bot_id = row
+                    .fields
+                    .get("botId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|bot| !bot.is_empty())
+                    .map(str::to_string);
+                let model = row
+                    .fields
+                    .get("model")
+                    .filter(|value| !value.is_null())
+                    .and_then(|value| serde_json::from_value::<zeron_proto::BotBinding>(value.clone()).ok());
+                if subbot_id.is_empty() && model.is_none() {
+                    // A row with neither fact says nothing: it is not a binding.
+                    return None;
+                }
+                Some(zeron_proto::RoleBinding {
+                    role,
+                    subbot_id,
+                    bot_id,
+                    model,
+                })
             })
             .collect();
-        bindings.sort_by(|a, b| a.role.to_lowercase().cmp(&b.role.to_lowercase()));
+        bindings.sort_by(|a, b| {
+            a.role
+                .to_lowercase()
+                .cmp(&b.role.to_lowercase())
+                .then_with(|| a.bot_id.is_some().cmp(&b.bot_id.is_some()))
+                .then_with(|| a.bot_id.cmp(&b.bot_id))
+        });
         bindings
     }
 
-    /// The subbot bound to `role` for the account, or `None` — which is what
-    /// falls back to the acting bot's `worker`. The role name matches the way
-    /// every other person-typed name here does: trimmed and case-insensitive.
-    pub fn role_subbot(&self, role: &str) -> Option<String> {
+    /// The account's binding for `role` (the one every bot inherits), or `None`.
+    pub fn account_role_binding(&self, role: &str) -> Option<zeron_proto::RoleBinding> {
         self.role_bindings()
             .into_iter()
-            .find(|binding| binding.answers(role))
-            .map(|binding| binding.subbot_id)
+            .find(|binding| binding.bot_id.is_none() && binding.answers(role))
     }
 
-    /// Bind `role` to `subbot_id`, or unbind it with `None`. The row's id is
-    /// the role lower-cased, so two devices writing one role's case variants
-    /// land on one row rather than two.
+    /// `bot`'s own override for `role`, or `None` when it inherits the account's.
+    pub fn bot_role_binding(&self, bot_id: &str, role: &str) -> Option<zeron_proto::RoleBinding> {
+        self.role_bindings()
+            .into_iter()
+            .find(|binding| binding.overrides(bot_id) && binding.answers(role))
+    }
+
+    /// The subbot bound to `role` for the account (what issue #365's rows meant),
+    /// or `None`. The role name matches the way every other person-typed name
+    /// here does: trimmed and case-insensitive.
+    pub fn role_subbot(&self, role: &str) -> Option<String> {
+        self.account_role_binding(role)
+            .map(|binding| binding.subbot_id)
+            .filter(|id| !id.trim().is_empty())
+    }
+
+    /// Write one binding for the account or for `bot_id`, each fact left alone
+    /// when the caller passes `None` for it: setting a role's model does not
+    /// unassign its subbot, and clearing one keeps the other.
+    ///
+    /// `subbot` and `model` are one layer of `Option` deeper than the value
+    /// they carry: `None` keeps the field, `Some(None)` clears it.
+    pub fn write_role_binding(
+        &mut self,
+        bot_id: Option<&str>,
+        role: &str,
+        subbot: Option<Option<&str>>,
+        model: Option<Option<&zeron_proto::BotBinding>>,
+    ) -> Result<(), DocError> {
+        let id = role_binding_id(bot_id, role);
+        if id.is_empty() || id.ends_with('/') {
+            return Err(DocError::Schema("a role binding needs a role".into()));
+        }
+        let bot = bot_id.map(str::trim).filter(|bot| !bot.is_empty());
+        let held = self.overlay_row(KIND_ROLE_BINDINGS, &id);
+        let held_subbot = held
+            .as_ref()
+            .and_then(|row| row.fields.get("subbotId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let held_model = held
+            .as_ref()
+            .and_then(|row| row.fields.get("model"))
+            .filter(|value| !value.is_null())
+            .cloned();
+        let subbot = match subbot {
+            Some(Some(named)) => named.trim().to_string(),
+            Some(None) => String::new(),
+            None => held_subbot,
+        };
+        let model = match model {
+            Some(Some(binding)) => serde_json::to_value(binding)?,
+            Some(None) => Value::Null,
+            None => held_model.unwrap_or(Value::Null),
+        };
+        if subbot.is_empty() && model.is_null() {
+            // Nothing left to say: the row goes rather than sitting empty, so
+            // the role reads as unset in this scope and inherits the one below.
+            if held.is_some() {
+                self.delete_row_ops(&[(KIND_ROLE_BINDINGS, id.as_str())]);
+            }
+            return Ok(());
+        }
+        self.write(
+            KIND_ROLE_BINDINGS,
+            &id,
+            OpKind::Upsert,
+            fields([
+                ("role", json!(role.trim())),
+                ("botId", opt_str(bot)),
+                ("subbotId", json!(subbot)),
+                ("model", model),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(())
+    }
+
+    /// Bind `role` to `subbot_id` for the account, or unbind its identity with
+    /// `None` (issue #365's call, kept for the callers that mean exactly that).
     pub fn set_role_binding(
         &mut self,
         role: &str,
         subbot_id: Option<&str>,
     ) -> Result<(), DocError> {
-        let id = role.trim().to_lowercase();
-        if id.is_empty() {
-            return Err(DocError::Schema("a role binding needs a role".into()));
-        }
-        match subbot_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(subbot_id) => {
-                // An upsert: a role's first binding makes the row; re-binding
-                // it writes over the one it held.
-                self.write(
-                    KIND_ROLE_BINDINGS,
-                    &id,
-                    OpKind::Upsert,
-                    fields([
-                        ("role", json!(role.trim())),
-                        ("subbotId", json!(subbot_id)),
-                        ("updatedAt", json!(Self::now_ms())),
-                    ]),
-                );
-            }
-            None => {
-                // A clear only ever removes a row that is there: a "delete" of
-                // a role nobody bound would be a tombstone for a row that
-                // never existed.
-                if self.row_exists(KIND_ROLE_BINDINGS, &id) {
-                    self.delete_row_ops(&[(KIND_ROLE_BINDINGS, id.as_str())]);
-                }
-            }
-        }
-        Ok(())
+        self.write_role_binding(None, role, Some(subbot_id), None)
+    }
+
+    /// Set (or clear, with `None`) what `role` runs, for the account or for one
+    /// bot. Clearing an override hands the role back to the layer below; clearing
+    /// the account's hands it to each bot's thread model.
+    pub fn set_role_model(
+        &mut self,
+        bot_id: Option<&str>,
+        role: &str,
+        model: Option<&zeron_proto::BotBinding>,
+    ) -> Result<(), DocError> {
+        self.write_role_binding(bot_id, role, None, Some(model))
+    }
+
+    /// Bind (or clear) who fills `role`, in one scope — the account's or one
+    /// bot's — leaving what the role runs as it was.
+    pub fn set_role_subbot(
+        &mut self,
+        bot_id: Option<&str>,
+        role: &str,
+        subbot_id: Option<&str>,
+    ) -> Result<(), DocError> {
+        self.write_role_binding(bot_id, role, Some(subbot_id), None)
     }
 }
 
@@ -119,10 +234,14 @@ impl RegistryDoc {
     /// per workflow — in bot-id order, first writer wins, and drops the
     /// template-scoped ones with a log line naming what went (their workflows'
     /// roles revert to the bot-wide answer, or the worker). It is idempotent and
-    /// a no-op once any role row exists, so a workspace that already has an
-    /// account-level binding keeps it.
+    /// a no-op once any role row exists — **a tombstone counts**, so a person who
+    /// clears every binding in Settings → Bots gets an empty account, not the
+    /// legacy ones lifted again on the next launch (issue #365's review): the
+    /// bot rows keep their old `roles` field (nothing writes it any more, so
+    /// nothing clears it), and a live-rows-only guard would re-lift them every
+    /// time. `kind_has_any_row` is what sees the tombstone.
     pub fn migrate_legacy_role_bindings(&mut self) -> usize {
-        if !self.overlay_rows(KIND_ROLE_BINDINGS).is_empty() {
+        if self.kind_has_any_row(KIND_ROLE_BINDINGS) {
             return 0;
         }
         let mut bots: Vec<String> = self
@@ -162,7 +281,12 @@ impl RegistryDoc {
                 {
                     continue;
                 }
-                bound.push(zeron_proto::RoleBinding { role, subbot_id });
+                bound.push(zeron_proto::RoleBinding {
+                    role,
+                    subbot_id,
+                    bot_id: None,
+                    model: None,
+                });
             }
         }
         if dropped > 0 {

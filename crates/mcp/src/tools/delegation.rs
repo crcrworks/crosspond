@@ -87,7 +87,7 @@ const CREATE_CHAT: &str = "Delegate work to a child of your chat (kind subagent,
 const CREATE_CHATS: &str = "Delegate to several children at once (create_chat's arguments per request, each with its prompt). All run together in the background and wake you as they settle (`wake: \"all\"` on each: once, when every one has). End your turn when you have nothing else to do. Results preserve request order and include per-request errors; successful requests are not rolled back.";
 const SEND_MESSAGE: &str = "Send one of your child chats more work or a correction. Messages are attributed to your chat. A child that's idle starts a turn, one that's working reads it at its next step, and either way its result wakes you (mode async, the default: returns at once). mode 'wait' blocks for the reply instead; 'queue' holds it until the child's turn ends. Any other chat needs peer: true.";
 const SEND_MESSAGES: &str = "Send messages to several of your child chats at once (send_message's arguments per request). Results preserve request order and include per-request errors; successful sends are not rolled back. Do not include dependent messages to the same chat.";
-const WAIT_FOR_TURN: &str = "Block until a chat's turn settles: completed, awaitingInput, interrupted, errored, or timedOut. Your children's results come to you without it: end your turn and you're woken. Use it only when the person asked you to wait, or for a chat that isn't your child. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion.";
+const WAIT_FOR_TURN: &str = "Block until a chat's turn settles: completed, awaitingInput, interrupted, errored, or timedOut. This is a poll, not a way to wait for a thread: keep it short (default 90 s), and a long wait blocks your turn where ending it would not. Your children's results come to you without it: end your turn and you're woken. Use it only when the person asked you to wait, or for a chat that isn't your child. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion.";
 
 const WAIT_ON_BACKGROUND: &str = "Say that you'll wait on background commands your own tools started (a test run, a build), so this chat reads as waiting after your turn ends, until they end and you're woken. Pass the ids your tools gave them. Never for a dev server or a file watcher. Not for chats you delegated to: their tasks are waited on already, and their task ids aren't taken here. `waiting: false` takes a mark back.";
 
@@ -154,8 +154,14 @@ impl Tools {
     }
 
     /// Whether `chat` is a child this agent delegates to in the background.
+    ///
+    /// A bot's own thread is never one (issue #409): its result is a turn in
+    /// the bot's conversation, queued by the thread supervisor, so recording it
+    /// here too would wake the bot twice — once as a delegated result and once
+    /// as the thread's — and leave two ledgers disagreeing about one chat.
     pub(super) fn is_delegate(&self, chat: &Chat) -> bool {
         self.delegation() == Delegation::Parent
+            && chat.bot_chat_kind != Some(zeron_proto::BotChatKind::Thread)
             && chat.parent_chat_id.is_some()
             && chat.parent_chat_id.as_deref() == self.origin_chat()
             && chat.child_kind == Some(ChildKind::Subagent)

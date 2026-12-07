@@ -513,6 +513,12 @@ pub struct Bot {
     /// here: the vault or the local store keeps it, always.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
+    /// This bot's own thread limits, over this device's (issue #406). Every
+    /// field absent is the device's choice, which is the built-in default when
+    /// the device has none — so a row written before the setting existed reads
+    /// exactly as it behaved, and a bot never has an "unlimited".
+    #[serde(default, skip_serializing_if = "crate::BotThreadLimits::is_empty")]
+    pub thread_limits: crate::BotThreadLimits,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
@@ -530,9 +536,7 @@ impl Bot {
 
     /// Whether `project_id` is one of the projects this bot may work in.
     pub fn links_project(&self, project_id: &str) -> bool {
-        self.projects
-            .iter()
-            .any(|link| link.space_id == project_id)
+        self.projects.iter().any(|link| link.space_id == project_id)
     }
 
     /// Whether the shared skill library entry `skill_id` is attached to this
@@ -652,7 +656,10 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.as_ref().and_then(serde_json::Value::as_str).and_then(ChildKind::parse))
+    Ok(value
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(ChildKind::parse))
 }
 
 /// What a bot's chat is to its bot ([`Chat::bot_chat_kind`]).
@@ -700,7 +707,10 @@ where
     D: serde::Deserializer<'de>,
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.as_ref().and_then(serde_json::Value::as_str).and_then(BotChatKind::parse))
+    Ok(value
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(BotChatKind::parse))
 }
 
 impl Chat {
@@ -1228,6 +1238,17 @@ pub struct WorktreeSettings {
     pub use_custom_directory: bool,
     /// Remembered even while the custom location is disabled.
     pub custom_directory: Option<String>,
+}
+
+/// This device's thread-limit settings (issue #406): the tier under a bot's own
+/// overrides. `settings` is what the person chose here (every field absent means
+/// the built-in default), and `resolved` is what a bot with no override is
+/// actually held to — the numbers a refusal interpolates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotThreadLimitsStatus {
+    pub settings: crate::BotThreadLimits,
+    pub resolved: crate::ResolvedThreadLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2461,22 +2482,37 @@ mod tests {
         assert_eq!(legacy.bot_chat_kind, None);
         assert!(!legacy.is_bot_user_chat(None));
         assert!(!legacy.is_bot_user_chat(Some("chat-main")));
-        assert!(legacy.is_bot_user_chat(Some("chat-2")), "the main conversation is a chat");
+        assert!(
+            legacy.is_bot_user_chat(Some("chat-2")),
+            "the main conversation is a chat"
+        );
 
         let second = chat(row(serde_json::json!({"botChatKind": "chat"})));
         assert_eq!(second.bot_chat_kind, Some(BotChatKind::Chat));
         assert!(second.is_bot_user_chat(Some("chat-main")));
-        assert_eq!(serde_json::to_value(&second).unwrap()["botChatKind"], "chat");
+        assert_eq!(
+            serde_json::to_value(&second).unwrap()["botChatKind"],
+            "chat"
+        );
 
         let thread = chat(row(serde_json::json!({"botChatKind": "thread"})));
         assert_eq!(thread.bot_chat_kind, Some(BotChatKind::Thread));
-        assert!(!thread.is_bot_user_chat(Some("chat-2")), "a thread is not the main conversation");
+        assert!(
+            !thread.is_bot_user_chat(Some("chat-2")),
+            "a thread is not the main conversation"
+        );
 
         let newer = chat(row(serde_json::json!({"botChatKind": "workroom"})));
-        assert_eq!(newer.bot_chat_kind, None, "a kind this build doesn't know costs nothing");
+        assert_eq!(
+            newer.bot_chat_kind, None,
+            "a kind this build doesn't know costs nothing"
+        );
         assert_eq!(newer.id, "chat-2");
 
-        assert_eq!(serde_json::to_value(&legacy).unwrap().get("botChatKind"), None);
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap().get("botChatKind"),
+            None
+        );
     }
 
     #[test]
@@ -2974,24 +3010,57 @@ mod space_icon_tests {
     use super::SpaceIcon;
 
     fn icon(emoji: Option<&str>, image: Option<&str>, hue: Option<&str>) -> SpaceIcon {
-        SpaceIcon { emoji: emoji.map(Into::into), image: image.map(Into::into), hue: hue.map(Into::into) }
+        SpaceIcon {
+            emoji: emoji.map(Into::into),
+            image: image.map(Into::into),
+            hue: hue.map(Into::into),
+        }
     }
 
     #[test]
     fn a_space_icon_is_trimmed_checked_and_empty_is_none() {
-        assert_eq!(icon(Some(" 🚀 "), None, Some("violet")).normalized(), Ok(Some(icon(Some("🚀"), None, Some("violet")))));
+        assert_eq!(
+            icon(Some(" 🚀 "), None, Some("violet")).normalized(),
+            Ok(Some(icon(Some("🚀"), None, Some("violet"))))
+        );
         assert_eq!(icon(Some("  "), Some(""), None).normalized(), Ok(None));
-        assert_eq!(icon(None, Some("https://e.test/auth/avatars/a"), None).normalized(), Ok(Some(icon(None, Some("https://e.test/auth/avatars/a"), None))));
+        assert_eq!(
+            icon(None, Some("https://e.test/auth/avatars/a"), None).normalized(),
+            Ok(Some(icon(
+                None,
+                Some("https://e.test/auth/avatars/a"),
+                None
+            )))
+        );
         // A family with skin tones fits; a paragraph doesn't.
-        assert!(icon(Some("👩🏽\u{200d}👩🏽\u{200d}👧🏽"), None, None).normalized().is_ok());
-        assert_eq!(icon(Some(&"x".repeat(65)), None, None).normalized(), Err("emoji"));
+        assert!(
+            icon(Some("👩🏽\u{200d}👩🏽\u{200d}👧🏽"), None, None)
+                .normalized()
+                .is_ok()
+        );
+        assert_eq!(
+            icon(Some(&"x".repeat(65)), None, None).normalized(),
+            Err("emoji")
+        );
         assert_eq!(icon(Some("a\nb"), None, None).normalized(), Err("emoji"));
-        assert_eq!(icon(None, Some("http://e.test/a.png"), None).normalized(), Err("image"));
-        assert_eq!(icon(None, Some("file:///etc/passwd"), None).normalized(), Err("image"));
+        assert_eq!(
+            icon(None, Some("http://e.test/a.png"), None).normalized(),
+            Err("image")
+        );
+        assert_eq!(
+            icon(None, Some("file:///etc/passwd"), None).normalized(),
+            Err("image")
+        );
         assert_eq!(icon(None, None, Some("Violet")).normalized(), Err("hue"));
-        assert_eq!(icon(Some("🚀"), Some("https://e.test/a"), None).normalized(), Err("both"));
+        assert_eq!(
+            icon(Some("🚀"), Some("https://e.test/a"), None).normalized(),
+            Err("both")
+        );
         // A hue alone colours the default tile.
-        assert_eq!(icon(None, None, Some("amber")).normalized(), Ok(Some(icon(None, None, Some("amber")))));
+        assert_eq!(
+            icon(None, None, Some("amber")).normalized(),
+            Ok(Some(icon(None, None, Some("amber"))))
+        );
     }
 }
 
@@ -3013,16 +3082,30 @@ mod child_kind_tests {
 
     #[test]
     fn a_child_kind_round_trips_and_an_unknown_one_costs_only_itself() {
-        let chat: Chat = serde_json::from_value(row(serde_json::json!({ "childKind": "subagent" }))).unwrap();
+        let chat: Chat =
+            serde_json::from_value(row(serde_json::json!({ "childKind": "subagent" }))).unwrap();
         assert_eq!(chat.child_kind, Some(ChildKind::Subagent));
-        assert_eq!(serde_json::to_value(&chat).unwrap()["childKind"], "subagent");
-        let side: Chat = serde_json::from_value(row(serde_json::json!({ "childKind": "side" }))).unwrap();
+        assert_eq!(
+            serde_json::to_value(&chat).unwrap()["childKind"],
+            "subagent"
+        );
+        let side: Chat =
+            serde_json::from_value(row(serde_json::json!({ "childKind": "side" }))).unwrap();
         assert_eq!(side.child_kind, Some(ChildKind::Side));
         // A newer peer's kind, or none at all: the row stays, the kind is None.
-        for extra in [serde_json::json!({ "childKind": "orbit" }), serde_json::json!({ "childKind": 3 }), serde_json::json!({})] {
+        for extra in [
+            serde_json::json!({ "childKind": "orbit" }),
+            serde_json::json!({ "childKind": 3 }),
+            serde_json::json!({}),
+        ] {
             let chat: Chat = serde_json::from_value(row(extra)).unwrap();
             assert_eq!(chat.child_kind, None);
-            assert!(serde_json::to_value(&chat).unwrap().get("childKind").is_none());
+            assert!(
+                serde_json::to_value(&chat)
+                    .unwrap()
+                    .get("childKind")
+                    .is_none()
+            );
         }
     }
 }

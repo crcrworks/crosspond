@@ -129,6 +129,7 @@ async fn a_thread_of_a_task_uses_the_tasks_owner_and_a_loose_thread_its_own() {
                 parent_turn_id: None,
                 title: "Sign in to the console".into(),
                 workflow: Some("development".into()),
+                path: None,
                 criteria: vec!["the console is signed in".into()],
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-a".into(),
@@ -138,6 +139,7 @@ async fn a_thread_of_a_task_uses_the_tasks_owner_and_a_loose_thread_its_own() {
                 workflow_run_id: None,
             },
             &templates,
+            zeron_proto::task::MAX_THREADS,
             chrono::Utc::now(),
         )
         .unwrap();
@@ -277,6 +279,7 @@ async fn a_chat_cannot_reach_another_tasks_machine_by_naming_it() {
                 parent_turn_id: None,
                 title: "Sign in".into(),
                 workflow: None,
+                path: None,
                 criteria: vec![],
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-victim".into(),
@@ -286,6 +289,7 @@ async fn a_chat_cannot_reach_another_tasks_machine_by_naming_it() {
                 workflow_run_id: None,
             },
             &templates,
+            zeron_proto::task::MAX_THREADS,
             chrono::Utc::now(),
         )
         .unwrap();
@@ -497,6 +501,7 @@ async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() 
                 parent_turn_id: None,
                 title: "Sign in".into(),
                 workflow: None,
+                path: None,
                 criteria: vec![],
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-victim".into(),
@@ -506,6 +511,7 @@ async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() 
                 workflow_run_id: None,
             },
             &templates,
+            zeron_proto::task::MAX_THREADS,
             chrono::Utc::now(),
         )
         .unwrap();
