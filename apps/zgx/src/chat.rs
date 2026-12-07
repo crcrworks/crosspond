@@ -1670,6 +1670,14 @@ impl Chats {
                 }
             }
         }));
+        // The bots, by id: a chat's row names one, and how a message sent
+        // mid-turn reaches it is that bot's choice (issue #428). Read whole
+        // first, then as rows move.
+        let weak = Rc::downgrade(self);
+        listening.push(engine::lists::listen(rpc, "WatchBots", move |frame| {
+            let Some(me) = weak.upgrade() else { return };
+            me.hear_bots(frame);
+        }));
         let weak = Rc::downgrade(self);
         listening.push(engine::lists::listen(rpc, "WatchChats", move |frame| {
             let Some(me) = weak.upgrade() else { return };
@@ -1999,21 +2007,20 @@ impl Chats {
         }
     }
 
+    /// A frame of the bots (`WatchBots`): their rows by id, so a chat's send
+    /// reads the bot's own mode without a call (issue #428). One row's move
+    /// costs that row — the list changes when a bot is made, renamed,
+    /// archived, or its settings written, never while a chat works. Nothing is
+    /// republished for it: the panes read `sessions`, not this.
+    fn hear_bots(&self, frame: &engine::lists::Frame) {
+        frame.apply_to_map(&mut self.bots.borrow_mut());
+    }
+
     /// What a message sent while a turn runs in chat `chat` does (issue #428):
     /// the bot's own choice (`botId`'s row, over this device's), then this
     /// device's, then the queue.
     fn send_mode(&self, chat: &Json) -> SendMode {
-        let device = *self.send_mode.borrow();
-        let bot = chat["botId"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .and_then(|id| {
-                self.bots
-                    .borrow()
-                    .get(id)
-                    .map(|row| SendMode::from_row(&row["sendMode"]))
-            });
-        SendMode::resolve(bot.flatten(), device)
+        send_mode_for(&self.bots.borrow(), chat, *self.send_mode.borrow())
     }
 
     /// The agents that can take a chat, and each one's models.
@@ -3550,7 +3557,10 @@ impl View {
             let harness = config["harness"].as_str().unwrap_or_default();
             let steer = steers_now(
                 chats.send_mode(&chat),
-                !paths.is_empty(),
+                // (Anything the queue stages: the files, and an Appshot's
+                // context — its picture is a file too, so this is never the
+                // looser of the two, only the explicit one.)
+                !paths.is_empty() || !shots.is_empty(),
                 runs_otherwise(&chat["config"], &config),
                 chats.steers(harness),
             );
@@ -4541,14 +4551,29 @@ async fn upload_as(
 /// Whether a message sent while a turn runs goes into it now (issue #428).
 ///
 /// The mode says the person's intention; this says whether it can be carried
-/// out *now*. Queued instead where it cannot mean "now": files (the queue is
-/// how they are staged), a pick that reconfigures the run (a steer carries no
-/// config, and switching agent mid-turn is refused), and an agent that reads
-/// input only between turns (`steers`: Antigravity, Hermes, fx), where a
-/// "steer" would hold the words to the turn's end while wearing a button that
-/// says otherwise.
-fn steers_now(mode: SendMode, files: bool, reconfigures: bool, agent_steers: bool) -> bool {
-    mode == SendMode::Steer && !files && !reconfigures && agent_steers
+/// out *now*. Queued instead where it cannot mean "now": anything it carries
+/// (`carries`: files, and an Appshot's context — the queue is how both are
+/// staged), a pick that reconfigures the run (a steer carries no config, and
+/// switching agent mid-turn is refused), and an agent that reads input only
+/// between turns (`steers`: Antigravity, Hermes, fx), where a "steer" would
+/// hold the words to the turn's end while wearing a button that says
+/// otherwise.
+fn steers_now(mode: SendMode, carries: bool, reconfigures: bool, agent_steers: bool) -> bool {
+    mode == SendMode::Steer && !carries && !reconfigures && agent_steers
+}
+
+/// The mode a message sent while a turn runs in `chat` takes (issue #428):
+/// the bot's own row — `chat`'s `botId`, from the bots this window watched
+/// (`WatchBots`) — over this device's, over the built-in default. A bot whose
+/// row has no mode, or one this window hasn't heard of, is no choice here; a
+/// word this build has no mode for is none either (`SendMode::from_row`).
+fn send_mode_for(bots: &HashMap<String, Json>, chat: &Json, device: Option<SendMode>) -> SendMode {
+    let bot = chat["botId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| bots.get(id))
+        .and_then(|row| SendMode::from_row(&row["sendMode"]));
+    SendMode::resolve(bot, device)
 }
 
 fn runs_otherwise(chat: &Json, run: &Json) -> bool {
@@ -8137,82 +8162,113 @@ mod stream_tests;
 #[cfg(test)]
 mod tests {
     /// How a mid-turn message is sent resolves bot → device → default (issue
-    /// #428): a chat with no bot above it reads this device's mode, a bot's own
-    /// row wins over the device, and nothing chosen anywhere is the queue every
+    /// #428), through the seam the app really has: a `WatchBots` frame fills
+    /// the bots map, and a chat's send reads that map — so a bot's own row, and
+    /// not only the device, decides. Nothing chosen anywhere is the queue every
     /// send took before the setting existed.
     #[test]
-    fn a_chats_send_mode_resolves_its_bot_then_the_device_then_the_queue() {
+    fn a_watch_bots_frame_reaches_the_send_decision_bot_before_device() {
         use super::{CHATS, SendMode};
+        use crate::engine::lists::Frame;
         use serde_json::json;
         CHATS.with(|chats| {
             *chats.send_mode.borrow_mut() = None;
             chats.bots.borrow_mut().clear();
-            chats
-                .bots
-                .borrow_mut()
-                .insert("ada".into(), json!({ "id": "ada", "sendMode": "steer" }));
-            chats
-                .bots
-                .borrow_mut()
-                .insert("bo".into(), json!({ "id": "bo", "sendMode": "queue" }));
 
-            let plain = json!({ "id": "c1" });
+            // What `WatchBots` sends: the whole list first (a reset), then one
+            // row as it moves — a bot's `SetBotSendMode` landing.
+            let bots = json!([
+                { "id": "ada", "name": "Ada", "sendMode": "steer" },
+                { "id": "bo", "name": "Bo", "sendMode": "queue" },
+                { "id": "cy", "name": "Cy", "sendMode": "brake" },
+            ]);
+            chats.hear_bots(&Frame::for_tests(&bots, None, "id"));
+            assert_eq!(chats.bots.borrow().len(), 3, "the frame fills the map");
+
+            // The bot's own row is the tier that decides, over this device's.
+            *chats.send_mode.borrow_mut() = None;
             assert_eq!(
-                chats.send_mode(&plain),
-                SendMode::Queue,
-                "no bot, nothing chosen"
+                chats.send_mode(&json!({ "id": "c1", "botId": "ada" })),
+                SendMode::Steer,
+                "a bot's own Steer, with nothing chosen on this device"
             );
             assert_eq!(
                 chats.send_mode(&json!({ "id": "c2", "botId": "bo" })),
                 SendMode::Queue
             );
-
-            // The device's Steer reaches a plain chat, and a bot that chose
-            // nothing; a bot that chose Queue keeps it.
-            *chats.send_mode.borrow_mut() = Some(SendMode::Steer);
-            assert_eq!(chats.send_mode(&plain), SendMode::Steer);
             assert_eq!(
-                chats.send_mode(&json!({ "id": "c3", "botId": "unknown" })),
-                SendMode::Steer,
-                "a bot row not heard of here is no choice"
+                chats.send_mode(&json!({ "id": "c3" })),
+                SendMode::Queue,
+                "no bot above it, nothing chosen: the default"
             );
+
+            // The device's Steer reaches a plain chat and a bot that chose
+            // nothing, and never overrides a bot that chose Queue; a bot this
+            // window hasn't heard of, and a word that is no mode, are no choice.
+            *chats.send_mode.borrow_mut() = Some(SendMode::Steer);
+            assert_eq!(chats.send_mode(&json!({ "id": "c4" })), SendMode::Steer);
             assert_eq!(
-                chats.send_mode(&json!({ "id": "c4", "botId": "bo" })),
+                chats.send_mode(&json!({ "id": "c5", "botId": "bo" })),
                 SendMode::Queue
             );
             assert_eq!(
-                chats.send_mode(&json!({ "id": "c5", "botId": "ada" })),
+                chats.send_mode(&json!({ "id": "c6", "botId": "unknown" })),
                 SendMode::Steer
             );
-            assert_eq!(
-                chats.send_mode(&json!({ "id": "c6", "botId": "bo/typo" })),
-                SendMode::Steer
-            );
-
-            // A word this build has no mode for is no choice either.
-            *chats.send_mode.borrow_mut() = None;
-            chats
-                .bots
-                .borrow_mut()
-                .insert("cy".into(), json!({ "id": "cy", "sendMode": "brake" }));
             assert_eq!(
                 chats.send_mode(&json!({ "id": "c7", "botId": "cy" })),
-                SendMode::Queue
+                SendMode::Steer
+            );
+
+            // A row's move changes that row alone: `SetBotSendMode` on `cy`
+            // arrives as a one-row frame, and the next send reads it.
+            let moved = json!({ "id": "cy", "name": "Cy", "sendMode": "queue" });
+            let changes = super::super::engine::lists::Changes {
+                changed: vec![moved.clone()],
+                removed: Vec::new(),
+                reordered: false,
+            };
+            chats.hear_bots(&Frame::for_tests(&json!([moved]), Some(&changes), "id"));
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c8", "botId": "cy" })),
+                SendMode::Queue,
+                "the bot's new choice, from the row the frame carried"
+            );
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c9", "botId": "ada" })),
+                SendMode::Steer,
+                "and the rows it did not carry are as they were"
+            );
+
+            // A bot archived out of the list leaves no choice behind.
+            let gone = super::super::engine::lists::Changes {
+                changed: Vec::new(),
+                removed: vec!["ada".into()],
+                reordered: false,
+            };
+            chats.hear_bots(&Frame::for_tests(&json!([]), Some(&gone), "id"));
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c10", "botId": "ada" })),
+                SendMode::Steer,
+                "an archived bot is the device's, not a stale row of its own"
             );
 
             chats.bots.borrow_mut().clear();
+            *chats.send_mode.borrow_mut() = None;
         });
     }
 
-    /// A steer on Enter holds only where it can mean "now" (issue #428): text
+    /// A steer on Enter holds only where it can mean "now" (issue #428): words
     /// alone, no pick that reconfigures the run, and an agent that reads input
-    /// mid-turn. Everything else queues, whatever the mode says.
+    /// mid-turn. Everything else queues, whatever the mode says — including
+    /// anything carried (files, and an Appshot, whose picture is a file and
+    /// whose context the queue stages with it).
     #[test]
     fn a_steer_holds_only_where_it_can_mean_now() {
         use super::{SendMode, steers_now};
         assert!(steers_now(SendMode::Steer, false, false, true));
         assert!(!steers_now(SendMode::Queue, false, false, true));
-        assert!(!steers_now(SendMode::Steer, true, false, true), "files queue");
+        assert!(!steers_now(SendMode::Steer, true, false, true), "files and appshots queue");
         assert!(
             !steers_now(SendMode::Steer, false, true, true),
             "a pick that reconfigures the run queues"

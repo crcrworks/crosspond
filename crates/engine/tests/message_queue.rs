@@ -613,7 +613,13 @@ async fn a_steer_command_for_a_turn_boundary_agent_waits_in_the_queue_for_the_tu
 /// which a steppable agent takes into the live turn at once — the transcript
 /// has it, the queue is untouched, and no second turn starts. With Queue (the
 /// default, and what an unset row resolves to), the same send is a queued row
-/// instead. The tiers resolve per bot → device → default.
+/// instead.
+///
+/// The tiers are the engine's own storage, read back here and resolved as the
+/// sender does it: this device's setting (`SetSendMode`), then the bot's row
+/// (`SetBotSendMode`, over it, and `null` handing the choice back). The steer
+/// command is then what a sender sends with that resolution.
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_resolved_send_mode_decides_between_a_steer_and_a_queued_row() {
     let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
@@ -700,24 +706,59 @@ async fn the_resolved_send_mode_decides_between_a_steer_and_a_queued_row() {
     );
 
     // A bot's own row overrides the device: choosing Queue for the bot wins
-    // over this device's Steer, and clearing it follows the device again.
+    // over this device's Steer, and clearing it follows the device again. The
+    // resolution is read off the engine's own storage — the bot row as it is
+    // stored, and this device's setting — the same two tiers a sender reads.
     call(
         zeron_rpc::methods::CREATE_BOT,
         serde_json::json!({ "botId": "ada", "name": "Ada", "backend": { "harness": "mock" } }),
     )
     .await;
+    let resolved = |core: &EngineCore| {
+        let bot = core.workspace.bot("ada").expect("a bot read").expect("the bot");
+        zeron_proto::SendMode::resolve(bot.send_mode, core.repos.send_mode_settings())
+    };
+    // The bot names nothing yet: this device's Steer is what a send uses.
+    assert_eq!(resolved(&core), zeron_proto::SendMode::Steer);
     let row = call(
         zeron_rpc::methods::SET_BOT_SEND_MODE,
         serde_json::json!({ "botId": "ada", "mode": "queue" }),
     )
     .await;
     assert_eq!(row["sendMode"], "queue");
+    assert_eq!(
+        resolved(&core),
+        zeron_proto::SendMode::Queue,
+        "the bot's own Queue wins over this device's Steer"
+    );
+    // The device's other way round, too: Queue here, and the bot's Steer wins.
+    call(
+        zeron_rpc::methods::SET_SEND_MODE,
+        serde_json::json!({ "mode": "queue" }),
+    )
+    .await;
+    let row = call(
+        zeron_rpc::methods::SET_BOT_SEND_MODE,
+        serde_json::json!({ "botId": "ada", "mode": "steer" }),
+    )
+    .await;
+    assert_eq!(row["sendMode"], "steer");
+    assert_eq!(
+        resolved(&core),
+        zeron_proto::SendMode::Steer,
+        "the bot's own Steer wins over this device's Queue"
+    );
     let cleared = call(
         zeron_rpc::methods::SET_BOT_SEND_MODE,
         serde_json::json!({ "botId": "ada", "mode": serde_json::Value::Null }),
     )
     .await;
     assert_eq!(cleared["sendMode"], serde_json::Value::Null);
+    assert_eq!(
+        resolved(&core),
+        zeron_proto::SendMode::Queue,
+        "cleared, the choice is this device's again"
+    );
     // A word that is not a mode is refused by name, not read as the default.
     let refused = client
         .call(
