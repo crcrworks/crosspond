@@ -1243,25 +1243,7 @@ impl EngineRpc {
         let Some(threads) = self.doc_host.bot_threads() else {
             return;
         };
-        let Some(row) = threads.of_child(chat_id) else {
-            return;
-        };
-        if row.is_open() {
-            return;
-        }
-        let now = Utc::now();
-        threads.update_thread(&row.thread_id, |thread| {
-            thread.status = BotThreadStatus::Queued;
-            thread.message_id = message_id.to_string();
-            thread.sent_at = Some(now);
-            // (The outcome that settles the new turn is the one after this
-            // row's birth: `status_of` compares against `created_at`.)
-            thread.created_at = now;
-            thread.settled_at = None;
-            thread.result_turn_id = None;
-        });
-        tracing::info!(thread = %row.thread_id, chat = %chat_id,
-            "a briefed thread's row went back to queued");
+        threads.reopen(chat_id, message_id);
     }
 
     /// Where the transcript draws a run's threads' chips (issue #352): the
@@ -1336,6 +1318,7 @@ impl EngineRpc {
             subbot_id: (!subbot.is_worker()).then(|| subbot.id.clone()),
             status: BotThreadStatus::Queued,
             message_id: message_id.to_string(),
+            continued: false,
             sent_at: Some(now),
             created_at: now,
             updated_at: now,

@@ -154,8 +154,14 @@ impl Tools {
     }
 
     /// Whether `chat` is a child this agent delegates to in the background.
+    ///
+    /// A bot's own thread is never one (issue #409): its result is a turn in
+    /// the bot's conversation, queued by the thread supervisor, so recording it
+    /// here too would wake the bot twice — once as a delegated result and once
+    /// as the thread's — and leave two ledgers disagreeing about one chat.
     pub(super) fn is_delegate(&self, chat: &Chat) -> bool {
         self.delegation() == Delegation::Parent
+            && chat.bot_chat_kind != Some(zeron_proto::BotChatKind::Thread)
             && chat.parent_chat_id.is_some()
             && chat.parent_chat_id.as_deref() == self.origin_chat()
             && chat.child_kind == Some(ChildKind::Subagent)

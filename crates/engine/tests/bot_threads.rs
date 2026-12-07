@@ -7,6 +7,7 @@
 //! a scripted harness that records every prompt it runs and answers with a
 //! reply that names the prompt.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,21 +15,70 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::json;
+use tokio::sync::{mpsc, watch};
 
 use zeron_engine::EngineCore;
 use zeron_engine::HarnessRegistry;
 use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_mcp::{Crosspond, Delegation, Origin, Tools};
+use zeron_proto::bot_thread::BotThreadStatus;
 use zeron_proto::{
     AgentEvent, Device, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
 };
 use zeron_rpc::methods;
 
-/// Records every prompt, and answers `done: <first line of the prompt>`.
+/// Gates a test opens by name: a prompt carrying `WAIT <name>` holds its turn
+/// until the test says it may end, so a steer can land in a live turn.
+#[derive(Default)]
+struct Gates {
+    inner: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+impl Gates {
+    fn receiver(&self, name: &str) -> watch::Receiver<bool> {
+        self.inner
+            .lock()
+            .unwrap()
+            .entry(name.to_owned())
+            .or_insert_with(|| watch::channel(false).0)
+            .subscribe()
+    }
+
+    fn open(&self, name: &str) {
+        drop(self.receiver(name));
+        if let Some(gate) = self.inner.lock().unwrap().get(name) {
+            gate.send_replace(true);
+        }
+    }
+}
+
+/// Records every prompt, and answers `done: <which side>` (plus a `SAY <words>`
+/// marker the prompt carries, so a test can tell one turn's answer from the
+/// next).
 struct Recorder {
     prompts: Arc<Mutex<Vec<String>>>,
+    gates: Arc<Gates>,
+}
+
+/// The reply a prompt calls for: `done: <side>` and, when the prompt names one,
+/// the `SAY <words>` marker after it.
+fn reply(prompt: &str, side: &str) -> String {
+    match prompt.lines().find_map(|line| line.trim().strip_prefix("SAY ")) {
+        Some(marker) => format!("done: {side} — {marker}"),
+        None => format!("done: {side}"),
+    }
+}
+
+fn done(status: DoneStatus) -> AgentEvent {
+    AgentEvent::Done {
+        status,
+        result: None,
+        error: None,
+        session_id: Some("bot-thread".into()),
+    }
 }
 
 #[async_trait]
@@ -40,10 +90,10 @@ impl Harness for Recorder {
         "Recorder"
     }
     fn supports_steering(&self) -> bool {
-        false
+        true
     }
     fn steering_mode(&self) -> SteeringMode {
-        SteeringMode::TurnBoundary
+        SteeringMode::StepBoundary
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[ReasoningLevel::Minimal, ReasoningLevel::High]
@@ -65,34 +115,95 @@ impl Harness for Recorder {
     async fn run(
         &self,
         request: RunRequest,
-        _controls: RunControls,
+        mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
         // The reply says which side of the loop it is: a thread's prompt
         // carries the note about how its result returns, a bot's does not.
-        let first = if request.prompt.contains("This is a thread a bot started.") {
-            "the thread's answer".to_string()
+        let side = if request.prompt.contains("This is a thread a bot started.") {
+            "the thread's answer"
         } else {
-            "the bot's answer".to_string()
+            "the bot's answer"
         };
-        let events = vec![
-            Ok(AgentEvent::TextDelta {
-                text: format!("done: {first}"),
-            }),
-            Ok(AgentEvent::Done {
-                status: DoneStatus::Completed,
-                result: None,
-                error: None,
-                session_id: Some("bot-thread".into()),
-            }),
-        ];
-        Ok(futures::stream::iter(events).boxed())
+        let wait = request.prompt.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("WAIT ")
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        });
+        let Some(wait) = wait else {
+            let events = vec![
+                Ok(AgentEvent::TextDelta {
+                    text: reply(&request.prompt, side),
+                }),
+                Ok(done(DoneStatus::Completed)),
+            ];
+            return Ok(futures::stream::iter(events).boxed());
+        };
+        // A turn that is held open: a steer is read mid-turn and answered in
+        // place, and the last words after it are the reply the supervisor
+        // reads when the test lets the turn end.
+        let (tx, rx) = mpsc::channel(16);
+        let gates = self.gates.clone();
+        let prompts = self.prompts.clone();
+        tokio::spawn(async move {
+            let mut gate = gates.receiver(&wait);
+            let _ = tx
+                .send(Ok(AgentEvent::TextDelta {
+                    text: format!("working on {wait}"),
+                }))
+                .await;
+            let has_marker = request
+                .prompt
+                .lines()
+                .any(|line| line.trim().starts_with("SAY "));
+            while !*gate.borrow() {
+                tokio::select! {
+                    steer = controls.steering.recv() => {
+                        let Some(steer) = steer else { return };
+                        prompts.lock().unwrap().push(steer.prompt.clone());
+                        let _ = tx
+                            .send(Ok(AgentEvent::Steered {
+                                assistant_message_id: None,
+                                next_assistant_message_id: None,
+                            }))
+                            .await;
+                        let _ = tx
+                            .send(Ok(AgentEvent::TextDelta {
+                                text: reply(&steer.prompt, side),
+                            }))
+                            .await;
+                    }
+                    _ = gate.changed() => {}
+                    _ = controls.interrupt.cancelled() => {
+                        let _ = tx.send(Ok(done(DoneStatus::Interrupted))).await;
+                        return;
+                    }
+                }
+            }
+            // A plain held turn answers with the prompt's own marker when it
+            // names one; a steered turn's last words are the steer's answer.
+            if has_marker {
+                let _ = tx
+                    .send(Ok(AgentEvent::TextDelta {
+                        text: reply(&request.prompt, side),
+                    }))
+                    .await;
+            }
+            let _ = tx.send(Ok(done(DoneStatus::Completed))).await;
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
     }
 }
 
 struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
+    gates: Arc<Gates>,
     /// A parked run lets go of its turn (the joined-turn test).
     release: Option<Arc<tokio::sync::Semaphore>>,
 }
@@ -166,12 +277,15 @@ impl Harness for ParkedRecorder {
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
         let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let gates: Arc<Gates> = Arc::default();
         Self::with_recorder(
             dir,
             Arc::new(Recorder {
                 prompts: prompts.clone(),
+                gates: gates.clone(),
             }),
             prompts,
+            gates,
         )
     }
 
@@ -189,6 +303,7 @@ impl Rig {
                 release: release.clone(),
             }),
             prompts,
+            Arc::default(),
         );
         (Self { release: Some(release), ..rig }, started)
     }
@@ -198,6 +313,7 @@ impl Rig {
         dir: &std::path::Path,
         harness: Arc<dyn Harness>,
         prompts: Arc<Mutex<Vec<String>>>,
+        gates: Arc<Gates>,
     ) -> Self {
         let registry = HarnessRegistry::new();
         registry.register(harness);
@@ -221,8 +337,22 @@ impl Rig {
         Self {
             core,
             prompts,
+            gates,
             release: None,
         }
+    }
+
+    /// The tools a bot's own conversation runs with, speaking as that chat.
+    fn tools(&self, chat: &str, bot: &str, delegation: Delegation) -> Tools {
+        Tools::new(Arc::new(Crosspond::with_client(
+            zeron_rpc::memory_client(self.core.rpc_service()),
+            Origin {
+                chat_id: Some(chat.to_owned()),
+                bot_id: Some(bot.to_owned()),
+                delegation,
+                ..Default::default()
+            },
+        )))
     }
 
     async fn rpc(
@@ -2222,4 +2352,325 @@ async fn a_thread_spawned_during_a_joined_run_is_keyed_to_the_turns_own_prompt()
     })
     .await;
     rig.core.sessions.shutdown().await;
+}
+
+/// A follow-up on a thread that has settled reopens its row and its answer
+/// comes back to the bot as another `[result for …]` (issue #409). A bot's
+/// thread is not a delegated task even when async delegation is on: one chat,
+/// one supervisor, one wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_in_a_settled_thread_reopens_it_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "the first investigation").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let first_message = spawned["messageId"].as_str().unwrap().to_string();
+
+    rig.wait_for("the first result", |rig| {
+        rig.ran_containing("[result for the first investigation") == 1
+    })
+    .await;
+    let first_result = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[result for the first investigation"))
+        .expect("the first result turn");
+    let settled = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(settled.status, BotThreadStatus::Completed);
+    assert!(settled.result_turn_id.is_some(), "the first result was reported");
+
+    // The follow-up the bot's own instructions call for, through the tool it
+    // uses. It holds (`WAIT second`) so the reopened row can be read while the
+    // new turn is in flight.
+    let follow_up = rig.tools(&chat_id, "ada", Delegation::Parent);
+    let sent = follow_up
+        .call(
+            "send_message",
+            json!({
+                "chat": child,
+                "text": "WAIT second\n\nSAY the second answer",
+            }),
+        )
+        .await
+        .expect("send_message");
+    assert_eq!(sent["sent"]["delivery"], "run", "{sent}");
+    assert!(
+        sent.get("taskId").is_none(),
+        "a bot's thread is the thread supervisor's, not a delegated task: {sent}"
+    );
+    assert!(
+        rig.core.sessions.delegations().of_parent(&chat_id).is_empty(),
+        "no delegated task was recorded for the thread"
+    );
+
+    // The row is open again under the follow-up's own message id, owing its
+    // answer — instead of staying Done with nothing to report.
+    let reopened = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert!(reopened.is_open(), "{reopened:?}");
+    assert_ne!(reopened.message_id, first_message);
+    assert!(reopened.settled_at.is_none());
+    assert!(reopened.result_turn_id.is_none());
+
+    rig.gates.open("second");
+    rig.wait_for("the second result", |rig| {
+        rig.ran_containing("[result for the first investigation") == 2
+    })
+    .await;
+    let second_result = rig
+        .ran()
+        .into_iter()
+        .filter(|prompt| prompt.contains("[result for the first investigation"))
+        .last()
+        .expect("the second result turn");
+    assert!(
+        second_result.contains("— the second answer"),
+        "the second turn's words are what came back: {second_result}"
+    );
+    assert_ne!(second_result, first_result);
+
+    // Exactly one more turn in the thread, and no second report.
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        rig.ran_containing("SAY the second answer"),
+        1,
+        "{:?}",
+        rig.ran()
+    );
+    assert_eq!(
+        rig.ran_containing("[result for the first investigation"),
+        2,
+        "{:?}",
+        rig.ran()
+    );
+    let done = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(done.status, BotThreadStatus::Completed);
+    assert!(done.result_turn_id.is_some());
+    assert_ne!(done.result_turn_id, reopened.result_turn_id);
+    assert_ne!(done.message_id, first_message);
+    rig.core.shutdown().await;
+}
+
+/// A steer that lands in a thread that is still working is part of the same
+/// turn: the result is what the child said *after* it, not the words before
+/// the bot's own message (issue #409).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_into_a_working_thread_reports_the_words_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig
+        .spawn("ada", "the long investigation\n\nWAIT one")
+        .await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+
+    // The thread is working and held open when the steer arrives.
+    rig.wait_for("the thread is running", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .unwrap()
+            .of_child(&child)
+            .is_some_and(|row| row.status == BotThreadStatus::Running)
+    })
+    .await;
+    let follow_up = rig.tools(&chat_id, "ada", Delegation::Off);
+    let sent = follow_up
+        .call(
+            "send_message",
+            json!({ "chat": child, "text": "SAY after the steer" }),
+        )
+        .await
+        .expect("send_message");
+    assert_eq!(sent["sent"]["delivery"], "steer", "{sent}");
+    rig.wait_for("the steer was read", |rig| {
+        rig.ran_containing("SAY after the steer") == 1
+    })
+    .await;
+    // The steer did not reopen the row: the turn it joins is the open one.
+    let open = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert!(open.is_open(), "{open:?}");
+
+    rig.gates.open("one");
+    rig.wait_for("the result came back", |rig| {
+        rig.ran_containing("[result for the long investigation") == 1
+    })
+    .await;
+    let result = rig
+        .ran()
+        .into_iter()
+        .find(|prompt| prompt.contains("[result for the long investigation"))
+        .expect("the result turn");
+    assert!(
+        result.contains("— after the steer"),
+        "the post-steer words are the result: {result}"
+    );
+    assert!(
+        !result.contains("working on one"),
+        "the words from before the steer are not: {result}"
+    );
+    rig.core.shutdown().await;
+}
+
+/// A person typing into a thread that has finished is a new turn in that
+/// thread, as the bot's own follow-up is: the row reopens and the answer comes
+/// back to the bot's conversation (issue #409).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_typing_in_a_settled_thread_reopens_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "the first look").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    rig.wait_for("the first result", |rig| {
+        rig.ran_containing("[result for the first look") == 1
+    })
+    .await;
+
+    let message_id = rig
+        .core
+        .doc_host
+        .queue_message(&child, "SAY what the person asked", Vec::new())
+        .expect("the composer's queued row");
+    rig.wait_for("the second result", |rig| {
+        rig.ran_containing("[result for the first look") == 2
+    })
+    .await;
+    let row = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(row.message_id, message_id, "the new turn's own message");
+    assert_eq!(row.status, BotThreadStatus::Completed);
+    let result = rig
+        .ran()
+        .into_iter()
+        .filter(|prompt| prompt.contains("[result for the first look"))
+        .last()
+        .expect("the second result turn");
+    assert!(
+        result.contains("— what the person asked"),
+        "the person's turn answered: {result}"
+    );
+    assert_eq!(
+        rig.ran_containing("[result for the first look"),
+        2,
+        "{:?}",
+        rig.ran()
+    );
+    rig.core.shutdown().await;
+}
+
+/// A `Steer` sent to a thread that has already settled has no live turn to
+/// join: it reopens the row under its own message id and becomes a new turn
+/// through `deliver_prompt`'s NotSteerable fallback (issue #409).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_into_a_settled_thread_starts_a_turn_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "the first steerable look").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let first_message = spawned["messageId"].as_str().unwrap().to_string();
+    rig.wait_for("the first result", |rig| {
+        rig.ran_containing("[result for the first steerable look") == 1
+    })
+    .await;
+
+    let tools = rig.tools(&chat_id, "ada", Delegation::Off);
+    let sent = tools
+        .call(
+            "send_message",
+            json!({
+                "chat": child,
+                "mode": "steer",
+                "text": "WAIT third\n\nSAY after the settled steer",
+            }),
+        )
+        .await
+        .expect("send_message");
+    assert_eq!(sent["sent"]["delivery"], "steer", "{sent}");
+
+    // The row reopens under the steer's message and stays Running: a started
+    // thread is never Queued, and the fallback dispatched a real turn.
+    rig.wait_for("the steer reopened the row", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .unwrap()
+            .of_child(&child)
+            .is_some_and(|row| row.continued && row.message_id != first_message)
+    })
+    .await;
+    let reopened = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(reopened.status, BotThreadStatus::Running, "{reopened:?}");
+    assert!(reopened.settled_at.is_none());
+    assert!(reopened.result_turn_id.is_none());
+    assert!(rig.ran_containing("after the settled steer") >= 1, "{:?}", rig.ran());
+
+    rig.gates.open("third");
+    rig.wait_for("the second result", |rig| {
+        rig.ran_containing("[result for the first steerable look") == 2
+    })
+    .await;
+    let result = rig
+        .ran()
+        .into_iter()
+        .filter(|prompt| prompt.contains("[result for the first steerable look"))
+        .last()
+        .expect("the second result turn");
+    assert!(
+        result.contains("— after the settled steer"),
+        "the steer's turn answered: {result}"
+    );
+    let done = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(done.status, BotThreadStatus::Completed);
+    assert_eq!(
+        rig.ran_containing("[result for the first steerable look"),
+        2,
+        "{:?}",
+        rig.ran()
+    );
+    rig.core.shutdown().await;
 }
