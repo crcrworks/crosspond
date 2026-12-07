@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """The Luau UI tests, in parallel: `zgx test ui` runs one file after another, on
-one thread, and a whole run is 8-15 minutes of it (each of the ~1,670 tests
+one thread, and a whole run is about 12 minutes of it (each of the ~1,700 tests
 mounts the app again, which compiles its modules again).
 
 `zgx test <dir>` runs every `*.test.luau` under `<dir>`, and a test file needs
 nothing of another file's: so this gives each worker a directory of its own --
 the app's files, hardlinked (no copy, no second build) but for the tests -- and
 hands it one test file at a time. Each worker is then a `zgx test` of its own,
-and the files it ran are the only ones there.
+and the files it ran are the only ones there. (A `TMPDIR` on another filesystem
+-- a tmpfs `/tmp` -- cannot be hardlinked to, so there the app is copied once
+per worker instead, and a line says so.)
 
     scripts/ci/zgx-ui-parallel.py apps/zgx/ui -j 8
 
 The lines it prints are `zgx test`'s own (`ok <name> (<ms>)`, `FAIL <name>
 (<file>)`), so scripts/ci/test-zgx.sh's summary and known failures read them as
-they read a plain run's. With a `--filter` it runs the one `zgx test` instead:
-a name filter cannot be split over workers.
+they read a plain run's. A file that takes the runner down has no test to blame,
+so it is printed as `FAIL (file) (<path>)` with the tail of its stderr, and the
+run exits 1 either way. With a `--filter` it runs the one `zgx test` instead: a
+name filter cannot be split over workers.
 """
 import argparse
 import os
@@ -30,8 +34,29 @@ from concurrent.futures import ThreadPoolExecutor
 TESTS = ".test.luau"
 
 
-def mirror(app: pathlib.Path, root: pathlib.Path, n: int) -> pathlib.Path:
-    """The app's files as worker `n`'s directory, hardlinked, its tests left out."""
+def links_to(app: pathlib.Path, root: pathlib.Path) -> bool:
+    """Whether a file of `app` can be hardlinked into `root`: a `TMPDIR` on
+    another filesystem (a tmpfs `/tmp`) cannot, and its workers get copies."""
+    probe = root / ".link-probe"
+    try:
+        os.link(app / "app.luau", probe)
+    except OSError:
+        return False
+    finally:
+        probe.unlink(missing_ok=True)
+    return True
+
+
+def put(src: pathlib.Path, dst: pathlib.Path, copy: bool) -> None:
+    """`src` as `dst`: a hardlink, or a copy where the filesystems differ."""
+    if copy:
+        shutil.copy2(src, dst)
+    else:
+        os.link(src, dst)
+
+
+def mirror(app: pathlib.Path, root: pathlib.Path, n: int, copy: bool) -> pathlib.Path:
+    """The app's files as worker `n`'s directory, its tests left out."""
     dst = root / f"worker-{n}"
     for dirpath, _dirs, files in os.walk(app):
         rel = os.path.relpath(dirpath, app)
@@ -40,7 +65,7 @@ def mirror(app: pathlib.Path, root: pathlib.Path, n: int) -> pathlib.Path:
         for name in files:
             if name.endswith(TESTS):
                 continue
-            os.link(os.path.join(dirpath, name), here / name)
+            put(pathlib.Path(dirpath) / name, here / name, copy)
     return dst
 
 
@@ -72,7 +97,10 @@ def main() -> int:
     started = time.time()
     root = pathlib.Path(tempfile.mkdtemp(prefix="zgx-ui-parallel-"))
     try:
-        workers = [mirror(app, root, n) for n in range(jobs)]
+        copy = not links_to(app, root)
+        if copy:
+            print(f"# {root} cannot hold hardlinks; copying the app", file=sys.stderr)
+        workers = [mirror(app, root, n, copy) for n in range(jobs)]
         print(f"# {len(files)} test files, {jobs} workers", file=sys.stderr)
 
         # A test file's bytes stand in for what it costs: the slowest start
@@ -91,7 +119,7 @@ def main() -> int:
             rel = path.relative_to(app)
             here = workers[n] / rel
             here.parent.mkdir(parents=True, exist_ok=True)
-            os.link(path, here)
+            put(path, here, copy)
             try:
                 run = subprocess.run(
                     [args.zgx, "test", "."],
@@ -101,7 +129,7 @@ def main() -> int:
                 )
             finally:
                 here.unlink()
-            lines = [l for l in run.stdout.splitlines() if l.startswith(("ok ", "FAIL "))]
+            lines = [line for line in run.stdout.splitlines() if line.startswith(("ok ", "FAIL "))]
             with lock:
                 for line in lines:
                     print(line, flush=True)
@@ -109,7 +137,9 @@ def main() -> int:
                     failed += line.startswith("FAIL ")
                 # A worker whose file took the VM down has no test to blame:
                 # name the file, as the runner does, and show why.
-                if run.returncode != 0 and not any(l.startswith("FAIL ") for l in lines):
+                if run.returncode != 0 and not any(
+                    line.startswith("FAIL ") for line in lines
+                ):
                     print(f"FAIL (file) ({rel})")
                     for line in run.stderr.splitlines()[-20:]:
                         print("     " + line)
@@ -130,7 +160,9 @@ def main() -> int:
         print(f"# {time.time() - started:.1f}s in all", file=sys.stderr)
         return 1 if failed else 0
     finally:
-        if not args.keep:
+        if args.keep:
+            print(f"# kept {root}", file=sys.stderr)
+        else:
             shutil.rmtree(root, ignore_errors=True)
 
 
