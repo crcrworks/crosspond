@@ -58,9 +58,13 @@ copy it by hand for the first `start` to work.
 
 **A caller names an owner; it does not grant one.** An agent runs as the chat
 its MCP server names, and that chat reaches its own task's machine (or its own)
-and nothing else: a name for another owner is refused in words. The app and
-another of the person's devices are the person acting, as with every other tool,
-and may name any machine.
+and nothing else: a name for another owner is refused in words, and an agent
+whose token names no chat has no machine at all. The app and another of the
+person's devices are the person acting, as with every other tool, and may name
+any machine. The chat comes from the transport — an engine-launched run is
+`agent_service`, pinned to the chat the engine minted its token for; a WS agent
+claims `x-zeron-chat`, which the engine already treats as a claim for bot
+identity and message attribution.
 
 **The display is the host's.** `SMOLVM_DISPLAY` adds a virtio-gpu scanout and
 `SMOLVM_VNC=127.0.0.1:<port>` serves RFB **from the host**; the guest runs no
