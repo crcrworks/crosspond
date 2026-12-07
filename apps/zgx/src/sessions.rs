@@ -3603,6 +3603,9 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
         Value::record([
             ("id", words(value, "id")),
             ("verdict", words(value, "verdict")),
+            // (Issue #419: the named outcome a judged stage's verdict used, when
+            // it declared one — the word the template's route took.)
+            ("outcome", words(value, "outcome")),
             ("reason", words(value, "reason")),
             // (`judge: "person"` with no thread is the person's own word; an
             // agent's names the thread it was written from.)
@@ -3660,7 +3663,11 @@ fn task_run(run: &serde_json::Value, secs: &impl Fn(&serde_json::Value) -> Value
             .any(|stage| stage.as_str() == Some(terminal))
     } else {
         declared.iter().any(|step| {
-            step["on"].as_str() == Some("advance") && step["to"].as_str() == Some(terminal)
+            // Issue #419: a named outcome routed into the terminal stage is a
+            // word that finishes the run (a `no-change` conclusion), so it is
+            // offered beside a declared `advance`.
+            (step["on"].as_str() == Some("advance") || step["on"].as_str() == Some("outcome"))
+                && step["to"].as_str() == Some(terminal)
         })
     };
     // (A template that declares no transitions has no edge list to check, so
@@ -3934,6 +3941,7 @@ mod tests {
             "certification": {
                 "id": "verdict-1",
                 "verdict": "advance",
+                "outcome": null,
                 "reason": "the criteria are met",
                 "judge": "reviewer",
                 "person": false,

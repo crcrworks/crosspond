@@ -428,6 +428,11 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::MESSAGE_BOT, "expects_reply") => Some("This asks for an answer."),
         (super::MESSAGE_BOT, "expectation_id") => Some("The wait this reply closes."),
         (super::WORKFLOW_STATE, "note" | "task") => Some("For start."),
+        // Issue #419: the route a run walks, and the named outcome a verdict
+        // may use — each named in short because the full text is over the
+        // budget the compacted declaration fits.
+        (super::WORKFLOW_STATE, "path") => Some("For start: the route it walks."),
+        (super::WORKFLOW_VERDICT, "outcome") => Some("A name the stage declares."),
         (super::bots_admin::CREATE_BOT, "purpose") => Some("What the bot looks after."),
         (super::bots_admin::CREATE_BOT, "projects") => Some("The projects it works in."),
         (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "bot") => Some("Its id, prefix, or name."),

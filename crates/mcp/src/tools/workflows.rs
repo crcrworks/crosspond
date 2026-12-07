@@ -123,6 +123,10 @@ pub(super) struct WorkflowStateArgs {
     action: Option<String>,
     /// For `start`: the bundled workflow (`development` when omitted).
     workflow: Option<String>,
+    /// For `start`: the named route the run walks (`feature`, `bug-fix`,
+    /// `perf`, `why`, `refactoring`, `swarm-race`), when the workflow declares
+    /// paths (issue #419).
+    path: Option<String>,
     /// For `start`: the acceptance criteria, which the engine freezes.
     criteria: Option<Vec<String>>,
     /// For `start`: a task name of your own (`chat:<this chat>` when omitted).
@@ -273,6 +277,10 @@ pub(super) struct WorkflowScoreArgs {
 pub(super) struct WorkflowVerdictArgs {
     /// `advance`, `loopBack` or `escalate`.
     verdict: String,
+    /// The named outcome the stage declares (`no-change`, `budget-met`), for a
+    /// judged stage whose contract lists `outcomes`. A name the stage does not
+    /// declare is refused by name, nothing moved.
+    outcome: Option<String>,
     /// What you checked and what you found, in your words.
     reason: String,
     /// The deliverable names this verdict rests on.
@@ -304,8 +312,14 @@ impl Tools {
             match action.as_str() {
                 "get" | "read" | "state" => self.read_workflow_state().await,
                 "start" | "begin" | "open" => {
-                    self.start_workflow(args.workflow, args.criteria, args.task, args.note)
-                        .await
+                    self.start_workflow(
+                        args.workflow,
+                        args.path,
+                        args.criteria,
+                        args.task,
+                        args.note,
+                    )
+                    .await
                 }
                 other => anyhow::bail!("unknown action `{other}`: use `get` or `start`"),
             }
@@ -343,6 +357,7 @@ impl Tools {
     async fn start_workflow(
         &self,
         workflow: Option<String>,
+        path: Option<String>,
         criteria: Option<Vec<String>>,
         task: Option<String>,
         note: Option<String>,
@@ -366,6 +381,7 @@ impl Tools {
                 methods::START_WORKFLOW,
                 json!({
                     "workflow": workflow,
+                    "path": path,
                     "criteria": criteria,
                     "task": task,
                     "note": note,
@@ -942,6 +958,7 @@ impl Tools {
                 methods::RECORD_WORKFLOW_VERDICT,
                 json!({
                     "verdict": verdict,
+                    "outcome": args.outcome,
                     "reason": args.reason,
                     "inputs": args.inputs.unwrap_or_default(),
                     "scores": scores,

@@ -61,6 +61,14 @@ pub struct StageContract {
     /// Whether this stage may fan out into independent child executions
     /// (issue #89).
     pub fanout: bool,
+    /// The named outcomes this stage's judgment may name (issue #419): `fixed`,
+    /// `no-change`, `needs-more-evidence`. A judged stage that declares none is
+    /// judged with the three words the machine has always known (`advance`,
+    /// `loopBack`, `escalate`); one that declares them is judged with those
+    /// names, each routed by a transition of its own. A name the stage does not
+    /// declare is refused by name with nothing moved or counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<String>,
     /// The forge steps the engine takes for this stage (issue #292, #362):
     /// declared here rather than remembered by the skill, so publication is
     /// part of the workflow's contract and not a habit. A step declared on the
@@ -68,6 +76,23 @@ pub struct StageContract {
     /// as); every other stage's steps run when it is left.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub publishes: Vec<PublishDeclaration>,
+}
+
+impl StageContract {
+    /// Whether this stage's judgment may name `outcome` (issue #419): an
+    /// outcome it declares, or — on a stage that declares none — one of the
+    /// three words the machine has always routed (`advance`, `loopBack`,
+    /// `escalate`). A verdict naming anything else is refused by name without
+    /// moving or counting anything.
+    pub fn knows_outcome(&self, outcome: &str) -> bool {
+        let outcome = outcome.trim();
+        if self.outcomes.is_empty() {
+            return Verdict::parse(outcome).is_some();
+        }
+        self.outcomes
+            .iter()
+            .any(|declared| declared.eq_ignore_ascii_case(outcome))
+    }
 }
 
 /// One thing the engine does at a forge for a stage (issue #292, #362).
@@ -321,6 +346,11 @@ pub enum TransitionOn {
     Advance,
     /// The judged stage's verdict was `loopBack`: the work goes back a round.
     LoopBack,
+    /// The judged stage's verdict named one of its declared `outcomes` (issue
+    /// #419): the transition carries that name, and the engine takes it because
+    /// the template routed it. It is the vocabulary's one addition over the two
+    /// words a binary judgment had, and it routes a name, never a predicate.
+    Outcome,
 }
 
 impl TransitionOn {
@@ -329,18 +359,21 @@ impl TransitionOn {
             TransitionOn::Deliverables => "deliverables",
             TransitionOn::Advance => "advance",
             TransitionOn::LoopBack => "loopBack",
+            TransitionOn::Outcome => "outcome",
         }
     }
 
     /// The trigger a template's spelling names: `deliverables`, `advance` or
-    /// `loopBack` (case and a hyphen are forgiven, `loop-back` included). No
-    /// other spelling loads — an alias would let `on: fix` mean a loop its
-    /// author did not write, and the load error names the three words instead.
+    /// `loopBack` (case and a hyphen are forgiven, `loop-back` included), or
+    /// `outcome` — the transition a judged stage's *named* outcome takes (issue
+    /// #419). No other spelling loads — an alias would let `on: fix` mean a loop
+    /// its author did not write, and the load error names the words instead.
     pub fn parse(text: &str) -> Option<TransitionOn> {
         match text.trim().to_ascii_lowercase().replace('-', "").as_str() {
             "deliverables" => Some(TransitionOn::Deliverables),
             "advance" => Some(TransitionOn::Advance),
             "loopback" => Some(TransitionOn::LoopBack),
+            "outcome" => Some(TransitionOn::Outcome),
             _ => None,
         }
     }
@@ -359,9 +392,15 @@ impl TransitionOn {
 pub struct WorkflowTransition {
     /// The stage the run leaves.
     pub from: String,
-    /// What fires it: the stage's deliverables, or the verdict a judged stage
-    /// was given.
+    /// The trigger a template's spelling names: `deliverables`, `advance`,
+    /// `loopBack` or `outcome` (issue #419).
     pub on: TransitionOn,
+    /// The declared outcome this transition routes, on `on: outcome` (issue
+    /// #419): `fixed`, `no-change`, `budget-met`. Refused at load when the
+    /// stage it leaves does not declare it, or when it is set on any other
+    /// trigger where it would mean nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
     /// The stage it lands on.
     pub to: String,
     /// The counted edge the crossing is, when the workflow counts it
@@ -375,6 +414,17 @@ impl WorkflowTransition {
     /// The transition fired by `on` out of `from`, when this is it.
     fn fires(&self, from: &str, on: TransitionOn) -> bool {
         self.on == on && self.from.eq_ignore_ascii_case(from.trim())
+    }
+
+    /// Whether this is the transition an `outcome` verdict takes: the same
+    /// trigger, and the outcome named exactly as the template spells it (issue
+    /// #419).
+    pub fn routes(&self, from: &str, outcome: &str) -> bool {
+        self.fires(from, TransitionOn::Outcome)
+            && self
+                .outcome
+                .as_deref()
+                .is_some_and(|declared| declared.eq_ignore_ascii_case(outcome.trim()))
     }
 }
 
@@ -390,6 +440,28 @@ pub struct WorkflowLoop {
     pub edge: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+}
+
+/// One named route through a template (issue #419): `feature`, `bug-fix`,
+/// `perf`, `why`, `swarm-race`. It names where the run starts and which stages
+/// it may occupy; the routes themselves are still the template's transitions,
+/// so a path is a name over stages that already exist rather than a graph of its
+/// own.
+///
+/// It is a closed vocabulary: a name and a stage set, never a predicate over
+/// scores or artifact text (ADR 0021 rejected that compiler on purpose). A stage
+/// outside the chosen path is not entered, not offered by `next_stages`, and not
+/// recorded in history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowPath {
+    /// The name a caller starts a run on (`bug-fix`).
+    pub name: String,
+    /// The stage a run on this path starts in.
+    pub entry: String,
+    /// The stages the run may occupy. One the template does not declare is a
+    /// load error; a stage the path leaves out is not walked.
+    pub stages: Vec<String>,
 }
 
 /// A workflow template as data: the whole vocabulary the machine interprets —
@@ -425,6 +497,14 @@ pub struct WorkflowTemplate {
     pub merge_mode: MergeMode,
     /// The edges the machine counts, with the skill's documented limit.
     pub loops: Vec<WorkflowLoop>,
+    /// The named routes a run may take (issue #419): a path names an entry
+    /// stage and the stage set the run walks. A run started on one freezes it
+    /// beside the criteria, and no stage the path excludes is entered, offered
+    /// by `next_stages` or recorded in history. Empty means the template has one
+    /// route, its own `entry` and every stage it declares — what every template
+    /// was before paths existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<WorkflowPath>,
     /// The transitions this template hands to the engine (issue #301): taken
     /// when their trigger happens, not when a chat asks for them. A template
     /// with none is walked by the run's chat, as every template was before.
@@ -437,6 +517,62 @@ impl WorkflowTemplate {
     /// Whether `stage` is one this workflow declares.
     pub fn knows(&self, stage: &str) -> bool {
         self.stage_name(stage).is_some()
+    }
+
+    /// The path `name` names, when the template declares it (issue #419).
+    pub fn path(&self, name: &str) -> Option<&WorkflowPath> {
+        self.paths
+            .iter()
+            .find(|path| path.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The name of a path as the template spells it (`Bug-Fix` lands on
+    /// `bug-fix`).
+    pub fn path_name(&self, name: &str) -> Option<&str> {
+        self.path(name).map(|path| path.name.as_str())
+    }
+
+    /// Every path's name, for a refusal that lists them.
+    pub fn path_names(&self) -> Vec<&str> {
+        self.paths.iter().map(|path| path.name.as_str()).collect()
+    }
+
+    /// Where a run on this path starts: the path's own entry stage, or — with
+    /// no path named and no `entry` for it — the template's entry.
+    pub fn entry_of(&self, path: Option<&str>) -> Option<&str> {
+        match path.map(str::trim).filter(|path| !path.is_empty()) {
+            Some(name) => self.path(name).map(|path| path.entry.as_str()),
+            None => Some(self.entry.as_str()),
+        }
+    }
+
+    /// Whether `stage` is one the named path may occupy (issue #419): a stage
+    /// the path excludes is not entered, not offered and not recorded. With no
+    /// path named every stage the template declares is walkable, which is what
+    /// a run did before paths existed.
+    pub fn path_includes(&self, path: Option<&str>, stage: &str) -> bool {
+        let Some(name) = path.map(str::trim).filter(|path| !path.is_empty()) else {
+            return true;
+        };
+        self.path(name)
+            .map(|path| {
+                path.stages
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(stage.trim()))
+            })
+            .unwrap_or(false)
+    }
+
+    /// The stages a run on `path` may occupy, as the template spells them; empty
+    /// when it names no path (the whole stage list).
+    pub fn stages_of(&self, path: Option<&str>) -> Vec<&str> {
+        match path.map(str::trim).filter(|path| !path.is_empty()) {
+            Some(name) => self
+                .path(name)
+                .map(|path| path.stages.iter().map(String::as_str).collect())
+                .unwrap_or_default(),
+            None => self.stages.iter().map(String::as_str).collect(),
+        }
     }
 
     /// The name as the workflow spells it (so a caller's `Merge-Proposal`
@@ -528,17 +664,35 @@ impl WorkflowTemplate {
     /// move `on` that lands on `to` (issue #377).
     ///
     /// Every step is part of leaving a stage — the evidence the next stage (or
-    /// the person) reads. The exception is the step that *acts on* a decision:
-    /// `merge-pr` merges the pull request because the proposal was approved, so
-    /// it runs on the move that decision allows, an `advance` into the terminal
-    /// stage, and never on a `loopBack` that sends the proposal back for another
-    /// round. A rejected proposal merges nothing, exactly as a rejected review
-    /// merges nothing.
+    /// the person) reads. Two moves narrow that, and both are decisions rather
+    /// than handovers:
+    ///
+    /// - `merge-pr` **acts on** a decision: it merges the pull request because
+    ///   the proposal was approved, so it runs on the move that decision allows,
+    ///   an `advance` (or a named outcome) into the terminal stage, and never on
+    ///   a `loopBack` that sends the proposal back for another round. A rejected
+    ///   proposal merges nothing.
+    /// - a **conclusion** — a named outcome the template routes into the
+    ///   terminal stage (issue #419: `budget-met`, `no-change`, `conclusion`) —
+    ///   is the run ending on the artifact it handed over, not a change being
+    ///   proposed. There is nothing to propose, so no publish step runs: a
+    ///   `publish-pr` here would open an orphan pull request for a change
+    ///   nobody made, which is exactly what the conclusion outcomes exist to
+    ///   say. `merge-pr` is not a publish step and keeps its own rule below, so
+    ///   a template that expresses an approval as an outcome is still able to
+    ///   merge on it.
     pub fn publishes_on(&self, step: PublishStep, on: TransitionOn, to: &str) -> bool {
+        let concludes = on == TransitionOn::Outcome && self.is_finished(to);
+        if concludes && !step.acts_on_the_move() {
+            return false;
+        }
         if !step.acts_on_the_move() {
             return true;
         }
-        on == TransitionOn::Advance && self.is_finished(to)
+        // The approval is the move the decision allows: the `advance` into the
+        // terminal stage, or — issue #419 — a named outcome the template routes
+        // there (a no-change conclusion is a decision too).
+        matches!(on, TransitionOn::Advance | TransitionOn::Outcome) && self.is_finished(to)
     }
 
     /// Whether this stage may fan out into independent children (issue #89).
@@ -565,20 +719,62 @@ impl WorkflowTemplate {
     /// the transitions' targets, or — for a template that declares none — every
     /// other stage, which is how it was walked before.
     pub fn next_stages(&self, from: &str) -> Vec<&str> {
-        let declared: Vec<&str> = self
+        self.next_stages_on(None, from)
+    }
+
+    /// The stages a run **on `path`** may move to from `from` (issue #419): the
+    /// template's transitions filtered to that path's stage set. Without a path
+    /// every declared target is offered, which is what a run did before paths
+    /// existed, and a stage the path excludes is never one of them.
+    pub fn next_stages_on(&self, path: Option<&str>, from: &str) -> Vec<&str> {
+        // Whether the template declares any step out of this stage at all: a
+        // template that declares none is walked by its bot, and only then is
+        // "every stage the path allows" the right answer. A stage whose steps
+        // all land outside the path offers nothing, which is the truth rather
+        // than a list the run cannot take.
+        let declared_here = self
             .transitions
             .iter()
-            .filter(|step| step.from.eq_ignore_ascii_case(from.trim()))
-            .map(|step| step.to.as_str())
-            .collect();
-        if !declared.is_empty() {
-            return declared;
+            .any(|step| step.from.eq_ignore_ascii_case(from.trim()));
+        if declared_here {
+            return self
+                .transitions
+                .iter()
+                .filter(|step| step.from.eq_ignore_ascii_case(from.trim()))
+                .map(|step| step.to.as_str())
+                .filter(|to| self.path_includes(path, to))
+                .collect();
         }
         self.stages
             .iter()
             .map(String::as_str)
             .filter(|stage| !stage.eq_ignore_ascii_case(from.trim()))
+            .filter(|stage| self.path_includes(path, stage))
             .collect()
+    }
+
+    /// The transition an `outcome` verdict named on `from` takes (issue #419):
+    /// the declared route for that name, when the stage declares it.
+    pub fn outcome_transition(&self, from: &str, outcome: &str) -> Option<&WorkflowTransition> {
+        self.transitions
+            .iter()
+            .find(|step| step.routes(from, outcome))
+    }
+
+    /// The outcomes a judged stage declares (issue #419), empty for one that
+    /// declares none and is judged with `advance`/`loopBack`/`escalate`.
+    pub fn outcomes(&self, stage: &str) -> &[String] {
+        self.contract(stage)
+            .map(|contract| contract.outcomes.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Whether a stage's judgment may name `outcome`.
+    pub fn knows_outcome(&self, stage: &str, outcome: &str) -> bool {
+        match self.contract(stage) {
+            Some(contract) => contract.knows_outcome(outcome),
+            None => Verdict::parse(outcome).is_some(),
+        }
     }
 
     /// Whether a run in `stage` is finished.
@@ -598,6 +794,13 @@ impl WorkflowTemplate {
             // a refusal, so a caller knows whether it still owes a person.
             "mergeMode": self.merge_mode.as_str(),
             "stages": self.stages,
+            // The named routes a run may take (issue #419): read back so a
+            // caller choosing one sees where each starts and what it covers.
+            "paths": self.paths.iter().map(|path| serde_json::json!({
+                "name": path.name,
+                "entry": path.entry,
+                "stages": path.stages,
+            })).collect::<Vec<serde_json::Value>>(),
             "loops": self.loops.iter().map(|looped| serde_json::json!({
                 "edge": looped.edge,
                 "limit": looped.limit,
@@ -610,6 +813,9 @@ impl WorkflowTemplate {
                     "on": step.on.as_str(),
                     "to": step.to,
                 });
+                if let Some(outcome) = &step.outcome {
+                    view["outcome"] = serde_json::json!(outcome);
+                }
                 if let Some(edge) = &step.edge {
                     view["edge"] = serde_json::json!(edge);
                 }
@@ -637,6 +843,12 @@ impl WorkflowTemplate {
                 // names none is walked by the run's own chat, as before.
                 if let Some(role) = &contract.role {
                     view["role"] = serde_json::json!(role);
+                }
+                // The named outcomes a judged stage may be given (issue #419):
+                // read back so a reviewer names one the stage declares rather
+                // than meeting the refusal.
+                if !contract.outcomes.is_empty() {
+                    view["outcomes"] = serde_json::json!(contract.outcomes);
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -783,6 +995,13 @@ pub struct WorkflowVerdict {
     /// The stage judged.
     pub stage: String,
     pub verdict: Verdict,
+    /// The named outcome the stage declared and the judgment named (issue #419):
+    /// `fixed`, `no-change`, `budget-met`. `None` on a stage that declares none,
+    /// whose judgment is the three words the machine has always known. The word
+    /// is routed by the template's `on: outcome` transition of that name, and an
+    /// undeclared name is refused before anything is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
     /// What the judging context checked, in its own words.
     pub reason: String,
     /// The artifacts it judged, by contract name — evidence references, never
@@ -818,6 +1037,24 @@ impl WorkflowVerdict {
     /// records the person's with no thread at all.
     pub fn is_person(&self) -> bool {
         self.thread.is_none()
+    }
+
+    /// The word the move is made on (issue #419): the named outcome when the
+    /// stage declared one, and the judgment's own word otherwise.
+    pub fn word(&self) -> &str {
+        self.outcome
+            .as_deref()
+            .unwrap_or_else(|| self.verdict.as_str())
+    }
+
+    /// Whether a move may be made on this verdict (issue #419): a named
+    /// outcome permits one unless it is the person's `escalate`, and a bare
+    /// judgment permits one unless it escalated.
+    pub fn allows_a_move(&self) -> bool {
+        match self.outcome.as_deref() {
+            Some(outcome) => !outcome.eq_ignore_ascii_case("escalate"),
+            None => self.verdict.allows_a_move(),
+        }
     }
 }
 
@@ -1161,6 +1398,13 @@ pub struct WorkflowRun {
     pub cwd: Option<String>,
     /// The workflow's id (`development`, or a template the bot wrote).
     pub workflow: String,
+    /// The named route the run walks (issue #419): `feature`, `bug-fix`,
+    /// `perf`, `why`, `swarm-race`. Frozen with the criteria at start, so the
+    /// stages it excludes are never entered, offered or recorded. `None` for a
+    /// run that named none (the template's own default route) and for a row
+    /// written before paths existed: those walk every stage, as they always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// The template as it stood when the run started (issue #145): the stages,
     /// the counted edges, the contracts. It is a copy rather than a lookup, so
     /// editing the YAML afterwards does not change a run in flight. `None` for a
@@ -1332,10 +1576,10 @@ impl WorkflowRun {
     pub fn owed_artifact(&self, stage: &str, name: &str) -> Option<&WorkflowArtifact> {
         let visit = self.visit_of(stage);
         self.artifacts.iter().rev().find(|artifact| {
-                artifact.stage.eq_ignore_ascii_case(stage)
-                    && artifact.name == name
-                    && artifact.visit == visit
-            })
+            artifact.stage.eq_ignore_ascii_case(stage)
+                && artifact.name == name
+                && artifact.visit == visit
+        })
     }
 
     /// The deliverables recorded for one stage.
@@ -1398,7 +1642,7 @@ impl WorkflowRun {
         let spent = self.spent_verdicts();
         self.verdicts.iter().rev().find(|verdict| {
             verdict.stage == stage && verdict.is_person() && !spent.contains(&verdict.id.as_str())
-            })
+        })
     }
 
     /// The verdicts a step already consumed: a judgment is spent by the move it
@@ -1530,6 +1774,7 @@ mod tests {
             chat_id: Some("ada-thread".into()),
             cwd: None,
             workflow: "development".into(),
+            path: None,
             stage: "implement".into(),
             criteria: vec!["tests pass".into()],
             criteria_frozen_at: Some(now),
@@ -1612,8 +1857,15 @@ mod tests {
             "stages": ["implement", "merge-proposal", "fix", "done"],
         }))
         .unwrap();
-        for step in [PublishStep::Issue, PublishStep::PullRequest, PublishStep::Review] {
-            assert!(!step.acts_on_the_move(), "{step:?} is part of leaving a stage");
+        for step in [
+            PublishStep::Issue,
+            PublishStep::PullRequest,
+            PublishStep::Review,
+        ] {
+            assert!(
+                !step.acts_on_the_move(),
+                "{step:?} is part of leaving a stage"
+            );
             for (on, to) in [
                 (TransitionOn::Deliverables, "fix"),
                 (TransitionOn::Advance, "done"),
@@ -1642,6 +1894,89 @@ mod tests {
             !template.publishes_on(PublishStep::Merge, TransitionOn::Deliverables, "done"),
             "the approval is an advance, not a handover"
         );
+        // Issue #419: a named outcome the template routes into the terminal
+        // stage is an approval too, so a run that concludes there still merges
+        // what it published.
+        assert!(
+            template.publishes_on(PublishStep::Merge, TransitionOn::Outcome, "done"),
+            "a named conclusion that ends the run is a decision"
+        );
+        assert!(
+            !template.publishes_on(PublishStep::Merge, TransitionOn::Outcome, "fix"),
+            "an outcome into a non-terminal stage merges nothing"
+        );
+        // Issue #419 (review round 1): a named outcome into the terminal stage
+        // is a *conclusion* — the run ends on the artifact it handed over, not
+        // on a change being proposed — so no publish step runs on it. A
+        // `publish-pr` there would open an orphan pull request for a change
+        // nobody made, which is the opposite of what `budget-met` says.
+        for step in [
+            PublishStep::Issue,
+            PublishStep::PullRequest,
+            PublishStep::Review,
+        ] {
+            assert!(
+                !template.publishes_on(step, TransitionOn::Outcome, "done"),
+                "{step:?} publishes nothing on a conclusion"
+            );
+        }
+        // The narrowing is the conclusion only: an outcome into a non-terminal
+        // stage is still a handover, and an `advance` into the terminal stage is
+        // the ordinary last move (`publish-pr` on it is a re-publish, not an
+        // orphan — the run proposed the change it is closing).
+        for step in [PublishStep::PullRequest, PublishStep::Review] {
+            assert!(
+                template.publishes_on(step, TransitionOn::Advance, "done"),
+                "{step:?} still runs on the last move"
+            );
+            assert!(
+                template.publishes_on(step, TransitionOn::Outcome, "fix"),
+                "{step:?} still runs when an outcome lands on a working stage"
+            );
+        }
+    }
+
+    /// Issue #419: a path is a name over stages the template declares, and the
+    /// run's route filters what it may enter.
+    #[test]
+    fn a_path_names_a_route_and_filters_the_stages_a_run_may_occupy() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "development",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "fix", "measure", "done"],
+            "paths": [
+                { "name": "feature", "entry": "implement", "stages": ["implement", "review", "fix", "done"] },
+                { "name": "perf", "entry": "measure", "stages": ["measure", "done"] },
+            ],
+            "transitions": [
+                { "from": "implement", "on": "deliverables", "to": "review" },
+                { "from": "measure", "on": "outcome", "outcome": "budget-met", "to": "done" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(template.path_names(), ["feature", "perf"]);
+        assert_eq!(template.entry_of(Some("perf")), Some("measure"));
+        assert_eq!(template.entry_of(None), Some("implement"));
+        assert!(template.path_includes(Some("feature"), "review"));
+        assert!(!template.path_includes(Some("feature"), "measure"));
+        // A run that named no path walks every stage, as it always did.
+        assert!(template.path_includes(None, "measure"));
+        assert_eq!(
+            template.next_stages_on(Some("feature"), "implement"),
+            vec!["review"]
+        );
+        // A stage whose steps all land outside the path offers nothing, which
+        // is the truth rather than a list the run cannot take.
+        assert!(
+            template
+                .next_stages_on(Some("perf"), "implement")
+                .is_empty()
+        );
+        assert_eq!(
+            template.next_stages_on(Some("perf"), "measure"),
+            vec!["done"]
+        );
     }
 
     #[test]
@@ -1652,6 +1987,7 @@ mod tests {
             id: "verdict-reviewer".into(),
             stage: "merge-proposal".into(),
             verdict: Verdict::Advance,
+            outcome: None,
             reason: "the proposal matches what was reviewed".into(),
             inputs: Vec::new(),
             scores: Vec::new(),
@@ -1665,6 +2001,7 @@ mod tests {
             id: "verdict-person".into(),
             stage: "merge-proposal".into(),
             verdict: Verdict::Advance,
+            outcome: None,
             reason: "I merged it".into(),
             inputs: Vec::new(),
             scores: Vec::new(),
@@ -1703,6 +2040,7 @@ mod tests {
             id: "verdict-reviewer".into(),
             stage: "merge-proposal".into(),
             verdict: Verdict::Advance,
+            outcome: None,
             reason: "the proposal matches what was reviewed".into(),
             inputs: Vec::new(),
             scores: Vec::new(),
@@ -1720,6 +2058,7 @@ mod tests {
             id: "verdict-person".into(),
             stage: "merge-proposal".into(),
             verdict: Verdict::Advance,
+            outcome: None,
             reason: "I merged it".into(),
             inputs: Vec::new(),
             scores: Vec::new(),
@@ -1762,6 +2101,7 @@ mod tests {
             id: "verdict-1".into(),
             stage: "review".into(),
             verdict: Verdict::Advance,
+            outcome: None,
             reason: "every criterion checked".into(),
             inputs: vec!["implementation-report".into()],
             scores: Vec::new(),
@@ -1804,6 +2144,7 @@ mod tests {
             id: "verdict-1".into(),
             stage: "review".into(),
             verdict: Verdict::Escalate,
+            outcome: None,
             reason: "the person has to decide this one".into(),
             inputs: Vec::new(),
             scores: Vec::new(),
@@ -1823,6 +2164,7 @@ mod tests {
             id: "verdict-2".into(),
             stage: "review".into(),
             verdict: Verdict::Advance,
+            outcome: None,
             reason: "I read the report and accept it".into(),
             inputs: vec!["implementation-report".into()],
             scores: Vec::new(),
@@ -2053,6 +2395,7 @@ mod tests {
             id: "verdict-1".into(),
             stage: "review".into(),
             verdict: Verdict::LoopBack,
+            outcome: None,
             reason: "one criterion fails".into(),
             inputs: vec!["implementation-report".into()],
             scores: vec![

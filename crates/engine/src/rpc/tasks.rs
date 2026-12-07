@@ -57,6 +57,11 @@ impl EngineRpc {
             brief: String,
             #[serde(default)]
             workflow: Option<String>,
+            /// The named route the task's run walks (issue #419): `feature`,
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Omitted is
+            /// the template's own default route.
+            #[serde(default)]
+            path: Option<String>,
             #[serde(default)]
             criteria: Option<Vec<String>>,
             #[serde(default)]
@@ -110,6 +115,7 @@ impl EngineRpc {
             parent_turn_id: None,
             title: p.title,
             workflow: p.workflow,
+            path: p.path,
             criteria: p.criteria.unwrap_or_default(),
             threads: Vec::new(),
             workflow_run_id: None,
@@ -218,6 +224,7 @@ impl EngineRpc {
                                 .flatten()
                                 .and_then(|row| row.cwd),
                             workflow: workflow.clone(),
+                            path: prepared.path.clone(),
                             template: prepared.template.clone(),
                             criteria: prepared.criteria.clone(),
                             note: Some(format!("started as task `{}`", prepared.title)),
