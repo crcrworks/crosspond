@@ -1578,6 +1578,22 @@ local function Composer(): Node
 			work = worked.work,
 			on_open_work = worked.on_open_work,
 			on_open_work_thread = worked.on_open_thread,
+			-- (A task's thread is no longer a tray row (issue #424), so what
+			-- that row gave the person -- Stop on a live chat, and the card
+			-- that answers what it asks -- the task's own row gives instead.)
+			on_stop_work_thread = function(chat: string)
+				lanes.stop_child(chat, function()
+					own_notice:set { tone = "danger", key = "chat.delegates.stop_failed", dismissable = true }
+				end)
+			end,
+			on_answer_work_thread = function(chat: string, answer: string)
+				local id = session_id:peek()
+				if id then
+					lanes.answer_task(id, lanes.child_ref(chat), answer, function()
+						own_notice:set { tone = "danger", key = "chat.delegates.failed", dismissable = true }
+					end)
+				end
+			end,
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),

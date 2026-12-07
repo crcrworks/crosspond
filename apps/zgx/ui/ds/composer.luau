@@ -290,6 +290,10 @@ export type Props = {
 	work: State<{ dock.Work }>?,
 	on_open_work: ((id: string) -> ())?,
 	on_open_work_thread: ((chat: string, title: string) -> ())?,
+	-- A task's live thread keeps what its tray row gave it (issue #424): Stop,
+	-- and the card that answers what it asks.
+	on_stop_work_thread: ((chat: string) -> ())?,
+	on_answer_work_thread: ((chat: string, answer: string) -> ())?,
 
 	-- What the agent asks: a question (its chosen options kept by the
 	-- caller), or an approval.
@@ -2759,6 +2763,8 @@ return ui.component(function(props: Props): Node
 			work = props.work,
 			on_open_work = props.on_open_work,
 			on_open_work_thread = props.on_open_work_thread,
+			on_stop_work_thread = props.on_stop_work_thread,
+			on_answer_work_thread = props.on_answer_work_thread,
 			open = props.tray,
 			narrow = narrow,
 			aside = props.aside,

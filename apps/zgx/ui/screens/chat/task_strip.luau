@@ -127,8 +127,16 @@ export type Bound = {
 -- The conversation's tasks as the deck's rows. Called from the composer's
 -- build, so a route moved keeps them on the chat shown.
 function M.bind(props: Props): Bound
-	-- The open threads of a task, newest first: the row that says what each is
-	-- doing (a thread the read has not brought yet is still the task's work).
+	-- The threads of a task, newest first: the row that says what each is
+	-- doing. Every thread the task holds is a row, settled or not (issue #232:
+	-- while a task is still owed its threads stay visible, and they leave with
+	-- the task) -- the tray no longer draws them (issue #424), so dropping a
+	-- settled one here would hide it from the deck altogether.
+	--
+	-- Each reads as the row the tray drew for it (`lanes.child_row`, the one
+	-- reading both surfaces share): a live thread keeps its elapsed time, its
+	-- Stop and the card that answers what it asks, which is why a task's
+	-- cancelled-but-running thread can still be stopped.
 	local function threads_of(t: TasksStore.Task): { dock.WorkThread }
 		local rows = BotThreadsStore.of(t.chat)
 		local out: { dock.WorkThread } = {}
@@ -141,17 +149,47 @@ function M.bind(props: Props): Bound
 					break
 				end
 			end
-			if row == nil or BotThreadsStore.is_open(row) then
-				local title = if row ~= nil and row.title ~= "" then row.title else locale.s("ds.task_chip.a_thread")
-				table.insert(out, {
-					chat = held.chat,
-					title = title,
-					kind = if row ~= nil then thread_kind(row) else "waiting",
-					-- (Working is what the dot already says; anything else is
-					-- worth the word.)
-					note = if row ~= nil and row.status ~= "running" then thread_word(row) else "",
-				})
+			-- (A thread the thread read has not brought yet is still the task's
+			-- work: the chat's own row says what it is doing.)
+			local read = lanes.child_row(t.chat, held.chat)
+			local live = read ~= nil and read.live == true
+			local kind: status.Kind = "waiting"
+			local title = locale.s("ds.task_chip.a_thread")
+			local note = ""
+			if read ~= nil then
+				if read.title ~= nil and read.title ~= "" then
+					title = read.title
+				end
+				if live then
+					kind = if read.state == "input" or read.state == "approval" then "input" elseif read.state == "waiting" then "waiting" else "working"
+					-- (Working is what the dot says; waiting or asking is what it
+					-- doesn't.)
+					if read.state == "input" or read.state == "approval" then
+						note = locale.s("ds.status.input_long")
+					elseif read.state == "waiting" then
+						note = locale.s("ds.status.waiting")
+					end
+				elseif read.ended == "failed" then
+					kind = "failed"
+					note = locale.s("ds.status.failed")
+				else
+					kind = "done"
+					note = locale.s("ds.status.done")
+				end
+			elseif row ~= nil then
+				kind = thread_kind(row)
+				title = if row.title ~= "" then row.title else title
+				note = if row.status ~= "running" then thread_word(row) else ""
 			end
+			table.insert(out, {
+				chat = held.chat,
+				title = title,
+				kind = kind,
+				note = note,
+				since = if live then read.since else nil,
+				stops = if live then true else nil,
+				ask = if live then read.ask else nil,
+			})
 		end
 		return out
 	end

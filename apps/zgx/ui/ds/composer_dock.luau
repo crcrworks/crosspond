@@ -117,6 +117,16 @@ export type WorkThread = {
 	kind: status.Kind,
 	-- The word it goes by when it is not simply working ("" while it is).
 	note: string?,
+	-- When it started, in `os.time()` seconds, for the time a running one
+	-- shows.
+	since: number?,
+	-- Whether it can be stopped from its row (a child chat: its host stops a
+	-- chat wherever it runs).
+	stops: boolean?,
+	-- What it asks the person, under its row: the same card a tray row's
+	-- carries (issue #424 -- a task's thread is no longer a tray row, so its
+	-- ask would otherwise have nowhere to be answered).
+	ask: Ask?,
 }
 export type Work = { id: string, title: string, where: string, kind: status.Kind, threads: { WorkThread } }
 export type Tray = "alerts" | "todos" | "agents" | "tasks" | "work" | "queue"
@@ -188,6 +198,12 @@ export type Props = {
 	-- (issue #117's navigation, kept).
 	on_open_work: ((id: string) -> ())?,
 	on_open_work_thread: ((chat: string, title: string) -> ())?,
+	-- A held thread's Stop (a child chat's): its host stops it, as a tray
+	-- row's does.
+	on_stop_work_thread: ((chat: string) -> ())?,
+	-- A held thread's answer, from the ask card its row carries: the chat, the
+	-- answer's id (`on_answer_task`'s, one door in).
+	on_answer_work_thread: ((chat: string, answer: string) -> ())?,
 	on_stop_task: ((id: string) -> ())?,
 	on_stop_all: (() -> ())?,
 	-- A subagent's row opens it (a tab of the panel). Its row is a plain
@@ -1228,7 +1244,9 @@ end
 -- own. An answer pressed holds (the others out of reach) until its chat
 -- moves on, or a moment passes and it hasn't.
 local ASK_HOLD = 4000
-local function ask_card(t: Task, asked: () -> Ask?, props: Props): Node
+-- `id`: the chat whose ask it is, given to `answer` (a tray row's task, or a
+-- task's held thread -- issue #424's review).
+local function ask_card(id: string, asked: () -> Ask?, answer: (id: string, answer: string) -> ()): Node
 	local held = ui.use_state(nil :: string?)
 	local letting_go: (() -> ())? = nil
 	ui.on_cleanup(function()
@@ -1236,19 +1254,19 @@ local function ask_card(t: Task, asked: () -> Ask?, props: Props): Node
 			letting_go()
 		end
 	end)
-	local function pick(id: string)
-		if not props.on_answer_task or held:peek() then
+	local function pick(choice: string)
+		if held:peek() then
 			return
 		end
 		-- ("open" answers nothing: there's nothing to wait on.)
-		if id ~= "open" then
-			held:set(id)
+		if choice ~= "open" then
+			held:set(choice)
 			letting_go = ui.after(ASK_HOLD, function()
 				letting_go = nil
 				held:set(nil)
 			end)
 		end
-		props.on_answer_task(t.id, id)
+		answer(id, choice)
 	end
 	local function ask(): Ask
 		return asked() or { answers = {} }
@@ -1479,7 +1497,11 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 		ui.presence(function(): string?
 			return shown_ask:get()
 		end, function(): Node
-			return ask_card(t, asked, props)
+			return ask_card(t.id, asked, function(chat: string, choice: string)
+				if props.on_answer_task then
+					props.on_answer_task(chat, choice)
+				end
+			end)
 		end, {
 			w_full = true,
 			enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
@@ -1489,8 +1511,10 @@ end
 
 -- A thread doing a task's work, as one of the task's own rows (issue #162):
 -- quiet, indented under it, its state's dot and its name (and the word where
--- it isn't simply working, which the dot already says). It opens the child
--- chat, as the tray's rows do (issue #117).
+-- it isn't simply working, which the dot already says; a running one says how
+-- long it has run). It opens the child chat, as the tray's rows do (issue
+-- #117); a live one can be stopped and answers what it asks, which is what
+-- its tray row did before that row went away (issue #424).
 local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, props: Props, height: number): Node
 	-- (The row follows its thread: zgx's animated rows get no state of their
 	-- own, so what it says is found in the task's list by its chat.)
@@ -1527,6 +1551,22 @@ local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, pr
 			end
 		end
 	end
+	-- (The clock the row's elapsed time reads: one per row, ticking only while
+	-- a live thread has something to say, so a settled row costs no timer.)
+	local now = ui.use_state(os.time())
+	local running = ui.computed(function(): boolean
+		local x = live()
+		return x.kind == "working" and x.since ~= nil
+	end)
+	ui.effect(function()
+		if not running:get() then
+			return
+		end
+		now:set(os.time())
+		ui.every(1000, function()
+			now:set(os.time())
+		end)
+	end)
 	local parts: { Child } = {
 		ui.div {
 			w = 10,
@@ -1554,6 +1594,20 @@ local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, pr
 			color = "$text.tertiary",
 		},
 		ui.div { grow = 1 },
+		-- (How long a running one has run, as its tray row said.)
+		ui.text {
+			function(): string
+				local x = live()
+				if x.kind ~= "working" or x.since == nil then
+					return ""
+				end
+				return status.elapsed(now:get() - (x.since :: number))
+			end,
+			shrink = 0,
+			tabular = true,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
 		ui.show(function(): boolean
 			local x = live()
 			return x.note ~= nil and x.note ~= ""
@@ -1565,11 +1619,52 @@ local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, pr
 			text_size = "$font.size.xs",
 			color = "$text.tertiary",
 		}),
+		-- (Stop where a live chat's row had one: the deck no longer draws its
+		-- tray row, and a cancelled task's running thread needs it most,
+		-- issue #424's review.)
+		ui.show(function(): boolean
+			local x = live()
+			return x.stops == true and (x.kind == "working" or x.kind == "waiting" or x.kind == "input")
+		end, IconButton {
+			icon = "stop",
+			label = locale.t("ds.composer_dock.stop_named", { name = t.title }),
+			tooltip = locale.s("ds.composer_dock.stop"),
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				if props.on_stop_work_thread then
+					props.on_stop_work_thread(t.chat)
+				end
+			end,
+		}),
 	}
 	for _, c in parts do
 		table.insert(p, c)
 	end
-	return ui.row(p)
+	if props.on_answer_work_thread == nil then
+		return ui.row(p)
+	end
+	-- What it asks, under its words, for as long as it asks (the tray row's
+	-- card, issue #424).
+	local function asked(): Ask?
+		return live().ask
+	end
+	local shown_ask = ui.computed(function(): string?
+		local a = asked()
+		return if a then a.id or "" else nil
+	end)
+	return ui.column {
+		w_full = true,
+		ui.row(p),
+		ui.presence(function(): string?
+			return shown_ask:get()
+		end, function(): Node
+			return ask_card(t.chat, asked, props.on_answer_work_thread)
+		end, {
+			w_full = true,
+			enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+		}),
+	}
 end
 
 -- A task in the Tasks tray: what it is and where it stands, and under it the
