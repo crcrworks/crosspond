@@ -555,7 +555,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_open_work_thread = worked.on_open_thread,
 		on_stop_work_thread = worked.on_stop_thread,
 		on_answer_work_thread = worked.on_answer_thread,
-		on_open_work_thread = worked.on_open_thread,
 		cargo = carried,
 		-- (Its chips' × under the pointer, as the chat page's.)
 		on_remove_cargo = remove_carried,
