@@ -106,3 +106,83 @@ test("a notice and a wake offer Reply, quoted from their own fields", function()
 	expect(app:has('.composer-reply >> ~"“3 threads came back”"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("mail from another bot offers Reply, answered as its sender and its words", function()
+	local app = open("z1")
+	-- (Pond wrote here: the row is Pond's speaker card, not the person's bubble.)
+	expect(app:has('.message-bot-speech >> "Pond"')).to_be(true)
+	app:hover('.message-bot-speech >> ~"the fixture needs the new name"')
+	app:frames(10)
+	expect(app:has(".message-reply-action")).to_be(true)
+	app:click(".message-reply-action")
+	app:frames(20)
+	-- (The sender's name, and the words as they were said: not the
+	-- conversation's own bot, which is what a target read off `role` alone —
+	-- a mail row is a `user` role whose speaker is the sender — would name.)
+	expect(app:has('.composer-reply >> ~"Replying to Pond"')).to_be(true)
+	expect(app:has('.composer-reply >> ~"“Ada — the fixture needs the new name, and the notes are stale.”"')).to_be(true)
+	app:type('role:textbox "Message"', "How did it fail?")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("reply:q2|assistant|Pond|Ada — the fixture needs the new name, and the notes are stale.")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a reply watched while it streams offers Reply once it settles", function()
+	local app = open("s2")
+	-- Its row is made while the reply is written: the one message a person
+	-- most wants to answer is the one on screen as it arrives.
+	app:command("start_reply")
+	app:frames(30)
+	app:command("stream_words")
+	app:frames(20)
+	app:hover('~"Here is a longer"')
+	app:frames(10)
+	-- Still being written: no settled text to quote, so no Reply.
+	expect(app:has(".message-reply-action")).to_be(false)
+	-- Settled where it stands — the row is kept, its entry changed — and the
+	-- lane it always had for its time and Copy takes its Reply too (issue
+	-- #400: the gate was read as its row was built, so a row watched being
+	-- written never offered one, however long ago it finished).
+	app:command("end_reply")
+	app:frames(30)
+	expect(app:has('~"Here is a longer"')).to_be(true)
+	app:hover('~"Here is a longer"')
+	app:frames(10)
+	expect(app:has(".message-reply-action")).to_be(true)
+	app:click(".message-reply-action")
+	app:frames(20)
+	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a tool line inside a reply being written offers Reply once it settles", function()
+	local app = open("s2")
+	-- Its work, opened to its rows while the reply is still being written:
+	-- the line is made in the stream, which is the row #400 was about.
+	app:command("start_reply")
+	app:frames(30)
+	app:command("stream_words")
+	app:frames(20)
+	app:command("add_tool")
+	app:frames(20)
+	app:click('role:button ~"Ran 1 command"')
+	app:frames(30)
+	app:hover('role:button ~"Ran cargo test"')
+	app:frames(10)
+	-- (The same gate the reply's own lane takes: a line inside words still
+	-- arriving has nothing settled to quote, so it offers no Reply.)
+	expect(app:count(".activity-reply-action")).to_be(0)
+	-- Settled where it stands, with no new hover: `ds/activity` reads the
+	-- gate as the line draws (`reply_allowed`), so the line takes its Reply
+	-- the moment the reply it stands in has one (issue #400).
+	app:command("end_reply")
+	app:frames(30)
+	expect(app:count(".activity-reply-action")).to_be(1)
+	app:click(".activity-reply-action")
+	app:frames(20)
+	-- (Answered as the line it is: what it ran, not a call's input dumped.)
+	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
+	expect(app:has('.composer-reply >> ~"“Ran cargo test”"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

@@ -132,6 +132,17 @@ local engine: { [string]: any } = {
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
+-- This host's direct sync (Settings → Devices): on, advertising a tailnet
+-- name, with an obviously fake bearer and pin — a fixture must never embed a
+-- real one. `settings_stub.direct_sync_off` / `_loopback` change it.
+local direct_sync = ui.state("settings_stub_direct_sync", {
+	enabled = true,
+	host = "mac-studio.example.ts.net",
+	port = 47821,
+	fingerprint = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	pairing = "crosspond-sync://mac-studio.example.ts.net:47821?token=fixture-not-a-real-token&pin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	loopback = false,
+} :: any)
 
 local function find(list: { any }, id: string): number?
 	for i, item in list do
@@ -299,6 +310,15 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["account.rename_org"] = function()
 		return change(nil)
+	end,
+	["settings.direct_sync"] = function()
+		local d = direct_sync:peek()
+		if d == "offline" then
+			return settled(nil, "offline")
+		elseif d == "outdated" then
+			return settled(nil, "outdated")
+		end
+		return settled(table.clone(d))
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
@@ -704,6 +724,35 @@ ui.command {
 			accented_ink = ui.theme.get("zeron.accented.ink"),
 			accent_ink = ui.theme.get("accent"),
 		})
+	end,
+}
+-- Direct sync off, on and loopback: the row's three faces.
+ui.command {
+	id = "settings_stub.direct_sync_off",
+	title = "Direct sync is off",
+	run = function()
+		direct_sync:set({ enabled = false, loopback = false } :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.direct_sync_loopback",
+	title = "Direct sync advertises loopback",
+	run = function()
+		direct_sync:set({
+			enabled = true,
+			host = "127.0.0.1",
+			port = 47821,
+			fingerprint = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			pairing = "crosspond-sync://127.0.0.1:47821?token=fixture-not-a-real-token&pin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			loopback = true,
+		} :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.direct_sync_unavailable",
+	title = "An engine too old for the pairing string",
+	run = function()
+		direct_sync:set("outdated" :: any)
 	end,
 }
 ui.command {

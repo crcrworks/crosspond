@@ -85,6 +85,14 @@ Run the suites for the areas you touched before opening a PR. These mirror CI:
 # ZGX desktop app (Rust host unit tests, integration tests, and Luau UI tests):
 scripts/ci/test-zgx.sh rust
 scripts/ci/test-zgx.sh tests
+
+# The Luau UI suite, filtered by test name — the inner loop (run in apps/zgx).
+# The filter is a substring of test names only, never a file name or path, and
+# one that matches no test prints `0 passed, 0 failed` and exits 0:
+cd apps/zgx && zgx test ui "Cloud machine: the rate"
+
+# Every Luau UI test: what CI runs, and what a PR needs. About 1,600 tests and
+# tens of minutes, so leave it to CI rather than the loop you work in:
 scripts/ci/test-zgx.sh ui        # requires `zgx` CLI; see apps/zgx/README.md
 
 # Root workspace crates:
@@ -94,8 +102,25 @@ cargo test --locked -p zeron-sync --lib
 cargo test --locked -p zeron-preview
 ```
 
+- While working, run the Luau UI tests whose names match what you touched:
+  `zgx test ui <name filter>` in `apps/zgx` runs only the tests whose names
+  contain the phrase, the one test you changed in under a second instead of the
+  whole suite's tens of minutes. It matches test names only, never file names,
+  and a filter naming no test exits 0 with `0 passed` — a silent green, not a
+  run. The unfiltered run is CI's, and the one a PR should carry.
 - CI does not cover every crate on every platform. For engine, harness, and sync
   changes, the local suite is the gate, so say in the PR what you ran.
+- The Luau UI suite is the slow one: its ~1,700 tests in 218 files run one after
+  another on one thread, and each test mounts the app again, so a whole run is
+  about 6 minutes of CPU and 12 minutes of wall clock.
+  `scripts/ci/zgx-ui-parallel.py apps/zgx/ui --zgx ~/zgx-cli/bin/zgx -j 8` gives
+  each worker a directory of its own and one test file at a time: the same tests
+  and the same `ok`/`FAIL` lines, in 145 s. A `--filter` run stays one process,
+  because a name filter cannot be split over workers.
+- Run the suite with the release CLI, built at the rev `apps/zgx/Cargo.toml`
+  pins (`~/zgx-cli/bin/zgx`, as CI builds it, with `LUAU_CXXFLAGS=-DNDEBUG`): a
+  `target/debug/zgx` takes four times as long, and a build without that flag
+  says so on every run and is about a fifth slower than it should be.
 - Every bug fix comes with a test that fails without the fix. Every behavior
   change updates or adds the tests that pin it.
 - Tests must be deterministic and offline: no real network, no real agent
@@ -103,6 +128,21 @@ cargo test --locked -p zeron-preview
   fixtures under `tests/`, and temp dirs.
 - A catalog or protocol change often touches both `--lib` tests and
   integration fixtures under `crates/*/tests/`. Run the whole crate.
+- **Build in your own worktree, not in the project's clone.** `target/` is
+  per-checkout: a build in the shared clone (the folder Crosspond cuts
+  worktrees from) locks the targets every other chat building there also
+  wants, and neither run reuses the other's output. Each worktree builds from
+  cold, and that is deliberate — `CARGO_TARGET_DIR` is left alone, so no
+  `~/.cargo`-wide or shared target directory is configured. One target
+  directory across worktrees would save the cold build but serialize every
+  thread on its lock, which is the wait this rule exists to remove. Reading
+  history or diffing branches in the clone costs nothing; `cargo`, `zgx` and
+  `scripts/ci` belong where your change is.
+- **A baseline build is a throwaway worktree.** To see whether a failure is
+  yours, `git worktree add --detach /tmp/base origin/main`, run the named check
+  there, then `git worktree remove --force /tmp/base` — never in the project's
+  clone (which another thread may be building in) and never by moving the tree
+  under review.
 
 ## Code
 

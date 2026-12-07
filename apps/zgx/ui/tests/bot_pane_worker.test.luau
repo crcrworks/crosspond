@@ -1,42 +1,41 @@
--- A bot's pane, its Worker rows (issues #307, #316 and #365): the identity a
--- thread that names no subbot runs, which is the bot itself. It stands in the
--- Model card beside the Bot's own model — those two are the only models this bot
--- sets — and the account's Subbots page holds the subbots people made and no
--- worker, so this is where a worker is read and configured.
+-- A bot's pane, its Threads row (issues #307, #316, #365 and #387): what a
+-- thread that names no workflow role runs, which is the bot itself underneath —
+-- the `worker` row holds it, and the pane says it the way a person looks for it.
+-- It stands in the Model card beside the bot's own conversation model, and it is
+-- the layer a workflow role falls back to.
 --
--- What the engine refuses on a worker is now one quiet line rather than three
--- rows saying nothing a person can change: it cannot be retired, its name is
--- reserved, and its memory is the bot's. What it allows — the model its runs use
--- and whether they may write — stays a control.
+-- The entity's own rules (it cannot be retired, its name is reserved, its memory
+-- is the bot's) are no longer rows here: the pane is about what threads run, so
+-- nothing names an entity a person cannot change. What it allows — the model its
+-- runs use and whether they may write — stays a control.
 --
 -- On ui/bot_pane_fixture.luau: Ada carries a configured worker — its row is
 -- what the bot's own listing answers (`subbots.list {bot}`), not a row of the
 -- account's.
 
-test("a bot's Model card reads its worker, and says what the engine refuses on one", function()
+test("a bot's Model card reads what its threads run, as a setting rather than an entity", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(460, 1200)
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	-- The worker stands in the Model card, under its own part, with no card of
-	-- its own any more (issue #365).
+	-- It stands in the Model card, under the Threads part, with no card of its own.
 	expect(app:has("#panel-bot-info-group-model-body")).to_be(true)
 	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
 	expect(app:has("#panel-bot-info-group-worker")).to_be(false)
-	-- It says what it is, and what the engine refuses, as one quiet line.
-	expect(app:has('#panel-bot-info-group-model-body >> ~"The identity a thread that names no subbot runs"')).to_be(true)
+	-- It says what it runs as a setting (no entity's rules to read).
+	expect(app:has('#panel-bot-info-group-model-body >> ~"Threads that name no workflow role run this"')).to_be(true)
 	expect(app:has("#panel-bot-info-worker-memory")).to_be(false)
 	expect(app:has("#panel-bot-info-worker-name")).to_be(false)
 	expect(app:has("#panel-bot-info-worker-done")).to_be(false)
-	expect(app:has('#panel-bot-info-group-model-body >> ~"cannot be retired"')).to_be(true)
+	expect(app:has('#panel-bot-info-group-model-body >> ~"cannot be retired"')).to_be(false)
 	-- What the engine allows is the person's to set.
 	expect(app:has("#panel-bot-info-worker-model >> role:button")).to_be(true)
 	expect(app:has("#panel-bot-info-worker-read-only >> role:switch")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
-test("the worker's model and read-only switch write that worker, and nothing else", function()
+test("the threads model and its read-only switch write that row, and nothing else", function()
 	local app = mount("bot_pane_fixture.luau")
 	-- Tall enough for the whole settings stack, so the card's controls are
 	-- where a pointer reaches them (the card follows the Model group).
@@ -58,7 +57,7 @@ test("the worker's model and read-only switch write that worker, and nothing els
 	expect(app:error()).to_be(nil)
 end)
 
-test("a worker already configured shows, and what its rows write stays after the listing is read again", function()
+test("a threads model already configured shows, and what its rows write stays after the listing is read again", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(460, 1500)
 	app:frames(30)

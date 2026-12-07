@@ -49,6 +49,14 @@ Observed on the shipping app:
    the sender's speaker card, whole. So the machinery is still a row of its own
    (never the person's bubble, never the bot's speech) and its words are still
    available, one click down instead of always on the page.
+   A *finished thread's* result is the one row that opens elsewhere: its action
+   reads `Open thread` and opens the thread's child chat in the sidepane, as a
+   thread chip's click does, so the outcome is read where the work is rather
+   than in the result body the bot was given. The engine says which chat, off
+   its own `<result … chat="…">` block (`bot_thread::result_chat`, never parsed
+   out of the words); a row with no chat to open — an automation, a result
+   Crosspond didn't write, a run of several threads — keeps the fold, and a row
+   that arrives open for the person (`attention`) keeps its body as well.
 2. **What needs a person never folds away unseen.** The engine marks it:
    `chat.rs`'s `notice_row`/`wake_row` set `attention = true` for a message that
    did not land, a thread whose `<result … status="failed">` (read by

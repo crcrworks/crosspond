@@ -21,6 +21,10 @@
 //!   deferred rather than dropped. The queue row's id is written in the same
 //!   change that marks the thread reported, so a restart between the two says
 //!   "reported" rather than reporting twice.
+//! - **the continuation.** A turn that starts in the child's chat after the
+//!   thread settled — a bot's `send_message`, a person typing — reopens the
+//!   row under that turn's message id ([`BotThreads::reopen`], issue #409), so
+//!   its answer comes back the same way instead of running unwatched.
 //!
 //! A child that a restart cut off is not over: its turn's outcome says
 //! `resumes`, and nothing here settles it (the same rule delegation follows).
@@ -180,6 +184,39 @@ impl BotThreads {
             .iter()
             .find(|thread| thread.thread_id == thread_id)
             .cloned()
+    }
+
+    /// A new turn is starting in a thread's child chat (issue #409): a row
+    /// that already settled goes back to `running` under that turn's message
+    /// id, so the supervisor watches the turn and reports its answer where it
+    /// would otherwise keep saying Completed and leave the bot unwoken.
+    ///
+    /// Only a settled row moves — an open thread is already being watched and
+    /// its turn's reply is read under whatever message it is already on — and
+    /// a chat that is no thread at all has no row to reopen. `created_at`
+    /// moves with the row because `status_of` judges the *next* turn's outcome
+    /// against it: an outcome the thread's birth already predates is the old
+    /// turn's. The row reads `running`, never `queued`: its turn has been
+    /// handed to the child's chat, and a started thread is never Queued
+    /// (issue #408).
+    pub fn reopen(&self, child_chat_id: &str, message_id: &str) -> Option<BotThread> {
+        let row = self.of_child(child_chat_id)?;
+        if row.is_open() {
+            return None;
+        }
+        let now = Utc::now();
+        self.update_thread(&row.thread_id, |thread| {
+            thread.status = BotThreadStatus::Running;
+            thread.message_id = message_id.to_string();
+            thread.continued = true;
+            thread.sent_at = Some(now);
+            thread.created_at = now;
+            thread.settled_at = None;
+            thread.result_turn_id = None;
+        });
+        tracing::info!(thread = %row.thread_id, chat = %child_chat_id,
+            "a settled thread's row reopened for a new turn");
+        self.get(&row.thread_id)
     }
 
     /// How many of `bot_id`'s threads are still running.
@@ -346,8 +383,12 @@ impl Supervisor {
                 continue;
             }
             // The first message: sent once, by this task, and never again once
-            // the child's transcript holds it (its id is the row's).
-            if thread.is_open() && !self.was_sent(&thread) {
+            // the child's transcript holds it (its id is the row's). A thread
+            // that was continued after it settled (issue #409) is never sent
+            // again from here: `message_id` is the follow-up's, and replaying
+            // `child_message` would run the original brief in its place.
+            let started = brief_started(thread, self.was_sent(thread));
+            if thread.is_open() && !started {
                 let at = tokio::time::Instant::now();
                 if let Some((_, due)) = backoff.get(&thread.thread_id)
                     && *due > at
@@ -389,10 +430,19 @@ impl Supervisor {
                 }
                 continue;
             }
+            // A brief that has gone out is no longer queued: the thread runs
+            // until its row (or its transcript) says it ended. A row that never
+            // arrives, goes stale, or reads `Idle` without this thread's own
+            // outcome used to leave it on `Queued` for good (issue #408).
+            if thread.status == BotThreadStatus::Queued {
+                self.threads.update_thread(&thread.thread_id, |thread| {
+                    thread.status = BotThreadStatus::Running;
+                });
+            }
             let row = sessions
                 .iter()
                 .find(|s| s.chat_id == thread.child_chat_id && s.device_id == chat.device_id);
-            let Some(status) = status_of(&thread, row, now) else {
+            let Some(status) = status_of(&thread, row, now, started) else {
                 continue;
             };
             if status.is_settled() {
@@ -649,10 +699,11 @@ enum Send {
 /// A child's final words, read from its transcript under the thread's message
 /// (empty when it wrote none, or when its transcript doesn't hold the brief).
 ///
-/// The walk stops at the next person's row: the entries after the brief belong
-/// to the next turn in the child's conversation as soon as another message
-/// arrives, and reading to the end would report a later turn's words as this
-/// thread's result.
+/// The reply starts after the *latest* person's row, not merely after the
+/// thread's brief: a steer lands a later row inside the same turn, and the
+/// answer the bot needs is what followed it, not what came before (issue #409).
+/// The thread's own message must be in the transcript — without it the thread
+/// never went out, and there is nothing that could be its words.
 fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Option<String> {
     use zeron_doc::{MessagePart, MessageRole};
     let entries = doc_host
@@ -660,11 +711,16 @@ fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Option<Str
         .ok()
         .and_then(|handle| handle.doc().read_entries_shared().ok())?;
     let at = entries.iter().position(|entry| entry.id == message_id)?;
-    let mut said = String::new();
-    let after = entries[at + 1..]
+    let start = entries
         .iter()
-        .take_while(|entry| entry.role != MessageRole::User);
-    for entry in after.filter(|e| e.role == MessageRole::Assistant) {
+        .rposition(|entry| entry.role == MessageRole::User)
+        .filter(|last| *last >= at)
+        .map_or(at + 1, |last| last + 1);
+    let mut said = String::new();
+    for entry in entries[start..]
+        .iter()
+        .filter(|e| e.role == MessageRole::Assistant)
+    {
         let mut text: Vec<&str> = Vec::new();
         for part in &entry.parts {
             match part {
@@ -683,16 +739,33 @@ fn read_reply(doc_host: &DocHost, chat_id: &str, message_id: &str) -> Option<Str
     Some(said)
 }
 
+/// Whether a thread's brief has gone out: the supervisor's `was_sent`, or a
+/// row that was continued under a later turn (issue #409). A continued row is
+/// never sent its original brief again — `message_id` names the follow-up, and
+/// replaying `child_message` would run the brief in its place.
+fn brief_started(thread: &BotThread, was_sent: bool) -> bool {
+    thread.is_open() && (thread.continued || was_sent)
+}
+
 /// What a child's session row says of its thread. `None`: nothing to go by (no
 /// row yet, or one whose device went quiet), so it stands as it was.
+///
+/// `started` says the thread's brief has gone out (the supervisor's `was_sent`).
+/// A started thread is never `Queued`: once it was dispatched it is running
+/// until a row or its transcript says it ended, so a missing or stale row — or
+/// an `Idle` row without an outcome of this thread's own — cannot leave the
+/// chip on `Queued` (issue #408).
 fn status_of(
     thread: &BotThread,
     row: Option<&zeron_proto::Session>,
     now: chrono::DateTime<Utc>,
+    started: bool,
 ) -> Option<BotThreadStatus> {
-    let row = row?;
+    let Some(row) = row else {
+        return started.then_some(running_or(thread));
+    };
     if zeron_proto::view::session_stale(row, now) {
-        return None;
+        return started.then_some(running_or(thread));
     }
     match row.status {
         SessionStatus::Working => Some(BotThreadStatus::Running),
@@ -719,14 +792,27 @@ fn status_of(
             }
             // No outcome of its own here (an adopted session, or a row this
             // device only reads): a turn it was seen to run and finished
-            // writing is done, and the reply is read.
-            if thread.status != BotThreadStatus::Queued
+            // writing is done, and the reply is read. Never for a thread that
+            // was continued (issue #409): its last completed turn is the
+            // settled one before the follow-up, not the new turn's outcome.
+            if started
+                && !thread.continued
                 && row.last_completed_turn.as_deref().is_some_and(|turn| !turn.is_empty())
             {
                 return Some(BotThreadStatus::Completed);
             }
             None
         }
+    }
+}
+
+/// A started thread's state when its row says nothing: running, unless it had
+/// already moved past that (`AwaitingInput` is the child asking, which no row
+/// contradicts). Never `Queued` — a brief that went out has been started.
+fn running_or(thread: &BotThread) -> BotThreadStatus {
+    match thread.status {
+        BotThreadStatus::Queued => BotThreadStatus::Running,
+        status => status,
     }
 }
 
@@ -765,6 +851,7 @@ mod tests {
             subbot_id: None,
             status: BotThreadStatus::Queued,
             message_id: "m-1".into(),
+            continued: false,
             sent_at: None,
             created_at: now,
             updated_at: now,
@@ -802,17 +889,17 @@ mod tests {
     fn a_running_child_reads_running_and_a_missing_row_says_nothing() {
         let thread = thread();
         let now = Utc::now();
-        assert_eq!(status_of(&thread, None, now), None);
+        assert_eq!(status_of(&thread, None, now, false), None);
         assert_eq!(
-            status_of(&thread, Some(&row(SessionStatus::Working)), now),
+            status_of(&thread, Some(&row(SessionStatus::Working)), now, false),
             Some(BotThreadStatus::Running)
         );
         assert_eq!(
-            status_of(&thread, Some(&row(SessionStatus::AwaitingInput)), now),
+            status_of(&thread, Some(&row(SessionStatus::AwaitingInput)), now, false),
             Some(BotThreadStatus::AwaitingInput)
         );
         assert_eq!(
-            status_of(&thread, Some(&row(SessionStatus::Errored)), now),
+            status_of(&thread, Some(&row(SessionStatus::Errored)), now, false),
             Some(BotThreadStatus::Failed)
         );
     }
@@ -823,21 +910,64 @@ mod tests {
         thread.status = BotThreadStatus::Running;
         let now = Utc::now();
         let mut idle = row(SessionStatus::Idle);
-        assert_eq!(status_of(&thread, Some(&idle), now), None, "nothing to go by yet");
+        assert_eq!(status_of(&thread, Some(&idle), now, true), None, "nothing to go by yet");
 
         idle.last_turn_outcome = Some(outcome(DoneStatus::Completed, false));
         assert_eq!(
-            status_of(&thread, Some(&idle), now),
+            status_of(&thread, Some(&idle), now, true),
             Some(BotThreadStatus::Completed)
         );
 
         // A stop the engine wrote before it went: next start resumes it.
         idle.last_turn_outcome = Some(outcome(DoneStatus::Interrupted, true));
-        assert_eq!(status_of(&thread, Some(&idle), now), None);
+        assert_eq!(status_of(&thread, Some(&idle), now, true), None);
         idle.last_turn_outcome = Some(outcome(DoneStatus::Interrupted, false));
         assert_eq!(
-            status_of(&thread, Some(&idle), now),
+            status_of(&thread, Some(&idle), now, true),
             Some(BotThreadStatus::Cancelled)
+        );
+    }
+
+    #[test]
+    fn a_started_thread_never_reads_queued_when_its_row_is_missing_or_stale() {
+        let mut thread = thread();
+        thread.status = BotThreadStatus::Queued;
+        thread.sent_at = Some(Utc::now());
+        let now = Utc::now();
+        // The brief went out and the row has not synced here: it is running,
+        // not still queued (issue #408).
+        assert_eq!(
+            status_of(&thread, None, now, true),
+            Some(BotThreadStatus::Running)
+        );
+        let mut stale = row(SessionStatus::Working);
+        stale.updated_at = now - chrono::Duration::hours(2);
+        assert_eq!(
+            status_of(&thread, Some(&stale), now, true),
+            Some(BotThreadStatus::Running)
+        );
+        // A row saying it asks is kept: no missing row contradicts it.
+        thread.status = BotThreadStatus::AwaitingInput;
+        assert_eq!(
+            status_of(&thread, None, now, true),
+            Some(BotThreadStatus::AwaitingInput)
+        );
+    }
+
+    #[test]
+    fn a_started_queued_thread_is_done_once_its_turn_has_completed() {
+        let mut thread = thread();
+        thread.status = BotThreadStatus::Queued;
+        thread.sent_at = Some(Utc::now());
+        let now = Utc::now();
+        let mut idle = row(SessionStatus::Idle);
+        idle.last_completed_turn = Some("turn-1".into());
+        // The outcome landed before this row was written, so only the completed
+        // turn says the thread ended; being queued no longer withholds it.
+        idle.last_turn_outcome = None;
+        assert_eq!(
+            status_of(&thread, Some(&idle), now, true),
+            Some(BotThreadStatus::Completed)
         );
     }
 
@@ -865,6 +995,89 @@ mod tests {
         assert_eq!(store.of_turn("turn-1"), 1);
         assert_eq!(store.open_of_bot("ada"), 1);
         assert_eq!(BotThreads::open(dir.path()).of_child("child").unwrap().thread_id, "t-1");
+    }
+
+    #[test]
+    fn the_children_message_carries_the_brief_and_the_build_rule() {
+        // Issue #391: a subbot thread is handed the brief and the thread note, and
+        // the note has to say that builds belong in this thread's folder — the
+        // same rule the parent's prompt states at length, in one clause.
+        let message = child_message(&thread());
+        assert!(message.starts_with("fix the failing test"), "{message}");
+        assert!(
+            message.contains("Builds and test runs belong in that folder too"),
+            "{message}"
+        );
+        assert!(
+            message.contains("build output is per-checkout"),
+            "{message}"
+        );
+        assert!(
+            message.contains("waits on its lock and leaves this one cold"),
+            "{message}"
+        );
+        assert!(message.contains("never a shared clone"), "{message}");
+    }
+
+    #[test]
+    fn a_continued_thread_waits_for_its_own_turn_not_the_old_completed_one() {
+        let mut thread = thread();
+        thread.status = BotThreadStatus::Running;
+        thread.continued = true;
+        thread.created_at = Utc::now() - chrono::Duration::seconds(1);
+        let now = Utc::now();
+        let mut idle = row(SessionStatus::Idle);
+        // The turn that completed before the follow-up is not its outcome.
+        idle.last_completed_turn = Some("turn-before".into());
+        assert_eq!(status_of(&thread, Some(&idle), now, true), None);
+        // The follow-up's own outcome, after the reopen, settles it.
+        idle.last_turn_outcome = Some(outcome(DoneStatus::Completed, false));
+        assert_eq!(
+            status_of(&thread, Some(&idle), now, true),
+            Some(BotThreadStatus::Completed)
+        );
+    }
+
+    #[test]
+    fn a_continued_row_is_never_sent_its_original_brief_again() {
+        let mut thread = thread();
+        // A first brief the transcript does not hold yet is sent.
+        assert!(!brief_started(&thread, false));
+        assert!(brief_started(&thread, true));
+        // A row continued under a follow-up's message id is never replayed,
+        // even when its command is gone: that would run the wrong brief.
+        thread.continued = true;
+        assert!(brief_started(&thread, false));
+    }
+
+    #[test]
+    fn a_settled_row_reopens_under_a_new_message_and_an_open_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotThreads::open(dir.path());
+        // Open: nothing to reopen, and no row at all means no row.
+        store.insert(thread());
+        assert!(store.reopen("child", "m-2").is_none(), "an open thread stays as it is");
+        assert!(store.reopen("nope", "m-2").is_none(), "a chat that is no thread");
+
+        // Settled and reported: reopened under the follow-up's message, owing
+        // a fresh result, its birth moved so `status_of` reads the new turn.
+        let old_birth = store.of_child("child").unwrap().created_at;
+        store.update_thread("t-1", |row| {
+            row.status = BotThreadStatus::Completed;
+            row.settled_at = Some(Utc::now());
+            row.result_turn_id = Some("turn-old".into());
+        });
+        let reopened = store.reopen("child", "m-2").expect("a settled row reopens");
+        // A started thread is never Queued (issue #408): the new turn is on
+        // its way, so the row reads Running from the moment it reopens.
+        assert_eq!(reopened.status, BotThreadStatus::Running);
+        assert_eq!(reopened.message_id, "m-2");
+        assert!(reopened.continued);
+        assert!(reopened.settled_at.is_none());
+        assert!(reopened.result_turn_id.is_none());
+        assert!(!reopened.owes_result(), "open threads owe nothing yet");
+        assert!(reopened.created_at > old_birth, "born again for the new turn");
+        assert!(reopened.sent_at.is_some(), "a follow-up that is already sent");
     }
 
     #[test]

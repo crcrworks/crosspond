@@ -104,4 +104,30 @@ mod tests {
         assert!(configure_all(&mut bare, None, &[]).unwrap().is_none());
         assert_eq!(bare.as_std().get_args().count(), 0);
     }
+
+    /// Issue #390: the bridge's `tools/call` bound follows the call's own
+    /// `timeout_secs`, instead of a flat 660 s that cut waits the schema allows
+    /// up to 3600 s. The fixture exercises the derivation itself
+    /// (`tests/fixtures/pi-mcp-test.mjs`); this keeps it from being dropped
+    /// from the shipped source where node isn't there to run it.
+    #[test]
+    fn the_bridge_derives_its_tool_call_bound_from_the_call() {
+        let source = include_str!("mcp.mjs");
+        assert!(
+            source.contains("method === \"tools/call\" ? toolCallBound(params)"),
+            "the tools/call timer reads the call's own timeout"
+        );
+        assert!(
+            source.contains("args?.timeout_secs"),
+            "the bound comes from `timeout_secs`"
+        );
+        assert!(
+            !source.contains("? 660_000 : 15_000"),
+            "no flat 660 s bound is left for tools/call"
+        );
+        assert!(
+            source.contains("get_chat before waiting again"),
+            "a cut call says the chat may still be working"
+        );
+    }
 }

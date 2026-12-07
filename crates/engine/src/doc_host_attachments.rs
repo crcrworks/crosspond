@@ -659,6 +659,10 @@ impl DocHost {
                         resolution: None,
                     };
                     handle.doc.queue_command(&entry)?;
+                    // The bytes are safe and the message is now a turn: a
+                    // settled bot thread's row reopens here too, so a follow-up
+                    // held for its attachments still comes back (issue #409).
+                    self.reopen_thread_for_turn(&send.chat_id, payload);
                     escort = Some(entry);
                 }
             }

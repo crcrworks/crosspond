@@ -10,6 +10,15 @@
 -- why instead. Cloud's machines aren't listed (they come and go with their
 -- sessions).
 --
+-- Under the list, this host's direct sync (ADR 0038, ADR 0039): whether the
+-- engine is serving its rooms itself, the address it advertises, and the
+-- `crosspond-sync://host:port?token=…&pin=…` a device pastes to pair. The
+-- string is the engine's (`GetDirectSync`, src/settings.rs) — the same one
+-- `<data dir>/direct/pairing.txt` holds, never re-read from that file here,
+-- since the engine knows the host it advertises and the file does not. It is
+-- a credential: masked until Revealed, copied through the pasteboard, and
+-- never put in a toast or a log.
+--
 -- The list is the engine's (account/sessions `now.devices`), a keyed
 -- `Settings.Each`, so a device coming online, renamed, or arriving changes
 -- its row alone. Before the engine answers, skeleton rows hold its place;
@@ -23,6 +32,8 @@ local status = require("@ds/status")
 local sessions = require("@account/sessions")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
+local host = require("@app/screens/settings/host")
+local visits = require("@app/screens/settings/visits")
 
 local M = {}
 
@@ -33,6 +44,7 @@ search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"
 	{ key = "devices", title = ui.t("settings.devices.yours.label"), terms = ui.t("settings.devices.yours.terms") },
 	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
 	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
+	{ key = "direct_sync", title = ui.t("settings.devices.direct_sync.search_label"), terms = ui.t("settings.devices.direct_sync.terms") },
 })
 
 local PLATFORMS: { [string]: string } = {
@@ -350,6 +362,214 @@ local function list_kind(list: State<{ sessions.Device }>): string
 	return if s == "offline" then "offline" elseif s == "ready" then "none" else "loading"
 end
 
+-- Direct sync ─────────────────────────────────────────────────────────────
+--
+-- This host's pairing string (ADR 0038, ADR 0039): the engine answers it
+-- (`GetDirectSync`), the same string `<data dir>/direct/pairing.txt` holds.
+-- The answer is `{enabled, host, port, fingerprint, pairing, loopback}`.
+type DirectSync = {
+	enabled: boolean,
+	host: string?,
+	port: number?,
+	fingerprint: string?,
+	pairing: string?,
+	loopback: boolean?,
+}
+
+-- Asked once a visit (not on every rebuild): the string is a credential and
+-- nothing here can change it.
+local direct_sync = ui.state("settings_direct_sync", nil :: DirectSync?)
+local direct_error = ui.state("settings_direct_sync_error", nil :: string?)
+-- Revealed for this visit only: off again on the next, and never kept.
+local direct_revealed = ui.state("settings_direct_sync_revealed", false)
+local direct_copied = ui.state("settings_direct_sync_copied", false)
+
+local function load_direct()
+	host.call("settings.direct_sync"):after(function(v: any)
+		direct_sync:set(v :: DirectSync?)
+		direct_error:set(nil)
+	end, function(err: any)
+		local word = if type(err) == "table" or type(err) == "userdata" then err.message else tostring(err)
+		direct_error:set(word)
+	end)
+end
+
+-- The string as the row shows it: masked, the address kept so it still reads
+-- as what it is. Copy always takes the real one; nothing here is pasted.
+local function masked(pairing: string): string
+	local at = string.find(pairing, "token=", 1, true)
+	if not at then
+		return "••••••••"
+	end
+	local pin_at = string.find(pairing, "&pin=", at, true)
+	local before = string.sub(pairing, 1, at + 5)
+	local after = if pin_at then string.sub(pairing, pin_at) else ""
+	return before .. "••••••••" .. after
+end
+
+-- Where it listens, or that it's off.
+local function direct_line(d: DirectSync): string
+	if not d.enabled then
+		return ui.t("settings.devices.direct_sync.off"):get()
+	end
+	return ui.t("settings.devices.direct_sync.on", { host = d.host or "", port = d.port or 0 }):get()
+end
+
+local function small_text(text: Message | string): Node
+	return ui.text {
+		text,
+		text_size = "$font.size.sm",
+		line_height = "$font.line.sm",
+		color = "$text.tertiary",
+		wrap = true,
+	}
+end
+
+-- Off: what to set, rather than an empty row or a string that would not work.
+local function direct_off(): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		small_text(ui.t("settings.devices.direct_sync.off_description")),
+		small_text(ui.t("settings.devices.direct_sync.off_host")),
+	}
+end
+
+-- On: the string (masked until Revealed), Reveal, Copy, and the loopback
+-- warning when the address a phone cannot reach is the one advertised.
+local function direct_on(d: DirectSync, pairing: string): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		-- (A loopback address is the one thing to fix before pairing: a phone
+		-- cannot reach this machine by it.)
+		if d.loopback then
+			ds.Callout { tone = "warning", body = ui.t("settings.devices.direct_sync.loopback") }
+			else nil,
+		ui.row {
+			w_full = true,
+			gap = "$space.2",
+			items = "center",
+			pl = "$space.3",
+			pr = "$space.1",
+			py = "$space.1",
+			rounded = "$radius.lg",
+			bg = "$zeron.secondary.bg",
+			ui.text {
+				function(): string
+					return if direct_revealed:get() then pairing else masked(pairing)
+				end,
+				id = "settings-direct-sync-string",
+				grow = 1,
+				min_w = 0,
+				font = "$font.mono",
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.primary",
+				wrap = true,
+				selectable = function(): boolean
+					return direct_revealed:get()
+				end,
+			},
+			ds.IconButton {
+				icon = function()
+					return if direct_revealed:get() then "eye-closed" else "eye"
+				end,
+				-- (A function label is read as a plain name: the words now, as
+				-- strings, in the locale shown.)
+				label = function(): string
+					return if direct_revealed:get()
+						then locale.s("settings.devices.direct_sync.hide")
+						else locale.s("settings.devices.direct_sync.reveal")
+				end,
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					direct_revealed:toggle()
+				end,
+			},
+			ds.IconButton {
+				icon = function()
+					return if direct_copied:get() then "check" else "copy"
+				end,
+				label = ui.t("settings.devices.direct_sync.copy"),
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					-- (The real string, never the masked one, and never a toast
+					-- that repeats it.)
+					ui.clipboard.write(pairing)
+					direct_copied:set(true)
+					ui.after(1400, function()
+						direct_copied:set(false)
+					end)
+				end,
+			},
+		},
+		small_text(ui.t("settings.devices.direct_sync.how")),
+	}
+end
+
+local function direct_body(d: DirectSync): Node
+	local pairing = d.pairing
+	if not d.enabled or pairing == nil then
+		return direct_off()
+	end
+	return direct_on(d, pairing)
+end
+
+-- The row's control, a component of its own: a late answer or a Reveal
+-- redraws the body alone, and the page around it keeps its nodes.
+local DirectBody = ui.component(function(_: {}): Node
+	local d = direct_sync:get()
+	if d == nil then
+		return ui.div {}
+	end
+	return direct_body(d)
+end)
+
+-- The section, with a skeleton while the engine hasn't answered and the
+-- reason when it can't answer at all.
+local function direct_section(): Node
+	local function why(): string
+		local word = direct_error:get()
+		if word == "outdated" then
+			return locale.s("settings.devices.direct_sync.unavailable")
+		elseif word == "offline" then
+			return locale.s("settings.engine.offline")
+		end
+		return locale.s("settings.devices.direct_sync.failed")
+	end
+	return ds.Settings.Section {
+		title = ui.t("settings.devices.direct_sync.title"),
+		ui.show(function(): boolean
+			return direct_error:get() ~= nil
+		end, ds.Callout {
+			tone = "danger",
+			title = why,
+		}),
+		ui.show(function(): boolean
+			return direct_sync:get() == nil and direct_error:get() == nil
+		end, ds.Settings.Group {
+			ds.SkeletonRow { title = 100, line = 180 },
+		}),
+		ui.show(function(): boolean
+			return direct_sync:get() ~= nil
+		end, ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.direct_sync.title"),
+				icon = "remote-server",
+				description = function(): string
+					local d = direct_sync:get()
+					return if d then direct_line(d) else ""
+				end,
+				stacked = true,
+				control = DirectBody({}),
+			},
+		}),
+	}
+end
+
 function M.view(): Node
 	local list = ui.computed(function(): { sessions.Device }
 		return sessions.computers(sessions.devices:get())
@@ -358,6 +578,11 @@ function M.view(): Node
 	ui.every(60000, function()
 		clock:set(os.time())
 		return true
+	end)
+	visits.once("devices", function()
+		-- (A string revealed on the last visit is masked again here.)
+		direct_revealed:set(false)
+		load_direct()
 	end)
 	return ui.column {
 		w_full = true,
@@ -405,6 +630,7 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
+			direct_section(),
 		},
 		ds.Dialog {
 			open = removing_open,

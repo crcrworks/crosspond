@@ -29,7 +29,7 @@
 //! because more of the same does not help.
 
 use chrono::Utc;
-use zeron_proto::bot_thread::{BotThread, BotThreadStatus, FANOUT_PER_TURN, OPEN_PER_BOT, derived_title};
+use zeron_proto::bot_thread::{BotThread, BotThreadStatus, derived_title};
 use zeron_proto::{Bot, Space};
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -41,6 +41,16 @@ use super::EngineRpc;
 const PLACEMENT_ONLINE: chrono::Duration = chrono::Duration::seconds(70);
 
 impl EngineRpc {
+    /// The thread limits `bot` is held to (issue #406): its own overrides, then
+    /// this device's settings, then the built-in defaults — resolved once, so
+    /// every admission check and every refusal reads the same numbers.
+    pub(super) fn resolved_thread_limits(&self, bot: &Bot) -> zeron_proto::ResolvedThreadLimits {
+        zeron_proto::ResolvedThreadLimits::resolve(
+            &bot.thread_limits,
+            &self.repos.thread_limit_settings(),
+        )
+    }
+
     /// `SpawnBotThread {botId, brief, title?, project?, model?, device?}` → the
     /// thread row.
     ///
@@ -112,7 +122,10 @@ impl EngineRpc {
             parent_chat_id: Option<String>,
         }
         let mut p: Params = super::parse_params(params)?;
-        if p.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+        if p.model
+            .as_deref()
+            .is_some_and(|model| !model.trim().is_empty())
+        {
             return Err(RpcError::BadParams(
                 "a spawn no longer names a model: a thread runs the subbot it is started as, \
                  so set that subbot's model (ConfigureSubbot) and name the subbot"
@@ -131,14 +144,7 @@ impl EngineRpc {
         let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
         let thread = self
             .start_thread(
-                &bot,
-                &parent,
-                p.brief,
-                p.title,
-                p.project,
-                p.device,
-                p.subbot,
-                p.worktree,
+                &bot, &parent, p.brief, p.title, p.project, p.device, p.subbot, p.worktree,
             )
             .await?;
         RpcReply::value(&thread)
@@ -176,7 +182,10 @@ impl EngineRpc {
         // then the device's name (what the person calls it, and what
         // `list_devices` shows a bot).
         let candidates = [
-            devices.iter().filter(|device| device.id == named).collect::<Vec<_>>(),
+            devices
+                .iter()
+                .filter(|device| device.id == named)
+                .collect::<Vec<_>>(),
             devices
                 .iter()
                 .filter(|device| device.id.starts_with(named))
@@ -222,9 +231,9 @@ impl EngineRpc {
         // This engine is always here; another device is online when it has
         // been seen inside the window `list_devices` calls online.
         if device.id != self.doc_host.device_id()
-            && !device.last_seen_at.is_some_and(|seen| {
-                Utc::now().signed_duration_since(seen) <= PLACEMENT_ONLINE
-            })
+            && !device
+                .last_seen_at
+                .is_some_and(|seen| Utc::now().signed_duration_since(seen) <= PLACEMENT_ONLINE)
         {
             return Err(RpcError::Failed(format!(
                 "{} is offline (last seen {}): a thread placed there would not start — pick a device that is online, or omit `device` to run it here",
@@ -265,10 +274,12 @@ impl EngineRpc {
         // thread inherits.
         let parent_chat_id = match parent_chat_id.or_else(|| bot.conversation_chat_id.clone()) {
             Some(chat_id) => chat_id,
-            None => return Err(RpcError::Failed(format!(
+            None => {
+                return Err(RpcError::Failed(format!(
                 "bot {} has no conversation to report to — open it first (OpenBotConversation)",
                 bot.id
-            ))),
+                )));
+            }
         };
         let parent = self
             .workspace
@@ -325,25 +336,27 @@ impl EngineRpc {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
         }
         let Some(threads) = self.doc_host.bot_threads() else {
-            return Err(RpcError::Failed("the bot thread store is not wired here".into()));
+            return Err(RpcError::Failed(
+                "the bot thread store is not wired here".into(),
+            ));
         };
         let parent_chat_id = parent.id.clone();
         let bot = bot.clone();
         // The cohort: this turn of the bot's conversation.
-        let parent_turn_id = crate::delegation::current_turn(&self.doc_host, &parent_chat_id);
-        let in_turn = threads.of_turn(&parent_turn_id);
-        if in_turn >= FANOUT_PER_TURN {
-            return Err(RpcError::Failed(format!(
-                "this turn already started {in_turn} threads (the limit is {FANOUT_PER_TURN}): do this one yourself, or start it in your next turn"
-            )));
-        }
-        let open = threads.open_of_bot(&bot.id);
-        if open >= OPEN_PER_BOT {
-            return Err(RpcError::Failed(format!(
-                "{} already has {open} threads running (the limit is {OPEN_PER_BOT}): wait for one to come back before starting another",
-                bot.name.trim()
-            )));
-        }
+        let parent_turn_id =
+            crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &parent_chat_id);
+        // The same admission an automation's spawn passes (issue #406): the
+        // limits resolved for this bot — its own, then this device's, then the
+        // built-in defaults — and a refusal that interpolates the number
+        // actually enforced, not the constant.
+        let limits = self.resolved_thread_limits(&bot);
+        crate::bot_thread_spawn::admit_thread(
+            &threads,
+            &bot,
+            &parent_turn_id,
+            &limits,
+        )
+        .map_err(|error| RpcError::Failed(error.to_string()))?;
         let title = title
             .as_deref()
             .map(str::trim)
@@ -465,8 +478,8 @@ impl EngineRpc {
         // row and the thread ledger carry the model the turn will run rather
         // than `null` (issue #85).
         let default = self.bot_default_binding();
-        let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
-            .map_err(failed)?;
+        let binding =
+            crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).map_err(failed)?;
         let child_chat_id = crate::new_id();
         // The child is the bot's: that binding is the child's config, its folder
         // is the project's checkout (the named one, else the parent's — the
@@ -531,6 +544,7 @@ impl EngineRpc {
             // The message the supervisor sends under: its id is the transcript's
             // record that the brief went out, so a restart sends it once.
             message_id: crate::new_id(),
+            continued: false,
             sent_at: None,
             created_at: now,
             updated_at: now,
@@ -726,10 +740,7 @@ impl EngineRpc {
     /// the composer's tray rows for a conversation's running children (ADR
     /// 0013), and the archive of what came back. An agent reads its own
     /// conversation's threads, whether it asked by `botId` or by `chatId`.
-    pub(super) fn list_bot_threads(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
+    pub(super) fn list_bot_threads(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {

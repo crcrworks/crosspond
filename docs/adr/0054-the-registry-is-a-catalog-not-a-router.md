@@ -87,8 +87,9 @@ thread's.
 ## Consequences
 
 - One answer per question: who acts is the role binding, what it runs is that
-  subbot's model configuration. The pane says both, and neither in the other's
-  words.
+  subbot's model configuration. The pane says what the bot and its `worker` run,
+  and Settings → Bots says which subbot fills a role — neither in the other's
+  words (0046's 2026-12-05 amendment, issue #365).
 - A caller that still passes `model` is refused by name — an error rather than a
   silent change of behaviour, which is the point: the same call, run before and
   after this upgrade, must not mean two different models without saying so.

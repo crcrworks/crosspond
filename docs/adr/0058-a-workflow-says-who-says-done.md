@@ -15,7 +15,7 @@
 ## Context
 
 The bundled procedure said `done` needs the person, and the engine did not check
-it. `crates/engine/skills/development.md` §6 read "`advance` to `done` with
+it. `crates/engine/workflows/development.md` §6 read "`advance` to `done` with
 `edge: "merge-done"` once the judge has passed the proposal **and** the person
 has merged or told you the work is finished", while `advance` only gated the edge
 on the judged-stage verdict — which the reviewer thread can give. In the issue

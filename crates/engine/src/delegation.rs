@@ -1052,7 +1052,21 @@ fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_pr
 }
 
 /// The parent turn a task belongs to: the message that opened it.
-pub(crate) fn current_turn(doc_host: &DocHost, chat: &str) -> String {
+///
+/// The live run's own answered message wins: a steer (or any message that
+/// joins an active run) adds a newer `User` entry without opening a new turn,
+/// while the run keeps writing `answers` with the prompt it was dispatched
+/// with. Reading the newest entry instead would key a thread to a message no
+/// assistant entry answers, and its chip would match nothing (issue #408).
+/// With no live run, the newest user entry is the turn.
+pub(crate) fn current_turn(
+    doc_host: &DocHost,
+    sessions: Option<&crate::sessions::SessionsEngine>,
+    chat: &str,
+) -> String {
+    if let Some(answered) = sessions.and_then(|sessions| sessions.answered_message(chat)) {
+        return answered;
+    }
     doc_host
         .open(chat)
         .ok()
