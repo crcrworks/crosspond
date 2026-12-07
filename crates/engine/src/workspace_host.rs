@@ -945,6 +945,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_thread_limits(bot_id, limits))?)
     }
 
+    /// What a message sent while this bot's turn runs does (`SetBotSendMode`,
+    /// issue #428): `None` hands the choice back to this device's setting.
+    pub fn set_bot_send_mode(
+        &self,
+        bot_id: &str,
+        mode: Option<zeron_proto::SendMode>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_send_mode(bot_id, mode))?)
+    }
+
     /// The MCP servers a bot may use, written whole (`SetBotMcpServers`).
     pub fn set_bot_mcp_servers(
         &self,

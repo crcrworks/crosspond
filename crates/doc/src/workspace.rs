@@ -894,6 +894,13 @@ pub(crate) struct RawBot {
     /// does not know it: the device's default, then the built-in one.
     #[serde(default)]
     thread_limits: zeron_proto::BotThreadLimits,
+    /// How a message sent while this bot's turn runs reaches it (issue #428).
+    /// Absent is not chosen here: this device's setting, then the built-in
+    /// default (queue). An unknown word from a newer peer is no choice either
+    /// (`lenient_send_mode`), so it reads as unset rather than refusing the
+    /// whole row.
+    #[serde(default, deserialize_with = "lenient_send_mode")]
+    send_mode: Option<zeron_proto::SendMode>,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -915,6 +922,7 @@ impl From<RawBot> for Bot {
             skills: raw.skills,
             mcp_servers: raw.mcp_servers,
             thread_limits: raw.thread_limits,
+            send_mode: raw.send_mode,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),
             archived_at: raw.archived_at.map(dt),
@@ -926,6 +934,18 @@ impl From<RawBot> for Bot {
 /// path (the markdown itself is a file there), the model configuration is its
 /// own object, and an unknown scope (a newer peer's) reads as the shared one —
 /// the narrowest reading, never a silently-owned row.
+/// `send_mode` from a row: `"queue"`/`"steer"` (or absent), and `None` for
+/// every other word. A field of a newer peer that names a mode this build does
+/// not have must not cost the whole bot row, and must not be read as a choice
+/// somebody made here.
+fn lenient_send_mode<'de, D>(deserializer: D) -> Result<Option<zeron_proto::SendMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let word = Option::<String>::deserialize(deserializer)?;
+    Ok(word.as_deref().and_then(zeron_proto::SendMode::from_str))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawSubbot {

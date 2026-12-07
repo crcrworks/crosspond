@@ -94,6 +94,11 @@ const ENGINE_METHODS: &[&str] = &[
     // each bot's own overrides.
     "GetThreadLimits",
     "SetThreadLimits",
+    // How a message sent while a turn runs is delivered (issue #428): this
+    // device's default for plain chats, and what a bot with no choice of its
+    // own follows.
+    "GetSendMode",
+    "SetSendMode",
     "GetTitleSettings",
     "SetTitleSettings",
     "GetNativeSubagents",
@@ -475,7 +480,15 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             engine::get()
                 .call(&method, params)
                 .await
-                .map(|answer| json_value(&answer))
+                // (A send mode written here is what the next send reads: the
+                // composer's own copy is refreshed rather than left to a
+                // restart — issue #428.)
+                .map(|answer| {
+                    if method == "SetSendMode" {
+                        crate::chat::send_mode_changed();
+                    }
+                    json_value(&answer)
+                })
                 .map_err(|error| {
                     // An engine too old for the method: said as what to do.
                     if error.to_ascii_lowercase().contains("unknown method") {

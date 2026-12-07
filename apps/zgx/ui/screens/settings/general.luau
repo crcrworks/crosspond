@@ -16,6 +16,7 @@ local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local chat = require("@app/screens/chat/store")
 local language = require("@app/screens/language")
+local send_mode = require("@account/send_mode")
 
 local M = {}
 
@@ -25,6 +26,7 @@ M.TITLE = "General"
 search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), {
 	{ key = "language", title = ui.t("settings.general.language.label"), terms = ui.t("settings.general.language.terms") },
 	{ key = "send_with", title = ui.t("settings.general.send_with.label"), terms = ui.t("settings.general.send_with.terms") },
+	{ key = "send_mode", title = ui.t("settings.general.send_mode.label"), terms = ui.t("settings.general.send_mode.terms") },
 	{ key = "compact_mode", title = ui.t("settings.general.compact_mode.label"), terms = ui.t("settings.general.compact_mode.terms") },
 	{ key = "escape_stops", title = ui.t("settings.general.escape_stops.label"), terms = ui.t("settings.general.escape_stops.terms") },
 	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
@@ -101,6 +103,7 @@ local function load_all()
 	load("worktrees", "GetWorktreeSettings", worktrees)
 	load("titles", "GetTitleSettings", titles)
 	load("background", "GetBackgroundSettings", background)
+	send_mode.load()
 end
 
 -- A change to the engine's: shown now, back as it was if refused.
@@ -115,6 +118,60 @@ local function change(name: string, into: State<any>, next: any, method: string,
 		into:set(before)
 		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = says(err.message):get(), tone = "danger" }
 	end)
+end
+
+-- A send mode picker (issue #428): the engine's file holds it, so the choice
+-- is read on arrival and a pick goes to `SetSendMode`; a refusal is said where
+-- the pick was made, and the picker goes back to what the engine has.
+--
+-- (`Segmented` sets its value and calls nothing, so the write is an effect on
+-- it — as the plugin settings page's controls do.)
+local function send_mode_row(): Node
+	return ui.component(function(): Node
+		-- (What the person chose here: nil is the built-in default, and the
+		-- track shows the mode that will actually bite.)
+		local choice = ui.use_state(send_mode.now:get().settings or "queue")
+		local seen = ui.use_state("")
+		-- (The last value this row wrote, so only a person's pick writes: a
+		-- value the engine sent never turns into a second write.)
+		local wrote = ui.use_state(send_mode.now:get().settings or "queue")
+		ui.effect(function()
+			local held = send_mode.now:get().settings or "queue"
+			if held == seen:peek() then
+				return
+			end
+			seen:set(held)
+			wrote:set(held)
+			choice:set(held)
+		end)
+		ui.effect(function()
+			local picked = choice:get()
+			if picked == wrote:peek() then
+				return
+			end
+			wrote:set(picked)
+			send_mode.set(picked):after(function() end, function(err: any)
+				toast.show {
+					title = ui.t("settings.engine.couldnt_save"):get(),
+					body = says(err.message):get(),
+					tone = "danger",
+				}
+				local held = send_mode.now:peek().settings or "queue"
+				wrote:set(held)
+				choice:set(held)
+				send_mode.load()
+			end)
+		end)
+		return ds.Segmented {
+			id = "settings-send-mode",
+			value = choice,
+			label = ui.t("settings.general.send_mode.label"),
+			options = {
+				{ value = "queue", label = ui.t("settings.general.send_mode.queue") },
+				{ value = "steer", label = ui.t("settings.general.send_mode.steer") },
+			},
+		}
+	end)({})
 end
 
 -- A switch on the engine's setting: it follows what the engine says, and
@@ -264,6 +321,15 @@ function M.view(): Node
 							else ui.t("settings.general.send_with.mod_enter"):get()
 					end,
 					control = ds.Select { value = prefs.send_with, name = ui.t("settings.general.send_with.label"), w = 128, options = prefs.SEND_WITH },
+				}),
+				row("send_mode", {
+					label = ui.t("settings.general.send_mode.label"),
+					description = function()
+						return if send_mode.now:get().settings == "steer"
+							then ui.t("settings.general.send_mode.steer_description"):get()
+							else ui.t("settings.general.send_mode.queue_description"):get()
+					end,
+					control = send_mode_row(),
 				}),
 				row("compact_mode", {
 					label = ui.t("settings.general.compact_mode.label"),

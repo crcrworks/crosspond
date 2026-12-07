@@ -130,6 +130,9 @@ local engine: { [string]: any } = {
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
+	-- This device's send mode (issue #428): nothing chosen here, and the
+	-- built-in default a plain chat sends with.
+	GetSendMode = { settings = nil, resolved = "queue" },
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
 -- This host's direct sync (Settings → Devices): on, advertising a tailnet
@@ -332,7 +335,12 @@ local answers: { [string]: (arg: any) -> any } = {
 			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
-			if m == "SetAsyncDelegation" then
+			if m == "SetSendMode" then
+				-- (Issue #428: the device's send mode, and what a plain chat
+				-- actually sends with. `mode` nil is the built-in default.)
+				local settings = if type(arg.params.mode) == "string" then arg.params.mode else nil
+				engine[get] = { settings = settings, resolved = settings or "queue" }
+			elseif m == "SetAsyncDelegation" then
 				engine[get] = { enabled = arg.params.enabled, chosen = true }
 			elseif m == "SetCommitCredit" then
 				engine[get] = { enabled = arg.params.enabled, cloud = false }

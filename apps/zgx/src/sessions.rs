@@ -1250,6 +1250,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("SetBotThreadLimits", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
+    // How a message sent while one of this bot's turns runs reaches it (issue
+    // #428): `SetBotSendMode` takes the whole choice, and "default" is sent as
+    // nil rather than a copied word — so a bot follows a change to this
+    // device's default instead of pinning a copy of it.
+    host.async_action("sessions.set_bot_send_mode", move |args| async move {
+        let mode = args.field("mode").map(text).unwrap_or_default();
+        let params = json!({
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+            "mode": match mode.as_str() {
+                "queue" | "steer" => Json::from(mode.as_str()),
+                _ => Json::Null,
+            },
+        });
+        let answer = engine::get().call("SetBotSendMode", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
     // A bot renamed from its own settings (`RenameBot`): the sidebar row
     // follows it (the app's call, not an agent's — the settings bot changes
     // bots through its own tools). The bot's conversation is a chat of its
@@ -1943,6 +1959,13 @@ enum Slot {
     Connectivity,
 }
 
+/// What a mid-turn message does in a chat, as the scripts read it (issue
+/// #428): `"queue"`, `"steer"`, or nil for *not chosen here* (the device's,
+/// then the default).
+fn send_mode_of(mode: &Json) -> Value {
+    mode.as_str().map_or(Value::Nil, Value::from)
+}
+
 /// A bot's own thread limits as the scripts read them (issue #406): the three
 /// caps it overrides, a field absent when the device's choice holds instead.
 fn thread_limits_of(limits: &Json) -> Value {
@@ -2488,6 +2511,9 @@ impl Sessions {
                     // (an empty record when nothing is overridden), so the
                     // pane's steppers read one thing.
                     ("threadLimits", thread_limits_of(&b["threadLimits"])),
+                    // How a message sent while one of its turns runs reaches
+                    // it (issue #428): nil means this device's default holds.
+                    ("sendMode", send_mode_of(&b["sendMode"])),
                 ])
             })
             .collect();

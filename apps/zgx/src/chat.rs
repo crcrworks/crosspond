@@ -25,7 +25,9 @@
 //! failed):
 //!   chat.open(id?) (an action)    watch that chat, the last one let go
 //!   chat.catalog (an action)      the models, looked up again
-//!   chat.send(req)                run a message, or queue it while a turn runs
+//!   chat.send(req)                run a message; queued, or steered into the
+//!                                 live turn, while one runs — this device's mode
+//!                                 or the bot's (issue #428)
 //!   chat.interrupt(id)
 //!   chat.respond({ id, request, decision = "once" | "always" | "deny" |
 //!                  "answer", values?, text? })
@@ -51,6 +53,8 @@ use std::{
 use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
+
+use zeron_proto::SendMode;
 
 use crate::auth::text;
 use crate::engine::{
@@ -79,6 +83,12 @@ struct Chats {
     /// to reach the edge's store.
     held: RefCell<Vec<Json>>,
     chats: RefCell<HashMap<String, Json>>,
+    /// The bots (`WatchBots`) by id: a chat's row names one, and how a
+    /// message sent mid-turn reaches it is that bot's choice (issue #428).
+    bots: RefCell<HashMap<String, Json>>,
+    /// This device's send mode (issue #428) as Settings chose it: `None` is
+    /// nobody having chosen here, and every chat queues as it always did.
+    send_mode: RefCell<Option<SendMode>>,
     chats_heard: Cell<bool>,
     sessions: RefCell<HashMap<String, Json>>,
     here: RefCell<Option<String>>,
@@ -1971,6 +1981,41 @@ impl Chats {
         }
     }
 
+    /// This device's send mode (issue #428), as Settings → General last chose
+    /// it: read with the catalog, and again when Settings writes it, so a
+    /// send reads the choice the person just made. `None` is nobody having
+    /// chosen here — the built-in default (queue).
+    async fn load_send_mode(self: &Rc<Self>) {
+        match engine::get().call("GetSendMode", json!({})).await {
+            Ok(status) => {
+                let mode = SendMode::from_row(&status["settings"]);
+                if *self.send_mode.borrow() != mode {
+                    *self.send_mode.borrow_mut() = mode;
+                }
+            }
+            // (An engine from before the setting: every chat queues, as it
+            // did. Settings → General's own read says the same in words.)
+            Err(error) => eprintln!("zeron-zgx: chat: this device's send mode didn't read: {error}"),
+        }
+    }
+
+    /// What a message sent while a turn runs in chat `chat` does (issue #428):
+    /// the bot's own choice (`botId`'s row, over this device's), then this
+    /// device's, then the queue.
+    fn send_mode(&self, chat: &Json) -> SendMode {
+        let device = *self.send_mode.borrow();
+        let bot = chat["botId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .and_then(|id| {
+                self.bots
+                    .borrow()
+                    .get(id)
+                    .map(|row| SendMode::from_row(&row["sendMode"]))
+            });
+        SendMode::resolve(bot.flatten(), device)
+    }
+
     /// The agents that can take a chat, and each one's models.
     async fn load_catalog(self: &Rc<Self>, again: bool) {
         if self.catalog_state.get() == CatalogState::Loading {
@@ -1980,6 +2025,7 @@ impl Chats {
             return;
         }
         self.catalog_state.set(CatalogState::Loading);
+        self.load_send_mode().await;
         let mock = std::env::var("ZERON_ZGX_MOCK").is_ok_and(|v| v == "1");
         let list = match engine::get().call("ListHarnesses", json!({ "includeRegistry": true })).await {
             Ok(list) => list,
@@ -2489,6 +2535,14 @@ pub(crate) fn accounts_changed(device: &str, harness: &str) {
 /// provider configured there shows up without a restart.
 pub(crate) fn harnesses_changed() {
     CHATS.with(|c| c.clone().harnesses_changed());
+}
+
+/// Settings → General wrote this device's send mode (issue #428): the next
+/// send reads it. (The device's file is ours to read here; the bot rows come
+/// through `WatchBots`, so a bot's own choice needs no call.)
+pub(crate) fn send_mode_changed() {
+    let chats = CHATS.with(Rc::clone);
+    engine::get().spawn(async move { chats.load_send_mode().await });
 }
 
 pub(crate) fn made(params: &Json) {
@@ -3490,6 +3544,29 @@ impl View {
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
         if !fresh && chats.running(&id) {
+            // A message the person's mode steers into the live turn (issue
+            // #428): a `Steer` command, which the transcript shows at once as
+            // the prompt itself, never a queued row in the dock.
+            let harness = config["harness"].as_str().unwrap_or_default();
+            let steer = steers_now(
+                chats.send_mode(&chat),
+                !paths.is_empty(),
+                runs_otherwise(&chat["config"], &config),
+                chats.steers(harness),
+            );
+            if steer {
+                let command = json!({
+                    "kind": "steer",
+                    "prompt": prompt,
+                    "messageId": message_id,
+                });
+                if let Err(why) = command_with(&id, command.clone(), &transfers).await {
+                    self.mark_failed(&id, &message_id, Some(command));
+                    self.publish_messages();
+                    return Err(why);
+                }
+                return Ok(());
+            }
             // Queued: it shows in the queue, not the transcript.
             self.forget_pending(&id, &message_id);
             self.publish_messages();
@@ -4461,6 +4538,19 @@ async fn upload_as(
 /// "<harness>/<model>", its effort, Fast, the access mode and plan mode.
 /// Whether a run's config picks another agent, model, effort or model option
 /// than the chat's.
+/// Whether a message sent while a turn runs goes into it now (issue #428).
+///
+/// The mode says the person's intention; this says whether it can be carried
+/// out *now*. Queued instead where it cannot mean "now": files (the queue is
+/// how they are staged), a pick that reconfigures the run (a steer carries no
+/// config, and switching agent mid-turn is refused), and an agent that reads
+/// input only between turns (`steers`: Antigravity, Hermes, fx), where a
+/// "steer" would hold the words to the turn's end while wearing a button that
+/// says otherwise.
+fn steers_now(mode: SendMode, files: bool, reconfigures: bool, agent_steers: bool) -> bool {
+    mode == SendMode::Steer && !files && !reconfigures && agent_steers
+}
+
 fn runs_otherwise(chat: &Json, run: &Json) -> bool {
     ["harness", "model", "reasoning", "modelOptions"].iter().any(|k| {
         let a = chat.get(*k).filter(|v| !v.is_null());
@@ -8046,6 +8136,93 @@ mod stream_tests;
 
 #[cfg(test)]
 mod tests {
+    /// How a mid-turn message is sent resolves bot → device → default (issue
+    /// #428): a chat with no bot above it reads this device's mode, a bot's own
+    /// row wins over the device, and nothing chosen anywhere is the queue every
+    /// send took before the setting existed.
+    #[test]
+    fn a_chats_send_mode_resolves_its_bot_then_the_device_then_the_queue() {
+        use super::{CHATS, SendMode};
+        use serde_json::json;
+        CHATS.with(|chats| {
+            *chats.send_mode.borrow_mut() = None;
+            chats.bots.borrow_mut().clear();
+            chats
+                .bots
+                .borrow_mut()
+                .insert("ada".into(), json!({ "id": "ada", "sendMode": "steer" }));
+            chats
+                .bots
+                .borrow_mut()
+                .insert("bo".into(), json!({ "id": "bo", "sendMode": "queue" }));
+
+            let plain = json!({ "id": "c1" });
+            assert_eq!(
+                chats.send_mode(&plain),
+                SendMode::Queue,
+                "no bot, nothing chosen"
+            );
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c2", "botId": "bo" })),
+                SendMode::Queue
+            );
+
+            // The device's Steer reaches a plain chat, and a bot that chose
+            // nothing; a bot that chose Queue keeps it.
+            *chats.send_mode.borrow_mut() = Some(SendMode::Steer);
+            assert_eq!(chats.send_mode(&plain), SendMode::Steer);
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c3", "botId": "unknown" })),
+                SendMode::Steer,
+                "a bot row not heard of here is no choice"
+            );
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c4", "botId": "bo" })),
+                SendMode::Queue
+            );
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c5", "botId": "ada" })),
+                SendMode::Steer
+            );
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c6", "botId": "bo/typo" })),
+                SendMode::Steer
+            );
+
+            // A word this build has no mode for is no choice either.
+            *chats.send_mode.borrow_mut() = None;
+            chats
+                .bots
+                .borrow_mut()
+                .insert("cy".into(), json!({ "id": "cy", "sendMode": "brake" }));
+            assert_eq!(
+                chats.send_mode(&json!({ "id": "c7", "botId": "cy" })),
+                SendMode::Queue
+            );
+
+            chats.bots.borrow_mut().clear();
+        });
+    }
+
+    /// A steer on Enter holds only where it can mean "now" (issue #428): text
+    /// alone, no pick that reconfigures the run, and an agent that reads input
+    /// mid-turn. Everything else queues, whatever the mode says.
+    #[test]
+    fn a_steer_holds_only_where_it_can_mean_now() {
+        use super::{SendMode, steers_now};
+        assert!(steers_now(SendMode::Steer, false, false, true));
+        assert!(!steers_now(SendMode::Queue, false, false, true));
+        assert!(!steers_now(SendMode::Steer, true, false, true), "files queue");
+        assert!(
+            !steers_now(SendMode::Steer, false, true, true),
+            "a pick that reconfigures the run queues"
+        );
+        assert!(
+            !steers_now(SendMode::Steer, false, false, false),
+            "an agent that reads input only between turns queues"
+        );
+    }
+
     /// A message's time reads as the shipping app's, on every platform: the
     /// formatting, and a real local time from `stamp` (Windows included,
     /// where it once was always missing and hid the message's hover strip).

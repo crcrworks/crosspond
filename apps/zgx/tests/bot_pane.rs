@@ -46,16 +46,21 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
         // field. The model registry is no longer the pane's — issue #243.)
         // This device's thread limits (issue #406): the pane's rows say which
         // of them a bot follows, so the read is answered here.
-        host.async_action("settings.engine", |_| async {
-            Ok(Value::from_json(
-                r#"{"settings":{},"resolved":{"perTurn":3,"openPerBot":6,"maxPerTask":12}}"#,
-            )
-            .unwrap_or(Value::Nil))
+        // (One stand-in answers both, chosen by the method asked, as the
+        // engine's own `settings.engine` does.)
+        host.async_action("settings.engine", |arg: Value| async move {
+            let asked: serde_json::Value = serde_json::from_str(&arg.to_json()).unwrap_or_default();
+            let answer = match asked["method"].as_str().unwrap_or_default() {
+                "GetSendMode" => r#"{"settings":null,"resolved":"queue"}"#,
+                _ => r#"{"settings":{},"resolved":{"perTurn":3,"openPerBot":6,"maxPerTask":12}}"#,
+            };
+            Ok(Value::from_json(answer).unwrap_or(Value::Nil))
         });
         for name in [
             "sessions.set_bot_binding",
             "sessions.rename_bot",
             "sessions.set_bot_thread_limits",
+            "sessions.set_bot_send_mode",
         ] {
             let seen = seen.clone();
             let refuses = refuse && name == "sessions.set_bot_binding";
@@ -820,5 +825,53 @@ fn the_settings_hold_the_thread_limits_and_each_one_says_whose_number_it_is() {
     assert_eq!(asks[0]["perTurn"], 4);
     assert!(asks[0]["openPerBot"].is_null(), "{:?}", asks[0]);
     assert!(asks[0]["maxPerTask"].is_null(), "{:?}", asks[0]);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #428: the pane's send-mode row shows the mode that will actually
+/// bite — the device's default where the bot sets none — and a pick writes the
+/// bot's own. Clearing it hands the bot back to the device's answer.
+#[test]
+fn the_settings_hold_the_send_mode_and_say_whose_choice_it_is() {
+    let (mut app, calls) = pane_with_calls();
+    app.ui.scene.borrow_mut().resize(460., 1500.);
+    app.frames(30);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-send-mode").is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-send-mode >> role:radiogroup")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    let tree = app.tree();
+    assert!(tree.contains("When it's working"), "{tree}");
+    assert!(tree.contains("The device's default (Queue it)"), "{tree}");
+
+    // A pick writes the bot's own mode.
+    app.click("#panel-bot-info-send-mode >> role:radio \"Steer it in\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_send_mode", 1),
+        "{}",
+        app.tree()
+    );
+    let asks = called(&calls, "sessions.set_bot_send_mode");
+    assert_eq!(asks[0]["bot"], "Ada");
+    assert_eq!(asks[0]["mode"], "steer");
+
+    // A second pick writes the other mode: the row never writes the default
+    // on its own — "the device's default" is what a bot that chose nothing
+    // keeps saying, which the reset hands it back to.
+    app.click("#panel-bot-info-send-mode >> role:radio \"Queue it\"");
+    app.frames(20);
+    let asks = called(&calls, "sessions.set_bot_send_mode");
+    assert_eq!(asks.len(), 2, "{asks:?}");
+    assert_eq!(asks[1]["mode"], "queue");
     assert!(app.error().is_none(), "{:?}", app.error());
 }

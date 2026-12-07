@@ -1236,6 +1236,16 @@
         "enter": "Shift Enter starts a new line.",
         "mod_enter": "Enter starts a new line."
       },
+      "send_mode": {
+        "label": "Sending while it works",
+        "description": "Where a message goes when you send it while the agent's turn is still running.",
+        "terms": "steer queue send mid-turn busy while running interrupt delivery",
+        "queue": "Queue it",
+        "steer": "Steer it in",
+        "queue_description": "It waits in the queue, and goes when the turn ends.",
+        "steer_description": "It goes into the turn at the agent's next step. An agent that reads input only between turns gets it when the turn ends, and a message with files or a different model queues instead.",
+        "note": "Each bot can choose its own in its settings; this is the default for chats of your own."
+      },
       "compact_mode": {
         "label": "Compact mode",
         "description": "Collapse thinking and tools.",
@@ -3877,6 +3887,7 @@
         "projects": "Projects",
         "model": "Model",
         "limits": "Thread limits",
+        "send_mode": "When it's working",
         "mcp": "MCP servers",
         "skills": "Skills",
         "memory": "Memory",
@@ -3892,6 +3903,16 @@
         "reset": "Use the device's default for {label}",
         "summary": "{per_turn} / {open} / {task}",
         "failed": "The thread limits weren't changed"
+      },
+      "send_mode": {
+        "note": "What a message sent while a turn runs does here. This bot's own choice; the device's default applies where it sets none, and Settings → General changes that.",
+        "label": "Sending while it works",
+        "from_device": "The device's default ({mode})",
+        "its_own": "This bot's own",
+        "reset": "Use the device's default for {label}",
+        "queue": "Queue it",
+        "steer": "Steer it in",
+        "failed": "The send mode wasn't changed"
       },
       "field": {
         "device": "Device",

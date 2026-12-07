@@ -41,6 +41,7 @@ local ThreadsView = require("@app/screens/panel/bot_threads")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
 local limits = require("@account/limits")
+local send_mode = require("@account/send_mode")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
@@ -694,6 +695,134 @@ local ThreadLimits = ui.component(function(props: { bot: string }): Node
 		row("perTurn", "panel-bot-info-limits-per-turn", locale.s("panel.bot_info.limits.per_turn")),
 		row("openPerBot", "panel-bot-info-limits-open", locale.s("panel.bot_info.limits.open_per_bot")),
 		row("maxPerTask", "panel-bot-info-limits-task", locale.s("panel.bot_info.limits.max_per_task")),
+	}
+end)
+
+-- How a message sent while one of this bot's turns runs reaches it (issue
+-- #428): the bot's own choice, or this device's default where it sets none.
+-- One segmented track, and the line under it says whose word it is — with a
+-- reset where it is the bot's own, so a bot can be handed back to the device's
+-- answer without editing anything else.
+local SendMode = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	-- (This device's default, for the line that follows it.)
+	ui.effect(function()
+		if send_mode.now:get().state ~= "ready" then
+			pcall(send_mode.load)
+		end
+	end)
+	local function word(mode: string?): string
+		return if mode == "steer"
+			then locale.s("panel.bot_info.send_mode.steer")
+			else locale.s("panel.bot_info.send_mode.queue")
+	end
+	local function own(): string?
+		local b = live:get()
+		return if b == nil then nil else send_mode.of(b)
+	end
+	local function effective(): string
+		local b = live:get()
+		return if b == nil then send_mode.DEFAULT else send_mode.resolved(b)
+	end
+	local function write(mode: string?)
+		local b = live:peek()
+		if b == nil then
+			return
+		end
+		send_mode.write(props.bot, mode):after(function() end, function(err: any)
+			toast.show {
+				title = locale.s("panel.bot_info.send_mode.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	local value = ui.use_state(effective())
+	-- (The row follows what the bot holds: a write lands on `WatchBots`, and
+	-- the pane reads the bot rather than keeping a copy of a pick. The last
+	-- value the row wrote keeps a value the engine sent from turning into a
+	-- second write — `Segmented` sets its value and calls nothing.)
+	local seen = ui.use_state("")
+	local wrote = ui.use_state(effective())
+	ui.effect(function()
+		local want = `{effective()}/{tostring(own())}`
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		wrote:set(effective())
+		value:set(effective())
+	end)
+	ui.effect(function()
+		local picked = value:get()
+		if picked == wrote:peek() then
+			return
+		end
+		wrote:set(picked)
+		write(picked)
+	end)
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
+		ui.text {
+			locale.t("panel.bot_info.send_mode.label"),
+			w_full = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			ui.div {
+				id = "panel-bot-info-send-mode",
+				shrink = 0,
+				ds.Segmented {
+					value = value,
+					label = locale.t("panel.bot_info.send_mode.label"),
+					options = {
+						{ value = "queue", label = locale.t("panel.bot_info.send_mode.queue") },
+						{ value = "steer", label = locale.t("panel.bot_info.send_mode.steer") },
+					},
+				},
+			},
+			ui.text {
+				function(): string
+					local mine = own()
+					if mine ~= nil then
+						return locale.s("panel.bot_info.send_mode.its_own")
+					end
+					return locale.s("panel.bot_info.send_mode.from_device", { mode = word(send_mode.now:get().settings) })
+				end,
+				grow = 1,
+				min_w = 0,
+				wrap = true,
+				text_size = SUB,
+				color = "$text.tertiary",
+			},
+			ui.show(function(): boolean
+				return own() ~= nil
+			end, ds.IconButton {
+				id = "panel-bot-info-send-mode-reset",
+				icon = "refresh",
+				label = locale.s("panel.bot_info.send_mode.reset", { label = locale.s("panel.bot_info.send_mode.label") }),
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					write(nil)
+				end,
+			}),
+		},
+		ui.text {
+			locale.t("panel.bot_info.send_mode.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
 	}
 end)
 
@@ -2515,6 +2644,23 @@ function M.Pane(props: Props): Node
 					return nil
 				end
 				return ThreadLimits { bot = bot.id }
+			end),
+			-- How a mid-turn message reaches it (issue #428): its own choice,
+			-- or this device's default where it sets none.
+			group(id, "send-mode", locale.s("panel.bot_info.group.send_mode"), function(): string
+				local b = live_bot(id)
+				if b == nil then
+					return ""
+				end
+				local mode = send_mode.resolved(b)
+				return if mode == "steer"
+					then locale.s("panel.bot_info.send_mode.steer"):get()
+					else locale.s("panel.bot_info.send_mode.queue"):get()
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return SendMode { bot = bot.id }
 			end),
 			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
 				local n = if bot then #link_of(bot.id) else 0

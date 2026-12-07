@@ -608,6 +608,130 @@ async fn a_steer_command_for_a_turn_boundary_agent_waits_in_the_queue_for_the_tu
     core.shutdown().await;
 }
 
+/// What a bot's row and this device's setting resolve to is decided by the
+/// sender (issue #428): with Steer resolved, the send is a `Steer` command,
+/// which a steppable agent takes into the live turn at once — the transcript
+/// has it, the queue is untouched, and no second turn starts. With Queue (the
+/// default, and what an unset row resolves to), the same send is a queued row
+/// instead. The tiers resolve per bot → device → default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_resolved_send_mode_decides_between_a_steer_and_a_queued_row() {
+    let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    // (What a caller hears, as `value` — the client's `call` is a value reply.)
+    let service = core.rpc_service();
+    use zeron_rpc::RpcService as _;
+    let call = |method: &'static str, params: serde_json::Value| {
+        let service = service.clone();
+        async move {
+            match service.handle(method, params).await {
+                Ok(zeron_rpc::RpcReply::Value(value)) => value,
+                Ok(zeron_rpc::RpcReply::Stream(_)) => panic!("{method} replied with a stream"),
+                Err(error) => panic!("{method}: {error}"),
+            }
+        }
+    };
+
+    // Nothing chosen anywhere: nothing at this device, and the built-in
+    // default is the queue.
+    let status = call(zeron_rpc::methods::GET_SEND_MODE, serde_json::json!({})).await;
+    assert_eq!(status["settings"], serde_json::Value::Null);
+    assert_eq!(status["resolved"], "queue");
+
+    // The person chooses Steer on this device.
+    let status = call(
+        zeron_rpc::methods::SET_SEND_MODE,
+        serde_json::json!({ "mode": "steer" }),
+    )
+    .await;
+    assert_eq!(status["settings"], "steer");
+    assert_eq!(status["resolved"], "steer");
+    assert_eq!(
+        core.repos.send_mode_settings(),
+        Some(zeron_proto::SendMode::Steer)
+    );
+
+    // Open a turn, and send two messages while it runs: the queued row waits,
+    // the steer goes into the live run at its next step.
+    core.doc_host
+        .queue_message(CHAT, "opening", Vec::new())
+        .expect("queue opening");
+    wait_for(
+        || prompts.lock().unwrap().iter().any(|p| p == "opening"),
+        "the turn to start",
+    )
+    .await;
+    core.doc_host
+        .queue_message(CHAT, "queued behind it", Vec::new())
+        .expect("queue a row");
+    wait_for(
+        || queue_texts(&core) == vec!["queued behind it".to_owned()],
+        "the row to wait in the queue",
+    )
+    .await;
+    core.doc_host
+        .queue_command(
+            CHAT,
+            SessionCommandPayload::Steer {
+                prompt: "steered in".into(),
+                message_id: Some("m-steer".into()),
+            },
+        )
+        .expect("queue the steer command");
+    wait_for(
+        || user_messages(&core) == vec!["opening".to_owned(), "steered in".to_owned()],
+        "the steer to land in the transcript, in the live turn",
+    )
+    .await;
+    assert_eq!(
+        queue_texts(&core),
+        vec!["queued behind it".to_owned()],
+        "the queued row is untouched by the steer"
+    );
+    assert_eq!(
+        harness.requests.lock().unwrap().len(),
+        1,
+        "a steer never starts a second turn"
+    );
+    assert_eq!(
+        user_message_id(&core, "steered in").as_deref(),
+        Some("m-steer"),
+        "the steer's words wear the id it was sent with"
+    );
+
+    // A bot's own row overrides the device: choosing Queue for the bot wins
+    // over this device's Steer, and clearing it follows the device again.
+    call(
+        zeron_rpc::methods::CREATE_BOT,
+        serde_json::json!({ "botId": "ada", "name": "Ada", "backend": { "harness": "mock" } }),
+    )
+    .await;
+    let row = call(
+        zeron_rpc::methods::SET_BOT_SEND_MODE,
+        serde_json::json!({ "botId": "ada", "mode": "queue" }),
+    )
+    .await;
+    assert_eq!(row["sendMode"], "queue");
+    let cleared = call(
+        zeron_rpc::methods::SET_BOT_SEND_MODE,
+        serde_json::json!({ "botId": "ada", "mode": serde_json::Value::Null }),
+    )
+    .await;
+    assert_eq!(cleared["sendMode"], serde_json::Value::Null);
+    // A word that is not a mode is refused by name, not read as the default.
+    let refused = client
+        .call(
+            zeron_rpc::methods::SET_BOT_SEND_MODE,
+            serde_json::json!({ "botId": "ada", "mode": "brake" }),
+        )
+        .await
+        .expect_err("brake is no mode");
+    assert!(format!("{refused}").contains("send mode"), "{refused}");
+
+    let _ = harness.finish.send(());
+    core.shutdown().await;
+}
+
 /// A message sent mid-turn to an agent that reads input only between turns
 /// waits in the queue; a Stop leaves it there, paused with the person's own
 /// rows — never moved into the transcript unrun, where nothing would answer

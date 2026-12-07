@@ -52,6 +52,9 @@ impl EngineRpc {
             // A new bot takes this device's limits (issue #406): an override is
             // something the person chooses, not something birth guesses.
             thread_limits: zeron_proto::BotThreadLimits::default(),
+            // And how a mid-turn message reaches it (issue #428): this device's
+            // default, like the limits.
+            send_mode: None,
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -585,6 +588,41 @@ impl EngineRpc {
         }
         self.workspace
             .set_bot_thread_limits(&bot.id, &limits)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
+    /// `SetBotSendMode {botId, mode}` → the bot row: what a message sent while
+    /// one of this bot's turns runs does (issue #428).
+    ///
+    /// `mode` is `"queue"`, `"steer"`, or absent/null for *not chosen here*,
+    /// which resolves to this device's setting and then to the built-in default
+    /// (queue). Any other word is refused by name rather than read as one of
+    /// the two, so a typo never silently becomes the default.
+    pub(super) fn set_bot_send_mode(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            mode: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        let mode = match p.mode.as_deref() {
+            None | Some("") => None,
+            Some(word) => Some(zeron_proto::SendMode::from_str(word).ok_or_else(|| {
+                RpcError::BadParams(format!(
+                    "bot {}: {word} is not a send mode (queue or steer)",
+                    bot.id
+                ))
+            })?),
+        };
+        self.workspace
+            .set_bot_send_mode(&bot.id, mode)
             .map_err(failed)?;
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }

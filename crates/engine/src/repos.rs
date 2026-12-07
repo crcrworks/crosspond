@@ -188,6 +188,9 @@ struct ReposInner {
     /// This device's thread limits for bots (issue #406), the tier under a
     /// bot's own overrides.
     thread_limits: crate::bot_thread_limits::ThreadLimitPreferences,
+    /// This device's send mode (issue #428): the tier under a bot's own, and
+    /// the only one a chat with no bot above it has.
+    send_mode: crate::send_mode::SendModePreferences,
     http: reqwest::Client,
     github_avatars: std::sync::Mutex<HashMap<String, String>>,
     github_avatar_pages: std::sync::Mutex<HashSet<String>>,
@@ -255,6 +258,7 @@ impl Repos {
                     environment_override,
                 ),
                 thread_limits: crate::bot_thread_limits::ThreadLimitPreferences::open(data_dir),
+                send_mode: crate::send_mode::SendModePreferences::open(data_dir),
                 http: reqwest::Client::builder()
                     .timeout(GITHUB_AVATAR_TIMEOUT)
                     .user_agent("Comet-Git-History")
@@ -295,6 +299,25 @@ impl Repos {
         settings: zeron_proto::BotThreadLimits,
     ) -> Result<zeron_proto::BotThreadLimitsStatus, EngineError> {
         self.inner.thread_limits.set(settings).await
+    }
+
+    /// This device's send mode (issue #428): what a message sent while a turn
+    /// runs does in a chat with no bot above it, and what a bot with no choice
+    /// of its own follows.
+    pub fn send_mode(&self) -> zeron_proto::SendModeStatus {
+        self.inner.send_mode.status()
+    }
+
+    /// The device tier alone, as a send resolves it (no status allocation).
+    pub fn send_mode_settings(&self) -> Option<zeron_proto::SendMode> {
+        self.inner.send_mode.settings()
+    }
+
+    pub async fn set_send_mode(
+        &self,
+        mode: Option<zeron_proto::SendMode>,
+    ) -> Result<zeron_proto::SendModeStatus, EngineError> {
+        self.inner.send_mode.set(mode).await
     }
 
     // ── registry (repos.json) ───────────────────────────────────────────────

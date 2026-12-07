@@ -3772,6 +3772,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
+        send_mode: None,
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -3883,6 +3884,92 @@ fn a_bots_thread_limits_travel_with_its_row() {
         !host.set_bot_thread_limits("nobody", &limits).unwrap(),
         "no such row"
     );
+}
+
+/// What a mid-turn message does travels with the bot's row (issue #428), and
+/// a row written before the setting existed reads as "nothing chosen here" —
+/// the device's default, then the queue.
+#[test]
+fn a_bots_send_mode_travels_with_its_row_and_clears_back_to_the_device() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(
+        viewer.bot("ada").unwrap().unwrap().send_mode,
+        None,
+        "a row written before the setting existed chooses nothing"
+    );
+
+    // Chosen on the other device: part of the row, so it arrives.
+    assert!(
+        viewer
+            .set_bot_send_mode("ada", Some(zeron_proto::SendMode::Steer))
+            .unwrap()
+    );
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(
+        host.bot("ada").unwrap().unwrap().send_mode,
+        Some(zeron_proto::SendMode::Steer)
+    );
+
+    // `None` hands the choice back to the device, and an upsert re-asserts the
+    // whole row (a bot with nothing chosen keeps nothing).
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(
+        host.set_bot_send_mode("ada", Some(zeron_proto::SendMode::Queue))
+            .unwrap()
+    );
+    assert_eq!(
+        host.bot("ada").unwrap().unwrap().send_mode,
+        Some(zeron_proto::SendMode::Queue)
+    );
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(host.set_bot_send_mode("ada", None).unwrap());
+    assert_eq!(host.bot("ada").unwrap().unwrap().send_mode, None);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    assert!(
+        host.set_bot_send_mode("ada", Some(zeron_proto::SendMode::Steer))
+            .unwrap()
+    );
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    assert_eq!(host.bot("ada").unwrap().unwrap().send_mode, None);
+    assert!(
+        !host
+            .set_bot_send_mode("nobody", Some(zeron_proto::SendMode::Steer))
+            .unwrap(),
+        "no such row"
+    );
+}
+
+/// A word this build has no mode for (a newer peer's, a hand edit) is not a
+/// choice: the row still reads, with its send mode unset.
+#[test]
+fn a_send_mode_this_build_does_not_know_reads_as_unset() {
+    let mut doc = RegistryDoc::new("host");
+    let row = applied(
+        None,
+        &RowOp {
+            kind: KIND_BOTS.into(),
+            id: "ada".into(),
+            op: OpKind::Upsert,
+            set: Some(fields([
+                ("id", json!("ada")),
+                ("name", json!("Ada")),
+                ("deviceId", json!("host")),
+                ("backend", json!({ "harness": "mock" })),
+                ("sendMode", json!("brake")),
+            ])),
+            hlc: hlc_by(20, "phone"),
+            clocks: None,
+        },
+    );
+    assert!(doc.apply_rows(1, vec![row]));
+    let bot = doc.bot("ada").unwrap().unwrap();
+    assert_eq!(bot.send_mode, None);
+    assert_eq!(bot.name, "Ada", "the rest of the row is still read");
 }
 
 /// The account's role bindings travel like every other row (ADR 0046 §5,

@@ -93,6 +93,7 @@ pub mod rpc;
 pub mod run_journal;
 pub mod runner;
 pub mod self_schedule;
+mod send_mode;
 pub mod sessions;
 pub mod settings_bot;
 pub mod sign_in_catalog;

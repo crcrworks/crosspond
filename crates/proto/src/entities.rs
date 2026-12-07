@@ -519,6 +519,14 @@ pub struct Bot {
     /// exactly as it behaved, and a bot never has an "unlimited".
     #[serde(default, skip_serializing_if = "crate::BotThreadLimits::is_empty")]
     pub thread_limits: crate::BotThreadLimits,
+    /// What a message sent while one of this bot's turns runs does (issue
+    /// #428): queue it, or steer it into the live turn. Absent is *not
+    /// chosen here* — this device's setting (`GetSendMode`/`SetSendMode`)
+    /// holds instead, and the built-in default (queue) under that. A row
+    /// written before the setting existed, or by a peer that does not know
+    /// it, resolves exactly as it behaved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_mode: Option<crate::SendMode>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,

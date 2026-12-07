@@ -149,6 +149,24 @@ projects_stub.create = function(device: string, path: string, git: boolean, repo
 	end)
 	return answer(id)
 end
+-- What a message sent while one of the bot's turns runs does (issue #428):
+-- the row the pane reads (`sessions.Bot.sendMode`), written as `WatchBots`
+-- would bring it back — so a pick is the row's own word, and clearing it is
+-- the device's again.
+sessions.set_bot_send_mode = function(bot: string, mode: string?): any
+	note(`send_mode:{bot}:{mode or "default"}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if b.id == bot then
+			row.sendMode = mode
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
+
 sessions.link_bot_project = function(bot: string, space: string): any
 	note(`link:{bot}:{space}`)
 	local rows = {}
