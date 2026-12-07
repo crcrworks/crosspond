@@ -1621,8 +1621,13 @@ local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, pr
 		}),
 		-- (Stop where a live chat's row had one: the deck no longer draws its
 		-- tray row, and a cancelled task's running thread needs it most,
-		-- issue #424's review.)
+		-- issue #424's review. Only where a press goes somewhere: a composer
+		-- that hands no Stop down draws none -- a button that does nothing is
+		-- worse than the row it replaced.)
 		ui.show(function(): boolean
+			if props.on_stop_work_thread == nil then
+				return false
+			end
 			local x = live()
 			return x.stops == true and (x.kind == "working" or x.kind == "waiting" or x.kind == "input")
 		end, IconButton {

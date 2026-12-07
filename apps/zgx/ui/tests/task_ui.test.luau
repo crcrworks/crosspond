@@ -828,3 +828,40 @@ test("a person's own done the engine did not take is drawn as done, not as an op
 	expect(app:has('#panel-bot-info-task-decide-why >> ~"not mergeable"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+--- (A side chat's own composer draws the same deck (screens/chat/lane_tab):
+-- issue #424's rule is about the composer the person is looking at. Its Stop
+-- and its ask card must reach the host too, not just the chat page's --
+-- #424's second review found the deck there drew a Stop that did nothing,
+-- because only the chat page wired the two callbacks through.)
+test("a task's thread in a side chat's composer stops and answers from its task's row", function()
+	local app = mount("panel_context_fixture.luau")
+	app:resize(1400, 900)
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Fix the build"')
+	app:command("context.side")
+	app:command("context.task_asks")
+	app:frames(30)
+	-- (The side chat's own composer, its Tasks tab opened from its own pill:
+	-- the one the person is looking at, not the chat page's behind it.)
+	local lane = '#lane-tab1'
+	-- (The deck's open tray is a state of the shell, so a test before this one
+	-- may have left it open: open it only while its pill is there to press.)
+	if app:has(lane .. ' >> role:button "Open Tasks"') then
+		app:click(lane .. ' >> role:button "Open Tasks"')
+	end
+	app:frames(60)
+	expect(app:has(lane .. ' >> #composer-task-thread-k80')).to_be(true)
+	-- (What it asks: the card, with the command it would run.)
+	expect(app:has(lane .. ' >> role:button "Allow once"')).to_be(true)
+	expect(app:has(lane .. ' >> ~"cargo fuzz run parse80"')).to_be(true)
+	app:click(lane .. ' >> role:button "Allow once"')
+	app:frames(10)
+	expect(app:state("calls")).to_contain("respond_child:k80:r80:once")
+	-- (And its Stop reaches the host: the press is not a dead button.)
+	expect(app:has(lane .. ' >> role:button "Stop the task\'s own thread"')).to_be(true)
+	app:click(lane .. ' >> role:button "Stop the task\'s own thread"')
+	app:frames(10)
+	expect(app:state("calls")).to_contain("stop:k80")
+	expect(app:error()).to_be(nil)
+end)

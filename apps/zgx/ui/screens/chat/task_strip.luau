@@ -114,14 +114,22 @@ export type Props = {
 	-- The chat shown (a lane's id, the session's): read as it draws, so a
 	-- composer that stays as the route moves follows the conversation.
 	chat: () -> string?,
+	-- A held thread's Stop or answer did not reach its chat (said as the
+	-- composer's own notice).
+	failed: ((key: string) -> ())?,
 }
 
 -- What a composer hands the deck: the tasks still owed (newest first, each
--- with its threads), and where a task's or a thread's click goes.
+-- with its threads), and where a task's or a thread's click goes. Stop and an
+-- answer are the strip's own (it is the surface that draws what needs them),
+-- so every composer that binds it gets them: the chat page's, a side chat's,
+-- a split pane's, a template's.
 export type Bound = {
 	work: State<{ dock.Work }>,
 	on_open_work: (id: string) -> (),
 	on_open_thread: (chat: string, title: string) -> (),
+	on_stop_thread: (chat: string) -> (),
+	on_answer_thread: (chat: string, answer: string) -> (),
 }
 
 -- The conversation's tasks as the deck's rows. Called from the composer's
@@ -230,6 +238,27 @@ function M.bind(props: Props): Bound
 			local c = TasksStore.conversation_of(props.chat())
 			if c then
 				open_thread(c, chat, title)
+			end
+		end,
+		-- (A live thread's Stop, and the card that answers what it asks: the
+		-- strip draws the thread, so the strip answers for it -- issue #424's
+		-- review, where only one of the four composers that bind this was
+		-- wired and the others drew a Stop that reached nothing.)
+		on_stop_thread = function(chat: string)
+			lanes.stop_child(chat, function()
+				if props.failed then
+					props.failed("chat.delegates.stop_failed")
+				end
+			end)
+		end,
+		on_answer_thread = function(chat: string, answer: string)
+			local c = TasksStore.conversation_of(props.chat()) or props.chat()
+			if c then
+				lanes.answer_task(c, lanes.child_ref(chat), answer, function()
+					if props.failed then
+						props.failed("chat.delegates.failed")
+					end
+				end)
 			end
 		end,
 	}
