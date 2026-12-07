@@ -838,6 +838,7 @@ mod tests {
             bot_id: "ada".into(),
             parent_chat_id: "ada-chat".into(),
             parent_turn_id: "turn-1".into(),
+            spawn_turn_id: None,
             chip_chat_id: None,
             chip_turn_id: None,
             child_chat_id: "child".into(),

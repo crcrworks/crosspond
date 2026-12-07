@@ -1067,6 +1067,14 @@ pub(crate) fn current_turn(
     if let Some(answered) = sessions.and_then(|sessions| sessions.answered_message(chat)) {
         return answered;
     }
+    latest_user_turn(doc_host, chat).unwrap_or_else(|| "start".to_owned())
+}
+
+/// The newest user entry of `chat`'s transcript (issue #418): the message under
+/// which a spawn really happened, which a joined run is not answering.
+/// `current_turn` is the turn a cohort counts against; this is where the
+/// transcript found the work being handed out.
+pub(crate) fn latest_user_turn(doc_host: &DocHost, chat: &str) -> Option<String> {
     doc_host
         .open(chat)
         .ok()
@@ -1078,7 +1086,6 @@ pub(crate) fn current_turn(
                 .find(|e| e.role == MessageRole::User)
                 .map(|e| e.id.clone())
         })
-        .unwrap_or_else(|| "start".to_owned())
 }
 
 #[cfg(test)]

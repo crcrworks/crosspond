@@ -553,6 +553,69 @@ do
 			store.messages:push { id = "x3", role = "assistant", text = "One more thing: the audit is the long pole here.", model = "Opus", answers = "x1" }
 		end,
 	}
+	-- A run that was steered (issue #418): the person's steer `x4` joined the
+	-- run `x1` opened, which goes on answering `x1` — so `x5` carries the same
+	-- `answers` as `x2` and would have had its chips under `x2`. A thread
+	-- spawned while the steer ran is keyed to the steer (`spawn_turn`), and its
+	-- chip therefore stands on `x5`, the reply that handed the work out.
+	ui.command {
+		id = "thread_chips_steered",
+		title = "A steer joined the run and the bot handed work out there",
+		run = function()
+			local at = os.time()
+			store.messages:push { id = "x4", role = "user", text = "Also check the release notes", at = "9:04 AM", copy = "Also check the release notes", ms = 1700000200000 }
+			store.messages:push { id = "x5", role = "assistant", text = "Checking them now — the audit's still out.", model = "Opus", answers = "x1" }
+			local bot_threads = require("@account/bot_threads")
+			-- (What the chat already holds stands: the steer adds its own.)
+			local list = table.clone(bot_threads.of("s2"))
+			table.insert(list, {
+				id = "bts1",
+				bot = "ada",
+				chat = "k30",
+				parent = "s2",
+				turn = "x1",
+				spawn_turn = "x4",
+				title = "Check the release notes",
+				brief = "Read the release notes and report what is wrong.",
+				device = "mac",
+				status = "running",
+				created = at - 60,
+				updated = at - 30,
+				settled = 0,
+			})
+			bot_threads.seed("s2", list)
+		end,
+	}
+	-- A row resolved at read time (issue #418): it kept the run's start as its
+	-- turn (so `x2` alone would answer it) and the steer it was really handed
+	-- out under as its `spawn_turn`. Its chip must stand on `x5`, once.
+	ui.command {
+		id = "thread_chips_steered_legacy",
+		title = "A resolved legacy row: the run's start and the steer it sat under",
+		run = function()
+			local at = os.time()
+			store.messages:push { id = "x4", role = "user", text = "Also check the release notes", at = "9:04 AM", copy = "Also check the release notes", ms = 1700000200000 }
+			store.messages:push { id = "x5", role = "assistant", text = "Checking them now — the audit's still out.", model = "Opus", answers = "x1" }
+			local bot_threads = require("@account/bot_threads")
+			local list = table.clone(bot_threads.of("s2"))
+			table.insert(list, {
+				id = "bts2",
+				bot = "ada",
+				chat = "k31",
+				parent = "s2",
+				turn = "x1",
+				spawn_turn = "x4",
+				title = "Check the release notes twice",
+				brief = "Read the release notes twice and report what is wrong.",
+				device = "mac",
+				status = "running",
+				created = at - 60,
+				updated = at - 30,
+				settled = 0,
+			})
+			bot_threads.seed("s2", list)
+		end,
+	}
 	-- A thread a turn began without the person's words: s2 was woken with
 	-- what its children came back with (`delegated_woke` pushes that wake as
 	-- `wake1`, and its reply `wake2` as the turn's answer), and started one

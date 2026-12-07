@@ -60,6 +60,11 @@ pub struct BotThreadSummary {
     /// The turn of that conversation that started it.
     #[serde(default)]
     pub parent_turn_id: String,
+    /// The newest message of that conversation when it was started, when a
+    /// message joined the run between its start and the spawn (issue #418):
+    /// where the transcript draws the chip.
+    #[serde(default)]
+    pub spawn_turn_id: Option<String>,
     /// The child chat — the thread itself.
     pub child_chat_id: String,
     pub device_id: String,

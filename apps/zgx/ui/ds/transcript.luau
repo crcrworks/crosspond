@@ -3130,7 +3130,52 @@ local function Transcript(props: Props): Node
 		-- reply went is a chip too, and a settled one keeps its own.
 		local threads_of = props.threads_of
 		local open_thread = props.on_open_thread
-		local spawned = if m.role == "assistant" and m.answers ~= nil and m.answers ~= "" then m.answers else nil
+		-- (The messages this reply hands work out under: the prompt that opened
+		-- its run (`answers`), and every message that joined the run after its
+		-- previous reply — a steer, a wake's row, a queued promotion — each of
+		-- which the run goes on answering under the same `answers` (issue
+		-- #418). A thread is keyed to the message it was spawned under, so its
+		-- chip stands on the reply that handed the work out, never on the
+		-- run's first reply. Read as the chips draw, from the row's own state,
+		-- so a reply whose `answers` landed after its row was built still
+		-- shows them (issue #400's class).)
+		local function handed(): { string }
+			local out: { string } = {}
+			if m.role ~= "assistant" then
+				return out
+			end
+			local at = index:get()
+			local run = state:get().answers
+			-- (The run's previous reply: what lies between the two joined the
+			-- run after its turn had started.)
+			local prev = 0
+			for i = at - 1, 1, -1 do
+				local other = messages:at(i)
+				if other == nil then
+					break
+				end
+				if other.role == "assistant" and other.answers == run then
+					prev = i
+					break
+				end
+			end
+			for i = prev + 1, at - 1 do
+				local other = messages:at(i)
+				if other ~= nil
+					and other.id ~= run
+					and other.role ~= "assistant"
+					and other.role ~= "switch"
+					and other.role ~= "notice"
+					and other.role ~= "automation"
+				then
+					table.insert(out, other.id)
+				end
+			end
+			if prev == 0 and run ~= nil and run ~= "" then
+				table.insert(out, run)
+			end
+			return out
+		end
 		local chips: Node? = nil
 		-- (The machinery's Reply stands clear of its own action where it has
 		-- one: a finished thread's Open thread, as a chip's does.)
@@ -3139,29 +3184,23 @@ local function Transcript(props: Props): Node
 			local at = Backstage.thread_of(m)
 			opens_thread = at ~= nil
 		end
-		if spawned ~= nil and threads_of ~= nil and open_thread ~= nil then
-			-- (One row of the turn carries them: its first reply, which a reply
-			-- written later in the same turn never moves.)
-			local first = true
-			for i = index:get() - 1, 1, -1 do
-				local other = messages:at(i)
-				if other == nil then
-					break
-				end
-				if other.role == "assistant" and other.answers == spawned then
-					first = false
-					break
-				end
-			end
-			if first then
-				local turn: string = spawned
-				chips = ThreadChip.ThreadChips {
-					threads = function()
-						return threads_of(turn)
-					end,
-					open = open_thread,
-				}
-			end
+		if m.role == "assistant" and threads_of ~= nil and open_thread ~= nil then
+			chips = ThreadChip.ThreadChips {
+				threads = function()
+					local seen: { [string]: boolean } = {}
+					local out = {}
+					for _, turn in handed() do
+						for _, t in threads_of(turn) do
+							if not seen[t.id] then
+								seen[t.id] = true
+								table.insert(out, t)
+							end
+						end
+					end
+					return out
+				end,
+				open = open_thread,
+			}
 		end
 		-- (Each row is answerable with the same Reply in its lane: a bot's
 		-- card, the machinery's own rows, the seam a chat moved agents at.

@@ -56,6 +56,10 @@ pub(crate) fn spawn_thread(
         ResolvedThreadLimits::resolve(&bot.thread_limits, &doc_host.thread_limit_settings());
     let parent_turn_id =
         crate::delegation::current_turn(doc_host, Some(sessions), parent_chat_id);
+    // Where the transcript draws the chip (issue #418): the newest user entry,
+    // which a joined run is not answering.
+    let spawn_turn_id = crate::delegation::latest_user_turn(doc_host, parent_chat_id)
+        .filter(|turn| *turn != parent_turn_id);
     admit_thread(&threads, &bot, &parent_turn_id, &limits)?;
     let title = title
         .map(str::trim)
@@ -103,6 +107,7 @@ pub(crate) fn spawn_thread(
         bot_id: bot.id.clone(),
         parent_chat_id: parent_chat_id.to_string(),
         parent_turn_id,
+        spawn_turn_id,
         chip_chat_id: None,
         chip_turn_id: None,
         child_chat_id,

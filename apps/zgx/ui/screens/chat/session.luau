@@ -433,12 +433,21 @@ local function Session(id: Id?): Node
 						-- message here; the row's own `chip_chat`/`chip_turn` says
 						-- where its chip stands instead (issue #352) — the turn
 						-- that started the task and handed the stage out.
+						--
+						-- A message that joined a live run (a steer, a wake, a queued
+						-- promotion) is a newer user entry the run does not answer, so
+						-- the spawn records it too (`spawn_turn`, issue #418): the
+						-- chip stands on the reply answering either id, which is the
+						-- reply that handed the work out.
 						threads_of = function(turn: string): { BotThreads.Thread }
 							local s = which()
 							local out: { BotThreads.Thread } = {}
 							if s then
 								for _, t in BotThreads.of(s) do
-									local here = t.turn == turn
+									-- (The message the spawn sat under wins over
+									-- the run's own: a thread that joined a run
+									-- hands out under the steer, not its start.)
+									local here = (t.spawn_turn or t.turn) == turn
 									local anchored = t.chip_turn ~= nil
 										and t.chip_turn == turn
 										and (t.chip_chat == nil or t.chip_chat == s)

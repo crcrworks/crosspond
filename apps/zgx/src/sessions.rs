@@ -1342,6 +1342,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                             "turn",
                             Value::from(t["parentTurnId"].as_str().unwrap_or_default()),
                         ),
+                        // Where the spawn really sat, when a message joined the
+                        // run between its start and the spawn (issue #418).
+                        ("spawn_turn", opt("spawnTurnId")),
                         // Where its chip stands, when that is not the turn
                         // above (issue #352): a run's reviewer is parented to
                         // the chat that did the work, and its chip belongs to
