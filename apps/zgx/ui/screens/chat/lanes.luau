@@ -36,6 +36,7 @@ local locale = require("@ds/locale")
 local SessionLanes = require("@ds/session_lanes")
 local sessions = require("@account/sessions")
 local BotThreads = require("@account/bot_threads")
+local Tasks = require("@account/tasks")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
 
@@ -143,6 +144,11 @@ local CHILD = "chat:"
 -- work (issue #374). Those the person started aren't, at any level. A child
 -- chat's says what it runs on and, when that's another device than the chat's
 -- own, where; what it asks the person, answered on its row; and can be stopped.
+-- A thread a task of the conversation holds is not listed here (issue #424):
+-- the Tasks tab draws it under its task (`screens/chat/task_strip`), and the
+-- deck would otherwise show the same thread twice and count it twice. Only a
+-- thread no task holds is a loose one, as the bot's pane keeps the two apart
+-- (`screens/panel/bot_info`).
 -- A child whose row has no status yet (a bot's thread the supervisor has not
 -- sent the brief of, or whose device stopped reporting) counts as running
 -- while the thread itself is open (`BotThreads.is_open`): the row lags the
@@ -193,6 +199,20 @@ function M.tasks(session: string?): { any }
 	end
 	-- (Oldest first, as subagents are spawned; at work, running; else how
 	-- it ended, a chat at rest done.)
+	-- (The child chats the conversation's tasks hold, read at the same stamp
+	-- the Tasks tab reads them at: what is a task's is drawn under it there and
+	-- never a row of its own here -- a settled task's threads leave the deck
+	-- with it, as they leave the pane's Running card, `screens/panel/bot_info`.)
+	local held: { [string]: boolean } = {}
+	local conversation = Tasks.conversation_of(session)
+	if conversation then
+		Tasks.follow(conversation, Tasks.stamp(conversation))
+		for _, t in Tasks.of(conversation) do
+			for _, row in t.threads do
+				held[row.chat] = true
+			end
+		end
+	end
 	-- (Every level below the chat, not only its own children: a workflow's
 	-- review thread is made under the implement thread that did the work
 	-- (issue #374), and a thread nobody lists is work that looks absent.)
@@ -211,7 +231,7 @@ function M.tasks(session: string?): { any }
 		end
 	end
 	for _, c in children do
-		if c.child_kind ~= nil then
+		if c.child_kind ~= nil and not held[c.id] then
 			local task: any = {
 				id = CHILD .. c.id,
 				kind = "agent",

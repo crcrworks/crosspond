@@ -822,6 +822,61 @@ do
 			sessions.now:set(now)
 		end,
 	}
+	-- s2 with one thread a task holds and one no task does (issue #424): the
+	-- task's thread is a row under its task in the Tasks tab, so the threads'
+	-- tray lists the loose one alone, and its count is that one.
+	ui.command {
+		id = "task_and_loose_threads",
+		title = "s2 has a task's thread and a thread no task holds",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
+			}
+			now.children = children
+			sessions.now:set(now)
+			tasks.seed("s2", {
+				{
+					id = "tk20",
+					bot = "ada",
+					chat = "s2",
+					title = "Ship the invoice import",
+					status = "inProgress",
+					open = true,
+					criteria = {},
+					threads = { { id = "k20", chat = "k20", added = at - 900 } },
+					created = at - 900,
+					updated = at - 30,
+					closed = 0,
+				},
+			})
+		end,
+	}
+	-- The same conversation, its task closed (issue #424): what it no longer
+	-- holds is the conversation's own work again, so both threads are the
+	-- threads' tray's rows.
+	ui.command {
+		id = "task_and_loose_threads_closed",
+		title = "s2's task is done, its threads left to the threads' tray",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local list = {}
+			for _, t in tasks.of("s2") do
+				local row = table.clone(t)
+				row.status = "done"
+				row.open = false
+				row.updated = at
+				row.closed = at
+				table.insert(list, row)
+			end
+			tasks.seed("s2", list)
+		end,
+	}
 	-- A collaboration thread (issue #159, ADR 0036) under s2: a chat two bots
 	-- and the person speak in, so its tray row says what it is — apart from
 	-- the chats s2 started for one agent.
