@@ -32,6 +32,7 @@ echo "$@" >> {log}
 case "$1 $2" in
   "machine create") echo created ;;
   "machine start") echo started ;;
+  "machine mount") echo mounted ;;
   "machine ls") cat {state} ;;
   "machine stop") echo stopped ;;
   "machine delete") echo deleted ;;
@@ -324,6 +325,55 @@ async fn a_screenshot_reads_the_display_through_a_ticket() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("expired"), "{err}");
+}
+
+#[tokio::test]
+async fn a_folder_named_before_the_first_start_is_mounted_on_it() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let folder = tempfile::tempdir().unwrap();
+    let shared = std::fs::canonicalize(folder.path()).unwrap();
+    supervisor
+        .share_worktree("task-a", &shared.display().to_string())
+        .await
+        .unwrap();
+    let machine = supervisor.ensure("task-a", true).await.unwrap();
+    assert_eq!(
+        machine.worktree.as_deref(),
+        Some(shared.display().to_string().as_str())
+    );
+    assert!(
+        fake.calls()
+            .contains(&format!("{}:/workspace", shared.display())),
+        "the folder was not mounted: {}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
+async fn a_folder_named_for_a_running_machine_is_mounted_live() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let shared = std::fs::canonicalize(folder.path()).unwrap();
+    supervisor
+        .share_worktree("task-a", &shared.display().to_string())
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine mount add --name crosspond-task-a"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(&format!("{}:/workspace", shared.display())),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("machine stop"),
+        "it restarted the machine: {calls}"
+    );
 }
 
 #[tokio::test]

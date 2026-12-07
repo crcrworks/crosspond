@@ -157,6 +157,10 @@ pub struct Supervisor {
     /// Taken under `machines` while a machine is being started, so two calls
     /// for one owner do not boot two.
     starting: Mutex<()>,
+    /// Folders a caller named for an owner that has no machine yet (the engine
+    /// calls `share_worktree` before `ensure`), so the first start mounts it.
+    /// A folder named for a *running* machine is mounted live instead.
+    pending_worktrees: Mutex<HashMap<String, String>>,
     /// Short-lived display tickets (issue #412: the display is unauthenticated,
     /// so a ticket stands in for Crosspond's authentication).
     tickets: Mutex<HashMap<String, Ticket>>,
@@ -198,6 +202,7 @@ impl Supervisor {
             engine_id: engine_id.to_owned(),
             helper_dir: data_dir.join("desktop").join("helper"),
             machines: Mutex::new(HashMap::new()),
+            pending_worktrees: Mutex::new(HashMap::new()),
             starting: Mutex::new(()),
             tickets: Mutex::new(HashMap::new()),
             clock: Clock::default(),
@@ -226,10 +231,55 @@ impl Supervisor {
         env!("CARGO_PKG_VERSION")
     }
 
-    /// The helper's file on this disk, installed from the engine's own
-    /// distribution (`scripts/desktop/install-helper.sh`, or the app bundle).
+    /// The helper's file on this disk: what a machine mounts. Written by
+    /// [`Self::prepare_helper`] from the copy this build ships
+    /// ([`Self::shipped_helper`]).
     pub fn helper_path(&self) -> PathBuf {
         self.helper_dir.join(HELPER_BINARY)
+    }
+
+    /// The helper shipped beside this executable, when the distribution has
+    /// one: `zeron-atspi-helper` next to the engine (or, in a bundled app, in
+    /// its `Resources`).
+    ///
+    /// The engine does not link the helper (it is a guest binary for another
+    /// OS and architecture), so this file is how an install carries it. A
+    /// development build finds the one `scripts/desktop/build-helper.sh`
+    /// produces, by walking up to the checkout's `crates/desktop/helper/dist`.
+    pub fn shipped_helper() -> Option<PathBuf> {
+        let name = HELPER_BINARY;
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            candidates.push(dir.join(name));
+            // macOS: `Contents/MacOS/<exe>` and `Contents/Resources`.
+            candidates.push(dir.join("Resources").join(name));
+            candidates.push(dir.join("..").join("Resources").join(name));
+            // A checkout's build directory: walk up looking for the script's
+            // output.
+            let mut up = Some(dir);
+            for _ in 0..6 {
+                let Some(dir) = up else { break };
+                candidates.push(dir.join("crates/desktop/helper/dist").join(name));
+                up = dir.parent();
+            }
+        }
+        if let Ok(dir) = std::env::var("ZERON_DESKTOP_HELPER") {
+            candidates.insert(0, PathBuf::from(dir));
+        }
+        candidates.into_iter().find(|path| path.is_file())
+    }
+
+    /// The helper this engine will mount, installing it from `shipped` when it
+    /// is not there yet. `None` when the distribution has no helper at all, so
+    /// a caller can say what to build instead of guessing.
+    pub fn install_shipped_helper(&self, shipped: Option<&Path>) -> Result<bool> {
+        let Some(shipped) = shipped else {
+            return Ok(false);
+        };
+        self.prepare_helper(shipped)?;
+        Ok(true)
     }
 
     /// Make the helper directory the machine mounts: the binary, the start
@@ -321,13 +371,19 @@ impl Supervisor {
         let mut spec = LaunchSpec::new(owner, &settings, &self.helper_dir, &self.engine_id);
         spec.vnc_port = slot;
         // Only a folder a caller explicitly named: the machine has no other
-        // view of this host.
-        let worktree = self
+        // view of this host. It may have been recorded on an earlier row (a
+        // restart) or named before the first start (`share_worktree` then
+        // `ensure`), so both are read.
+        let worktree = match self
             .machines
             .lock()
             .await
             .get(owner)
-            .and_then(|machine| machine.worktree.clone());
+            .and_then(|machine| machine.worktree.clone())
+        {
+            Some(worktree) => Some(worktree),
+            None => self.pending_worktrees.lock().await.get(owner).cloned(),
+        };
         if let Some(worktree) = worktree.as_deref() {
             spec.share(worktree, "/workspace");
         }
@@ -484,12 +540,17 @@ impl Supervisor {
             .collect();
         for offset in 0..64u16 {
             let port = settings.vnc_base_port.saturating_add(offset);
-            if !taken.contains(&port) {
-                return Ok(port);
+            // Ours, and nobody else's: smolvm binds the port only when it
+            // starts the machine, and a machine that found someone else there
+            // starts without a display. Asking here is the difference between
+            // "the port is free in this engine" and "the port is free".
+            if taken.contains(&port) || port_in_use(port) {
+                continue;
             }
+            return Ok(port);
         }
         Err(DesktopError::refused(
-            "every display port in this range is taken: stop a GUI machine first",
+            "every display port in this range is taken: stop a GUI machine first, or change `vncBasePort`",
         ))
     }
 
@@ -784,18 +845,51 @@ impl Supervisor {
     /// Share an explicit folder with a machine: the one thing of the person's
     /// that is allowed inside, and only when a caller names it.
     ///
-    /// It is stored on the machine's row so a viewer (and a later stop) knows
-    /// what was shared, and the next start mounts it with `-v ...:rw`. Nothing
-    /// else of the host — no home, no keys, no credentials — is ever mounted.
+    /// Named before the machine exists (the engine resolves the folder from the
+    /// call, then starts), it is kept until the start mounts it with
+    /// `-v ...:rw`. Named for a machine already running, it is mounted now
+    /// (`smolvm machine mount add`), so the answer is true of the machine the
+    /// caller is looking at rather than only of its next start. Nothing else of
+    /// the host — no home, no keys, no credentials — is ever mounted.
     pub async fn share_worktree(&self, owner: &str, path: &str) -> Result<()> {
         let canonical = std::fs::canonicalize(path).map_err(|err| {
             DesktopError::refused(format!(
                 "`{path}` is not a folder this engine can see: {err}"
             ))
         })?;
-        let mut machines = self.machines.lock().await;
-        if let Some(machine) = machines.get_mut(owner) {
-            machine.worktree = Some(canonical.display().to_string());
+        let canonical = canonical.display().to_string();
+        let running = {
+            let mut machines = self.machines.lock().await;
+            match machines.get_mut(owner) {
+                Some(machine) if machine.state == State::Ready => Some(machine.machine.clone()),
+                Some(machine) => {
+                    machine.worktree = Some(canonical.clone());
+                    None
+                }
+                None => None,
+            }
+        };
+        self.pending_worktrees
+            .lock()
+            .await
+            .insert(owner.to_owned(), canonical.clone());
+        let Some(machine) = running else {
+            return Ok(());
+        };
+        // A live mount lasts until the machine stops; `start` mounts it again
+        // from the recorded folder, so a restart does not lose it.
+        self.run_smolvm(&[
+            "machine",
+            "mount",
+            "add",
+            "--name",
+            &machine,
+            "--volume",
+            &format!("{canonical}:/workspace"),
+        ])
+        .await?;
+        if let Some(machine) = self.machines.lock().await.get_mut(owner) {
+            machine.worktree = Some(canonical);
         }
         Ok(())
     }
@@ -996,6 +1090,11 @@ impl Supervisor {
     }
 }
 
+/// Whether anything listens on `port` on loopback right now.
+fn port_in_use(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
+}
+
 /// A failed smolvm command's own words, or its status when it said nothing.
 fn said(stderr: &[u8], status: &std::process::ExitStatus, what: &str) -> String {
     let said = String::from_utf8_lossy(stderr);
@@ -1015,4 +1114,23 @@ pub fn base_image() -> &'static str {
 /// The data dir's helper folder, for a caller installing one by hand.
 pub fn helper_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("desktop").join("helper")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_someone_else_holds_is_not_offered() {
+        // A listener on the base port stands in for any other program: the
+        // machine started there would come up with no display, which is what a
+        // first end-to-end run actually hit.
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(port_in_use(port), "{port} should read as taken");
+        let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let free_port = free.local_addr().unwrap().port();
+        drop(free);
+        assert!(!port_in_use(free_port));
+    }
 }

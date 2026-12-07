@@ -51,7 +51,16 @@ virtiofs mount (`-v <dir>:/run/crosspond:ro`); the image holds the OS floor
 rebuilding and redistributing the image on every engine update. The cost is a
 version skew the engine must police, so the first `start` reads the helper's
 `VERSION` from the mount and **stops the machine** rather than use a build that
-is not this engine's.
+is not this engine's. The engine installs the mount's contents from **the copy
+beside its own executable** at boot: the helper is a guest binary for another
+OS and architecture, so it is never linked in, and a person must not have to
+copy it by hand for the first `start` to work.
+
+**A caller names an owner; it does not grant one.** An agent runs as the chat
+its MCP server names, and that chat reaches its own task's machine (or its own)
+and nothing else: a name for another owner is refused in words. The app and
+another of the person's devices are the person acting, as with every other tool,
+and may name any machine.
 
 **The display is the host's.** `SMOLVM_DISPLAY` adds a virtio-gpu scanout and
 `SMOLVM_VNC=127.0.0.1:<port>` serves RFB **from the host**; the guest runs no

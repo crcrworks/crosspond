@@ -55,12 +55,37 @@ impl EngineRpc {
     /// The machine a call is about: the named owner, else the task (or thread)
     /// the calling chat belongs to. A thread that is part of a task uses the
     /// task's machine — that is what makes a login survive review.
+    ///
+    /// **Naming an owner does not grant it.** An agent runs as the chat its MCP
+    /// server names (`Caller::Agent { chat }`), and that chat may only reach the
+    /// machine it would have reached on its own: its own task, or itself. So the
+    /// owner is resolved for the caller first and a name is checked against it,
+    /// which is what makes "one machine per task" also mean "and not someone
+    /// else's". The app and another of the person's devices are the person
+    /// acting — they may name any owner, as they may for every other tool.
     pub(crate) fn desktop_owner(
         &self,
         named: Option<&str>,
         chat_id: Option<&str>,
     ) -> Result<(String, bool), RpcError> {
-        if let Some(owner) = named.map(str::trim).filter(|owner| !owner.is_empty()) {
+        let named = named.map(str::trim).filter(|owner| !owner.is_empty());
+        let chat = match (chat_id, super::bot_threads::calling_chat()) {
+            // The agent's own chat wins over anything the request carried: the
+            // server's environment names it, so a call cannot claim a chat.
+            (_, Some(calling)) => Some(calling),
+            (carried, None) => carried.map(str::to_owned),
+        };
+        let own = chat.as_deref().and_then(|chat| self.owner_of_chat(chat));
+        if let Some(owner) = named {
+            let agent = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. });
+            if let Some((mine, _)) = own.as_ref()
+                && agent
+                && mine != owner
+            {
+                return Err(RpcError::Failed(format!(
+                    "`{owner}` is not this chat's GUI machine: a chat reaches its own task's machine (or its own), never another's"
+                )));
+            }
             let is_task = self
                 .doc_host
                 .tasks()
@@ -68,16 +93,31 @@ impl EngineRpc {
                 .is_some();
             return Ok((owner.to_owned(), is_task));
         }
-        let Some(chat) = chat_id else {
-            return Err(RpcError::Failed(
+        match own {
+            Some((owner, is_task)) => Ok((owner, is_task)),
+            None => Err(RpcError::Failed(
                 "a GUI machine belongs to a task or a thread: name `owner`, or call from a chat"
                     .to_owned(),
-            ));
-        };
-        if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.of_chat(chat)) {
-            return Ok((task.task_id, true));
+            )),
         }
-        Ok((chat.to_owned(), false))
+    }
+
+    /// Which machine a chat reaches on its own: its task's (a thread of one, or
+    /// the task's own conversation), else itself.
+    fn owner_of_chat(&self, chat: &str) -> Option<(String, bool)> {
+        if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.of_chat(chat)) {
+            return Some((task.task_id, true));
+        }
+        // A task's conversation that holds no thread row yet still reaches its
+        // task — the bot's own conversation starts the work.
+        if let Some(task) = self
+            .doc_host
+            .tasks()
+            .and_then(|tasks| tasks.of_parent(chat, false).into_iter().next())
+        {
+            return Some((task.task_id, true));
+        }
+        Some((chat.to_owned(), false))
     }
 
     pub(crate) async fn desktop_rpc(

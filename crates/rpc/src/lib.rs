@@ -1651,6 +1651,15 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::RECORD_WORKFLOW_CHILD_OUTCOME
             | methods::JOIN_WORKFLOW_FAN_OUT
             | methods::ABANDON_WORKFLOW_FAN_OUT
+            // A task's GUI machine (issue #412): the desktop an agent starts and
+            // drives for what a shell cannot reach. The engine resolves the
+            // owner from the calling chat and refuses a machine that is not
+            // that chat's, so a name in the call grants nothing; the display
+            // itself stays closed behind a ticket only this engine mints.
+            | methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the

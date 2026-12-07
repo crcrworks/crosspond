@@ -1041,18 +1041,27 @@ impl EngineCore {
 
     /// Install the operation helper, reap orphans from a previous engine, and
     /// keep the reaper going (issue #412). Called once, at boot.
-    pub fn start_desktops(self: &Arc<Self>, data_dir: PathBuf) {
+    pub fn start_desktops(self: &Arc<Self>, _data_dir: PathBuf) {
         let desktops = self.desktops.clone();
         let tasks = self.doc_host.tasks();
         let workspace = self.workspace.clone();
         tokio::spawn(async move {
-            let helper = zeron_desktop::supervisor::helper_dir(&data_dir)
-                .join("zeron-atspi-helper");
-            // The distribution ships the helper; the engine's own build is
-            // what a machine's version must match.
-            desktops
-                .boot(helper.is_file().then_some(helper.as_path()))
-                .await;
+            // The helper is part of this build's distribution: install it from
+            // beside the executable (or the checkout's `dist/`), so a clean
+            // install can start a machine without a manual copy. Reinstalling
+            // per boot is what keeps a machine's helper the engine's own
+            // version; `prepare_helper` copies only when the build differs.
+            let shipped = zeron_desktop::supervisor::Supervisor::shipped_helper();
+            if let Err(err) = desktops.install_shipped_helper(shipped.as_deref()) {
+                tracing::info!(error = %err, "desktop: the operation helper is not installed");
+            } else if shipped.is_none() {
+                tracing::info!(
+                    "desktop: no operation helper in this build; \"desktop\" says what to build"
+                );
+            }
+            // Then reclaim what a previous engine left behind, and keep the
+            // reaper going.
+            desktops.boot(None).await;
             loop {
                 tokio::time::sleep(crate::rpc::desktop::REAP_EVERY).await;
                 let open = |owner: &str, is_task: bool| -> bool {

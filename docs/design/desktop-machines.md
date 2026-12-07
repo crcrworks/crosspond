@@ -70,6 +70,14 @@ that says what is missing, and it says which script builds it.
   stopped.
 - **Version**: the helper's `VERSION` is read from the mount on the first
   `start`; a machine running another build is **stopped**, not used.
+- **Where the helper comes from**: the engine installs it at boot from beside
+  its own executable (or `Contents/Resources` in a bundle; `ZERON_DESKTOP_HELPER`
+  overrides; a development build finds `crates/desktop/helper/dist`). Nothing is
+  copied by hand, so a clean install can start a machine on the first call. A
+  build with no helper says so and names `scripts/desktop/build-helper.sh`.
+- **The only folder inside**: a `worktree` a caller names is mounted at
+  `/workspace` read-write — on the first start if it was named before one, and
+  live (`smolvm machine mount add`) if the machine was already running.
 
 ## Measurements (this Mac, M1 Max, macOS 27.2, smolvm 1.40.4)
 
