@@ -16,12 +16,14 @@ Stages: `implement` → `review` → `fix` (loop) → `merge-proposal` → `done
 
 This procedure is one of the workflows you can walk, not the only one: the
 engine holds templates as data, so a method is a file. `workflow_templates`
-lists what you offer — the bundled `development` plus every
-`<your home>/workflows/<id>.yaml` you (or your person) wrote — with its stages,
-edges and contracts, and names any file that did not load and why. Pick the one
-that fits the task before you start it, and read its procedure with
-`workflow_skill`; a template you write is the same data the bundled one is, so
-no release is needed to run a new method.
+lists what you offer — your home's `workflows/development.yaml`, plus every
+other `<your home>/workflows/<id>.yaml` you (or your person) wrote — with its
+stages, edges and contracts, and names any file that did not load and why. Pick
+the one that fits the task before you start it, and read its procedure with
+`workflow_skill`; the engine ships `development` only to seed it into your home
+(and to answer for it if that file is missing or broken, which `bundled` says),
+so a method — the default included — is a file, and no release is needed to
+change one.
 
 Two stages are **judged**: `review` and `merge-proposal`. Their move needs a
 verdict from a context that did not do the work — the reviewer subbot's thread
@@ -187,7 +189,7 @@ the project has no worktree to work in.
 2. `workflow_state` with `action: "start"`, the task's acceptance criteria (one
    item per line, as the person stated them) and, optionally, a `task` name. The
    engine writes the run at `implement` and **freezes** the criteria — and, on
-   the bundled `development`, **files the issue** the work is done against (see
+   seeded `development`, **files the issue** the work is done against (see
    §2, *The engine files the issue*). If the person already has an issue, put
    its number in the criteria or the start `note` (`#292`,
    `crcrworks/crosspond#292`, or the full URL) and the engine adopts that issue
@@ -252,7 +254,7 @@ Recording it is the handover: the engine moves the run to `review` on the
 stage reads the artifact, and so does the judge.
 
 **The engine files the issue.** `implement` is the run's entry stage, and the
-bundled `development` declares `publish-issue` there, so the engine files the
+`development` declares `publish-issue` there, so the engine files the
 task as an issue **when the run starts** — from the frozen criteria, before you
 do any work — and records its URL on the run. You do not run `gh issue create`,
 and you do not file a second issue for the same task: two issues for one run is
@@ -556,7 +558,7 @@ it was given, and the word that ended it.
   question to the person: their own verdict answers it, supersedes it, and is
   what the next move is made on.
 - The move into the terminal stage is the reviewer's verdict on an `auto`
-  template (the default, and the bundled `development`): its `advance` on the
+  template (the default, and the `development` you have at home): its `advance` on the
   last judged stage finishes the run. When the template is `mergeMode: confirm`
   the move is the person's word instead: the refusal names the stage it wants a
   person verdict for, and only the person's `advance` allows the move — their

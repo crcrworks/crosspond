@@ -272,6 +272,11 @@ pub struct TemplateEntry {
     /// The checksum of the engine copy a seeded template was written from, when
     /// the file carries the seed marker (issue #420). `None` for the engine's
     /// own entry and for a file the person or a bot wrote by hand.
+    ///
+    /// It says where the seed came from, not what the file says now: an edit is
+    /// the person's and leaves the marker alone (`staleSeeded` is about the
+    /// engine's own copy having moved, which is the only drift a reader cannot
+    /// see by opening the file).
     pub seeded_from: Option<String>,
 }
 
@@ -516,7 +521,10 @@ impl TemplateLibrary {
                     object.insert("bundled".into(), entry.bundled.into());
                     // A seeded copy records the engine checksum it came from: a
                     // later release whose own copy has moved is reported rather
-                    // than silently differing (issue #420, ADR 0072).
+                    // than silently differing (issue #420, ADR 0072). An edit by
+                    // the person or the bot is not drift — it is the file they
+                    // meant — so it leaves this false; what it reports is the
+                    // one difference a reader cannot see from the home.
                     object.insert("seededFrom".into(), entry.seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert(
                         "staleSeeded".into(),
@@ -3983,12 +3991,37 @@ mod tests {
         let entry = after.get("development").expect("the bot's edited copy");
         assert!(!entry.bundled);
         assert_eq!(entry.template.loop_limit("review-fix"), Some(5));
-        // The seeded file still records the engine it came from: an edit is the
-        // bot's, and the report is about the engine's own copy having moved.
+        // The seeded file still records the engine it came from, and the edit is
+        // not drift: `staleSeeded` reports the engine's own copy having moved,
+        // which is the one difference a reader cannot see from the home (ADR
+        // 0071 §4). An edit is exactly what a person would see by opening it.
         assert_eq!(entry.seeded_from.as_deref(), Some(development_checksum()));
         assert_eq!(
             after.view()["templates"][0]["staleSeeded"],
             serde_json::json!(false)
+        );
+        // An older seed that the person also edited is still stale: the engine's
+        // copy moved, and the edit does not hide that.
+        std::fs::write(
+            &yaml,
+            std::fs::read_to_string(&yaml)
+                .unwrap()
+                .replace(development_checksum(), "0ld"),
+        )
+        .unwrap();
+        let older = TemplateLibrary::for_bot_home(dir.path());
+        assert_eq!(
+            older
+                .get("development")
+                .unwrap()
+                .template
+                .loop_limit("review-fix"),
+            Some(5),
+            "the edited file is still what runs"
+        );
+        assert_eq!(
+            older.view()["templates"][0]["staleSeeded"],
+            serde_json::json!(true)
         );
     }
 

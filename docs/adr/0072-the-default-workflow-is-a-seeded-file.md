@@ -86,14 +86,25 @@ and what a seeded file does when a later release changes the engine's copy.
    coherent answer for the one method a bot cannot be left without — while the
    seed never puts the file back.
 
-4. **Drift is reported, never overwritten.** A seeded file records the checksum
-   of the engine copy it came from. `workflow_templates` adds `seededFrom` and
-   `staleSeeded` to every entry: `staleSeeded: true` says the engine's own copy
-   has moved since this home was seeded (or the bot edited the file). The
-   divergence is *accepted* — the person's copy is the truth, and a silent
-   overwrite would discard their edits — and taking the new copy is the
-   ordinary `workflow_templates` read plus a file edit. The engine never
-   rewrites the file and never declares a version to reject.
+4. **Drift in the engine's copy is reported, never overwritten.** A seeded
+   file records the checksum of the engine copy it came from. `workflow_templates`
+   adds `seededFrom` and `staleSeeded` to every entry: `seededFrom` is that
+   recorded checksum, and `staleSeeded: true` says the **engine's own copy has
+   moved** since this home was seeded.
+
+   An edit by the person or the bot is deliberately *not* reported as stale. It
+   is the file they meant, the engine never overwrites it, and its content is in
+   front of whoever opens the home — there is nothing a flag could add. What
+   `staleSeeded` reports is the one difference a reader cannot see by reading
+   the home: that the default this engine would seed today is not the default
+   this home was seeded from. A bot editing its file and a later release moving
+   the asset are therefore told apart: the first is invisible to the flag and
+   the second is named.
+
+   The divergence is *accepted* either way — the copy at home is the truth — and
+   taking the new one is the ordinary `workflow_templates` read plus a file
+   edit. The engine never rewrites the file and never declares a version to
+   reject.
 
 5. **The shipped pair's consistency is a test where the seed is written.** The
    drift test survives, aimed at the assets: `the_shipped_development_skill_names_every_stage_it_has`
