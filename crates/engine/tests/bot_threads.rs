@@ -2545,7 +2545,7 @@ async fn a_steer_into_a_working_thread_reports_the_words_after_it() {
 async fn a_person_typing_in_a_settled_thread_reopens_it() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
-    let chat_id = rig.bot("ada").await;
+    rig.bot("ada").await;
     let spawned = rig.spawn("ada", "the first look").await;
     let child = spawned["childChatId"].as_str().unwrap().to_string();
     rig.wait_for("the first result", |rig| {
@@ -2641,7 +2641,6 @@ async fn a_steer_into_a_settled_thread_starts_a_turn_and_comes_back() {
     assert_eq!(reopened.status, BotThreadStatus::Running, "{reopened:?}");
     assert!(reopened.settled_at.is_none());
     assert!(reopened.result_turn_id.is_none());
-    assert!(rig.ran_containing("after the settled steer") >= 1, "{:?}", rig.ran());
 
     rig.gates.open("third");
     rig.wait_for("the second result", |rig| {
@@ -2657,6 +2656,11 @@ async fn a_steer_into_a_settled_thread_starts_a_turn_and_comes_back() {
     assert!(
         result.contains("— after the settled steer"),
         "the steer's turn answered: {result}"
+    );
+    assert!(
+        rig.ran_containing("after the settled steer") >= 1,
+        "the steer's prompt reached the harness: {:?}",
+        rig.ran()
     );
     let done = rig
         .core

@@ -998,7 +998,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn the_children_message_carries_the_brief_and_the_build_rule() {
         // Issue #391: a subbot thread is handed the brief and the thread note, and
         // the note has to say that builds belong in this thread's folder — the
