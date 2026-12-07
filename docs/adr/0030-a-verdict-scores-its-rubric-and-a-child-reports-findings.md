@@ -70,7 +70,7 @@ score is refused by name rather than stored and read later as agreement.
 whole, so `verdicts[].scores` and `fanouts[].children[].outcome.status` /
 `.findings` appear in the read a bot already makes.
 
-**The skill says how a judge scores.** `crates/engine/skills/development.md`
+**The skill says how a judge scores.** `crates/engine/workflows/development.md`
 asks the judge for one `scores` row per criterion and tells the worker to read
 the rows back: a `loopBack` that names three failing criteria is three items for
 `fix`. The judging brief and the child brief state the same fields, so the

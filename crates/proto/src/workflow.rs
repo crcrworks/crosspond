@@ -396,9 +396,10 @@ pub struct WorkflowLoop {
 /// the stage set, each stage's contract, the counted edges, the entry and the
 /// terminal stage (issues #46, #145).
 ///
-/// The bundled `development` is built in code (`crates/engine/src/workflows.rs`)
-/// and a bot's own templates are parsed from `<home>/workflows/*.yaml`; both are
-/// this type, so `advance` validates one shape. A run freezes its copy at birth
+/// `development` is the engine's shipped `workflows/development.yaml` (seeded
+/// into a bot's home, issue #420) and a bot's own templates are parsed from
+/// `<home>/workflows/*.yaml`; both are this type, so `advance` validates one
+/// shape. A run freezes its copy at birth
 /// ([`WorkflowRun::template`]), which is why this is owned rather than
 /// `&'static`: editing the YAML afterwards does not change a run in flight.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

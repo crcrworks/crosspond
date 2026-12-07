@@ -1,7 +1,8 @@
 //! Workflows on the IPC: the thin machine layer under a skill-driven procedure
 //! (issue #46, ADR 0021).
 //!
-//! Behaviour is the bundled skill's (`crates/engine/skills/development.md`); the
+//! Behaviour is the procedure file's (`crates/engine/workflows/development.md`,
+//! seeded into a bot's home as `workflows/development.md` — issue #420); the
 //! engine keeps the position — the stage, the loop counts, and the acceptance
 //! criteria frozen at the start — in `workflows.json`, and the template declares
 //! its transitions as data. The engine takes those steps itself (issue #301):
@@ -2259,7 +2260,7 @@ impl EngineRpc {
 
     /// The templates the bot behind `chat` offers (issue #145): the bundled
     /// ones plus the YAML in its home. A caller with no chat, or a chat with no
-    /// bot (the app assembling a run by hand), gets the bundled ones.
+    /// bot (the app assembling a run by hand), gets the engine's own copy.
     fn template_library(&self, chat: Option<&str>) -> TemplateLibrary {
         let bot = chat.and_then(|chat| {
             self.workspace

@@ -18,7 +18,8 @@
 //! Two invariants are enforced here rather than by a caller:
 //!
 //! - **A task with a workflow freezes its criteria at creation.** The templates
-//!   it may name are the bot's own (`<home>/workflows/*.yaml`) plus the bundled
+//!   it may name are the bot's own (`<home>/workflows/*.yaml`) plus the seeded
+//!   `development` (or the engine's own copy of it, issue #420)
 //!   `development` ([`WorkflowTemplate`], ADR 0030); when one is named the
 //!   criteria must be stated, and from then on no write may rewrite them: the
 //!   goal agreed before the work started cannot quietly get easier. A
@@ -266,7 +267,7 @@ impl TaskStore {
     /// A task that attaches a workflow must state its acceptance criteria: they
     /// are frozen here, at creation, and no later write may change them. A
     /// workflow this bot's templates do not offer (`templates`: its own YAML
-    /// plus the bundled ones), an empty title, and a task with no thread are
+    /// plus the engine's own `development`), an empty title, and a task with no thread are
     /// refused by name — a container with nothing in it is not a task, it is a
     /// note.
     /// `max_threads` is the resolved per-task cap (issue #406): the person's
@@ -585,7 +586,8 @@ pub struct Prepared {
 
 /// Validate what a caller states, without writing anything.
 ///
-/// `templates` is what the task's bot offers (the bundled ones plus the YAML in
+/// `templates` is what the task's bot offers (the seeded `development`, the
+/// engine's own copy of it, plus the YAML in
 /// its home): a workflow id it does not offer is refused by name before any
 /// work exists.
 pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, String> {

@@ -2,7 +2,7 @@
 
 - Status: accepted (implemented: the bundled `development` skill's §0/§2/§4 and
   the `implementation-report` contract in
-  `crates/engine/skills/development.md`)
+  `crates/engine/workflows/development.md`)
 - Date: 2026-12-05
 - Issue: [#343](https://github.com/crcrworks/crosspond/issues/343)
 - Builds on: [0060](0060-a-tasks-run-works-in-its-threads-worktree.md) (a task's
@@ -37,7 +37,7 @@ Nothing was lost that time, but the failure was loaded twice over:
 
 ## Decision
 
-The procedure — `crates/engine/skills/development.md`, the bundled
+The procedure — `crates/engine/workflows/development.md`, the bundled
 `development` skill every run reads — gains three rules:
 
 1. **Verification has a scope: the repository's checks, run on the change.** A

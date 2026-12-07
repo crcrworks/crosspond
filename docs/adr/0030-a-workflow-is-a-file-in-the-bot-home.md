@@ -8,6 +8,10 @@
 - Amended by: [0058](0058-a-workflow-says-who-says-done.md) — a workflow's YAML
   also declares `mergeMode` (`confirm` | `auto`), who says the last word (issue
   #298).
+- Amended by: [0072](0072-the-default-workflow-is-a-seeded-file.md) — the
+  default `development` is no longer the exception: the engine ships it as
+  `workflows/development.yaml` and seeds it into the bot's home, so it is read
+  from a file like every other template (issue #420).
 
 ## Context
 

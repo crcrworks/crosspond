@@ -944,11 +944,13 @@ puts judgement in the engine; v1 inverts that. The procedure states the
 *method's norms* as well as its stages — ground before you build, the smallest
 diff that meets the criteria, proof-based adversarial review, a judgement that
 names its principle (ADR 0071, issue #414) — so the markdown, not a person's
-memory, carries the standard. The **procedure is a bundled skill**
-(`crates/engine/skills/development.md`: implement → review → fix, three
-rounds at most, then a merge proposal, then done), and the engine keeps only the
-**machine layer**: which stage a task is in, how many times each loop edge ran,
-and the acceptance criteria it started with. Nothing in the engine decides a
+memory, carries the standard. The **procedure is a file in the bot's home**
+(`workflows/development.md`, shipped as
+`crates/engine/workflows/development.md` and seeded there with
+`development.yaml` beside it: implement → review → fix, three rounds at most,
+then a merge proposal, then done — issue #420, ADR 0072), and the engine keeps
+only the **machine layer**: which stage a task is in, how many times each loop
+edge ran, and the acceptance criteria it started with. Nothing in the engine decides a
 judgment: a move is the template's declared transition (ADR 0060 below), and a
 verdict, a cap and the person's merge word stay with the reviewer and the
 person.

@@ -1,6 +1,7 @@
 //! A task's workflow position, from the chat walking it: `workflow_state`
 //! (read, or start), `advance` (record a stage transition), `workflow_criteria`
-//! (read, or freeze once) and `workflow_skill` (the bundled procedure).
+//! (read, or freeze once) and `workflow_skill` (the procedure, a file in the
+//! bot's home).
 //!
 //! Two of these are issue #87's primitives, and they are what makes a stage
 //! mean something rather than a claim: `workflow_artifact` hands over the
@@ -35,8 +36,8 @@ pub(super) const WORKFLOW_STATE: &str = "workflow_state";
 pub(super) const WORKFLOW_ADVANCE: &str = "advance";
 pub(super) const WORKFLOW_CRITERIA: &str = "workflow_criteria";
 pub(super) const WORKFLOW_SKILL: &str = "workflow_skill";
-/// What this bot can choose from: the bundled template and its own YAML
-/// (issue #145).
+/// What this bot can choose from: the seeded `development` and its own YAML
+/// (issues #145, #420).
 pub(super) const WORKFLOW_TEMPLATES: &str = "workflow_templates";
 /// Hand over a stage's declared deliverable (issue #87).
 pub(super) const WORKFLOW_ARTIFACT: &str = "workflow_artifact";
@@ -474,7 +475,7 @@ impl Tools {
             .await?;
         Ok(json!({
             "workflow": reply,
-            "note": "The procedure as bundled data: read it before you start, and follow it stage by stage. Your position lives in the engine (`workflow_state`), never in your memory of this conversation.",
+            "note": "The procedure as data — a file in your home you can edit: read it before you start, and follow it stage by stage. Your position lives in the engine (`workflow_state`), never in your memory of this conversation.",
         }))
     }
 
@@ -505,7 +506,7 @@ impl Tools {
             Ok(json!({
                 "templates": reply["templates"],
                 "rejected": reply["rejected"],
-                "note": "The workflows this bot can attach to a task: the bundled ones plus every `workflows/<id>.yaml` in its home. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
+                "note": "The workflows this bot can attach to a task: `development` (seeded into your home; `bundled` says when the engine's copy answered instead) plus every other `workflows/<id>.yaml` in its home. Each one lists its `stages`, its counted `loops` (edge and limit) and its `contracts` (what each stage produces, whether leaving it is judged, whether it fans out). Read a procedure with `workflow_skill`, then attach the workflow by id in `workflow_state` → `start`. An entry under `rejected` is a file that is there but did not load — its `error` says what to fix.",
             }))
         })
     }
