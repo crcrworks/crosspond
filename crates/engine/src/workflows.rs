@@ -2,9 +2,9 @@
 //! #46, ADR 0021).
 //!
 //! The procedure itself — implement, review, fix, propose the merge — is a
-//! bundled markdown skill the bot reads (`crates/engine/skills/development.md`,
-//! [`DEVELOPMENT_SKILL`]). What lives here is the only part an LLM cannot be
-//! trusted to remember across a restart:
+//! markdown document the bot reads, shipped beside the template
+//! (`crates/engine/workflows/development.md`, [`DEVELOPMENT_SKILL`]). What lives
+//! here is the only part an LLM cannot be trusted to remember across a restart:
 //!
 //! - **the stage** a task is in,
 //! - **how many times each loop edge was crossed** (a fix round never resets),
@@ -12,9 +12,12 @@
 //!
 //! Two pieces:
 //!
-//! - **the bundled templates** ([`WorkflowTemplate`], [`DEVELOPMENT`]): data,
-//!   not a compiler — a stage list, an entry, a terminal stage and the loop
-//!   edges with their documented limit. No transition graph, no YAML.
+//! - **the templates** ([`WorkflowTemplate`]): data, not a compiler — a stage
+//!   list, an entry, a terminal stage, the loop edges with their documented
+//!   limit, the contracts and the transitions the engine takes itself. The
+//!   default, `development`, is the shipped `development.yaml`, seeded into a
+//!   bot's home and read from there like any other template (issue #420, ADR
+//!   0071); the engine keeps no second copy of it.
 //! - **the ledger** ([`WorkflowStore`], `workflows.json` under the profile's
 //!   store root, beside `bot-turns.json` and `commitments.json`): one file, one
 //!   lock, one atomic write, so an engine that stops mid-run comes back with
@@ -27,17 +30,19 @@
 //! by name. Reading is free.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishAvailability, PublishDeclaration,
-    PublishStep, REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
+    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
+    REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
     WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep, WorkflowThread,
     WorkflowVerdict,
 };
+
+use crate::EngineError;
 
 /// How many stage transitions one run's history keeps (the audit trail a
 /// sidepane shows; older ones fall off the front).
@@ -98,9 +103,16 @@ pub use zeron_proto::workflow::{
     WorkflowTransition,
 };
 
-/// The bundled `development` procedure, as data: the bot reads it with the
-/// `workflow_skill` tool (or straight from this crate).
-pub const DEVELOPMENT_SKILL: &str = include_str!("../skills/development.md");
+/// The shipped `development` procedure, as data: the bot reads it with the
+/// `workflow_skill` tool, and the engine seeds it beside the template in a bot's
+/// home (issue #420, ADR 0072). It is the asset the engine ships, not a copy.
+pub const DEVELOPMENT_SKILL: &str = include_str!("../workflows/development.md");
+
+/// The shipped `development` template: the one copy of the default method's
+/// stages, edges, contracts and transitions (issue #420, ADR 0072). It is
+/// parsed, never written out as Rust data, so the file a bot is seeded with and
+/// the file the engine falls back to are the same text.
+pub const DEVELOPMENT_YAML: &str = include_str!("../workflows/development.yaml");
 
 /// The folder under a bot's home where its own templates live (issue #145):
 /// `<bot home>/workflows/<id>.yaml`, with the procedure markdown beside it.
@@ -109,175 +121,133 @@ pub const WORKFLOWS_DIR: &str = "workflows";
 /// The workflow a caller gets when it names none.
 pub const DEFAULT_WORKFLOW: &str = "development";
 
-/// The bundled `development` workflow: the template a new run gets when it
-/// attaches none. It is data, not a compiler — a stage list, an entry, a
-/// terminal stage and the edges the machine counts with their documented limit.
+/// The marker a seeded template carries: the checksum of the engine copy it was
+/// written from (issue #420). It is what lets `workflow_templates` say a bot's
+/// `development.yaml` came from an older engine, rather than silently differing
+/// from the copy that would answer without it.
+pub const SEED_MARKER: &str = "# zeron-seed: ";
+
+/// The record that a home's `workflows/` was seeded once (issue #420). It is
+/// what makes a deleted file stay deleted (issue #80): the seed ran at birth,
+/// and what is there afterwards is the person's.
+const SEED_RECORD: &str = ".seeded";
+
+/// The checksum of the shipped `development.yaml`: what a seeded copy records,
+/// so a later release can report that the engine's own copy has moved.
+pub fn development_checksum() -> &'static str {
+    static CHECKSUM: OnceLock<String> = OnceLock::new();
+    CHECKSUM.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(DEVELOPMENT_YAML.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    })
+}
+
+/// The bundled `development` workflow: the default offered to a caller with no
+/// bot home (the app, a bare assembly), and the copy a bot whose own file is
+/// missing or does not load is answered from (issue #420, ADR 0072).
+///
+/// It is the shipped `development.yaml`, parsed — the engine keeps no second
+/// copy of the stage list. A parse failure here is the engine's own broken
+/// build, so it panics rather than carrying something half-known; the shipped
+/// pair is covered by a test.
 pub fn development_template() -> WorkflowTemplate {
-    WorkflowTemplate {
-        id: DEFAULT_WORKFLOW.to_string(),
-        title: "Development".to_string(),
-        entry: "implement".to_string(),
-        terminal: "done".to_string(),
-        stages: ["implement", "review", "fix", "merge-proposal", "done"]
-            .iter()
-            .map(|stage| stage.to_string())
-            .collect(),
-        // Done follows the reviewer's verdict (issue #298, #379): `merge-proposal`
-        // is judged, and its `advance` is what ends the run. A method that wants
-        // the person's own word before the terminal stage declares
-        // `mergeMode: confirm`.
-        merge_mode: MergeMode::Auto,
-        loops: vec![
-            WorkflowLoop {
-                edge: "implement-review".to_string(),
-                limit: None,
-            },
-            WorkflowLoop {
-                edge: "review-fix".to_string(),
-                limit: Some(3),
-            },
-            WorkflowLoop {
-                edge: "fix-review".to_string(),
-                limit: None,
-            },
-            WorkflowLoop {
-                edge: "review-merge".to_string(),
-                limit: None,
-            },
-            WorkflowLoop {
-                edge: "merge-done".to_string(),
-                limit: None,
-            },
-        ],
-        // Where the engine walks the run itself (issue #301): the template
-        // declares each transition, and the engine takes it when its trigger
-        // happens, so the happy path costs the run's chat no turn. `deliverables`
-        // is the handover (`implement` and `fix` hand over, then move), `advance`
-        // and `loopBack` are the judgment's two answers. A move a declared
-        // transition cannot make — a capped loop, a `confirm` merge without the
-        // person's verdict — is the exception the run's chat is woken about.
-        transitions: vec![
-            WorkflowTransition {
-                from: "implement".to_string(),
-                on: TransitionOn::Deliverables,
-                to: "review".to_string(),
-                edge: Some("implement-review".to_string()),
-            },
-            WorkflowTransition {
-                from: "review".to_string(),
-                on: TransitionOn::Advance,
-                to: "merge-proposal".to_string(),
-                edge: Some("review-merge".to_string()),
-            },
-            WorkflowTransition {
-                from: "review".to_string(),
-                on: TransitionOn::LoopBack,
-                to: "fix".to_string(),
-                edge: Some("review-fix".to_string()),
-            },
-            WorkflowTransition {
-                from: "fix".to_string(),
-                on: TransitionOn::Deliverables,
-                to: "review".to_string(),
-                edge: Some("fix-review".to_string()),
-            },
-            WorkflowTransition {
-                from: "merge-proposal".to_string(),
-                on: TransitionOn::Advance,
-                to: "done".to_string(),
-                edge: Some("merge-done".to_string()),
-            },
-            WorkflowTransition {
-                from: "merge-proposal".to_string(),
-                on: TransitionOn::LoopBack,
-                to: "fix".to_string(),
-                edge: Some("review-fix".to_string()),
-            },
-        ],
-        // The deliverables are the handover between stages; the judgements are
-        // the two places where the work is certified rather than done — the
-        // review of what was built, and the review of the merge proposal. Both
-        // are performed in the run's reviewer thread, never by the thread that
-        // did the work (issue #87, ADR 0046 §7-8, issue #240). A contract names
-        // the **role** that runs its stage, never a subbot: the same template
-        // runs under whatever binding each bot has.
-        contracts: vec![
-            StageContract {
-                stage: "implement".to_string(),
-                role: Some(IMPLEMENTER_ROLE.to_string()),
-                produces: vec!["implementation-report".to_string()],
-                judged: false,
-                // Independent attempts at the same change, joined before it is
-                // handed over as one report.
-                fanout: true,
-                // What the person's forge holds before anything is reviewed
-                // (issues #292 and #362): the task is filed as an issue when
-                // the run starts — `publish-issue` on the **entry** stage is
-                // run by `StartWorkflow`, from the frozen criteria — and the
-                // work it produces is pushed as a pull request when this stage
-                // is left, so the move into review happens on a published
-                // branch with `Closes #<issue>` in its body.
-                publishes: vec![
-                    PublishDeclaration::skip(PublishStep::Issue),
-                    PublishDeclaration::skip(PublishStep::PullRequest),
-                ],
-            },
-            StageContract {
-                stage: "review".to_string(),
-                role: Some(REVIEWER_ROLE.to_string()),
-                produces: Vec::new(),
-                judged: true,
-                // Independent reviewers: the strongest use of the primitive,
-                // since none of them wrote what they read.
-                fanout: true,
-                // The reviewer's word lands on the pull request, not only in
-                // this ledger (issue #292): the judgment the stage's move
-                // consumes is posted as a review of that pull request.
-                publishes: vec![PublishDeclaration::skip(PublishStep::Review)],
-            },
-            StageContract {
-                stage: "fix".to_string(),
-                role: Some(IMPLEMENTER_ROLE.to_string()),
-                produces: vec!["fix-report".to_string()],
-                judged: false,
-                // One child per finding, when the findings are independent.
-                fanout: true,
-                // A fix round's commits go on the branch the pull request
-                // already has (ADR 0061 §2): leaving `fix` pushes them and
-                // adopts that pull request, so the next review and the merge
-                // proposal certify the code the forge actually holds.
-                publishes: vec![PublishDeclaration::skip(PublishStep::PullRequest)],
-            },
-            StageContract {
-                stage: "merge-proposal".to_string(),
-                role: Some(REVIEWER_ROLE.to_string()),
-                produces: vec!["merge-proposal".to_string()],
-                judged: true,
-                // The proposal is one person's decision document, not a fan-out.
-                fanout: false,
-                // The proposal's certification is posted too, so the person's
-                // forge shows why the work is ready to merge — and the merge
-                // the person approves is what merges the pull request (issue
-                // #377): leaving this stage into `done` is the person's
-                // `advance`, so the engine takes the merge there rather than
-                // leaving a bot to run `gh pr merge` outside the ledger.
-                // `on_unavailable: skip`, so a run that never published a pull
-                // request (a task that never became one) still finishes.
-                publishes: vec![
-                    PublishDeclaration::skip(PublishStep::Review),
-                    PublishDeclaration::skip(PublishStep::Merge),
-                ],
-            },
-            StageContract {
-                stage: "done".to_string(),
-                role: None,
-                produces: Vec::new(),
-                judged: false,
-                fanout: false,
-                publishes: Vec::new(),
-            },
-        ],
+    static TEMPLATE: OnceLock<WorkflowTemplate> = OnceLock::new();
+    TEMPLATE
+        .get_or_init(|| {
+            let (template, _) =
+                parse_template(DEVELOPMENT_YAML, DEFAULT_WORKFLOW).unwrap_or_else(|error| {
+                    panic!("the shipped development.yaml does not load: {error}")
+                });
+            template
+        })
+        .clone()
+}
+
+/// What [`seed_development`] did, so a caller can say it rather than guess: the
+/// files written this time, the ones already there, and whether an earlier seed
+/// had already recorded this home.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SeedOutcome {
+    /// The files written into `<home>/workflows/` this call.
+    pub written: Vec<String>,
+    /// The files that were already there and were left exactly as they were.
+    pub kept: Vec<String>,
+    /// Whether this home's `workflows/` had already been seeded (the `.seeded`
+    /// record was there), so nothing was written at all.
+    pub recorded: bool,
+}
+
+impl SeedOutcome {
+    /// Whether this call wrote anything.
+    pub fn is_empty(&self) -> bool {
+        self.written.is_empty()
     }
+}
+
+/// Seed the engine's `development` pair into `<home>/workflows/` (issue #420),
+/// following `bot_skills::sync`'s contract:
+///
+/// - **create only what is absent**: a file that is there — the person's edit,
+///   the bot's rewrite, a copy from another engine — is never overwritten;
+/// - **run once per home**: the `.seeded` record means a file the person deleted
+///   stays deleted (issue #80). The engine's own copy still answers for a home
+///   with no file, and `workflow_templates` says which copy did;
+/// - **never fail a caller**: a seed that cannot be written is a warning, and the
+///   engine's copy still makes `start_task` with no workflow work.
+///
+/// A second call on a seeded home changes nothing (`recorded: true`), which is
+/// what makes it safe to call from `BotStore::ensure_home` on every path.
+pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
+    let dir = home.join(WORKFLOWS_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let record = dir.join(SEED_RECORD);
+    let mut outcome = SeedOutcome::default();
+    if record.exists() {
+        outcome.recorded = true;
+        return Ok(outcome);
+    }
+    for (name, body) in [
+        (format!("{DEFAULT_WORKFLOW}.yaml"), seeded_template_text()),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            DEVELOPMENT_SKILL.to_string(),
+        ),
+    ] {
+        let path = dir.join(&name);
+        if path.exists() {
+            outcome.kept.push(name);
+            continue;
+        }
+        std::fs::write(&path, body)?;
+        outcome.written.push(name);
+    }
+    std::fs::write(&record, format!("{DEFAULT_WORKFLOW}\n"))?;
+    Ok(outcome)
+}
+
+/// The shipped YAML as a bot's home file: the seed marker (and a line saying
+/// what the file is), then the asset's own text. The marker is a YAML comment,
+/// so the file is still the template; it is what a later release reads to say
+/// the copy has moved.
+pub fn seeded_template_text() -> String {
+    format!(
+        "{SEED_MARKER}{}\n\
+         # Seeded by Crosspond from its own `development` workflow (issue #420).\n\
+         # Edit this file freely: the engine never overwrites it, and the next run\n\
+         # reads it as it is. Delete it to be answered by the engine's copy again.\n\
+         \n{}",
+        development_checksum(),
+        DEVELOPMENT_YAML
+    )
+}
+
+/// The checksum a template file records, when an engine seeded it.
+fn seed_marker(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(SEED_MARKER))
+        .map(|checksum| checksum.trim().to_string())
+        .filter(|checksum| !checksum.is_empty())
 }
 
 /// One template a bot can choose from, with the procedure that goes with it
@@ -292,10 +262,22 @@ pub struct TemplateEntry {
     /// The markdown's file name as it was named (`development.md`,
     /// `procedure.md`): what a refusal names when the file is missing.
     pub skill_file: Option<String>,
-    /// Whether this is the compiled-in template rather than a file: recorded
+    /// Whether this is the engine's own copy rather than a file: recorded
     /// where the entry is made, so a bot's own `development.yaml` is not called
-    /// bundled just because it took that id and the default procedure name.
+    /// bundled just because it took that id and the default procedure name. A
+    /// home with no `development.yaml`, or one whose file does not load, is
+    /// answered by the engine's copy — `bundled: true` is how a caller sees
+    /// that (issue #420, ADR 0072).
     pub bundled: bool,
+    /// The checksum of the engine copy a seeded template was written from, when
+    /// the file carries the seed marker (issue #420). `None` for the engine's
+    /// own entry and for a file the person or a bot wrote by hand.
+    ///
+    /// It says where the seed came from, not what the file says now: an edit is
+    /// the person's and leaves the marker alone (`staleSeeded` is about the
+    /// engine's own copy having moved, which is the only drift a reader cannot
+    /// see by opening the file).
+    pub seeded_from: Option<String>,
 }
 
 impl TemplateEntry {
@@ -334,10 +316,12 @@ pub struct RejectedTemplate {
     pub error: String,
 }
 
-/// The workflow templates one bot can choose from (issue #145): the bundled
-/// `development`, plus every `<bot home>/workflows/*.yaml` that parses and
-/// declares a shape the machine can enforce. Reading it is cheap (a directory
-/// read and a small parse), so it is built where it is used rather than cached:
+/// The workflow templates one bot can choose from (issue #145): the seeded
+/// `development` (or the engine's own copy of it, which answers when the home
+/// has no usable file — issue #420), plus every `<bot home>/workflows/*.yaml`
+/// that parses and declares a shape the machine can enforce. Reading it is
+/// cheap (a directory read and a small parse), so it is built where it is used
+/// rather than cached:
 /// a bot writing its own template takes effect on the next call, with no
 /// restart and no second store.
 #[derive(Debug, Clone, Default)]
@@ -438,32 +422,36 @@ impl RawPublish {
 }
 
 impl TemplateLibrary {
-    /// The bundled templates alone: what a caller with no bot home (the app, a
-    /// bare assembly) can choose from.
+    /// The engine's templates alone: what a caller with no bot home (the app, a
+    /// bare assembly) can choose from, and the fallback for a bot whose own
+    /// `development.yaml` is missing or does not load (issue #420, ADR 0072).
     pub fn bundled() -> Self {
         Self {
             entries: vec![TemplateEntry {
                 template: development_template(),
                 skill: Some(DEVELOPMENT_SKILL.to_string()),
-                skill_file: Some("development.md".to_string()),
+                skill_file: Some(format!("{DEFAULT_WORKFLOW}.md")),
                 bundled: true,
+                seeded_from: None,
             }],
             rejected: Vec::new(),
         }
     }
 
-    /// The bundled templates plus what `<home>/workflows/` declares. A bot's own
-    /// file wins over the bundled template with the same id — the bot's data,
-    /// like its own skills — but only when it is offered: a file that does not
-    /// parse leaves the bundled one in place, so a typo can never take the
-    /// default away.
+    /// The engine's fallback plus what `<home>/workflows/` declares. A bot's own
+    /// file wins over the engine's copy with the same id — the bot's data, like
+    /// its own skills — but only when it is offered: a file that does not parse
+    /// leaves the engine's copy in place, so a typo can never take the default
+    /// away. `view()` says which copy answered (`bundled`), and a seeded copy
+    /// whose checksum has moved says so (`staleSeeded`).
     pub fn for_bot_home(home: &Path) -> Self {
         let mut library = Self::bundled();
         library.load_dir(&home.join(WORKFLOWS_DIR));
         library
     }
 
-    /// Every template offered, bundled ones first.
+    /// Every template offered: the engine's copy first, then the home's files
+    /// (a home file that takes `development` replaces it in place).
     pub fn entries(&self) -> &[TemplateEntry] {
         &self.entries
     }
@@ -498,9 +486,8 @@ impl TemplateLibrary {
             .find(|rejected| rejected.id.eq_ignore_ascii_case(id))
     }
 
-    /// The refusal a caller naming `id` gets: the bundled default when nothing
-    /// was named, the file's own reason when it is there but unusable, and the
-    /// list of what else this bot offers otherwise.
+    /// The refusal a caller naming `id` gets: the file's own reason when it is
+    /// there but unusable, and the list of what else this bot offers otherwise.
     pub fn unknown(&self, id: &str) -> String {
         let id = id.trim();
         if let Some(rejected) = self.rejection(id) {
@@ -513,7 +500,7 @@ impl TemplateLibrary {
         let offered = self.ids();
         format!(
             "no such workflow `{id}`: this bot offers {} (`{WORKFLOWS_DIR}/*.yaml` in its home, \
-             plus the bundled ones)",
+             plus the engine's own copy of `development`)",
             if offered.is_empty() {
                 "none".to_string()
             } else {
@@ -532,6 +519,21 @@ impl TemplateLibrary {
                     object.insert("skillFile".into(), entry.skill_file.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert("hasSkill".into(), entry.skill.is_some().into());
                     object.insert("bundled".into(), entry.bundled.into());
+                    // A seeded copy records the engine checksum it came from: a
+                    // later release whose own copy has moved is reported rather
+                    // than silently differing (issue #420, ADR 0072). An edit by
+                    // the person or the bot is not drift — it is the file they
+                    // meant — so it leaves this false; what it reports is the
+                    // one difference a reader cannot see from the home.
+                    object.insert("seededFrom".into(), entry.seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
+                    object.insert(
+                        "staleSeeded".into(),
+                        entry
+                            .seeded_from
+                            .as_deref()
+                            .is_some_and(|checksum| checksum != development_checksum())
+                            .into(),
+                    );
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -590,12 +592,45 @@ impl TemplateLibrary {
 
 /// One file as a template, validated (issue #145): parseable, an id from its
 /// name, an entry and a terminal stage that exist, edges whose two halves are
-/// stages, and contracts on stages that exist.
+/// stages, and contracts on stages that exist. The procedure is a sibling
+/// document, and a seeded file records the engine checksum it came from (issue
+/// #420).
 fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     let text =
         std::fs::read_to_string(file).map_err(|error| format!("it could not be read ({error})"))?;
-    let raw: RawTemplate = serde_yaml_ng::from_str(&text)
+    let (template, declared_skill) = parse_template(&text, id)?;
+    // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
+    // default. A path would let a template read anything, so only a file name
+    // is accepted.
+    let skill_file = declared_skill.unwrap_or_else(|| format!("{id}.md"));
+    if skill_file.contains('/') || skill_file.contains('\\') || skill_file.starts_with('.') {
+        return Err(format!(
+            "`skill: {skill_file}` has to be a file name beside the template, not a path"
+        ));
+    }
+    let skill = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
+    Ok(TemplateEntry {
+        template,
+        skill,
+        skill_file: Some(skill_file),
+        bundled: false,
+        seeded_from: seed_marker(&text),
+    })
+}
+
+/// The template one YAML document declares (issue #145, #420), plus the
+/// procedure file it names. One parser serves a bot's file and the engine's
+/// shipped `development.yaml`, so the copy a bot is seeded with and the copy the
+/// engine falls back to are validated exactly the same way.
+fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<String>), String> {
+    let raw: RawTemplate = serde_yaml_ng::from_str(text)
         .map_err(|error| format!("it is not valid workflow YAML ({error})"))?;
+    let declared_skill = raw
+        .skill
+        .as_deref()
+        .map(str::trim)
+        .filter(|skill| !skill.is_empty())
+        .map(str::to_string);
     let title = raw
         .title
         .as_deref()
@@ -719,28 +754,7 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
             .collect::<Result<Vec<WorkflowTransition>, String>>()?,
     };
     validate_template(&template)?;
-    // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
-    // default. A path would let a template read anything, so only a file name
-    // is accepted.
-    let skill_file = raw
-        .skill
-        .as_deref()
-        .map(str::trim)
-        .filter(|skill| !skill.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{id}.md"));
-    if skill_file.contains('/') || skill_file.contains('\\') || skill_file.starts_with('.') {
-        return Err(format!(
-            "`skill: {skill_file}` has to be a file name beside the template, not a path"
-        ));
-    }
-    let skill = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
-    Ok(TemplateEntry {
-        template,
-        skill,
-        skill_file: Some(skill_file),
-        bundled: false,
-    })
+    Ok((template, declared_skill))
 }
 
 /// The structural checks a template has to pass to be offered (issue #145):
@@ -3091,6 +3105,7 @@ fn prune(state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeron_proto::workflow::IMPLEMENTER_ROLE;
 
     fn store(dir: &Path) -> WorkflowStore {
         WorkflowStore::open(dir)
@@ -3683,12 +3698,42 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_development_skill_names_every_stage_it_has() {
+    fn the_shipped_development_skill_names_every_stage_it_has() {
+        // The shipped pair (issue #420): `development.yaml` is the one copy of
+        // the stage list, and `development.md` is the text seeded beside it.
         let template = development_template();
         let skill = DEVELOPMENT_SKILL;
         assert_eq!(template.id, "development");
+        assert_eq!(template.title, "Development");
         assert_eq!(template.entry, "implement");
         assert_eq!(template.terminal, "done");
+        assert_eq!(
+            template.stages,
+            ["implement", "review", "fix", "merge-proposal", "done"]
+        );
+        assert_eq!(template.merge_mode, MergeMode::Auto);
+        // The edges the markdown's procedure counts, with the one cap.
+        let mut edges: Vec<(&str, Option<u32>)> = template
+            .loops
+            .iter()
+            .map(|looped| (looped.edge.as_str(), looped.limit))
+            .collect();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                ("fix-review", None),
+                ("implement-review", None),
+                ("merge-done", None),
+                ("review-fix", Some(3)),
+                ("review-merge", None),
+            ]
+        );
+        // The engine takes every transition the shipped file declares, so the
+        // file is the whole orchestration and not a stage list with a walk in
+        // code.
+        assert_eq!(template.transitions.len(), 6);
+        assert_eq!(template.contracts.len(), 5);
         for stage in &template.stages {
             assert!(
                 skill.contains(stage.as_str()),
@@ -3750,6 +3795,233 @@ mod tests {
         assert!(
             skill.contains("git worktree add --detach <scratch path> <base>"),
             "the skill never names the baseline's throwaway worktree"
+        );
+    }
+
+    /// Issue #420: the shipped pair is on disk as build assets — the engine
+    /// contains no Rust literal for the default's stages, and the file it seeds
+    /// is the file it falls back to.
+    #[test]
+    fn the_shipped_development_is_a_build_asset_the_engine_reads() {
+        // The constants are the crate's own files, so a change to the method is
+        // a file edit rather than a Rust release.
+        assert!(
+            DEVELOPMENT_YAML.contains("stages: [implement, review, fix, merge-proposal, done]")
+        );
+        assert!(DEVELOPMENT_YAML.contains("mergeMode: auto"));
+        assert!(DEVELOPMENT_YAML.contains("edge: review-fix"));
+        // The shipped YAML and the shipped markdown are the engine's copy, and
+        // the seeded text is that same YAML behind a marker (issue #420).
+        let seeded = seeded_template_text();
+        assert!(seeded.starts_with(SEED_MARKER), "{seeded}");
+        assert!(seeded.contains(development_checksum()), "{seeded}");
+        assert!(seeded.ends_with(DEVELOPMENT_YAML), "the asset, unchanged");
+        let (template, skill) = parse_template(&seeded, DEFAULT_WORKFLOW).expect("the seed loads");
+        assert_eq!(template, development_template(), "the seed is the fallback");
+        // The shipped YAML names no `skill:`, so the procedure beside it is the
+        // `<id>.md` default — the same rule a bot's own file follows.
+        assert!(skill.is_none());
+        // A seed marker that names another engine is reported, not silently
+        // accepted: the file still loads (the person may have edited it), and
+        // the view says the engine's copy has moved.
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("development.yaml"),
+            seeded.replace(development_checksum(), "0ld"),
+        )
+        .unwrap();
+        std::fs::write(workflows.join("development.md"), DEVELOPMENT_SKILL).unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let entry = library.get("development").expect("the bot's copy");
+        assert!(!entry.bundled);
+        assert_eq!(entry.seeded_from.as_deref(), Some("0ld"));
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        let listed = library.view();
+        assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(false));
+        assert_eq!(
+            listed["templates"][0]["staleSeeded"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            listed["templates"][0]["seededFrom"],
+            serde_json::json!("0ld")
+        );
+    }
+
+    /// Issue #420: the pair is seeded into a new home once, and a second seed —
+    /// or a restart, which calls the same path — changes nothing.
+    #[test]
+    fn a_home_is_seeded_the_development_pair_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = seed_development(dir.path()).unwrap();
+        assert_eq!(first.written, ["development.yaml", "development.md"]);
+        assert!(first.kept.is_empty());
+        assert!(!first.recorded);
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        let md = dir.path().join(WORKFLOWS_DIR).join("development.md");
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), DEVELOPMENT_SKILL);
+        assert_eq!(
+            std::fs::read_to_string(&yaml).unwrap(),
+            seeded_template_text()
+        );
+        // What a reader of the home finds: the same template the engine falls
+        // back to, with the procedure beside it.
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert!(library.rejected().is_empty(), "{:?}", library.rejected());
+        let entry = library.get("development").expect("the seeded copy");
+        assert_eq!(entry.template, development_template());
+        assert!(!entry.bundled);
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        // A second call (a restart's `ensure_home`) writes nothing and says so.
+        let second = seed_development(dir.path()).unwrap();
+        assert!(second.is_empty());
+        assert!(second.recorded);
+        assert_eq!(
+            std::fs::read_to_string(&yaml).unwrap(),
+            seeded_template_text()
+        );
+    }
+
+    /// Issue #420, #80: an edited file is never overwritten, and a deleted one
+    /// is never put back — the seed is a starting point, not a sync.
+    #[test]
+    fn a_seed_never_overwrites_an_edit_or_resurrects_a_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(WORKFLOWS_DIR)).unwrap();
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        std::fs::write(
+            &yaml,
+            "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n",
+        )
+        .unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert_eq!(outcome.written, ["development.md"]);
+        assert_eq!(outcome.kept, ["development.yaml"]);
+        assert_eq!(
+            std::fs::read_to_string(&yaml).unwrap(),
+            "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n"
+        );
+        // Editing the seeded file and then seeding again leaves the edit.
+        std::fs::write(&yaml, std::fs::read_to_string(&yaml).unwrap() + "# mine\n").unwrap();
+        std::fs::write(
+            dir.path().join(WORKFLOWS_DIR).join("development.md"),
+            "# ours\n",
+        )
+        .unwrap();
+        let again = seed_development(dir.path()).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        assert!(
+            std::fs::read_to_string(&yaml)
+                .unwrap()
+                .ends_with("# mine\n")
+        );
+        // Deleting the pair: the record is there, so nothing is written back —
+        // and the engine's own copy answers, which the library says.
+        std::fs::remove_file(&yaml).unwrap();
+        std::fs::remove_file(dir.path().join(WORKFLOWS_DIR).join("development.md")).unwrap();
+        let after = seed_development(dir.path()).unwrap();
+        assert!(after.is_empty(), "{after:?}");
+        assert!(!yaml.exists(), "a deleted file is not put back (issue #80)");
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let entry = library.get("development").expect("the engine's copy");
+        assert!(entry.bundled);
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        assert_eq!(
+            library.view()["templates"][0]["bundled"],
+            serde_json::json!(true)
+        );
+    }
+
+    /// Issue #420: a broken seeded file is refused by name with its reason, and
+    /// the engine's own copy still answers for `development` — so a typo never
+    /// takes the default away.
+    #[test]
+    fn a_broken_seeded_file_is_named_and_the_engine_copy_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_development(dir.path()).unwrap();
+        std::fs::write(
+            dir.path().join(WORKFLOWS_DIR).join("development.yaml"),
+            "title: Development\nstages: [implement, review\n",
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let rejected = library.rejection("development").expect("the broken file");
+        assert!(rejected.error.contains("YAML"), "{}", rejected.error);
+        let entry = library.get("development").expect("the fallback");
+        assert!(entry.bundled, "the engine's copy answered");
+        assert_eq!(entry.template, development_template());
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        let listed = library.view();
+        assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(true));
+        assert_eq!(
+            listed["rejected"][0]["id"],
+            serde_json::json!("development")
+        );
+        // A caller naming it is told the file and the reason, not "no such
+        // workflow".
+        let refusal = library.unknown("development");
+        assert!(refusal.contains("does not load"), "{refusal}");
+        assert!(refusal.contains("YAML"), "{refusal}");
+    }
+
+    /// Issue #420: an edit to the seeded file changes the next template the bot
+    /// is offered, with no restart — the same `for_bot_home` read the five
+    /// hand-written methods already get.
+    #[test]
+    fn an_edited_seeded_template_is_what_the_next_run_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_development(dir.path()).unwrap();
+        let before = TemplateLibrary::for_bot_home(dir.path());
+        assert_eq!(
+            before
+                .get("development")
+                .unwrap()
+                .template
+                .loop_limit("review-fix"),
+            Some(3)
+        );
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        let edited = std::fs::read_to_string(&yaml)
+            .unwrap()
+            .replace("    limit: 3", "    limit: 5");
+        std::fs::write(&yaml, edited).unwrap();
+        let after = TemplateLibrary::for_bot_home(dir.path());
+        let entry = after.get("development").expect("the bot's edited copy");
+        assert!(!entry.bundled);
+        assert_eq!(entry.template.loop_limit("review-fix"), Some(5));
+        // The seeded file still records the engine it came from, and the edit is
+        // not drift: `staleSeeded` reports the engine's own copy having moved,
+        // which is the one difference a reader cannot see from the home (ADR
+        // 0071 §4). An edit is exactly what a person would see by opening it.
+        assert_eq!(entry.seeded_from.as_deref(), Some(development_checksum()));
+        assert_eq!(
+            after.view()["templates"][0]["staleSeeded"],
+            serde_json::json!(false)
+        );
+        // An older seed that the person also edited is still stale: the engine's
+        // copy moved, and the edit does not hide that.
+        std::fs::write(
+            &yaml,
+            std::fs::read_to_string(&yaml)
+                .unwrap()
+                .replace(development_checksum(), "0ld"),
+        )
+        .unwrap();
+        let older = TemplateLibrary::for_bot_home(dir.path());
+        assert_eq!(
+            older
+                .get("development")
+                .unwrap()
+                .template
+                .loop_limit("review-fix"),
+            Some(5),
+            "the edited file is still what runs"
+        );
+        assert_eq!(
+            older.view()["templates"][0]["staleSeeded"],
+            serde_json::json!(true)
         );
     }
 

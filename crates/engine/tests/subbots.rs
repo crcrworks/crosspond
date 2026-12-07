@@ -359,10 +359,10 @@ async fn an_archived_bots_worker_is_answered_by_its_own_listing() {
     rig.core.shutdown().await;
 }
 
-/// The settings page of a bot that carries no template of its own (issue #307's
+/// The settings page of a bot that wrote no template of its own (issue #307's
 /// acceptance run, on the engine the app talks to): its worker is listed, and
-/// the bundled `development` template — the one its threads fall back to —
-/// declares the roles its rows bind. The fold is the one the app's host makes:
+/// the seeded `development` template — the one its threads fall back to
+/// (issue #420) — declares the roles its rows bind. The fold is the one the app's host makes:
 /// one entry per role, each naming the templates that ask for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_with_no_yaml_of_its_own_shows_its_worker_and_the_bundled_roles() {
@@ -384,7 +384,8 @@ async fn a_bot_with_no_yaml_of_its_own_shows_its_worker_and_the_bundled_roles() 
         .expect("listWorkflowTemplates");
     let offered = templates["templates"].as_array().expect("templates");
     assert_eq!(templates["rejected"], json!([]), "{templates}");
-    // A bot with no YAML of its own carries the bundled `development`.
+    // A bot that wrote nothing of its own still carries `development`: the
+    // engine seeded it into the home (issue #420), so it is the bot's file.
     assert_eq!(
         offered.first().map(|template| template["id"].clone()),
         Some(json!("development")),

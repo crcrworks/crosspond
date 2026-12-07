@@ -537,7 +537,8 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         chat_id = rig.chat("ada").await;
         let tools = rig.tools(&chat_id);
 
-        // The bundled procedure is data the bot reads, not code it guesses at.
+        // The procedure is data the bot reads — a file in its home (issue #420),
+        // not code it guesses at.
         let skill = call(&tools, "workflow_skill", json!({})).await;
         let workflow = &skill["workflow"];
         assert_eq!(workflow["id"], "development");
@@ -6654,4 +6655,188 @@ async fn a_loop_back_and_then_an_approval_merges_once() {
         [pull_request],
         "the approval is what merges, once"
     );
+}
+
+/// Issue #420: the engine's default method is the same kind of thing as a
+/// method a bot writes — a file in its home, seeded once. A new bot's home
+/// carries `workflows/development.yaml` and `.md`; listing reports it exactly
+/// as it reports a hand-written template (`bundled: false`, `hasSkill: true`),
+/// `workflow_skill` returns the file's markdown, and an edit to the file is
+/// what the next run reads — with no restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // Creating the bot made the home: the pair is there, seeded, and readable.
+    let workflows = rig.home("ada").join("workflows");
+    let yaml = workflows.join("development.yaml");
+    let md = workflows.join("development.md");
+    assert!(yaml.is_file(), "the template is seeded, not compiled in");
+    assert!(md.is_file(), "the procedure is seeded beside it");
+    let seeded_yaml = std::fs::read_to_string(&yaml).unwrap();
+    assert!(seeded_yaml.contains("# zeron-seed: "), "{seeded_yaml}");
+    assert_eq!(
+        std::fs::read_to_string(&md).unwrap(),
+        zeron_engine::workflows::DEVELOPMENT_SKILL
+    );
+    let tools = rig.tools(&chat);
+
+    // Listed like any other template: the bot's own file, not the engine's.
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    assert_eq!(listed["rejected"], json!([]), "{listed}");
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .unwrap_or_else(|| panic!("the seeded development is offered: {listed}"));
+    assert_eq!(development["bundled"], json!(false), "{development}");
+    assert_eq!(development["hasSkill"], json!(true), "{development}");
+    assert_eq!(development["skillFile"], json!("development.md"));
+    assert_eq!(development["staleSeeded"], json!(false));
+    assert_eq!(
+        development["stages"],
+        json!(["implement", "review", "fix", "merge-proposal", "done"])
+    );
+
+    // The procedure the tool hands back is the file's own text: editing the
+    // markdown at home changes what the bot reads, with no engine in between.
+    std::fs::write(&md, "# Development, as we do it here\n").unwrap();
+    let skill = call(
+        &tools,
+        "workflow_skill",
+        json!({ "workflow": "development" }),
+    )
+    .await;
+    assert_eq!(
+        skill["workflow"]["skill"],
+        "# Development, as we do it here\n"
+    );
+
+    // Editing the seeded YAML changes the next run's stages, and a run already
+    // in flight keeps the copy it was born with (ADR 0030). The edit is while
+    // the engine is running: no restart, no second store.
+    std::fs::write(&yaml, seeded_yaml.replace("    limit: 3", "    limit: 5")).unwrap();
+    let edited = call(&tools, "workflow_templates", json!({})).await;
+    let development = edited["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("still offered");
+    let fix_loop = development["loops"]
+        .as_array()
+        .expect("the edges it counts")
+        .iter()
+        .find(|looped| looped["edge"] == "review-fix")
+        .expect("the fix loop");
+    assert_eq!(fix_loop["limit"], json!(5), "{development}");
+    assert_eq!(development["bundled"], json!(false));
+
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the edit is what runs"] }),
+    )
+    .await;
+    assert_eq!(started["run"]["template"]["id"], "development");
+    let started_loop = started["run"]["template"]["loops"]
+        .as_array()
+        .expect("the frozen edges")
+        .iter()
+        .find(|looped| looped["edge"] == "review-fix")
+        .expect("the fix loop");
+    assert_eq!(
+        started_loop["limit"],
+        json!(5),
+        "the file's edit is the run"
+    );
+
+    // A second listing after a fresh assembly is still the bot's file: nothing
+    // reseeded over the edit.
+    let again = call(&rig.tools(&chat), "workflow_templates", json!({})).await;
+    let development = again["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("offered");
+    assert_eq!(development["bundled"], json!(false));
+}
+
+/// Issue #420: deleting the seeded file is answered by the engine's own copy,
+/// and the reply says which copy answered — the fallback is named rather than
+/// silent. A file that does not load is the same case, with its reason kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let workflows = rig.home("ada").join("workflows");
+    let yaml = workflows.join("development.yaml");
+    let md = workflows.join("development.md");
+    let tools = rig.tools(&chat);
+    let seeded_skill = std::fs::read_to_string(&md).unwrap();
+
+    // Deleted: the engine's copy answers, and the list says so. The engine
+    // never writes the file back (issue #80).
+    std::fs::remove_file(&yaml).unwrap();
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
+    assert_eq!(development["hasSkill"], json!(true));
+    let skill = call(
+        &tools,
+        "workflow_skill",
+        json!({ "workflow": "development" }),
+    )
+    .await;
+    assert_eq!(skill["workflow"]["skill"], seeded_skill);
+    // A run with no workflow named still starts: the default is not something a
+    // deleted file can take away.
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the default still walks"] }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+
+    // Broken: refused by name with its reason, and the engine's copy still
+    // answers. Which copy answered is the `bundled` flag.
+    std::fs::write(&yaml, "title: Development\nstages: [implement, review\n").unwrap();
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let rejected = listed["rejected"]
+        .as_array()
+        .expect("rejected")
+        .iter()
+        .find(|row| row["id"] == "development")
+        .expect("the broken file is named");
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("YAML"),
+        "{rejected}"
+    );
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
+    // A second start is refused because one run is live, not because the file
+    // is broken: the default is still the default.
+    let refusal = refused(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["another"] }),
+    )
+    .await;
+    assert!(refusal.contains("already"), "{refusal}");
 }

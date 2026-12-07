@@ -1,0 +1,120 @@
+# The `development` workflow (issue #420, ADR 0071).
+#
+# This file is the only copy of the default method's stage list and
+# transitions. The engine ships it, seeds it into a bot's home as
+# `workflows/development.yaml` (with `development.md` beside it), and then reads
+# the bot's copy: edit it there to change that bot's method, and the edit takes
+# effect on the next run with no release. A bot that has no copy is answered by
+# this one, and `workflow_templates` says so with `bundled: true`.
+#
+# The vocabulary is ADR 0021 / 0030 / 0060 / 0061: stages, the entry and the
+# terminal stage, counted loop edges with their limits, per-stage contracts, and
+# the transitions the engine takes itself. Validation is shape only.
+
+title: Development
+entry: implement
+terminal: done
+stages: [implement, review, fix, merge-proposal, done]
+
+# Who says done (ADR 0068): `auto` takes the reviewer's verdict on the last
+# judged stage (`merge-proposal`); a method that wants the person's own word
+# declares `confirm`.
+mergeMode: auto
+
+loops:
+  # One round of the procedure. `review-fix` is the only capped edge: three
+  # rounds, then the stage waits for the person (ADR 0023).
+  - edge: implement-review
+  - edge: review-fix
+    limit: 3
+  - edge: fix-review
+  - edge: review-merge
+  - edge: merge-done
+
+# The deliverables are the handover between stages; the judgement is where the
+# work is certified rather than done. A contract names the *role* that runs its
+# stage, never a subbot (ADR 0046) — the same template runs under whatever
+# binding each bot has.
+contracts:
+  - stage: implement
+    role: implementer
+    produces: [implementation-report]
+    judged: false
+    # Independent attempts at the same change, joined before it is handed over
+    # as one report.
+    fanout: true
+    # The task is filed as an issue when the run starts (`publish-issue` on the
+    # entry stage), and the work is pushed as a pull request when this stage is
+    # left (issue #362), so the move into review happens on a published branch
+    # with `Closes #<issue>` in its body.
+    publishes: [publish-issue, publish-pr]
+
+  - stage: review
+    role: reviewer
+    produces: []
+    judged: true
+    # Independent reviewers: none of them wrote what they read.
+    fanout: true
+    # The judgment the move consumes is posted as a review of the pull request
+    # (issue #292).
+    publishes: [post-review]
+
+  - stage: fix
+    role: implementer
+    produces: [fix-report]
+    judged: false
+    # One child per finding, when the findings are independent.
+    fanout: true
+    # A fix round's commits go on the branch the pull request already has
+    # (ADR 0061 §2): leaving `fix` pushes them and adopts that pull request.
+    publishes: [publish-pr]
+
+  - stage: merge-proposal
+    role: reviewer
+    produces: [merge-proposal]
+    judged: true
+    # The proposal is one person's decision document, not a fan-out.
+    fanout: false
+    # The proposal's certification is posted too, and the merge the person
+    # approves is what merges the pull request (issue #377): leaving this stage
+    # for `done` is the move that carries out the decision, so the engine takes
+    # the merge there rather than a bot running `gh pr merge` outside the
+    # ledger. `on_unavailable: skip`, so a run that never published a pull
+    # request still finishes (ADR 0061).
+    publishes: [post-review, merge-pr]
+
+  - stage: done
+    produces: []
+    judged: false
+    fanout: false
+
+# Where the engine walks the run itself (issue #301): each transition declares
+# the trigger that fires it, so the happy path costs the run's chat no turn.
+# `deliverables` is the handover, `advance` and `loopBack` are the judgment's
+# two answers. A move a declared transition cannot make — a capped loop, a
+# `confirm` merge without the person's verdict — wakes the run's chat.
+transitions:
+  - from: implement
+    on: deliverables
+    to: review
+    edge: implement-review
+  - from: review
+    on: advance
+    to: merge-proposal
+    edge: review-merge
+  - from: review
+    on: loopBack
+    to: fix
+    edge: review-fix
+  - from: fix
+    on: deliverables
+    to: review
+    edge: fix-review
+  - from: merge-proposal
+    on: advance
+    to: done
+    edge: merge-done
+  - from: merge-proposal
+    on: loopBack
+    to: fix
+    edge: review-fix

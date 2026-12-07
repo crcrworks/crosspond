@@ -95,7 +95,7 @@ that appeared only once the implementation was done, so:
 
 6. **The bundled `development` gets it by default**, and the procedure says so
    once. `implement` declares `publish-issue` then `publish-pr`; the skill
-   (`crates/engine/skills/development.md`) tells the bot the engine files the
+   (`crates/engine/workflows/development.md`) tells the bot the engine files the
    issue at start, that it must not run `gh issue create` itself, how to have an
    existing issue adopted, and that `Closes #<n>` is the engine's link. The
    `workflow_state`, `advance` and `StartWorkflow` descriptions say the same.

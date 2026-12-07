@@ -491,10 +491,12 @@ impl BotStore {
         )
     }
 
-    /// The home directory, created with a starter `BOTS.md` / `MEMORY.md` and
-    /// an (empty) `memory/` folder when absent. Idempotent: an existing file is
-    /// never overwritten, so a bot's instructions survive a restart, an update,
-    /// or a re-created row.
+    /// The home directory, created with a starter `BOTS.md` / `MEMORY.md`, an
+    /// (empty) `memory/` folder and the engine's `development` workflow pair
+    /// (`workflows/development.yaml` and `.md`, issue #420) when absent.
+    /// Idempotent: an existing file is never overwritten, so a bot's
+    /// instructions survive a restart, an update, or a re-created row — and the
+    /// workflow pair is seeded once, so an edit or a delete is the person's.
     ///
     /// `memory/` is not engine-reserved beyond its name: it is an ordinary
     /// folder the bot writes with its own file tools, and the search index over
@@ -524,6 +526,14 @@ impl BotStore {
                 std::fs::write(&path, template)?;
             }
         }
+        // The engine's `development` method is seeded once, as its own files
+        // under `workflows/` (issue #420, ADR 0072): a bot's default workflow is
+        // readable, editable and diffable like the methods a person writes.
+        // Never fatal — a home that cannot take the pair is still a home, and
+        // the engine's own copy answers for it.
+        if let Err(error) = crate::workflows::seed_development(home) {
+            tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`");
+        }
         Ok(())
     }
 
@@ -535,6 +545,9 @@ impl BotStore {
         let path = home.join(INSTRUCTIONS_FILE);
         if !path.exists() {
             std::fs::write(&path, INSTRUCTIONS_TEMPLATE)?;
+        }
+        if let Err(error) = crate::workflows::seed_development(&home) {
+            tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`");
         }
         Ok(home)
     }
@@ -1161,6 +1174,52 @@ mod tests {
             "be terse"
         );
         assert!(home.join(MEMORY_DIR).join("pond.md").is_file());
+    }
+
+    /// Issue #420: a new home carries the engine's `development` workflow pair,
+    /// once — a second `ensure_home` (a restart) writes nothing, and a file the
+    /// person deletes is not put back (issue #80).
+    #[test]
+    fn a_home_is_seeded_with_the_development_workflow_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let workflows = home.join(crate::workflows::WORKFLOWS_DIR);
+        let yaml = workflows.join("development.yaml");
+        let md = workflows.join("development.md");
+        assert!(yaml.is_file(), "the template is seeded, not compiled in");
+        assert!(md.is_file(), "the procedure is seeded beside it");
+        assert_eq!(
+            std::fs::read_to_string(&md).unwrap(),
+            crate::workflows::DEVELOPMENT_SKILL
+        );
+        // A second ensure (a restart, a re-created row) changes nothing.
+        let seeded = std::fs::read_to_string(&yaml).unwrap();
+        store.ensure_home("ada").unwrap();
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), seeded);
+        // An edit is the person's, and a delete means "the engine's copy", not
+        // "write it again".
+        std::fs::write(
+            &yaml,
+            "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n",
+        )
+        .unwrap();
+        store.ensure_home("ada").unwrap();
+        assert!(
+            std::fs::read_to_string(&yaml)
+                .unwrap()
+                .starts_with("title: Ours")
+        );
+        std::fs::remove_file(&yaml).unwrap();
+        store.ensure_home("ada").unwrap();
+        assert!(!yaml.exists(), "a deleted template stays deleted");
+        // A home made without memory is seeded too: the workflow is not memory.
+        let home = store.ensure_home_without_memory("sol").unwrap();
+        assert!(
+            home.join(crate::workflows::WORKFLOWS_DIR)
+                .join("development.yaml")
+                .is_file()
+        );
     }
 
     #[test]
