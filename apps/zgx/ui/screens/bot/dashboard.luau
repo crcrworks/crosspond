@@ -25,7 +25,6 @@ local material = require("@ds/material")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
-local view = require("@app/screens/shell/view")
 local sessions = require("@account/sessions")
 local sections = require("@app/screens/panel/bot_sections")
 local dashboard = require("@app/screens/panel/bot_dashboard_state")
@@ -35,19 +34,6 @@ local BotInfo = require("@app/screens/panel/bot_info")
 local PAD = "$space.2"
 local GAP = "$space.3"
 local SUB = "$font.size.xs"
-
--- The bot `id` as its row now reads (`WatchBots` moves it).
-local function bot_of(id: string?): sessions.Bot?
-	if id == nil or id == "" then
-		return nil
-	end
-	for _, b in sessions.bots:get() do
-		if b.id == id then
-			return b
-		end
-	end
-	return nil
-end
 
 -- A Dashboard row's back row: the chevron and the name are one control, as
 -- the pane's own nested views have (issue #164).
@@ -90,13 +76,12 @@ local function back_row(id: string, icon_id: string, label_id: string, title: st
 	}
 end
 
--- A Dashboard as the shell mounts it: the bot it is of, and how a thread's
--- child chat is opened from its rows.
+-- A Dashboard as the shell mounts it: the bot it is of, by id. What it shows
+-- (its home, its settings, or one task's detail) and which bot row is its
+-- own are the stores' (`panel/bot_dashboard_state`, `sessions.bots`), followed
+-- where it draws, so a row that arrives late or changes reaches it.
 export type Props = {
 	bot: string,
-	-- The view the Dashboard shows: its home, its settings, its archive, or
-	-- one task's detail.
-	opening: (child: string, title: string) -> (),
 }
 
 -- A chat opened from the Dashboard: it is the chat's own route, and the
@@ -106,10 +91,15 @@ local function open_chat(id: string)
 end
 
 -- The gear, and the words beside it: the Dashboard's own settings, entered
--- and left by the same control the pane's gear is.
-local function header(b: sessions.Bot): Node
+-- and left by the same control the pane's gear is. What it says of the bot
+-- (its name, its handle, the device) is read as the row now has it, so a
+-- rename reaches the head without the page being made again.
+local function header(id: string): Node
 	local function in_settings(): boolean
-		return dashboard.of(b.id) == dashboard.SETTINGS
+		return dashboard.of(id) == dashboard.SETTINGS
+	end
+	local function row(): sessions.Bot?
+		return sections.live_bot(id)
 	end
 	return ui.row {
 		id = "bot-dashboard-head",
@@ -119,13 +109,23 @@ local function header(b: sessions.Bot): Node
 		px = PAD,
 		pt = "$space.2",
 		pb = "$space.1",
-		ds.Avatar { seed = b.id, size = 32, label = b.name },
+		ds.Avatar {
+			seed = id,
+			size = 32,
+			label = function(): string
+				local b = row()
+				return if b then b.name else ""
+			end,
+		},
 		ui.column {
 			grow = 1,
 			min_w = 0,
 			gap = "$zeron.space.hair",
 			ui.text {
-				b.name,
+				function(): string
+					local b = row()
+					return if b then b.name else ""
+				end,
 				w_full = true,
 				truncate = true,
 				text_size = "$font.size.lg",
@@ -134,6 +134,10 @@ local function header(b: sessions.Bot): Node
 			},
 			ui.text {
 				function(): string
+					local b = row()
+					if b == nil then
+						return ""
+					end
 					local parts = { `@{b.handle}` }
 					for _, d in sessions.devices:get() do
 						if d.id == b.device then
@@ -151,7 +155,8 @@ local function header(b: sessions.Bot): Node
 		-- (Its main conversation, one link: the legacy chat Phase 1 keeps
 		-- reachable until Phase 3 removes its role — issue #425.)
 		ui.show(function(): boolean
-			return b.conversation ~= nil and b.conversation ~= ""
+			local b = row()
+			return b ~= nil and b.conversation ~= nil and b.conversation ~= ""
 		end, function(): Node
 			return ui.button {
 				id = "bot-dashboard-main-chat",
@@ -167,9 +172,10 @@ local function header(b: sessions.Bot): Node
 				cursor = "pointer",
 				label = locale.s("bot_dashboard.open_main"),
 				on_click = function()
-					local id = b.conversation
-					if id then
-						open_chat(id)
+					local b = row()
+					local chat = if b then b.conversation else nil
+					if chat then
+						open_chat(chat)
 					end
 				end,
 				ui.div { color = "$text.tertiary", Icon { name = "chat-round-line", size = 12 } },
@@ -188,17 +194,25 @@ local function header(b: sessions.Bot): Node
 			tone = "quiet",
 			lit = in_settings,
 			on_click = function()
-				dashboard.show(b.id, if in_settings() then dashboard.HOME else dashboard.SETTINGS)
+				dashboard.show(id, if in_settings() then dashboard.HOME else dashboard.SETTINGS)
 			end,
 		},
 	}
 end
 
--- One more conversation of the bot: `NewBotChat` (the sidebar's `+`), opened
--- on its own route once the engine has it.
+-- One more conversation of the bot, then open it: the sidebar's own `+`
+-- (issue #180), through the one rule both of them keep — a chat with nothing
+-- said in it yet is opened rather than making a second (issue #212), so
+-- pressing either `+` twice in a row makes one chat, not two.
 local new_chat_making: { [string]: boolean } = {}
 local function new_chat(bot: string)
 	if new_chat_making[bot] then
+		return
+	end
+	local b = sections.live_bot(bot)
+	local empty = sections.empty_chat(b)
+	if empty then
+		open_chat(empty.id)
 		return
 	end
 	new_chat_making[bot] = true
@@ -214,10 +228,12 @@ local function new_chat(bot: string)
 end
 
 -- The home: the bot's conversations, threads, tasks and automations, one
--- card each (the pane's own surface, at the page's width).
-local function home(b: sessions.Bot): Node
+-- card each (the pane's own surface, at the page's width). Every card reads
+-- the bot's row itself (`bot`), so a chat made from another surface, or a
+-- rename, lands without the page being rebuilt.
+local function home(id: string): Node
 	local function bot(): sessions.Bot?
-		return b
+		return sections.live_bot(id)
 	end
 	return ui.column {
 		id = "bot-dashboard-home",
@@ -245,7 +261,7 @@ local function home(b: sessions.Bot): Node
 				cursor = "pointer",
 				label = locale.s("bot_dashboard.new_chat"),
 				on_click = function()
-					new_chat(b.id)
+					new_chat(id)
 				end,
 				ui.div { color = "$text.secondary", Icon { name = "plus", size = 12 } },
 				ui.text {
@@ -258,7 +274,10 @@ local function home(b: sessions.Bot): Node
 		},
 		sections.Conversations {
 			bot = bot,
-			main = b.conversation,
+			main = function(): string?
+				local b = sections.live_bot(id)
+				return if b then b.conversation else nil
+			end,
 			opening = function(id: string, _title: string)
 				open_chat(id)
 			end,
@@ -322,8 +341,8 @@ local function home(b: sessions.Bot): Node
 			board = function(): boolean
 				return dashboard.board:get()
 			end,
-			opening = function(id: string)
-				dashboard.show(b.id, dashboard.task(id))
+			opening = function(task: string)
+				dashboard.show(id, dashboard.task(task))
 			end,
 		},
 		sections.Automations { bot = bot },
@@ -332,9 +351,9 @@ end
 
 -- One task's detail, on the Dashboard's page: the pane's own card, read
 -- from the bot's tasks, with the way back to them above it.
-local function task_view(b: sessions.Bot, task_id: string): Node
+local function task_view(id: string, task_id: string): Node
 	local found = ui.computed(function(): any
-		for _, t in sections.tasks_of_bot(b) do
+		for _, t in sections.tasks_of_bot(sections.live_bot(id)) do
 			if t.id == task_id then
 				return t
 			end
@@ -350,7 +369,7 @@ local function task_view(b: sessions.Bot, task_id: string): Node
 			locale.s("panel.bot_info.tasks"),
 			locale.s("panel.bot_info.task.back"),
 			dashboard.HOME,
-			b.id
+			id
 		),
 	}
 	if now == nil then
@@ -432,8 +451,16 @@ local function task_view(b: sessions.Bot, task_id: string): Node
 end
 
 return function(props: Props): Node
-	local b = bot_of(props.bot)
-	if b == nil then
+	local id = props.bot
+	-- (The row comes a moment after the page on a relaunch onto a saved
+	-- `/bot/:id`: `WatchBots` streams the bots after the route is read. The
+	-- page is made once the row is there — `ui.presence` on whether it is —
+	-- and everything in it reads the row itself from then on, so a rename
+	-- lands in the head without the page being made again — issue #425.)
+	local found = ui.computed(function(): boolean
+		return sections.live_bot(id) ~= nil
+	end)
+	local function missing(): Node
 		return ui.column {
 			id = "bot-dashboard",
 			w_full = true,
@@ -453,14 +480,15 @@ return function(props: Props): Node
 	-- (Which view the Dashboard shows is the store's, followed: a click on its
 	-- gear or one of its tasks turns it where it stands — issue #425.)
 	local function which(): string
-		return dashboard.of(b.id)
+		return dashboard.of(id)
 	end
 	local function content(now: string): Node
 		local task_id = dashboard.task_id(now)
 		if task_id then
-			return task_view(b, task_id)
+			return task_view(id, task_id)
 		end
 		if now == dashboard.SETTINGS then
+			local b = sections.live_bot(id)
 			return ui.column {
 				id = "bot-dashboard-settings-view",
 				w_full = true,
@@ -472,44 +500,54 @@ return function(props: Props): Node
 					locale.s("panel.bot_info.settings"),
 					locale.s("panel.bot_info.back"),
 					dashboard.HOME,
-					b.id
+					id
 				),
-				BotInfo.Settings { bot = b },
+				if b then BotInfo.Settings { bot = b } else nil,
 			}
 		end
-		return home(b)
+		return home(id)
 	end
-	return ui.column {
-		id = "bot-dashboard",
-		class = "bot-dashboard",
-		w_full = true,
-		h_full = true,
-		-- (Under the title bar's strip, as every page is: the Dashboard is a
-		-- page of its own, not a chat's.)
-		pt = ui.raw(44, "under the title bar's strip"),
-		ui.column {
-			id = "bot-dashboard-page",
+	local function page(): Node
+		return ui.column {
+			id = "bot-dashboard",
+			class = "bot-dashboard",
 			w_full = true,
 			h_full = true,
-			gap = "$space.2",
-			bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
-			overflow = "hidden",
-			header(b),
-			ui.scroll {
-				id = "bot-dashboard-body",
+			-- (Under the title bar's strip, as every page is: the Dashboard is
+			-- a page of its own, not a chat's.)
+			pt = ui.raw(44, "under the title bar's strip"),
+			ui.column {
+				id = "bot-dashboard-page",
 				w_full = true,
-				grow = 1,
-				min_h = 0,
-				fade = { 8, 8 },
-				fade_overflow = true,
-				ui.column {
+				h_full = true,
+				gap = "$space.2",
+				bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
+				overflow = "hidden",
+				header(id),
+				ui.scroll {
+					id = "bot-dashboard-body",
 					w_full = true,
-					gap = GAP,
-					px = "$space.3",
-					pb = "$space.4",
-					ui.presence(which, content, { w_full = true }),
+					grow = 1,
+					min_h = 0,
+					fade = { 8, 8 },
+					fade_overflow = true,
+					ui.column {
+						w_full = true,
+						gap = GAP,
+						px = "$space.3",
+						pb = "$space.4",
+						ui.presence(which, content, { w_full = true }),
+					},
 				},
 			},
-		},
-	}
+		}
+	end
+	return ui.presence(function(): string
+		return if found:get() then "bot" else "waiting"
+	end, function(shown: string): Node
+		if shown == "bot" then
+			return page()
+		end
+		return missing()
+	end, { w_full = true, h_full = true })
 end

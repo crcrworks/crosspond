@@ -15,6 +15,12 @@
 --       what will wake it, with its rows read again as its conversation
 --       moves (screens/panel/automations draws them).
 --
+--   BotSections.live_bot(id)          the bot's row as `WatchBots` has it now
+--                                     (nil before its row has come)
+--   BotSections.empty_chat(b)         the chat a `+` on its row opens: the
+--                                     newest one with nothing said in it yet
+--                                     (issue #212), never its main conversation
+--
 -- Every read is the store's (`account/sessions`, `account/bot_threads`,
 -- `account/tasks`, `account/automations`), read again as the bot's rows move
 -- and never on a timer — the same posture the pane keeps.
@@ -309,10 +315,48 @@ function M.task_row(prefix: string, t: TasksStore.Task, opening: (id: string) ->
 	}
 end
 
+-- The bot `id` as its row now reads, tracked: what a surface showing that
+-- bot reads each render, so a row that comes late (a relaunch onto its
+-- Dashboard, before `WatchBots` has streamed it) or changes (a rename, a new
+-- linked project) reaches the surface that shows it.
+function M.live_bot(id: string?): sessions.Bot?
+	if id == nil or id == "" then
+		return nil
+	end
+	for _, b in sessions.bots:get() do
+		if b.id == id then
+			return b
+		end
+	end
+	return nil
+end
+
+-- The chat a `+` on a bot opens (issue #212): the newest of the chats it
+-- made that has nothing said in it yet, nil when there is none to reuse. Its
+-- main conversation never counts: the main chat is not one `+` opens (issue
+-- #220). One implementation for the sidebar's `+` and the Dashboard's, so
+-- pressing either twice in a row makes one chat, not two.
+function M.empty_chat(b: sessions.Bot?): sessions.Chat?
+	if b == nil then
+		return nil
+	end
+	local newest: sessions.Chat? = nil
+	local newest_at = -1
+	for _, c in M.chats_of(b) do
+		if c.id ~= b.conversation and c.empty == true then
+			local at = c.created or 0
+			if newest == nil or at > newest_at then
+				newest, newest_at = c, at
+			end
+		end
+	end
+	return newest
+end
+
 -- The bot's chats the person talks to it in (`Chat::is_bot_user_chat_of`):
--- the chats it owns by kind, plus its main conversation, newest first — the
--- rule the sidebar's branch reads them by (issue #259), reused here so the
--- Dashboard and the tree agree.
+-- its main conversation first, then the chats it made, each newest first by
+-- when it last moved (the id as the tiebreak) — the rule the sidebar's branch
+-- reads them by (issue #259), reused here so the Dashboard and the tree agree.
 function M.chats_of(b: sessions.Bot): { sessions.Chat }
 	local now = sessions.now:get()
 	local out: { sessions.Chat } = {}
@@ -350,7 +394,25 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 		end
 		return au > bu
 	end)
-	return out
+	-- (The main conversation leads, whatever it last did: it is the chat the
+	-- bot still receives the engine's work in during Phase 1, so it must not
+	-- be buried under a newer chat — issue #425. (The list is re-made rather
+	-- than moved in place: it is the sort's own table, and taking the whole
+	-- value back through the runtimes for one move is what `lint` warns of.)
+	local main: sessions.Chat? = nil
+	local rest: { sessions.Chat } = {}
+	for _, c in out do
+		if c.id == b.conversation and main == nil then
+			main = c
+		else
+			table.insert(rest, c)
+		end
+	end
+	if main == nil then
+		return out
+	end
+	table.insert(rest, 1, main)
+	return rest
 end
 
 -- The chats a bot's work is read from: its conversations, plus its main
@@ -382,7 +444,9 @@ end
 export type ConversationsProps = {
 	bot: () -> sessions.Bot?,
 	opening: (id: string, title: string) -> (),
-	main: string?,
+	-- Its main conversation, marked as such (issue #425's Phase 1 keeps it
+	-- reachable until its role goes).
+	main: (() -> string?)?,
 }
 
 -- The bot's conversations: one row each, with its unread count and state.
@@ -401,7 +465,8 @@ function M.Conversations(props: ConversationsProps): Node
 		end, M.padded(M.nothing("bot-dashboard-conversations-empty", locale.s("bot_dashboard.conversations_empty")))),
 		ui.each(listed, function(c: sessions.Chat): Node
 			local function is_main(): boolean
-				return props.main ~= nil and c.id == props.main
+				local main = if props.main then props.main() else nil
+				return main ~= nil and c.id == main
 			end
 			return ui.button {
 				id = `bot-dashboard-chat-{c.id}`,

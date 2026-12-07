@@ -64,3 +64,10 @@ then removes the main conversation's role in a later phase.
   hides the chat under it, so a template swap does not lose the route.
 - `bot_info`'s settings groups are one module-level function
   (`settings_groups`), read by both the pane and `M.Settings`.
+- The page follows its bot's row rather than reading it once: a relaunch
+  onto a saved `/bot/:id` builds the page when `WatchBots` brings the row,
+  and a rename or a new linked project reaches it where it stands
+  (`bot_sections.live_bot`).
+- The Dashboard's `+` and the sidebar's share one rule for which chat a press
+  opens (`bot_sections.empty_chat`, issue #212), so pressing either twice in a
+  row makes one empty chat.

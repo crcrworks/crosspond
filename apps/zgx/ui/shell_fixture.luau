@@ -834,6 +834,37 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot renamed from its row's menu while its Dashboard is open (issue
+-- #425's review): `RenameBot` moves the bot's row, and the Dashboard's head
+-- reads the row.
+ui.command {
+	id = "fixture.bot_renamed",
+	title = "Fixture: a bot renamed from its row",
+	run = function()
+		stub.rename_bot("umi", "Juno")
+	end,
+}
+-- A bot's chats, as `ListBots` would stream them again: an empty chat under
+-- Umi, for the Dashboard's `+` and the sidebar's to agree on (issue #212).
+ui.command {
+	id = "fixture.bot_empty_chat",
+	title = "Fixture: a bot with an empty chat it made",
+	run = function()
+		table.insert(model.chats, {
+			id = "bot-umi-empty",
+			title = "Umi 4",
+			project = "atlas",
+			device = "mac",
+			updated = NOW,
+			created = NOW,
+			agent = "claude",
+			bot = "umi",
+			bot_kind = "chat",
+			empty = true,
+		})
+		publish()
+	end,
+}
 -- One of those bots' conversations moving, as its chat's row does.
 for _, word in { "working", "waiting", "input", "approval", "failed", "done" } do
 	ui.command {

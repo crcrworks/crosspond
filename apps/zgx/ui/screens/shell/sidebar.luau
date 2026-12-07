@@ -24,6 +24,9 @@ local auth = require("@account/auth")
 local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
+-- (The Dashboard's own parts: what a bot's row and the Dashboard both read —
+-- its conversations, and the chat a `+` opens — so the two agree.)
+local sections = require("@app/screens/panel/bot_sections")
 local view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
 local motion = require("@ds/motion")
@@ -583,13 +586,10 @@ local function new_bot_chat(b: any)
 		return
 	end
 	-- (The newest chat with nothing said in it: the one `+` pressed twice in
-	-- a row would have made, had it not been kept.)
-	local empty: any = nil
-	for _, c in b.chats or {} do
-		if c.empty and (empty == nil or (c.created or 0) > (empty.created or 0)) then
-			empty = c
-		end
-	end
+	-- a row would have made, had it not been kept. The rule is the
+	-- Dashboard's own too — `bot_sections.empty_chat` — so the row's `+` and
+	-- the Dashboard's make one chat between them, not one each.)
+	local empty = sections.empty_chat(b)
 	if empty then
 		route.open_session(empty.id)
 		return

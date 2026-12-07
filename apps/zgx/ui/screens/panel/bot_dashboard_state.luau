@@ -7,8 +7,8 @@
 -- "which pane" is the route's, not this module's. What this keeps is the
 -- Dashboard's own state, per bot, that outlives a pane made again:
 --
---   state.of(bot)             the Dashboard's view: "home", "settings",
---                             "archive", or "task:<id>"
+--   state.of(bot)             the Dashboard's view: "home", "settings", or
+--                             "task:<id>"
 --   state.show(bot, view)     turn it there
 --   state.board               whether tasks show as a Kanban board (one
 --                             choice for every bot, kept across launches)
@@ -23,7 +23,6 @@ local view = ui.state("bot_dashboard_view", {} :: { [string]: string })
 
 M.HOME = "home"
 M.SETTINGS = "settings"
-M.ARCHIVE = "archive"
 
 function M.of(bot: string?): string
 	if bot == nil or bot == "" then

@@ -211,3 +211,122 @@ test("settings opened over the Dashboard leave it where it was, and back returns
 	expect(app:has("#bot-dashboard")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+local LAUNCHED = "screens/shell/route.luau::shell_launch_opened"
+
+-- The next launch of the shell, as `ui/shell_fixture.luau` opens it: where
+-- the last one was left is what it starts on, before the bots (or the chats)
+-- have come.
+local function relaunch(): any
+	local app: any = mount("shell_fixture.luau")
+	app:resize(1200, 1000)
+	app:frames(10)
+	return app
+end
+
+test("a relaunch onto a Dashboard fills in as the bots arrive, not 'gone' for good", function()
+	local first = dashboard(open())
+	-- (A `/bot/:id` is a saved place now: the next launch starts on it before
+	-- `WatchBots` has streamed the bots, so the row comes after the page.)
+	expect(first:state("shell_last_route")).to_be("/bot/umi")
+	first:set_state(LAUNCHED, false)
+
+	local app = relaunch()
+	expect(app:state("shell_route_path")).to_be("/bot/umi")
+	-- (Its bots arrive: the page is there, with the bot's own head and its
+	-- conversations, and it was never left saying the bot is gone.)
+	app:command("fixture.bot_chats")
+	app:frames(60)
+	expect(app:has('#shell-sidebar >> role:button "Umi"')).to_be(true)
+	expect(app:has("#bot-dashboard")).to_be(true)
+	expect(app:has('#bot-dashboard >> ~"This bot is gone"')).to_be(false)
+	expect(app:has("#bot-dashboard-head")).to_be(true)
+	expect(app:has('#bot-dashboard-head >> ~"Umi"')).to_be(true)
+	expect(app:has("#bot-dashboard-conversations-card")).to_be(true)
+	expect(app:has("#bot-dashboard-chat-bot-umi-2")).to_be(true)
+	-- (And it stays right as more bots come and go.)
+	app:command("fixture.new_bot")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-conversations-card")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Dashboard's head follows the bot's row: a rename reaches it", function()
+	local app = dashboard(open())
+	expect(app:has('#bot-dashboard-head >> ~"Umi"')).to_be(true)
+	-- (`RenameBot` moves the bot's row, as its row's menu asks: the Dashboard
+	-- is built from that row, so it says the new name without leaving and
+	-- coming back.)
+	app:command("fixture.bot_renamed")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("rename_bot:umi:Juno")
+	expect(app:has('#shell-sidebar >> role:button "Juno"')).to_be(true)
+	expect(app:has('#bot-dashboard-head >> ~"Juno"')).to_be(true)
+	expect(app:has('#bot-dashboard-head >> ~"Umi"')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Dashboard's `+` keeps the sidebar's rule: one empty chat, however often it is pressed", function()
+	local app = dashboard(open())
+	app:click("#bot-dashboard-new-chat")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:state("calls")).to_contain("new_bot_chat:umi")
+	-- (Back to the Dashboard, and pressed again: the chat the first press made
+	-- has nothing said in it yet, so it is opened rather than a second one
+	-- made — issue #212, the same rule the sidebar's `+` keeps.)
+	app:command("router.back")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/bot/umi")
+	app:click("#bot-dashboard-new-chat")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	local n, at = 0, 1
+	while true do
+		local found = (app:state("calls") :: string):find("new_bot_chat:umi", at, true)
+		if not found then
+			break
+		end
+		n += 1
+		at = found + 1
+	end
+	expect(n).to_be(1)
+	expect(app:has("#bot-dashboard-chat-bot-umi-new-2")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Dashboard's `+` and the sidebar's make one chat between them", function()
+	local app = dashboard(open())
+	-- (An empty chat already made — by either surface — is what both open:
+	-- one rule, `bot_sections.empty_chat`.)
+	app:command("fixture.bot_empty_chat")
+	app:frames(30)
+	app:click("#bot-dashboard-new-chat")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-empty")
+	expect(app:state("calls") ~= nil and (app:state("calls") :: string):find("new_bot_chat", 1, true) ~= nil).to_be(false)
+	app:command("router.back")
+	app:frames(30)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-empty")
+	expect(app:error()).to_be(nil)
+end)
+
+test("the main conversation leads the list, laid lowest in time or not", function()
+	local app = open()
+	app:command("fixture.bot_chat_order")
+	app:frames(30)
+	app:click('#shell-sidebar >> role:button "Umi"')
+	app:frames(30)
+	-- (The chat the bot still receives the engine's work in during Phase 1 is
+	-- the first row whatever it last did: not buried under a newer chat.)
+	local rows = app:tree("#bot-dashboard-conversations-card")
+	local main = rows:find('button "Open Umi\'s conversation"', 1, true) or 0
+	local first_chat = rows:find('button "Open Q&A', 1, true) or 0
+	expect(main > 0).to_be(true)
+	expect(first_chat > 0).to_be(true)
+	expect(main < first_chat).to_be(true)
+	expect(app:has('#bot-dashboard-chat-bot-umi >> ~"Main conversation"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

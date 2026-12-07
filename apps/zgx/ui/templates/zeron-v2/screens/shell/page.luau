@@ -376,6 +376,9 @@ return function(props: Props): Node
 			right = 0,
 			top = TITLE_H,
 			bottom = 0,
+			-- (The bot the route names; the page follows the bot's row, so a
+			-- relaunch onto a saved `/bot/:id` fills in as it arrives — issue
+			-- #425.)
 			ui.presence(function(): string
 				local c = route.current:get()
 				return if c.name == "bot" then (c.bot or "") else ""
@@ -383,12 +386,7 @@ return function(props: Props): Node
 				if Dashboard == nil then
 					return ui.div {}
 				end
-				return Dashboard {
-					bot = bot,
-					opening = function(child: string, _title: string)
-						route.open_session(child)
-					end,
-				}
+				return Dashboard { bot = bot }
 			end, { w_full = true, h_full = true }),
 		})
 	)
