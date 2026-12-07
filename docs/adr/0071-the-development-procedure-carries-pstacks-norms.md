@@ -5,7 +5,7 @@
   reviewer brief in `crates/engine/src/rpc/workflows.rs` (`review_brief`);
   drift tests in `crates/engine/src/workflows.rs` and
   `crates/engine/tests/workflows.rs`)
-- Date: 2026-12-09
+- Date: 2026-12-07
 - Issue: [#414](https://github.com/crcrworks/crosspond/issues/414)
 - Amends: [0021](0021-lightweight-workflows.md) (the procedure stays bundled
   data, but it now states the method's norms, not only the machine's steps)
