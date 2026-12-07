@@ -1269,6 +1269,10 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
         "{prompt}"
     );
     assert!(prompt.contains("implementation-report"), "{prompt}");
+    assert!(
+        prompt.contains("A finding is a finding only when a run proves it"),
+        "the reviewer is told to break the change and to keep only proven findings: {prompt}"
+    );
 
     // What the review thread is offered: the run's read side, and the verdict.
     let review_tools = Tools::new(Arc::new(Crosspond::with_client(

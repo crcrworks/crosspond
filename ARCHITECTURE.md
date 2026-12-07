@@ -917,8 +917,12 @@ next look, typed `refs` to what it depends on, and how its last wake went.
 
 A bot building something already follows a procedure in prose. Issue #43 sketched
 the heavy form for it — a YAML workflow compiler and a transition graph — which
-puts judgement in the engine; v1 inverts that. The **procedure is a bundled
-skill** (`crates/engine/skills/development.md`: implement → review → fix, three
+puts judgement in the engine; v1 inverts that. The procedure states the
+*method's norms* as well as its stages — ground before you build, the smallest
+diff that meets the criteria, proof-based adversarial review, a judgement that
+names its principle (ADR 0071, issue #414) — so the markdown, not a person's
+memory, carries the standard. The **procedure is a bundled skill**
+(`crates/engine/skills/development.md`: implement → review → fix, three
 rounds at most, then a merge proposal, then done), and the engine keeps only the
 **machine layer**: which stage a task is in, how many times each loop edge ran,
 and the acceptance criteria it started with. Nothing in the engine decides a
