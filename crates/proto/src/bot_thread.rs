@@ -248,6 +248,14 @@ pub struct BotThread {
     /// result is read from, and the transcript's record that the brief went
     /// out.
     pub message_id: String,
+    /// This thread has been continued after it settled (issue #409): a
+    /// follow-up turn was sent into its child chat and `message_id` names that
+    /// turn, not the thread's first brief. A continued thread is never re-sent
+    /// its original brief — replaying it under the follow-up's id would run the
+    /// wrong work — and its old completed turn cannot stand in for the new
+    /// turn's outcome.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continued: bool,
     /// When the brief was handed to the child's chat — written *before* the
     /// send, so a crash in that window is decided at boot (the message in the
     /// transcript means it went; nothing anywhere means it is sent once more)
@@ -429,6 +437,7 @@ mod tests {
             subbot_id: None,
             status,
             message_id: "m-1".into(),
+            continued: false,
             sent_at: None,
             created_at: now,
             updated_at: now,

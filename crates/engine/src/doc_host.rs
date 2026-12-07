@@ -5480,12 +5480,52 @@ impl DocHost {
         // effort — the command itself is durable regardless.
         if is_message {
             self.unarchive_on_send(chat_id);
+            // A follow-up that lands in a bot thread's chat is a new turn in
+            // that thread (issue #409): a row that already settled reopens
+            // here, under the message the send just wrote, so the supervisor
+            // watches the turn and reports its answer rather than leaving the
+            // thread Done and the bot unwoken. Only a `Run` reopens here — a
+            // `Steer` is for a live turn, and one that has to become a new turn
+            // is reopened where it executes. A message an earlier Stop will
+            // cancel is not a turn, and does not reopen anything.
+            if self.cancelled_by_stop(&handle, &entry).is_none()
+                && let SessionCommandPayload::Run { message_id, .. } = &entry.payload
+            {
+                self.reopen_thread(chat_id, message_id);
+            }
         }
         // The cold host must discover the command even after its room rows
         // are ACKed. Persist that wake independently and recover it on restart.
         self.nudge_remote_host(chat_id);
         self.spawn_command_delivery(chat_id, entry, transfers);
         Ok(id)
+    }
+
+    /// A turn is starting in a chat that is a bot thread's child (issue #409):
+    /// the thread's row reopens under the turn's own message id. A chat that is
+    /// no thread at all, and one already open, is left alone
+    /// ([`crate::bot_threads::BotThreads::reopen`]). Called where a `Run` or
+    /// `Steer` executes (and where a held send is released), so a send whose
+    /// host is another device is covered where the command lands as well as
+    /// where it was written — reopening is idempotent.
+    pub(crate) fn reopen_thread_for_turn(&self, chat_id: &str, payload: &SessionCommandPayload) {
+        let message_id = match payload {
+            SessionCommandPayload::Run { message_id, .. } => message_id,
+            SessionCommandPayload::Steer {
+                message_id: Some(message_id),
+                ..
+            } => message_id,
+            _ => return,
+        };
+        self.reopen_thread(chat_id, message_id);
+    }
+
+    /// A new turn starts in `chat_id` under `message_id`: a settled bot
+    /// thread's row reopens there. No thread, or one already open: nothing.
+    pub(crate) fn reopen_thread(&self, chat_id: &str, message_id: &str) {
+        if let Some(threads) = self.bot_threads() {
+            threads.reopen(chat_id, message_id);
+        }
     }
 
     /// A send revives an archived chat on every device (best-effort).
@@ -6493,6 +6533,10 @@ impl DocHost {
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_turn(chat_id, &mut request);
+        // A queued row that becomes a fresh turn is a new turn in a bot
+        // thread's chat too — a person typing into a finished thread is as
+        // much a continuation as the bot's own `send_message` (issue #409).
+        self.reopen_thread(chat_id, &message_id);
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
         if let Some(cfg) = &item.config
@@ -7797,6 +7841,11 @@ impl DocHost {
                 request,
                 message_id,
             } => {
+                // A `Run` executed here is a turn in the chat, and a bot
+                // thread's child takes it as a new turn in that thread: the
+                // row reopens under this message before the turn starts, so
+                // the supervisor watches it (issue #409).
+                self.reopen_thread_for_turn(chat_id, &entry.payload);
                 let mut request = request.clone();
                 // Queued-attachment refs (`pending://`) resolve to this
                 // host's absolute paths before anything persists or
@@ -7956,6 +8005,11 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
+                // A steer into a settled thread is a turn of its own (the
+                // dead-run fallback below dispatches one), and the row reopens
+                // under its message id; into a working thread the row is open
+                // and stays so (issue #409).
+                self.reopen_thread_for_turn(chat_id, &entry.payload);
                 self.deliver_prompt(
                     sessions,
                     handle,

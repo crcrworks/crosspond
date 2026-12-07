@@ -125,7 +125,7 @@ impl Tools {
             .await?;
         Ok(json!({
             "thread": thread,
-            "note": "Started in the background. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do — don't poll, and don't message the thread to ask.",
+            "note": "Started in the background. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do — don't poll. A follow-up on this thread is `send_message` to it: it reopens the thread and its answer comes back here the same way.",
         }))
     }
 

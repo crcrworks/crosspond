@@ -544,6 +544,7 @@ impl EngineRpc {
             // The message the supervisor sends under: its id is the transcript's
             // record that the brief went out, so a restart sends it once.
             message_id: crate::new_id(),
+            continued: false,
             sent_at: None,
             created_at: now,
             updated_at: now,

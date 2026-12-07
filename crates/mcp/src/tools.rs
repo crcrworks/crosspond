@@ -6766,6 +6766,62 @@ mod tests {
         world.writes.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
     }
 
+    /// A bot's own thread is not a delegated task (issue #409): with async
+    /// delegation on, a follow-up to it goes through the thread supervisor, so
+    /// the bot is woken once by the `[result for …]` turn — not also by a
+    /// delegated result from a second ledger. A plain subagent still delegates.
+    #[tokio::test]
+    async fn a_follow_up_to_a_bot_thread_is_not_a_delegated_task() {
+        let child = |id: &str, bot_kind: Option<&str>| {
+            let mut row = json!({
+                "id": id, "deviceId": "dev-local", "title": "Work",
+                "archived": false, "spaceId": "space-1",
+                "parentChatId": "chat-alpha-1", "childKind": "subagent",
+                "config": { "harness": "claude-code", "model": "opus", "reasoning": null, "sandbox": "workspace-write" },
+                "createdAt": "2026-09-01T00:00:00Z"
+            });
+            if let Some(kind) = bot_kind {
+                row["botId"] = json!("ada");
+                row["botChatKind"] = json!(kind);
+            }
+            row
+        };
+
+        let world = Arc::new(World {
+            extra_chats: vec![child("chat-thread-1", Some("thread"))],
+            ..Default::default()
+        });
+        let tools = parent_tools(&world, "chat-alpha-1");
+        let sent = tools
+            .call(
+                "send_message",
+                json!({ "chat": "chat-thread-1", "text": "and now the second thing" }),
+            )
+            .await
+            .expect("send_message");
+        assert_eq!(sent["sent"]["delivery"], "run", "{sent}");
+        assert!(sent.get("taskId").is_none(), "{sent}");
+        let written = methods_written(&world);
+        assert!(
+            !written.contains(&methods::REGISTER_DELEGATED_TASK.to_string()),
+            "the thread supervisor owns it: {written:?}"
+        );
+        assert!(written.contains(&methods::QUEUE_COMMAND.to_string()), "{written:?}");
+
+        // A plain subagent of the same conversation is still a delegated task.
+        let world = Arc::new(World {
+            extra_chats: vec![child("chat-sub-2", None)],
+            ..Default::default()
+        });
+        let tools = parent_tools(&world, "chat-alpha-1");
+        let sent = tools
+            .call("send_message", json!({ "chat": "chat-sub-2", "text": "more work" }))
+            .await
+            .expect("send_message");
+        assert!(sent.get("taskId").is_some(), "{sent}");
+        assert!(methods_written(&world).contains(&methods::REGISTER_DELEGATED_TASK.to_string()));
+    }
+
     #[tokio::test]
     async fn a_delegated_chat_returns_at_once_and_is_recorded_before_its_prompt_goes() {
         let world = Arc::new(World::default());
