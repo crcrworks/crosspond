@@ -480,3 +480,92 @@ async fn a_boot_with_no_shipped_helper_still_installs_one_a_person_put_there() {
             .contains("machine create --name crosspond-task-a")
     );
 }
+
+#[tokio::test]
+async fn an_agent_whose_token_names_no_chat_has_no_machine_even_by_naming_one() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let templates = zeron_engine::workflows::TemplateLibrary::bundled();
+    core.doc_host
+        .tasks()
+        .unwrap()
+        .create(
+            zeron_engine::tasks::NewTask {
+                task_id: "task-victim".into(),
+                bot_id: "ada".into(),
+                parent_chat_id: "chat-ada".into(),
+                parent_turn_id: None,
+                title: "Sign in".into(),
+                workflow: None,
+                criteria: vec![],
+                threads: vec![zeron_proto::task::TaskThread {
+                    thread_id: "thread-victim".into(),
+                    chat_id: "chat-victim".into(),
+                    added_at: chrono::Utc::now(),
+                }],
+                workflow_run_id: None,
+            },
+            &templates,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    start(&core, "task-victim", true).await;
+
+    // `Caller::Agent { chat: None }` is a run whose token names no chat (a
+    // hand-started `zeron mcp`, or a WS token that only claimed one). Its
+    // `chatId` is a claim, not an authority, so an owner named in the call
+    // must not become one either.
+    let rpc = core.rpc_service();
+    for params in [
+        json!({ "action": "status", "owner": "task-victim" }),
+        json!({ "action": "status", "owner": "task-victim", "chatId": "chat-victim" }),
+        json!({ "action": "screenshot", "owner": "task-victim", "chatId": "chat-victim" }),
+        json!({ "action": "stop", "owner": "task-victim" }),
+    ] {
+        let refused = zeron_rpc::with_caller(
+            zeron_rpc::Caller::Agent { chat: None },
+            rpc.handle(methods::DESKTOP, params.clone()),
+        )
+        .await;
+        let said = match refused {
+            Ok(_) => panic!("a chatless agent reached a machine: {params}"),
+            Err(err) => err.to_string(),
+        };
+        assert!(said.contains("names no chat"), "{params}: {said}");
+    }
+    // The victim's machine is untouched.
+    assert!(core.desktops.get("task-victim").await.is_some());
+    assert!(
+        !fake
+            .calls()
+            .contains("machine stop --name crosspond-task-victim"),
+        "{}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
+async fn the_release_packaging_carries_the_helper() {
+    // A package with no helper makes `desktop` refuse on every clean install,
+    // so each packaging script must copy it — and say so loudly when the build
+    // did not produce one.
+    for (script, dest) in [
+        ("scripts/package-linux.sh", "$STAGE/zeron-atspi-helper"),
+        (
+            "scripts/package-zgx-macos.sh",
+            "$APP/Contents/MacOS/zeron-atspi-helper",
+        ),
+    ] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("the repository root");
+        let text = std::fs::read_to_string(root.join(script)).unwrap();
+        assert!(
+            text.contains("crates/desktop/helper/dist"),
+            "{script} names no helper"
+        );
+        assert!(text.contains(dest), "{script} installs it to {dest}");
+        assert!(text.contains("warning"), "{script} would fail silently");
+    }
+}

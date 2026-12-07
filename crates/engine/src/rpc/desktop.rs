@@ -69,15 +69,27 @@ impl EngineRpc {
         chat_id: Option<&str>,
     ) -> Result<(String, bool), RpcError> {
         let named = named.map(str::trim).filter(|owner| !owner.is_empty());
-        let chat = match (chat_id, super::bot_threads::calling_chat()) {
-            // The agent's own chat wins over anything the request carried: the
-            // server's environment names it, so a call cannot claim a chat.
-            (_, Some(calling)) => Some(calling),
-            (carried, None) => carried.map(str::to_owned),
+        // An agent's chat is the transport's, never the request's: the engine
+        // mints the run's token for a chat, so `chatId` in a call is a claim and
+        // not an authority. An agent whose token names no chat (a hand-started
+        // `zeron mcp`, a WS token that only claimed one) has no own machine at
+        // all, and naming an owner cannot give it one.
+        let agent = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. });
+        let chat = if agent {
+            super::bot_threads::calling_chat()
+        } else {
+            match (chat_id, super::bot_threads::calling_chat()) {
+                (_, Some(calling)) => Some(calling),
+                (carried, None) => carried.map(str::to_owned),
+            }
         };
+        if agent && chat.is_none() {
+            return Err(RpcError::Failed(
+                "a GUI machine belongs to a task or a thread: this agent's run names no chat, so it has no machine of its own".to_owned(),
+            ));
+        }
         let own = chat.as_deref().and_then(|chat| self.owner_of_chat(chat));
         if let Some(owner) = named {
-            let agent = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. });
             if let Some((mine, _)) = own.as_ref()
                 && agent
                 && mine != owner
