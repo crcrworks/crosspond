@@ -591,10 +591,12 @@ change is proposed and merged) or directly from the concluding stage (there is
 no change to merge, and the artifact is the answer).
 
 A run that ends on a conclusion — `root-cause`'s or `cause`'s `no-change`,
-`measure`'s `budget-met`, `decide`'s `conclusion` — reaches `done` with its artifact as the
-conclusion document. Do not open a pull request for a change that was not made,
-and do not describe the run as having merged anything: the report is the result
-the person asked for.
+`measure`'s `budget-met`, `decide`'s `conclusion` — reaches `done` with its
+artifact as the conclusion document. The engine runs **no publish step** on that
+move, whatever the stage's contract lists: a conclusion is not a change being
+proposed, so there is nothing to open a pull request for. Do not run
+`gh pr create` for one, and do not describe the run as having merged anything:
+the report is the result the person asked for.
 
 ## 7. `bug-fix`: `reproduce` → `root-cause` → `fix`
 
@@ -629,7 +631,8 @@ baseline and its failing check is its proof.
   `publish-pr`), `budget-met` (→ `done`: the number was already inside the
   budget, so the measurement is the result and the change is not proposed),
   `needs-more-work` (→ `change`, up to three rounds) or `escalate`. A `perf` run
-  that ends on `budget-met` merges nothing, because there is nothing to merge.
+  that ends on `budget-met` has no pull request and merges nothing: the engine
+  runs no publish step on a conclusion, because there is no change to propose.
   The path includes `review` and `fix` because the proposal's own rounds use them:
   a `merge-proposal` the reviewer sends back goes to `fix`, then `review`, then
   the proposal again — the same loop every other path walks, entered only after
@@ -761,10 +764,13 @@ it landed, the URL, the issue's number when it is one, the chat whose move ran
 it, and the verdict it carried. A step already published for this stage visit is
 not run again: a retried move reuses the URL. What the step acts on is the
 **move**, not only the stage: `merge-pr` runs on the move the decision allows
-(the person's `advance` out of a `confirm` stage into the terminal one, or an
-`auto` template's advance), and not on the `loopBack` that sends the proposal
-back for another round — publishing the certification the person reads is not
-merging on it, and a rejected proposal merges nothing.
+(the person's `advance` out of a `confirm` stage into the terminal one, an
+`auto` template's advance, or a named outcome routed there), and not on the
+`loopBack` that sends the proposal back for another round — publishing the
+certification the person reads is not merging on it, and a rejected proposal
+merges nothing. A **conclusion** — a named outcome routed into the terminal
+stage — runs no step at all: the run ends on the artifact it handed over, and a
+change nobody made is not proposed to the forge.
 - A step can say what to do when there is nowhere to publish to
 (`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
 `skipped: true` in the ledger and the stage moves, `fail` refuses the move

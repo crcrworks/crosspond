@@ -664,13 +664,28 @@ impl WorkflowTemplate {
     /// move `on` that lands on `to` (issue #377).
     ///
     /// Every step is part of leaving a stage — the evidence the next stage (or
-    /// the person) reads. The exception is the step that *acts on* a decision:
-    /// `merge-pr` merges the pull request because the proposal was approved, so
-    /// it runs on the move that decision allows, an `advance` into the terminal
-    /// stage, and never on a `loopBack` that sends the proposal back for another
-    /// round. A rejected proposal merges nothing, exactly as a rejected review
-    /// merges nothing.
+    /// the person) reads. Two moves narrow that, and both are decisions rather
+    /// than handovers:
+    ///
+    /// - `merge-pr` **acts on** a decision: it merges the pull request because
+    ///   the proposal was approved, so it runs on the move that decision allows,
+    ///   an `advance` (or a named outcome) into the terminal stage, and never on
+    ///   a `loopBack` that sends the proposal back for another round. A rejected
+    ///   proposal merges nothing.
+    /// - a **conclusion** — a named outcome the template routes into the
+    ///   terminal stage (issue #419: `budget-met`, `no-change`, `conclusion`) —
+    ///   is the run ending on the artifact it handed over, not a change being
+    ///   proposed. There is nothing to propose, so no publish step runs: a
+    ///   `publish-pr` here would open an orphan pull request for a change
+    ///   nobody made, which is exactly what the conclusion outcomes exist to
+    ///   say. `merge-pr` is not a publish step and keeps its own rule below, so
+    ///   a template that expresses an approval as an outcome is still able to
+    ///   merge on it.
     pub fn publishes_on(&self, step: PublishStep, on: TransitionOn, to: &str) -> bool {
+        let concludes = on == TransitionOn::Outcome && self.is_finished(to);
+        if concludes && !step.acts_on_the_move() {
+            return false;
+        }
         if !step.acts_on_the_move() {
             return true;
         }
@@ -1890,6 +1905,35 @@ mod tests {
             !template.publishes_on(PublishStep::Merge, TransitionOn::Outcome, "fix"),
             "an outcome into a non-terminal stage merges nothing"
         );
+        // Issue #419 (review round 1): a named outcome into the terminal stage
+        // is a *conclusion* — the run ends on the artifact it handed over, not
+        // on a change being proposed — so no publish step runs on it. A
+        // `publish-pr` there would open an orphan pull request for a change
+        // nobody made, which is the opposite of what `budget-met` says.
+        for step in [
+            PublishStep::Issue,
+            PublishStep::PullRequest,
+            PublishStep::Review,
+        ] {
+            assert!(
+                !template.publishes_on(step, TransitionOn::Outcome, "done"),
+                "{step:?} publishes nothing on a conclusion"
+            );
+        }
+        // The narrowing is the conclusion only: an outcome into a non-terminal
+        // stage is still a handover, and an `advance` into the terminal stage is
+        // the ordinary last move (`publish-pr` on it is a re-publish, not an
+        // orphan — the run proposed the change it is closing).
+        for step in [PublishStep::PullRequest, PublishStep::Review] {
+            assert!(
+                template.publishes_on(step, TransitionOn::Advance, "done"),
+                "{step:?} still runs on the last move"
+            );
+            assert!(
+                template.publishes_on(step, TransitionOn::Outcome, "fix"),
+                "{step:?} still runs when an outcome lands on a working stage"
+            );
+        }
     }
 
     /// Issue #419: a path is a name over stages the template declares, and the

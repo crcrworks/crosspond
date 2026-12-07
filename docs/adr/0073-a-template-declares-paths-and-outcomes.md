@@ -138,6 +138,13 @@ children is a predicate, and predicates stay out.
   and `merge-proposal` is not entered. `history` shows the run reaching `done`
   through the routed edge (`root-cause-done`, `cause-done`, `measure-done`,
   `decide-done`), which is what a reader checks the conclusion against.
+  **The engine enforces that, not the stage's `publishes` list** (review round
+  1): `publishes_on` refuses every non-merging step on a named outcome that lands
+  on the terminal stage, because a conclusion is not a proposal to publish. The
+  first draft had the rule only for `merge-pr`, so `perf`'s `measure` — which
+  declares `publish-pr` for its `improved` route — opened an orphan pull request
+  on `budget-met`. A stage cannot express "publish only on one of my outcomes"
+  without per-edge conditions, so the engine says it once, for every template.
 - `perf` carries `review` and `fix` in its stage set even though its route starts
   at `baseline` and ends on a measurement: the proposal's own rounds use them,
   and a path that excluded them would have a declared `loopBack` the run cannot

@@ -7078,6 +7078,30 @@ async fn a_perf_run_reaches_done_when_the_budget_is_already_met() {
         "a budget-met run merges nothing: {:?}",
         run.history
     );
+    // Issue #419, review round 1: `measure` declares `publish-pr`, but the
+    // `budget-met` outcome is a *conclusion*, not a proposal — the run ends on
+    // the measurement it handed over. So the forge sees the issue the start
+    // filed and no pull request at all: an orphan PR here would claim a change
+    // nobody made, which is the opposite of what `budget-met` says.
+    assert!(
+        run.publications
+            .iter()
+            .all(|row| row.step != zeron_proto::workflow::PublishStep::PullRequest),
+        "a budget-met run opens no pull request: {:?}",
+        run.publications
+    );
+    assert!(
+        !rig.forge
+            .requests()
+            .iter()
+            .any(|request| request.step == zeron_proto::workflow::PublishStep::PullRequest),
+        "the forge was asked for no pull request: {:?}",
+        rig.forge
+            .requests()
+            .iter()
+            .map(|request| request.step.as_str())
+            .collect::<Vec<_>>()
+    );
 }
 
 /// Issue #419's acceptance (`why`, issue #248's no-change): a `why` run's
