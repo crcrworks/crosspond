@@ -1,0 +1,213 @@
+-- The Bot Dashboard (issue #425, Phase 1): a bot's row in the sidebar opens
+-- `/bot/:id` — the bot's operational home, not a chat — and that page shows
+-- its conversations (each openable, with a `+` that makes one more), the
+-- threads it started, its tasks (as a list, or a Kanban board grouped by
+-- status), its automations, and its settings. Its main conversation survives
+-- as one chat among the others, with the header's own link to it, so nothing
+-- breaks before Phase 3 removes its role.
+--
+-- On ui/shell_fixture.luau (`fixture.bot_chats`: Umi's row with "Wiki
+-- articles" under it, beside Sora's; `fixture.bot_work`: Umi's threads, its
+-- tasks in each state a column reads, and an automation).
+
+local SIDE = "#shell-sidebar"
+
+local function open(): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 1000)
+	app:frames(30)
+	app:command("fixture.bot_chats")
+	app:command("fixture.bot_work")
+	app:frames(30)
+	return app
+end
+
+local function dashboard(app: any): any
+	app:click(`{SIDE} >> role:button "Umi"`)
+	app:frames(30)
+	return app
+end
+
+test("a bot's row opens its Dashboard at /bot/:id, not a chat", function()
+	local app = open()
+	app:click(`{SIDE} >> role:button "Umi"`)
+	app:frames(30)
+	-- (The route is the bot's, and the page is the Dashboard's own: no chat
+	-- opened, no session chosen — the bot is the row, its chats are under it.)
+	expect(app:state("shell_route_path")).to_be("/bot/umi")
+	expect(app:state("fixture_open_chat")).to_be("")
+	expect(app:state("shell_selected")).to_be(nil)
+	expect(app:has("#bot-dashboard")).to_be(true)
+	expect(app:has('#bot-dashboard-head >> ~"Umi"')).to_be(true)
+	-- (Its row is the one picked out in the tree, not a conversation's.)
+	expect(app:has('#bot-branch-umi >> role:button "Umi"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Dashboard lists the bot's conversations, and each opens that chat", function()
+	local app = dashboard(open())
+	-- (Its main conversation and the chat made under it, newest first: the
+	-- same rule the sidebar's branch reads them by.)
+	expect(app:has("#bot-dashboard-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-dashboard-chat-bot-umi-2")).to_be(true)
+	expect(app:has('#bot-dashboard-chat-bot-umi >> ~"Main conversation"')).to_be(true)
+	expect(app:has('#bot-dashboard-chat-bot-umi-2 >> ~"2"')).to_be(true)
+	-- (A click opens that chat's own route, and its row is picked out as any
+	-- session's is.)
+	app:click("#bot-dashboard-chat-bot-umi-2")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-2")
+	expect(app:state("shell_selected")).to_be("bot-umi-2")
+	expect(app:state("shell_route_path")).to_be("/session/bot-umi-2")
+	expect(app:error()).to_be(nil)
+end)
+
+test("the main conversation stays reachable from the Dashboard's own link", function()
+	local app = dashboard(open())
+	-- (Phase 1 keeps it: the bot still receives what the engine sends its
+	-- main conversation, and the Dashboard reaches it in one click.)
+	expect(app:has("#bot-dashboard-main-chat")).to_be(true)
+	app:click("#bot-dashboard-main-chat")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
+	expect(app:state("shell_selected")).to_be("bot-umi")
+	expect(app:error()).to_be(nil)
+end)
+
+test("the `+` on the Dashboard makes one more conversation and opens it", function()
+	local app = dashboard(open())
+	app:click("#bot-dashboard-new-chat")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("new_bot_chat:umi")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Dashboard lists the threads the bot started, and a thread opens its chat", function()
+	local app = dashboard(open())
+	expect(app:has("#bot-dashboard-threads-card")).to_be(true)
+	expect(app:has("#bot-dashboard-thread-t1")).to_be(true)
+	expect(app:has("#bot-dashboard-thread-t2")).to_be(true)
+	expect(app:has('#bot-dashboard-thread-t1 >> ~"Working"')).to_be(true)
+	expect(app:has('#bot-dashboard-thread-t2 >> ~"Done"')).to_be(true)
+	app:click("#bot-dashboard-thread-t1")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-t1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("the tasks are a list by default, each opening its detail in the Dashboard", function()
+	local app = dashboard(open())
+	expect(app:has("#bot-dashboard-tasks-card")).to_be(true)
+	expect(app:has("#bot-dashboard-task-k1")).to_be(true)
+	expect(app:has("#bot-dashboard-task-k3")).to_be(true)
+	-- (The board is off until asked for: a list of rows, one per task.)
+	expect(app:has("#bot-dashboard-board")).to_be(false)
+	app:click("#bot-dashboard-task-k2")
+	app:frames(30)
+	-- (Its detail is the Dashboard's own page, not a popup: where it stands,
+	-- its acceptance criteria, its threads, and the way back to the tasks.)
+	expect(app:has("#bot-dashboard-task")).to_be(true)
+	expect(app:has('#bot-dashboard-task >> ~"Read the wiki"')).to_be(true)
+	expect(app:has("#bot-dashboard-task-criteria")).to_be(true)
+	expect(app:has('#bot-dashboard-task >> ~"Every page is read"')).to_be(true)
+	app:click("#bot-dashboard-task-back-label")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-task")).to_be(false)
+	expect(app:has("#bot-dashboard-tasks-card")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the board groups the bot's tasks by status, one column each", function()
+	local app = dashboard(open())
+	app:click("#bot-dashboard-tasks-view")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-board")).to_be(true)
+	-- (Written down, in flight, waiting on the person, and closed: the order
+	-- work moves in, each column holding its own tasks and nothing else.)
+	for _, column in { "open", "in_progress", "waiting_user", "done", "cancelled" } do
+		expect(app:has(`#bot-dashboard-column-{column}`)).to_be(true)
+	end
+	expect(app:has("#bot-dashboard-column-open >> #bot-dashboard-card-k1")).to_be(true)
+	expect(app:has("#bot-dashboard-column-in_progress >> #bot-dashboard-card-k2")).to_be(true)
+	expect(app:has("#bot-dashboard-column-waiting_user >> #bot-dashboard-card-k3")).to_be(true)
+	expect(app:has("#bot-dashboard-column-done >> #bot-dashboard-card-k4")).to_be(true)
+	-- (A card is the task's, and a click still opens its detail.)
+	app:click("#bot-dashboard-waiting_user-task-k3")
+	app:frames(30)
+	expect(app:has('#bot-dashboard-task >> ~"Answer the reviewer"')).to_be(true)
+	-- (Back, and the shape chosen stands: a reload of the scripts keeps it,
+	-- the board is a kept choice.)
+	app:click("#bot-dashboard-task-back-label")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-board")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the gear opens the bot's settings in the Dashboard, and Back returns", function()
+	local app = dashboard(open())
+	app:click("#bot-dashboard-gear")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-settings")).to_be(true)
+	-- (The pane's own groups, read from the bot's row: one implementation.)
+	expect(app:has("#panel-bot-info-group-profile")).to_be(true)
+	expect(app:has("#panel-bot-info-group-model")).to_be(true)
+	expect(app:has("#bot-dashboard-conversations-card")).to_be(false)
+	app:click("#bot-dashboard-back-label")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-settings")).to_be(false)
+	expect(app:has("#bot-dashboard-conversations-card")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Dashboard lists the bot's automations with their state", function()
+	local app = dashboard(open())
+	expect(app:has("#bot-dashboard-automations-card")).to_be(true)
+	expect(app:has("#automation-a1")).to_be(true)
+	expect(app:has('#automation-a1 >> ~"Read the nightly notes"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("another bot's row opens that bot's Dashboard, and the history steps back", function()
+	local app = open()
+	app:click(`{SIDE} >> role:button "Sora"`)
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/bot/sora")
+	expect(app:has('#bot-dashboard-head >> ~"Sora"')).to_be(true)
+	app:click(`{SIDE} >> role:button "Umi"`)
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/bot/umi")
+	app:command("router.back")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/bot/sora")
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Dashboard's own chat is not the composer's, and leaving it restores the chat", function()
+	local app = dashboard(open())
+	-- (No composer stands over a Dashboard: it is a page of its own, as a
+	-- plugin's page is — the chat's frame is kept unseen under it, laid out at
+	-- no height.)
+	expect(app:has("#chat-composer")).to_be(true)
+	local line = app:tree("#chat-composer"):match("^[^\n]+") or ""
+	expect(line:find("x0 ", 1, true) ~= nil).to_be(true)
+	app:command("shell.new_chat")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/")
+	expect(app:has("#bot-dashboard")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("settings opened over the Dashboard leave it where it was, and back returns to it", function()
+	local app = dashboard(open())
+	app:command("shell.settings")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/settings/general")
+	-- (The Dashboard is held under settings as a chat is: back returns to the
+	-- bot's own page, not to a new chat.)
+	app:command("router.back")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/bot/umi")
+	expect(app:has("#bot-dashboard")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

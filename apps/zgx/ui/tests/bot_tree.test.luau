@@ -196,16 +196,25 @@ test("a bot's additional chat row reads the title the engine gave it", function(
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's main conversation is not a child row, and the bot's row opens it", function()
+test("a bot's main conversation is not a child row, and the bot's row opens its Dashboard", function()
 	local app = open()
-	-- (The main conversation is what clicking the bot's row opens, so it has
-	-- no row of its own under the bot: only the chats `+` made hang there
+	-- (The main conversation is a chat among the bot's others, so it has no
+	-- row of its own under the bot: only the chats `+` made hang there
 	-- (issue #220).)
 	expect(app:has("#bot-chat-bot-umi")).to_be(false)
 	expect(app:has("#bot-chat-bot-umi-line")).to_be(false)
 	expect(app:has("#bot-chat-bot-sora")).to_be(false)
-	-- (The row still opens it, unchanged.)
+	-- (The row opens the bot's Dashboard, not a chat (issue #425): the bot is
+	-- the row, and its conversations are under it.)
 	app:click(SIDE .. ' >> role:button "Umi"')
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/bot/umi")
+	expect(app:state("fixture_open_chat")).to_be("")
+	expect(app:state("shell_selected")).to_be(nil)
+	-- (Its main conversation is still reachable, from the Dashboard's own
+	-- link — Phase 1 keeps it until Phase 3 removes its role.)
+	expect(app:has("#bot-dashboard-main-chat")).to_be(true)
+	app:click("#bot-dashboard-main-chat")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:state("shell_selected")).to_be("bot-umi")

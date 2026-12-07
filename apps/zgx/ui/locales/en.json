@@ -3944,6 +3944,33 @@
       "running_no_loose": "No thread outside a task."
     }
   },
+  "bot_dashboard": {
+    "conversations": "Conversations",
+    "conversations_empty": "No conversation yet — start one with the + above.",
+    "main_conversation": "Main conversation",
+    "open_chat": "Open {title}",
+    "new_chat": "New chat",
+    "threads": "Threads",
+    "threads_empty": "Nothing running and nothing settled yet.",
+    "tasks": "Tasks",
+    "tasks_empty": "No task yet.",
+    "automations": "Automations",
+    "automations_empty": "No automations yet.",
+    "main_chat": "Main chat",
+    "open_main": "Open the main conversation",
+    "show_board": "Board",
+    "show_list": "List",
+    "column_empty": "Nothing here.",
+    "status": {
+      "open": "Open",
+      "in_progress": "In progress",
+      "waiting_user": "Waiting on you",
+      "done": "Done",
+      "cancelled": "Cancelled"
+    },
+    "missing": "This bot is gone",
+    "missing_body": "Its row left the sidebar, so its Dashboard has nothing to show."
+  },
   "files": {
     "name_fallback": "Files",
     "delete": {
