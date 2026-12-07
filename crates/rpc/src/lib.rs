@@ -992,6 +992,27 @@ pub mod methods {
     /// now and each time one starts or ends. The chat's host follows its
     /// agent's commands on other devices with it (its background band).
     pub const WATCH_BACKGROUND_COMMANDS: &str = "WatchBackgroundCommands";
+    /// `{action, owner?, ...}` → the task's or thread's GUI machine (issue
+    /// #412): `start`, `status`, `list`, `stop`, `run`, `tree`, `find`,
+    /// `activate`, `setValue`, `setText`, `focus`, `scroll`, `key`, `click`,
+    /// `screenshot`, `ticket`. The machine runs on the device the task is
+    /// worked on; `Desktop*` below is the lifecycle half the engine owns (the
+    /// reaper, the cap, the viewer), this is the operation half.
+    pub const DESKTOP: &str = "Desktop";
+    /// `{owner?|chatId?}` → `Desktop` (or null): a machine, without starting one.
+    pub const DESKTOP_STATUS: &str = "DesktopStatus";
+    /// `{}` → `[Desktop]`: every GUI machine this device holds, for a viewer
+    /// list and for the cap.
+    pub const DESKTOP_MACHINES: &str = "DesktopMachines";
+    /// `{owner?|chatId?, why?}` → `{ok}`: stop one machine and give its
+    /// resources back.
+    pub const DESKTOP_STOP: &str = "DesktopStop";
+    /// `{owner?|chatId?}` → `{ticket, url, expiresInSeconds}`: a short-lived way
+    /// into the unauthenticated loopback display, which is what keeps it inside
+    /// Crosspond's own authentication.
+    pub const DESKTOP_TICKET: &str = "DesktopTicket";
+    /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
+    pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
     /// Checkout-diff stream for the target device's chats (DataRpc,
     /// relay-forwardable — diffs are produced where the checkout lives).
     pub const WATCH_CHECKOUT_DIFFS: &str = "WatchCheckoutDiffs";

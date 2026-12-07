@@ -30,6 +30,7 @@ mod bot_threads;
 mod bots_admin;
 mod commitments;
 mod commands;
+mod desktop;
 mod memory;
 mod delegation;
 mod mcp_servers;
@@ -245,6 +246,11 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             }
             COLLABORATIONS => own.is_some() || origin.collaboration.is_some(),
             SHOW_VISUAL | SHOW_IMAGE => in_chat,
+            // A GUI machine belongs to the work, and work is a thread's (ADR
+            // 0006): offered in a thread of a bot's workspace — the chat that
+            // walks a task — and not in the bot's own conversation, which
+            // coordinates rather than does (issue #412).
+            desktop::DESKTOP => bot_workspace && own.is_none() && in_chat,
             WAIT_ON_BACKGROUND => waits,
             // A thread reports back to a bot: only a bot's own
             // conversation can start one (ADR 0006).
@@ -355,6 +361,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         | WORKFLOW_FANOUT => IN_BOT_WORKSPACE,
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
+        desktop::DESKTOP => IN_A_THREAD,
         WORKFLOW_VERDICT => IN_REVIEW_THREAD,
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
@@ -369,6 +376,7 @@ const IN_COLLABORATION: &str = "inside a collaboration thread, for the member wh
 const IN_BOT_OR_COLLABORATION: &str = "in a bot's own conversation, and in a collaboration thread when the question was put there";
 const IN_LAUNCHED_CHAT: &str = "in a chat Crosspond launched (this server speaks for no chat to show into)";
 const IN_WAITING_CHAT: &str = "in a chat whose runtime brings its agent back after background work ends";
+const IN_A_THREAD: &str = "in a thread of a bot's workspace — where a task's work is done, rather than the bot's own conversation, which coordinates it";
 const IN_BOT_WORKSPACE: &str = "in a bot's own conversation or a thread of its task (a plain chat holds no task)";
 const IN_ANY_CHAT: &str = "in any chat Crosspond launched — one that holds no task reads it to be told where a workflow is walked; only a hand-started server speaks for no chat";
 const IN_BOT_WORKSPACE_OR_REVIEW: &str = "where a task's run is read: a bot's own conversation, its task's thread, the task's review thread, or a fan-out child";
@@ -1228,6 +1236,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(plugins::catalog());
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
+    tools.extend(desktop::catalog());
     tools.extend(mcp_servers::catalog());
     tools
 }
@@ -2284,6 +2293,7 @@ impl Tools {
             command if commands::NAMES.contains(&command) => {
                 return self.commands(command, args).await;
             }
+            desktop::DESKTOP => Box::pin(self.desktop(args)).await,
             theme if themes::NAMES.contains(&theme) => {
                 return self.themes(theme, args).await;
             }

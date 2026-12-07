@@ -1,0 +1,4 @@
+# A guest binary, built by scripts/desktop/build-helper.sh for the target that
+# machine needs; it is not a source file.
+dist/
+target/
