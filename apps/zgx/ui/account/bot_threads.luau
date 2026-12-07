@@ -265,9 +265,11 @@ function M.follow(chat: string?, stamp: string)
 end
 
 -- The stamp a chat's threads are read at: its own row as the sidebar shows
--- it (a turn moving, a result landing) and each of its children's, so a
--- child starting to work or finishing reads them again. Cheap: those rows
--- are here already.
+-- it (a turn moving, a result landing) and every chat below it, at every
+-- level, so a child starting to work or finishing reads them again. A
+-- workflow's review thread is a grandchild of the conversation (a thread under
+-- the implement thread, issue #340), so one level would miss it. Cheap: those
+-- rows are here already.
 function M.stamp(chat: string?): string
 	if chat == nil then
 		return ""
@@ -279,7 +281,7 @@ function M.stamp(chat: string?): string
 			table.insert(parts, `{c.updated}:{c.status or ""}`)
 		end
 	end
-	for _, k in (now.children or {})[chat] or {} do
+	for _, k in sessions.descendants(chat) do
 		table.insert(parts, `{k.id}:{k.updated}:{k.status or ""}`)
 	end
 	return table.concat(parts, "|")

@@ -6,7 +6,9 @@
 --
 -- One compact row says who or what produced it and when, with the summary
 -- that names it (the thread's title, the automation), and its details open on
--- a click: what the bot was given to read.
+-- a click: what the bot was given to read. A thread that finished is not read
+-- here: its row's action opens the thread itself, in the sidepane, as a
+-- thread chip does — the result body is the thread's to show.
 --
 -- What needs the person is never folded away unseen (issue #57): a row marked
 -- `attention` — a message that did not land, a thread that failed, a child
@@ -20,7 +22,7 @@
 -- `message_in`): `notice = { kind, about?, chat?, to?, name?, tasks?, open? }`,
 -- `detail`, `attention`, `events`.
 --
---   Backstage { m }
+--   Backstage { m, open_thread }
 
 local Icon = require("@self/icon")
 local FoldButton = require("@self/fold_button")
@@ -35,6 +37,8 @@ export type Task = { id: string?, title: string?, chat: string?, status: string?
 export type Notice = {
 	kind: string,
 	about: string?,
+	-- The thread a finished result reports on: its child chat, which the row's
+	-- action opens (`chat.rs` reads it off the result block the engine wrote).
 	chat: string?,
 	to: string?,
 	name: string?,
@@ -201,6 +205,45 @@ local function opens(m: Message): boolean
 	return (m.detail or "") ~= ""
 end
 
+-- The thread a row reports on, when there is one to open: one finished result's
+-- own chat, or a wake that brought exactly one task back. A run of results is
+-- not one thread — its words say how many came back — and a result without a
+-- chat (an older row, a body Crosspond didn't write) has nowhere to go.
+local function finished_thread(m: Message): { chat: string, title: string }?
+	-- (One report of one thread: a run of them is a history the row keeps, not
+	-- a thread to open — its newest event is not the run. This is the row's own
+	-- `events` that must be tested, never an event's.)
+	if #events(m) > 1 then
+		return nil
+	end
+	local n = m.notice
+	if n == nil then
+		return nil
+	end
+	if n.kind == "result" then
+		local chat = n.chat or ""
+		if chat == "" then
+			return nil
+		end
+		return { chat = chat, title = n.about or "" }
+	end
+	if (n.kind == "delegation" or n.kind == "results" or n.kind == "question") and #(n.tasks or {}) == 1 then
+		local task = (n.tasks or {})[1]
+		local chat = task.chat or ""
+		if chat == "" then
+			return nil
+		end
+		return { chat = chat, title = title(task) }
+	end
+	return nil
+end
+
+-- The thread a row's action opens, for its caller: nil where the row folds
+-- instead (a result with no chat, a run of them, a row with no opener).
+function M.thread_of(m: Message): { chat: string, title: string }?
+	return finished_thread(m)
+end
+
 -- One event's details: what it was, under the row's line.
 local function detail(m: Message, named: boolean): Node?
 	local text = m.detail or ""
@@ -232,7 +275,7 @@ local function detail(m: Message, named: boolean): Node?
 	}
 end
 
-local Row = ui.component(function(props: { m: Message }): Node
+local Row = ui.component(function(props: { m: Message, open_thread: ((chat: string, title: string) -> ())? }): Node
 	local m = props.m
 	local function all(): { Message }
 		return events(m)
@@ -242,6 +285,17 @@ local Row = ui.component(function(props: { m: Message }): Node
 	local function latest(): Message
 		local list = all()
 		return list[#list]
+	end
+	-- The thread the row reports on, when its action opens it: only with
+	-- somewhere to open it (a transcript without the sidepane's opener keeps
+	-- the fold, so nothing becomes unreadable).
+	local function finished(): { chat: string, title: string }?
+		if props.open_thread == nil then
+			return nil
+		end
+		-- (The row, not its newest event: the run guard reads the row's own
+		-- `events`.)
+		return finished_thread(m)
 	end
 	-- One block per event the run keeps, in the order they happened.
 	local rows = {}
@@ -330,7 +384,30 @@ local Row = ui.component(function(props: { m: Message }): Node
 				opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
 			}),
 			ui.show(function(): boolean
-				return opens(m)
+				return finished() ~= nil
+			end, FoldButton.FoldButton {
+				-- (A thread that finished is opened, not unfolded: the result
+				-- body is the thread's to show, in its own sidepane.)
+				label = function(): string
+					return locale.s("ds.backstage.open_thread")
+				end,
+				open = function(): boolean
+					return false
+				end,
+				class = "backstage-open-thread",
+				on_click = function()
+					local at = finished()
+					local open = props.open_thread
+					if at and open then
+						open(at.chat, at.title)
+					end
+				end,
+			}),
+			ui.show(function(): boolean
+				-- (A routine finished thread has its action instead of a fold; one
+				-- that arrived open — the person's, like a failed thread's — keeps
+				-- its fold, to put the body away again.)
+				return opens(m) and (finished() == nil or opened(m))
 			end, FoldButton.FoldButton {
 				label = function(): string
 					return if opened(m)
@@ -347,6 +424,9 @@ local Row = ui.component(function(props: { m: Message }): Node
 			}),
 		},
 		ui.show(function(): boolean
+			-- (What the person has to act on is never hidden (issue #57): a row
+			-- that arrives open keeps its body, even where its action now opens
+			-- the thread. A routine finished thread is read in its own pane.)
 			return opened(m) and opens(m)
 		end, ui.column {
 			w_full = true,
@@ -358,9 +438,11 @@ local Row = ui.component(function(props: { m: Message }): Node
 end)
 -- The row and, beside it, the line it says for the excerpt a reply to it
 -- carries (issue #293): typed as what it is, a table called as a function.
-type Backstage = typeof(M) & ((props: { m: Message }) -> Node)
+-- `open_thread` is what a finished thread's action opens (a lane of its child
+-- chat, as a thread chip's click does); without it, the row keeps its fold.
+type Backstage = typeof(M) & ((props: { m: Message, open_thread: ((chat: string, title: string) -> ())? }) -> Node)
 local Backstage: Backstage = setmetatable(M, {
-	__call = function(_, props: { m: Message }): Node
+	__call = function(_, props: { m: Message, open_thread: ((chat: string, title: string) -> ())? }): Node
 		return Row(props)
 	end,
 }) :: any -- (the checker doesn't see a `__call` table as a function)

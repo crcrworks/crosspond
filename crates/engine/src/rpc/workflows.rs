@@ -54,10 +54,7 @@ enum PublishGate<'a> {
     /// that acts on the decision does not.
     BeforeTheDecision,
     /// The move itself: the trigger that fired it and the stage it lands on.
-    Move {
-        on: TransitionOn,
-        to: &'a str,
-    },
+    Move { on: TransitionOn, to: &'a str },
 }
 
 impl EngineRpc {
@@ -813,30 +810,51 @@ impl EngineRpc {
                 RpcError::Failed(format!("chat {parent_chat_id} is gone: no work to review"))
             })?;
         let bot = self.review_bot(run)?;
-        // Who reviews (ADR 0046 §5, issues #241, #310 and #365): the subbot the
-        // caller named, else the one the account binds to the `reviewer` role —
-        // Settings → Bots — else the bot's `worker`.
-        let role_subbot = if subbot.is_none() {
-            let rows = self
-                .workspace
-                .read_subbots()
-                .map_err(|error| RpcError::Failed(error.to_string()))?;
-            let bindings = self
-                .workspace
-                .read_role_bindings()
-                .map_err(|error| RpcError::Failed(error.to_string()))?;
-            crate::subbots::role(&rows, &bindings, &bot, REVIEWER_ROLE)
-                .map_err(|error| RpcError::Failed(error.to_string()))?
-                .map(|subbot| subbot.id)
-        } else {
-            None
-        };
-        let subbot = self.resolve_subbot(&bot, subbot.or(role_subbot.as_deref()))?;
-        // Resolved through the device's shared bot default when it pins no
-        // model, so the review chat's row says what its turns run (issue #85).
+        // Admission (issue #406): a review thread is a thread of the work's bot,
+        // so it counts against that bot's open threads exactly as a spawned one
+        // does. It was a way round the cap before this — and it is not the
+        // turn's cohort, because the engine opens it (a stage's edge), not the
+        // model mid-turn.
+        if let Some(threads) = self.doc_host.bot_threads() {
+            let limits = self.resolved_thread_limits(&bot);
+            let open = threads.open_of_bot(&bot.id);
+            if open as u32 >= limits.open_per_bot {
+                return Err(RpcError::Failed(format!(
+                    "{} already has {open} threads running (the limit is {}): wait for one to come back before opening a review",
+                    bot.name.trim(),
+                    limits.open_per_bot
+                )));
+            }
+        }
+        // Who reviews, and what it runs: through the one chain (issue #387) —
+        // this bot's override → the account's default → the bot's thread model,
+        // with the acting subbot on its own axis. A caller that names the subbot
+        // keeps it, and its own model configuration decides.
         let default = self.bot_default_binding();
-        let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let (subbot, binding) = match subbot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(named) => {
+                let subbot = self.resolve_subbot(&bot, Some(named))?;
+                let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                (subbot, binding)
+            }
+            None => {
+                let rows = self
+                    .workspace
+                    .read_subbots()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let bindings = self
+                    .workspace
+                    .read_role_bindings()
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let resolved =
+                    crate::subbots::resolve_role(&rows, &bindings, &bot, REVIEWER_ROLE, default.as_ref())
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                tracing::info!(run = %run.id, note = %resolved.explanation(REVIEWER_ROLE),
+                    "the review role resolved");
+                (resolved.subbot, resolved.binding)
+            }
+        };
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
         // binding, the run's own checkout (a review reads the work where it was
@@ -1111,7 +1129,8 @@ impl EngineRpc {
         if run.attention_at(&run.stage).is_some() {
             return;
         }
-        if let Err(error) = store.note_attention(&run.id, &run.stage, reason, for_person, Utc::now())
+        if let Err(error) =
+            store.note_attention(&run.id, &run.stage, reason, for_person, Utc::now())
         {
             tracing::warn!(run = %run.id, error = %error, "the run's attention was not recorded");
             return;
@@ -1303,7 +1322,7 @@ impl EngineRpc {
             thread_id: crate::new_id(),
             bot_id: bot.id.clone(),
             parent_chat_id: parent.id.clone(),
-            parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent.id),
+            parent_turn_id: crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &parent.id),
             chip_chat_id: anchor.as_ref().map(|(chat, _)| chat.clone()),
             chip_turn_id: anchor.map(|(_, turn)| turn),
             child_chat_id: review_chat_id.to_string(),
@@ -1323,6 +1342,9 @@ impl EngineRpc {
             settled_at: None,
             result_turn_id: None,
         });
+        // The per-task cap as the work's bot resolves it (issue #406): its own
+        // override, else this device's, then the constant.
+        let max_per_task = self.resolved_thread_limits(bot).max_per_task as usize;
         if let Some(tasks) = self.doc_host.tasks()
             && let Err(error) = tasks.attach_thread(
                 &run.task_id,
@@ -1331,6 +1353,7 @@ impl EngineRpc {
                     chat_id: review_chat_id.to_string(),
                     added_at: now,
                 },
+                max_per_task,
                 now,
             )
         {
@@ -1369,7 +1392,8 @@ impl EngineRpc {
                     .resolve_subbot(&bot, thread.subbot_id.as_deref())
                     .ok()?;
                 let default = self.bot_default_binding();
-                let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).ok()?;
+                let binding =
+                    crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).ok()?;
                 Some((parent, bot, subbot, binding))
             });
             let Some((parent, bot, subbot, binding)) = healed else {
@@ -1389,7 +1413,7 @@ impl EngineRpc {
             return;
         };
         let brief = self.review_brief(run);
-        let turn = crate::delegation::current_turn(&self.doc_host, &row.parent_chat_id);
+        let turn = crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &row.parent_chat_id);
         let anchor = self.chip_anchor(run);
         let now = Utc::now();
         threads.update_thread(&row.thread_id, |thread| {
@@ -1684,9 +1708,15 @@ impl EngineRpc {
                     .into(),
             ));
         }
-        if p.children.len() > 8 {
+        // The ledger's own bound, interpolated rather than written twice (the
+        // `8` this used to say by hand): a fan-out is not a bot thread, so the
+        // per-bot thread limits (issue #406) do not move it — they bound what one
+        // turn and one bot start, and this bounds one stage's children.
+        if p.children.len() > workflows::FANOUT_CHILDREN {
             return Err(RpcError::BadParams(format!(
-                "a fan-out has at most 8 children and this one names {}: more is several stages",
+                "a fan-out has at most {} children and this one names {}: more is several \
+                 stages",
+                workflows::FANOUT_CHILDREN,
                 p.children.len()
             )));
         }
@@ -2355,9 +2385,7 @@ impl EngineRpc {
                 // validation refuses it on stages that declare no judgment, and
                 // a start is not one of them. `merge-pr` merges a pull request
                 // a start has not published either.
-                PublishStep::Review | PublishStep::Merge => {
-                    (draft.task_id.clone(), String::new())
-                }
+                PublishStep::Review | PublishStep::Merge => (draft.task_id.clone(), String::new()),
             };
             let request = PublishRequest {
                 step,
@@ -2772,7 +2800,11 @@ impl EngineRpc {
     /// exactly where it was, and the refusal is logged rather than raised: this
     /// is an additional way the run can settle, never a new way for a read to
     /// fail.
-    async fn settle_merged_pull_request(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
+    async fn settle_merged_pull_request(
+        &self,
+        store: &WorkflowStore,
+        run: &WorkflowRun,
+    ) -> WorkflowRun {
         let pending = match store.person_merge_pending(&run.id) {
             Ok(Some(pending)) => pending,
             Ok(None) => return run.clone(),
@@ -3338,7 +3370,10 @@ fn person_brief(run: &WorkflowRun, reason: &str) -> String {
             verdict.judge
         ));
         if !verdict.reason.trim().is_empty() {
-            prompt.push_str(&format!("What the reviewer found: {}\n", verdict.reason.trim()));
+            prompt.push_str(&format!(
+                "What the reviewer found: {}\n",
+                verdict.reason.trim()
+            ));
         }
         if !verdict.scores.is_empty() {
             prompt.push_str("Per criterion:\n");

@@ -330,6 +330,20 @@ edge. A brand-new chat has no session row until the host picks the run up, so
 the wait keeps waiting in that case rather than reporting the unstarted run as
 done (this was the one bug the first live run found).
 
+A wait is a poll, not a session (issue #390): `timeout_secs` defaults to 90 s
+for `wait_for_turn`, `send_message` and `create_chat`, and may be asked up to
+3600 s. A long wait is the wrong shape — the caller is a model turn that can end
+and be woken with the result — so the tools say so, and the default is short
+enough that a "not yet" costs a poll rather than most of a turn. A blocking call
+that times out returns `turn.timedOut` and goes on in the background.
+
+The Pi bridge (`crates/harness/src/pi/mcp.mjs`) used to cap every `tools/call`
+at a flat 660 s, cutting waits the schema accepted. Its timer now follows the
+call: `timeout_secs * 1000 + 30 s` (the longest request of a batch), with 660 s
+only as the fallback for a call that names none. When the bridge does give up,
+its error names the tool and the bound and points at `get_chat`, because the
+chat may still be working.
+
 ### Visual replies
 
 `show_visual` is listed only when `ZERON_CHAT_ID` is set: it shows an

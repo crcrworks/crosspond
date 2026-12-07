@@ -292,6 +292,10 @@ async fn real_pi_model_is_told_the_shell_starts_in_the_chats_directory() {
     assert!(seen.contains("already start in this chat's working directory"), "{seen}");
     assert!(seen.contains("`cd <that same directory> && …`"), "{seen}");
     assert!(seen.contains("Use `cd` only when a command genuinely has to work in another directory"), "{seen}");
+    // Issue #392: the shell blocks, and the note names the tool that does not.
+    assert!(seen.contains("`bash` blocks until its command ends and has no background mode"), "{seen}");
+    assert!(seen.contains("`zeron_run_command` with `background: true`"), "{seen}");
+    assert!(seen.contains("`zeron_command_output`"), "{seen}");
 }
 
 async fn wait_probe_lines(path: &std::path::Path, count: usize) -> Vec<serde_json::Value> {

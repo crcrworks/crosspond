@@ -83,11 +83,39 @@ fn no_mcp_arg(version: Option<semver::Version>) -> Option<String> {
 /// command the person came to read and costs tokens. The note states the
 /// fact and forbids nothing — a command that genuinely works in another
 /// directory still changes into it.
+///
+/// It also says a build belongs where the shell starts (issue #391): build
+/// output is per-checkout, so reaching into another checkout of the same
+/// repository to build waits on that checkout's lock without reusing this
+/// one's output.
 const BASH_CWD_NOTE: &str = "\
 Shell commands already start in this chat's working directory. Read and write files with the \
 path alone (`cat src/main.rs`, `sed -n '1,80p' NOTES.md`, an absolute path) instead of writing \
 `cd <that same directory> && …` first: the `cd` repeats where the command already runs and hides \
-the command itself. Use `cd` only when a command genuinely has to work in another directory.";
+the command itself. Use `cd` only when a command genuinely has to work in another directory, and \
+build or test in the folder the shell starts in: build output is per-checkout, so a build in \
+another checkout of the same repository waits on that checkout's lock and does not reuse this \
+one's output.";
+
+/// Appended to every run's system prompt beside [`BASH_CWD_NOTE`]: Pi's `bash`
+/// tool blocks until its command ends and has no background mode at all, so a
+/// bot that reaches for it spends the turn waiting — and, having no way to
+/// wait, writes `sleep N` instead (issue #392: 31 sleeps over 77 minutes across
+/// 32 threads, the longest a single 600 s sleep).
+///
+/// Crosspond's own `run_command` has the mode, and the engine bounds what it
+/// starts (output, time, and the whole process group when the chat goes away),
+/// but the model reached for `bash` first and never read that tool's own
+/// description. The note therefore names the tool and the mode, and says what
+/// `sleep` costs, without changing what either tool does.
+const BACKGROUND_COMMAND_NOTE: &str = "\
+`bash` blocks until its command ends and has no background mode, so a build, a test suite, a \
+server or a watcher run through it spends the turn waiting, and `sleep` is not how to wait for one: \
+use the Crosspond tool `zeron_run_command` with `background: true` instead. It returns an `id` at \
+once; ask `zeron_command_output` with that id for its state (`running`, `exited`, `stopped`) and \
+what it printed, and `zeron_stop_command` ends it. A `sleep` long enough to cover a build is a turn \
+spent doing nothing; asking `zeron_command_output` again is how you wait. Keep `bash` for the \
+short commands whose end you need before the next step.";
 
 impl PiHarness {
     pub fn new() -> Self {
@@ -443,9 +471,13 @@ impl Harness for PiHarness {
             args.extend(no_mcp_arg(version));
         }
         // Every run's shell starts in `request.cwd`, so the model is told not
-        // to walk into it again (issue #337).
+        // to walk into it again (issue #337); and because that shell's tool
+        // blocks, it is told which tool runs a command that outlives the turn
+        // (issue #392).
         args.push("--append-system-prompt".to_owned());
         args.push(BASH_CWD_NOTE.to_owned());
+        args.push("--append-system-prompt".to_owned());
+        args.push(BACKGROUND_COMMAND_NOTE.to_owned());
         let process = self.spawn(
             Path::new(&request.cwd),
             &args,

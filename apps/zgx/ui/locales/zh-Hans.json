@@ -1199,6 +1199,7 @@
     },
     "backstage": {
       "waiting": "Waiting for {to}'s reply",
+      "open_thread": "打开对话",
       "label": "Backstage",
       "more": "{n, plural, one {# more event} other {# more events}}",
       "needs_you": "Needs you",
@@ -1815,7 +1816,7 @@
       },
       "table": {
         "title": "所有机器人",
-        "description": "机器人自己的对话运行它的模型；线程运行它启动时所作为的子机器人的模型。",
+        "description": "机器人自己的对话跑它自己的模型；它的线程跑线程模型；workflow 角色跑角色设置——整体设置，或这个机器人的覆盖。",
         "terms": "模型 智能体 机器人 选择 批量",
         "hint": "选择一个机器人来改它的模型；选择多个可以一次设置同一个模型。"
       },
@@ -1848,16 +1849,32 @@
         "failed": "条目未更改",
         "remove": "删除 {label}"
       },
+      "limits": {
+        "title": "线程上限",
+        "terms": "线程 上限 并发 并行 扇出 回合 任务 thread limits fan out parallel turn task",
+        "description": "一个机器人可以启动多少线程、同时挂起多少、一个任务里放多少。这里是本设备的默认值：每个机器人可以在自己的侧栏里设自己的，而且没有「不限」这一档。",
+        "per_turn": "每轮线程数",
+        "per_turn_description": "机器人的一轮可以启动几个线程。1 到 8。",
+        "open_per_bot": "每个机器人同时打开的线程",
+        "open_per_bot_description": "同一个机器人可以同时运行几个线程。1 到 24。",
+        "max_per_task": "每个任务的线程数",
+        "max_per_task_description": "一个任务最多容纳几个线程。1 到 48。",
+        "failed": "线程上限没有改成"
+      },
       "roles": {
         "title": "Workflow 角色",
-        "description": "每个 workflow 声明的角色（implementer、reviewer……）由哪个子机器人填充——对所有机器人生效。角色无论哪个机器人的 workflow 来跑都是同一份工作，所以只在这里设一次。",
+        "description": "每个 workflow 角色（implementer、reviewer……）由哪个子机器人填充、跑哪个模型，对所有机器人生效。角色无论哪个机器人的 workflow 来跑都是同一份工作，所以整体设置只在这里设一次；需要换模型的机器人，在自己的设置里覆盖那个角色。",
         "terms": "角色 子机器人 workflow implementer reviewer",
-        "worker": "Worker —— 机器人本身",
-        "unbound": "各机器人的 worker",
+        "worker": "机器人自己",
+        "unbound": "机器人自己",
         "from": "来自 {templates}",
         "orphan": "现在没有哪个 workflow 声明它",
         "failed": "这个角色没有改成",
-        "note": "哪里都没有绑定的角色，由实际运行的机器人自己的 worker 运行。"
+        "note": "没有子机器人的角色，由实际运行的机器人自己跑；没有模型设置的角色，跑各机器人的线程模型。",
+        "model_threads": "模型：各机器人的线程模型",
+        "model": "模型：{model}",
+        "model_label": "角色的模型",
+        "model_none": "线程的模型"
       }
     },
     "devices": {
@@ -1894,7 +1911,24 @@
       "remove_confirm": "移除设备",
       "couldnt_remove": "无法移除",
       "online_now": "它当前在线。请在该设备上退出 Crosspond 后重试。",
-      "offline_title": "无法显示你的设备"
+      "offline_title": "无法显示你的设备",
+      "direct_sync": {
+        "title": "直连同步",
+        "terms": "直连 同步 配对 字符串 手机 iOS 主机 监听 令牌 局域网 tailscale direct sync pairing string pair phone host listener token pin local network",
+        "search_label": "直连配对字符串",
+        "on": "正在监听 {host}:{port}",
+        "off": "已关闭",
+        "off_description": "在这台电脑上设置 ZERON_DIRECT_SYNC=1 并重启 Crosspond，即可无需账户，向配对的设备提供聊天同步。",
+        "off_host": "将 ZERON_DIRECT_SYNC_HOST 设为这些设备可访问的地址（tailnet 名称或局域网 IP），让配对字符串使用手机能访问的地址。",
+        "reveal": "显示配对字符串",
+        "hide": "隐藏配对字符串",
+        "copy": "复制配对字符串",
+        "copied": "已复制",
+        "loopback": "该字符串使用 127.0.0.1，只有这台电脑能使用。请将 ZERON_DIRECT_SYNC_HOST 设为手机可访问的地址，然后重启 Crosspond。",
+        "how": "在另一台设备的 Crosspond 中，将它粘贴到“连接到主机”。",
+        "unavailable": "这台电脑运行的 Crosspond 版本较旧，无法显示配对字符串。",
+        "failed": "无法读取配对字符串"
+      }
     },
     "projects": {
       "title": "项目",
@@ -2778,7 +2812,7 @@
       "list": {
         "title": "这个配置里的子机器人",
         "terms": "列表 子机器人 停用 恢复",
-        "description": "这个配置认识的每个子机器人，包括在另一台设备上运行的。每个都有自己的模型配置；它能做什么，以它所负责的机器人为上限。机器人的 worker 是机器人自己的身份，在机器人自己的侧栏里配置，所以这里没有 worker。",
+        "description": "这个配置认识的每个子机器人，包括在另一台设备上运行的。每个都有自己的指示、技能、模型配置和记忆；它能做什么，以它所负责的机器人为上限。这里只放人建的子机器人——机器人的线程跑什么模型，在机器人自己的侧栏里设置。",
         "empty": "还没有子机器人。在下面新建一个，或在机器人的侧栏里给角色指定一个。"
       },
       "model": {
@@ -3872,10 +3906,22 @@
         "profile": "资料",
         "projects": "项目",
         "model": "模型",
+        "limits": "线程上限",
         "mcp": "MCP 服务器",
         "skills": "技能",
         "memory": "记忆",
         "automations": "自动化"
+      },
+      "limits": {
+        "note": "这个机器人能分出多少线程。这里设的值属于它自己；没设的项按设备默认，设备默认在「设置 → 机器人」里改。",
+        "per_turn": "每轮线程数",
+        "open_per_bot": "同时打开的线程",
+        "max_per_task": "每个任务的线程数",
+        "from_device": "设备默认（{n}）",
+        "its_own": "这个机器人自己的值",
+        "reset": "{label} 改回设备默认",
+        "summary": "{per_turn} / {open} / {task}",
+        "failed": "线程上限没有改成"
       },
       "field": {
         "device": "设备",
@@ -3891,17 +3937,18 @@
         "bot_row": "模型"
       },
       "model_part": {
-        "bot": "机器人",
-        "worker": "worker"
+        "bot": "对话",
+        "worker": "线程",
+        "roles": "Workflow 角色"
       },
       "worker": {
-        "summary": "机器人自己的身份",
-        "note": "没有指定子机器人的线程就以它的身份运行 —— 也就是机器人本身。",
-        "inherited": "机器人的模型",
+        "summary": "线程运行的模型",
+        "note": "没有指定 workflow 角色的线程运行它——上面没有任何设置的角色也运行它。",
+        "inherited": "机器人自己的模型",
         "read_only": "只读",
-        "read_only_note": "它的运行可以读取所处理的文件，但不能写入，无论线程怎么要求。",
-        "failed": "worker 没有改成",
-        "summary_note": "没有指定子机器人的线程就以它的身份运行 —— 也就是机器人本身。它的记忆和名称属于机器人，也不能停用。哪个子机器人填充 workflow 角色，在「设置 → 机器人」里设定。"
+        "read_only_note": "它的运行可以读工作文件，但不能写，无论线程怎么说。",
+        "failed": "线程的模型没有改成",
+        "summary_note": "上面没有任何设置的角色也运行它。它的记忆和名字都是机器人自己的。"
       },
       "mcp": {
         "summary": "{connected}/{total} 已连接",
@@ -3971,7 +4018,20 @@
           "failed": "决定未能记录"
         }
       },
-      "running_no_loose": "No thread outside a task."
+      "running_no_loose": "No thread outside a task.",
+      "roles": {
+        "note": "角色默认运行整体设置；这个机器人想不一样时才覆盖。改一行就只让这个机器人用它；清掉就回到整体设置。",
+        "override": "这个机器人覆盖了整体设置。",
+        "account": "整体设置",
+        "thread_model": "线程的模型",
+        "inherited": "{layer} → {model}",
+        "inherited_unset": "{layer} → 代理自己的默认",
+        "unset": "整体设置",
+        "default": "机器人自己",
+        "empty": "还没有 workflow 声明角色，所以这里没有可设的。",
+        "failed": "这个机器人的角色没有改成",
+        "subbot_overall": "整体设置（{subbot}）"
+      }
     }
   },
   "files": {

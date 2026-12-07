@@ -29,10 +29,9 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use zeron_doc::{
-    CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
-    MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
-    SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
-    evaluate_command,
+    CommandBasedOn, CommandDisposition, DocError, EvaluationContext, MessagePart, MessageRole,
+    MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry, SessionCommandPayload,
+    SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus, evaluate_command,
 };
 use zeron_proto::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zeron_sync::DocsStore;
@@ -524,7 +523,8 @@ const CONNECTIVITY_SETTLE_TICKS: u32 = 3;
 /// Nothing degraded: local, or connected with every open chat connected.
 fn connectivity_healthy(posture: &zeron_proto::Connectivity) -> bool {
     use zeron_proto::ConnectivityState as S;
-    matches!(posture.state, S::Connected | S::Disabled) && posture.chats.iter().all(|chat| chat.connected)
+    matches!(posture.state, S::Connected | S::Disabled)
+        && posture.chats.iter().all(|chat| chat.connected)
 }
 
 /// One tracked degradation source in [`DegradeGrace`].
@@ -952,7 +952,9 @@ impl Drop for DocHostInner {
 }
 
 /// The next change of a followed watch; never resolves while unset.
-async fn changed<T>(rx: &mut Option<watch::Receiver<T>>) -> Option<Result<(), watch::error::RecvError>> {
+async fn changed<T>(
+    rx: &mut Option<watch::Receiver<T>>,
+) -> Option<Result<(), watch::error::RecvError>> {
     match rx {
         Some(rx) => Some(rx.changed().await),
         None => std::future::pending().await,
@@ -989,7 +991,10 @@ pub(crate) fn latest_switch(
 
 impl ChatDocHandle {
     /// The outbox entries a join should upload. With the relay layer off, all.
-    pub(crate) fn uploadable_updates(&self, pending: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    pub(crate) fn uploadable_updates(
+        &self,
+        pending: Vec<(String, Vec<u8>)>,
+    ) -> Vec<(String, Vec<u8>)> {
         match &*lock(&self.relay) {
             Some(state) => state.uploadable(pending),
             None => pending,
@@ -998,7 +1003,9 @@ impl ChatDocHandle {
 
     /// This host is storing a chat: what it imports must go into rows as well.
     pub(crate) fn republishes_imports(&self) -> bool {
-        lock(&self.relay).as_ref().is_some_and(|state| state.republishes_queue_rows())
+        lock(&self.relay)
+            .as_ref()
+            .is_some_and(|state| state.republishes_queue_rows())
     }
 
     pub(crate) fn republish(&self, bytes: Vec<u8>) {
@@ -1306,7 +1313,9 @@ impl ChatDocHandle {
                 .take_while(|entry| entry.role == MessageRole::User)
                 .count(),
         };
-        self.doc.insert_message_before_last(before, &SessionMessageEntry {
+        self.doc.insert_message_before_last(
+            before,
+            &SessionMessageEntry {
             answers: None,
             speaker_bot_id: None,
             reply_to: None,
@@ -1324,7 +1333,8 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
-        })?;
+            },
+        )?;
         self.doc.mark_provider_switched()?;
         Ok(true)
     }
@@ -1424,7 +1434,12 @@ impl ChatDocHandle {
         speaker: Option<&str>,
     ) -> Result<(), DocError> {
         let id = format!("{key}-interrupted");
-        if self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id) {
+        if self
+            .doc
+            .read_entries_shared()?
+            .iter()
+            .any(|entry| entry.id == id)
+        {
             return Ok(());
         }
         self.doc.push_message(&SessionMessageEntry {
@@ -1538,9 +1553,7 @@ fn checkout_of(chat: &zeron_proto::Chat, project_path: &str) -> Option<String> {
         .filter(|cwd| !cwd.is_empty() && *cwd != project_path)
         .filter(|cwd| {
             crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd))
-                .is_some_and(|root| {
-                    same_file::is_same_file(&root, project_path).unwrap_or(false)
-                })
+                .is_some_and(|root| same_file::is_same_file(&root, project_path).unwrap_or(false))
         })
         .map(str::to_owned)
 }
@@ -1735,7 +1748,9 @@ impl DocHost {
     /// End a quiesce and run everything that queued meanwhile. A boot that held
     /// work has done its recovery by now, whatever it was holding for.
     pub fn lift_quiesce(&self) {
-        self.inner.boot_recovery_finished.store(true, Ordering::Release);
+        self.inner
+            .boot_recovery_finished
+            .store(true, Ordering::Release);
         if !self.inner.quiesced.swap(false, Ordering::SeqCst) {
             return;
         }
@@ -1806,7 +1821,10 @@ impl DocHost {
         let Ok(entries) = handle.doc.read_entries_shared() else {
             return;
         };
-        let Some(last) = entries.last().filter(|entry| entry.role == MessageRole::User) else {
+        let Some(last) = entries
+            .last()
+            .filter(|entry| entry.role == MessageRole::User)
+        else {
             return;
         };
         let lost = commands.iter().any(|c| {
@@ -1945,6 +1963,17 @@ impl DocHost {
     /// Run commands carrying a [`zeron_proto::WorktreeSpec`].
     pub fn set_repos(&self, repos: crate::repos::Repos) {
         let _ = self.inner.repos.set(repos);
+    }
+
+    /// This device's thread limits for bots (issue #406), as an admission check
+    /// reads them: the tier under a bot's own overrides. An assembly with no
+    /// repos engine has no device tier, and the built-in defaults answer.
+    pub fn thread_limit_settings(&self) -> zeron_proto::BotThreadLimits {
+        self.inner
+            .repos
+            .get()
+            .map(|repos| repos.thread_limit_settings())
+            .unwrap_or_default()
     }
 
     /// Wire the bots' home directories (engine assembly): a bot's turn reads
@@ -2141,9 +2170,9 @@ impl DocHost {
         match crate::subbots::of_chat(&rows, &bot, &chat) {
             // Retired, no longer answering for its bot, ambiguous, or a model
             // configuration with no model in it: each is refused by name.
-            Ok(Some(subbot)) => {
-                crate::subbots::binding(&subbot, &bot).err().map(|error| error.to_string())
-            }
+            Ok(Some(subbot)) => crate::subbots::binding(&subbot, &bot)
+                .err()
+                .map(|error| error.to_string()),
             Ok(None) => None,
             Err(error) => Some(error.to_string()),
         }
@@ -2460,7 +2489,11 @@ impl DocHost {
                 Err(_) => None,
             })
             .collect();
-        projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.space_id.cmp(&b.space_id)));
+        projects.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.space_id.cmp(&b.space_id))
+        });
         // Where this conversation stands: its own space, when it has one. The
         // bot's own conversation works in the home, so it passes none. The
         // project's **checkout** is the chat's own cwd when that is not the
@@ -2512,8 +2545,10 @@ impl DocHost {
             // boilerplate is replaced by the shared-transcript one.
             bots.prompt_in_collaboration(&bot, &projects)
         } else if as_subbot {
-            match (workspace.bot(&bot_id).ok().flatten(), workspace.subbot(&bot.id).ok().flatten())
-            {
+            match (
+                workspace.bot(&bot_id).ok().flatten(),
+                workspace.subbot(&bot.id).ok().flatten(),
+            ) {
                 (Some(parent), Some(subbot)) => {
                     bots.prompt_as_subbot(&bot, &subbot, &parent, &projects, standing)
                 }
@@ -2575,7 +2610,9 @@ impl DocHost {
     /// to pick back up is marked: queues it restored can go now, or after those
     /// turns.
     pub fn boot_recovery_finished(&self) {
-        self.inner.boot_recovery_finished.store(true, Ordering::Release);
+        self.inner
+            .boot_recovery_finished
+            .store(true, Ordering::Release);
         self.kick_drains();
     }
 
@@ -2592,7 +2629,10 @@ impl DocHost {
         {
             return;
         }
-        if handle.queue_frozen_by_recovery.swap(false, Ordering::AcqRel) {
+        if handle
+            .queue_frozen_by_recovery
+            .swap(false, Ordering::AcqRel)
+        {
             handle.queue_paused.store(false, Ordering::Release);
         }
     }
@@ -2848,7 +2888,11 @@ impl DocHost {
                 .as_ref()
                 .filter(|_| client.relay_room())
                 .map(|state| state.relay.ask_host());
-            reopen.pending = Some(PendingRefresh { catch_up, host, since: now });
+            reopen.pending = Some(PendingRefresh {
+                catch_up,
+                host,
+                since: now,
+            });
             tracing::info!(chat = %handle.chat_id, asks_host = host.is_some(),
                 "chat2 reopened while connected; asking the room for anything missed");
         }
@@ -2857,7 +2901,9 @@ impl DocHost {
         };
         let caught_up = client.catch_up_completed(pending.catch_up);
         let answered = pending.host.is_none_or(|ticket| {
-            relay.as_ref().is_some_and(|state| state.relay.host_answered(ticket))
+            relay
+                .as_ref()
+                .is_some_and(|state| state.relay.host_answered(ticket))
         });
         let elapsed_ms = now - pending.since;
         if caught_up && answered {
@@ -3081,7 +3127,9 @@ impl DocHost {
                 for bytes in &parked {
                     match doc.import(bytes) {
                         Ok(status) => waiting |= status.pending.is_some(),
-                        Err(err) => tracing::warn!(chat = %chat_id, error = %err, "chat relay: couldn't replay a parked update"),
+                        Err(err) => {
+                            tracing::warn!(chat = %chat_id, error = %err, "chat relay: couldn't replay a parked update")
+                        }
                     }
                 }
                 // Retired only once a save holds them (below): until then
@@ -3112,7 +3160,9 @@ impl DocHost {
                         self.inner.store.retire_chat_inbox(&parked_key, newest)?;
                     }
                 }
-                None => tracing::info!(chat = %chat_id, "parked updates replayed; kept until a chat2 save holds them"),
+                None => {
+                    tracing::info!(chat = %chat_id, "parked updates replayed; kept until a chat2 save holds them")
+                }
             }
         }
         let changed_persistence = persistence.clone();
@@ -3969,7 +4019,10 @@ impl DocHost {
         let chat = handle.chat_id.clone();
         let doc = handle.doc.clone();
         let store = self.inner.store.clone();
-        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
+        let http = edge
+            .http()
+            .cloned()
+            .unwrap_or_else(|| self.inner.http.clone());
         let device = self.inner.config.device_id.clone();
         let weak = Arc::downgrade(handle);
         let host = self.clone();
@@ -4635,7 +4688,10 @@ impl DocHost {
         }
         // Relaying: no stored rows to trim. A device-hosted chat isn't stored at
         // all, and a Cloud host's checkpoints follow their own policy.
-        if lock(&handle.relay).as_ref().is_some_and(|state| state.relaying()) {
+        if lock(&handle.relay)
+            .as_ref()
+            .is_some_and(|state| state.relaying())
+        {
             return;
         }
         let stats = match &*lock(&handle.chat2) {
@@ -4658,7 +4714,10 @@ impl DocHost {
         .ok()
         .flatten();
         if let Some(body) = body {
-            let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
+            let http = edge
+                .http()
+                .cloned()
+                .unwrap_or_else(|| self.inner.http.clone());
             let edge_tail = edge.clone();
             let chat = chat_id.clone();
             self.spawn_worker(async move {
@@ -4686,10 +4745,12 @@ impl DocHost {
             });
         }
         // Threshold checkpoint, one in flight at a time (review H1).
-        let snapshot = handle
-            .snapshot_bytes
-            .load(Ordering::Relaxed)
-            .max(handle.persistence.as_ref().map_or(0, |p| p.snapshot_bytes()));
+        let snapshot = handle.snapshot_bytes.load(Ordering::Relaxed).max(
+            handle
+                .persistence
+                .as_ref()
+                .map_or(0, |p| p.snapshot_bytes()),
+        );
         if !threshold_checkpoint_due(stats.row_bytes, stats.row_count, snapshot as u64) {
             return;
         }
@@ -4712,7 +4773,11 @@ impl DocHost {
         // the host's as often as not, and the room may hold nothing else.
         if let Some(workspace) = self.workspace()
             && let Ok(Some(chat)) = workspace.chat(&handle.chat_id)
-            && !relay::posts_checkpoint(reason, chat.room_gen.unwrap_or(1), workspace.is_host(&handle.chat_id))
+            && !relay::posts_checkpoint(
+                reason,
+                chat.room_gen.unwrap_or(1),
+                workspace.is_host(&handle.chat_id),
+            )
         {
             return;
         }
@@ -4749,9 +4814,16 @@ impl DocHost {
         // Sampled before the export below, so a mode change after this makes the
         // result too old to count as the checkpoint that change owes.
         let at_floor = relay_era;
-        let seq_covered = if at_floor { stats.seq_floor } else { stats.cursor };
+        let seq_covered = if at_floor {
+            stats.seq_floor
+        } else {
+            stats.cursor
+        };
         let mode_epoch = relay_state.as_ref().map_or(0, |state| state.mode_epoch());
-        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
+        let http = edge
+            .http()
+            .cloned()
+            .unwrap_or_else(|| self.inner.http.clone());
         let weak_note = Arc::downgrade(handle);
         let relay_host = self.clone();
         let reset = ResetFlag(in_flight);
@@ -4910,7 +4982,10 @@ impl DocHost {
         }
         let handles = lock(&self.inner.handles);
         handles.len() > WARM_DOC_CAP
-            || handles.values().map(|h| h.resident_estimate()).sum::<usize>()
+            || handles
+                .values()
+                .map(|h| h.resident_estimate())
+                .sum::<usize>()
                 > zeron_doc::DOC_LRU_BYTE_BUDGET
     }
 
@@ -5001,7 +5076,10 @@ impl DocHost {
             return;
         };
         let url = format!("{}/health", edge.url.trim_end_matches('/'));
-        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
+        let http = edge
+            .http()
+            .cloned()
+            .unwrap_or_else(|| self.inner.http.clone());
         self.spawn_worker_on(&runtime, async move {
             let res = http
                 .get(&url)
@@ -5101,7 +5179,11 @@ impl DocHost {
                         })
                     });
                     let timing = lock(&host.inner.connectivity_grace).timing();
-                    held = if changed || timing || !healthy { 0 } else { held.saturating_add(1) };
+                    held = if changed || timing || !healthy {
+                        0
+                    } else {
+                        held.saturating_add(1)
+                    };
                 }
             });
         }
@@ -5323,8 +5405,16 @@ impl DocHost {
     pub(crate) fn pending_input(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         let handle = self.open(chat_id)?;
         let entries = handle.doc.read_entries_shared()?;
-        Ok(entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
-            zeron_doc::MessagePart::Input { request_id, resolved: false, .. } => Some(request_id.clone()),
+        Ok(entries
+            .iter()
+            .rev()
+            .flat_map(|e| e.parts.iter().rev())
+            .find_map(|part| match part {
+                zeron_doc::MessagePart::Input {
+                    request_id,
+                    resolved: false,
+                    ..
+                } => Some(request_id.clone()),
             _ => None,
         }))
     }
@@ -5332,7 +5422,12 @@ impl DocHost {
     /// Record who sent message (or queued row) `id` of `chat_id`, beside
     /// its transcript (`SessionDoc::sent_by`; synced with the chat, shown
     /// nowhere).
-    pub(crate) fn mark_sent_by(&self, chat_id: &str, id: &str, by: serde_json::Value) -> Result<(), EngineError> {
+    pub(crate) fn mark_sent_by(
+        &self,
+        chat_id: &str,
+        id: &str,
+        by: serde_json::Value,
+    ) -> Result<(), EngineError> {
         self.open(chat_id)?.doc.mark_sent_by(id, by)?;
         Ok(())
     }
@@ -5357,7 +5452,11 @@ impl DocHost {
         }
         let id = new_id();
         let now = now_ms();
-        let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
+        let based_on = handle
+            .doc
+            .read_entries_shared()?
+            .last()
+            .map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
             frontier: None,
         });
@@ -5427,13 +5526,7 @@ impl DocHost {
         attachments: Vec<String>,
         hold_for_turn_end: bool,
     ) -> Result<String, EngineError> {
-        self.queue_message_with_transfers(
-            chat_id,
-            text,
-            attachments,
-            hold_for_turn_end,
-            Vec::new(),
-        )
+        self.queue_message_with_transfers(chat_id, text, attachments, hold_for_turn_end, Vec::new())
     }
 
     /// [`Self::queue_message_with_behavior`] plus the row's `pending://` bytes,
@@ -6147,7 +6240,9 @@ impl DocHost {
             return Ok(false);
         };
         if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!("this device no longer hosts chat {chat_id}")));
+            return Err(EngineError::Other(format!(
+                "this device no longer hosts chat {chat_id}"
+            )));
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
@@ -6155,7 +6250,8 @@ impl DocHost {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
-        self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
+        self.dispatch_queued(&handle, &item, QueueSend::NextTurn)
+            .await?;
         Ok(true)
     }
 
@@ -6258,7 +6354,9 @@ impl DocHost {
             self.tell_hosts_of_this_chats_threads(&handle.chat_id);
             return Ok(!delegated.is_empty());
         }
-        handle.queue_frozen_by_recovery.store(false, Ordering::Release);
+        handle
+            .queue_frozen_by_recovery
+            .store(false, Ordering::Release);
         handle.queue_paused.store(true, Ordering::Release);
         self.cancel_held_sends(handle);
         let interrupted = match sessions.interrupt(&handle.chat_id).await {
@@ -6993,7 +7091,10 @@ impl DocHost {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return; // bare sync callers (unit tests) skip rather than panic
         };
-        let http = edge.http().cloned().unwrap_or_else(|| self.inner.http.clone());
+        let http = edge
+            .http()
+            .cloned()
+            .unwrap_or_else(|| self.inner.http.clone());
         let base = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),
@@ -7169,7 +7270,8 @@ impl DocHost {
         // The actor the row names, or the bot's implicit `worker` (which may
         // itself have been configured read-only). A subbot this build cannot
         // resolve raises its own refusal elsewhere; there is nothing to narrow.
-        let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref()) else {
+        let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref())
+        else {
             return;
         };
         if subbot.read_only {
@@ -7193,7 +7295,9 @@ impl DocHost {
     /// chat row holds.
     fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
         if let Some(bot) = self.collaboration_speaker(chat_id) {
-            let default = self.model_registry().and_then(|registry| registry.bot_default());
+            let default = self
+                .model_registry()
+                .and_then(|registry| registry.bot_default());
             let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
             let config = crate::bots::conversation_config(&binding);
             request.harness = Some(config.harness);
@@ -7224,7 +7328,9 @@ impl DocHost {
         // (one born before its subbot had one, or from a chat whose binding
         // inherited) runs what it runs rather than falling back to the
         // harness's own default. Whatever the thread's own pick pinned stays.
-        let default = self.model_registry().and_then(|registry| registry.bot_default());
+        let default = self
+            .model_registry()
+            .and_then(|registry| registry.bot_default());
         let binding = if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) {
             if crate::bots::pins_model(&bot.backend) {
                 return;
@@ -7671,7 +7777,10 @@ impl DocHost {
                 delivery_gate: None,
                 config: None,
             };
-            let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
+            let queued = handle
+                .doc
+                .read_queue()
+                .is_ok_and(|q| q.iter().any(|r| r.id == row.id));
             if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
                 tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
             }
@@ -7787,7 +7896,9 @@ impl DocHost {
                 // A run on another provider than the live turn's (a stale
                 // client, another device's switch) waits for the turn: the
                 // provider never changes by killing a turn mid-flight.
-                let other_provider = sessions.live_harness(chat_id).is_some_and(|live| live != harness);
+                let other_provider = sessions
+                    .live_harness(chat_id)
+                    .is_some_and(|live| live != harness);
                 // Sent before the turn now running had started: the sender never
                 // saw that turn, so it can't be a steer into it. Two messages sent
                 // to a sleeping Cloud machine (or an offline host) start one turn
@@ -8605,12 +8716,16 @@ mod transfer_progress_tests {
         let attach = start.elapsed();
         assert_eq!(rx.borrow().entries.len(), 3000);
 
-        let mut writer = zeron_doc::SegmentWriter::begin(handle.doc(), "reply", "dev-test", 1).unwrap();
+        let mut writer =
+            zeron_doc::SegmentWriter::begin(handle.doc(), "reply", "dev-test", 1).unwrap();
         let mut commits = std::time::Duration::ZERO;
         for n in 1..=5 {
             let words = "streamed ".repeat(n);
             writer
-                .sync(&[zeron_doc::MessagePart::Text { id: "t".into(), text: words.clone() }])
+                .sync(&[zeron_doc::MessagePart::Text {
+                    id: "t".into(),
+                    text: words.clone(),
+                }])
                 .unwrap();
             let start = std::time::Instant::now();
             handle.publish_messages_if_watched();
@@ -8619,7 +8734,10 @@ mod transfer_progress_tests {
             assert_eq!(published.len(), 3001);
             assert_eq!(
                 published.last().unwrap().parts,
-                vec![zeron_doc::MessagePart::Text { id: "t".into(), text: words }],
+                vec![zeron_doc::MessagePart::Text {
+                    id: "t".into(),
+                    text: words
+                }],
             );
         }
         let commit = commits / 5;
@@ -8676,7 +8794,10 @@ mod transfer_progress_tests {
         }
         let each = start.elapsed() / 5;
         eprintln!("waiting whale: whole read {read:?}, waiting_messages {each:?}");
-        assert!(each * 5 < read, "waiting_messages ({each:?}) should cost far less than a whole read ({read:?})");
+        assert!(
+            each * 5 < read,
+            "waiting_messages ({each:?}) should cost far less than a whole read ({read:?})"
+        );
     }
 
     #[tokio::test]
@@ -9115,12 +9236,17 @@ mod publication_eviction_tests {
         let edit = |round: usize| {
             for handle in &handles {
                 let text = handle.doc.doc().get_text("body");
-                text.insert(text.len_unicode(), &format!("round {round} ")).unwrap();
+                text.insert(text.len_unicode(), &format!("round {round} "))
+                    .unwrap();
                 handle.doc.doc().commit();
                 handle.persistence.as_ref().unwrap().flush_sync();
             }
         };
-        let deltas = || ids.iter().map(|id| store.snapshot_delta_stats(id).unwrap().0).sum::<u64>();
+        let deltas = || {
+            ids.iter()
+                .map(|id| store.snapshot_delta_stats(id).unwrap().0)
+                .sum::<u64>()
+        };
         for round in 0..3 {
             edit(round);
         }
@@ -9128,15 +9254,25 @@ mod publication_eviction_tests {
         host.flush_all();
         assert_eq!(deltas(), 0, "a clean stop left deltas behind");
         for handle in &handles {
-            let (bytes, _, _) = store.load_snapshot_with_cursor(&handle.chat_id).unwrap().unwrap();
+            let (bytes, _, _) = store
+                .load_snapshot_with_cursor(&handle.chat_id)
+                .unwrap()
+                .unwrap();
             let loaded = loro::LoroDoc::new();
             loaded.import(&bytes).unwrap();
             assert_eq!(loaded.get_deep_value(), handle.doc.doc().get_deep_value());
         }
         edit(3);
-        assert!(deltas() > 0, "deltas resume after a clean stop that didn't end the process");
+        assert!(
+            deltas() > 0,
+            "deltas resume after a clean stop that didn't end the process"
+        );
         host.prepare_for_version_change();
-        assert_eq!(deltas(), 0, "a restart into another version left deltas behind");
+        assert_eq!(
+            deltas(),
+            0,
+            "a restart into another version left deltas behind"
+        );
         // Its last moments save whole: nothing new lands in the table.
         edit(4);
         edit(5);
@@ -9210,7 +9346,11 @@ mod publication_eviction_tests {
         let before = persistence.saves();
         for _ in 0..3 {
             let _ = host.wakeup_is_durable(&handle);
-            assert_eq!(persistence.saves(), before, "the check saved on the caller's thread");
+            assert_eq!(
+                persistence.saves(),
+                before,
+                "the check saved on the caller's thread"
+            );
         }
         // Streaming goes on; the receipt still follows the persister's save.
         text.insert(text.len_unicode(), " more").unwrap();
@@ -9392,8 +9532,14 @@ mod publication_eviction_tests {
         );
         assert!(host.open("").is_err());
         assert!(host.open_local("").is_err());
-        let steer = SessionCommandPayload::Steer { prompt: "hi".into(), message_id: None };
-        assert!(host.queue_command_with_transfers("", steer, Vec::new()).is_err());
+        let steer = SessionCommandPayload::Steer {
+            prompt: "hi".into(),
+            message_id: None,
+        };
+        assert!(
+            host.queue_command_with_transfers("", steer, Vec::new())
+                .is_err()
+        );
         assert!(lock(&host.inner.handles).is_empty());
         host.shutdown_workers().await;
     }
@@ -9440,12 +9586,20 @@ mod publication_eviction_tests {
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
-            DocHostConfig { device_id: "here".into(), default_harness: HarnessId::Mock, edge: None },
+            DocHostConfig {
+                device_id: "here".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
         );
-        let handles: Vec<_> = (0..12).map(|i| host.open(&format!("chat-{i}")).unwrap()).collect();
+        let handles: Vec<_> = (0..12)
+            .map(|i| host.open(&format!("chat-{i}")).unwrap())
+            .collect();
         for handle in &handles {
             for m in 0..100 {
-                handle.write_user_message(&format!("m{m}"), &"words ".repeat(40), m).unwrap();
+                handle
+                    .write_user_message(&format!("m{m}"), &"words ".repeat(40), m)
+                    .unwrap();
             }
         }
         let watch = handles[0].watch_messages();
@@ -9455,17 +9609,33 @@ mod publication_eviction_tests {
             handle.publish_messages_if_watched();
             assert_eq!(handle.doc().read_entries().unwrap().len(), 101);
         }
-        assert_eq!(handles[0].doc().entries_cached(), 101, "the watched chat keeps its entries");
+        assert_eq!(
+            handles[0].doc().entries_cached(),
+            101,
+            "the watched chat keeps its entries"
+        );
         let watched = handles[0].doc().cached_bytes();
-        assert!(watched > 100 * 240, "its entries' bytes are counted: {watched}");
+        assert!(
+            watched > 100 * 240,
+            "its entries' bytes are counted: {watched}"
+        );
         for handle in &handles[1..] {
-            assert_eq!(handle.doc().entries_cached(), 0, "an unwatched chat keeps no entries");
+            assert_eq!(
+                handle.doc().entries_cached(),
+                0,
+                "an unwatched chat keeps no entries"
+            );
         }
         let floor = handles[1].resident_estimate();
-        assert!(handles[0].resident_estimate() >= floor + watched, "the budget counts the watched chat's cache");
+        assert!(
+            handles[0].resident_estimate() >= floor + watched,
+            "the budget counts the watched chat's cache"
+        );
         // Let go of: on its next change it keeps nothing either.
         drop(watch);
-        handles[0].write_user_message("after", "a change", 600).unwrap();
+        handles[0]
+            .write_user_message("after", "a change", 600)
+            .unwrap();
         handles[0].publish_messages_if_watched();
         assert_eq!(handles[0].doc().entries_cached(), 0);
         drop(handles);
@@ -9481,11 +9651,17 @@ mod publication_eviction_tests {
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
-            DocHostConfig { device_id: "here".into(), default_harness: HarnessId::Mock, edge: None },
+            DocHostConfig {
+                device_id: "here".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
         );
         let handle = host.open("big").unwrap();
         for i in 0..200 {
-            handle.write_user_message(&format!("m{i}"), "words", i).unwrap();
+            handle
+                .write_user_message(&format!("m{i}"), "words", i)
+                .unwrap();
         }
         // Watched and read, as a chat looked at, then let go.
         let watch = handle.watch_messages();
@@ -9493,9 +9669,15 @@ mod publication_eviction_tests {
         assert_eq!(handle.doc().entries_cached(), 200);
         drop(watch);
         // A change while nobody watches lets the read cache go.
-        handle.write_user_message("unwatched", "words", 999).unwrap();
+        handle
+            .write_user_message("unwatched", "words", 999)
+            .unwrap();
         handle.publish_messages_if_watched();
-        assert_eq!(handle.doc().entries_cached(), 0, "an unwatched chat keeps no second copy");
+        assert_eq!(
+            handle.doc().entries_cached(),
+            0,
+            "an unwatched chat keeps no second copy"
+        );
         let doc = Arc::downgrade(&handle.doc_arc());
         drop(handle);
         for i in 0..WARM_DOC_CAP {

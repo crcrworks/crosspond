@@ -28,7 +28,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use zeron_proto::{Bot, BotBinding, BotProject, Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
+use zeron_proto::{
+    Bot, BotBinding, BotProject, Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session,
+    SidebarPreferences, Space,
+};
 
 use crate::schema::DocError;
 use crate::workspace::{DeletedSpace, WorkspaceState};
@@ -55,7 +58,7 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
-pub use role_bindings::KIND_ROLE_BINDINGS;
+pub use role_bindings::{KIND_ROLE_BINDINGS, role_binding_id};
 mod repository_looks;
 mod role_bindings;
 mod row_cache;
@@ -542,7 +545,9 @@ impl RegistryDoc {
     // ── change tracking ─────────────────────────────────────────────────────
 
     fn cache_mut(&mut self) -> &mut row_cache::RowCache {
-        self.cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// An authoritative row changed: its overlay, and what a save owes.
@@ -559,8 +564,10 @@ impl RegistryDoc {
     }
 
     fn touch_ops<'a>(&mut self, ops: impl IntoIterator<Item = &'a RowOp>) {
-        let keys: Vec<(String, String)> =
-            ops.into_iter().map(|op| (op.kind.clone(), op.id.clone())).collect();
+        let keys: Vec<(String, String)> = ops
+            .into_iter()
+            .map(|op| (op.kind.clone(), op.id.clone()))
+            .collect();
         for (kind, id) in keys {
             self.touch_overlay(&kind, &id);
         }
@@ -737,7 +744,11 @@ impl RegistryDoc {
             match serde_json::from_slice::<PersistedDelta>(bytes) {
                 Ok(delta) if delta.v == 1 => doc.apply_delta(delta),
                 _ => {
-                    tracing::warn!(at = i, deltas = chain.len(), "registry delta did not decode; loading up to the one before it");
+                    tracing::warn!(
+                        at = i,
+                        deltas = chain.len(),
+                        "registry delta did not decode; loading up to the one before it"
+                    );
                     after_break.extend(&chain[i + 1..]);
                     after_break.push(bytes); // counted as a break, not kept
                     break;
@@ -1245,6 +1256,28 @@ impl RegistryDoc {
         )
     }
 
+    /// Whether `kind` has any row at all under the overlay — **tombstones
+    /// included**. A delete leaves a tombstone, so a reader asking "has this
+    /// account ever written one of these" must not count live rows alone: a
+    /// person who clears every row would otherwise read as a fresh workspace
+    /// and get the one-time migrations run again (issue #365's lift-once
+    /// guarantee).
+    ///
+    /// An authoritative row map that is present at all answers yes (its rows
+    /// may all be tombstoned, and that still means the kind was written here);
+    /// otherwise any pending op of the kind does. A kind nothing was ever
+    /// written to has neither.
+    fn kind_has_any_row(&self, kind: &str) -> bool {
+        if self
+            .authoritative
+            .get(kind)
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            return true;
+        }
+        self.pending_ops().any(|op| op.kind == kind)
+    }
+
     /// All live rows of `kind`, overlay applied. Pending ops are grouped by
     /// row in one pass — rescanning the queue per row made every read
     /// O(rows × pending).
@@ -1311,7 +1344,8 @@ impl RegistryDoc {
                     self.overlay_rows(kind)
                         .iter()
                         .filter_map(|row| {
-                            self.parse_row(kind, row, convert).map(|v| (row.id.clone(), v))
+                            self.parse_row(kind, row, convert)
+                                .map(|v| (row.id.clone(), v))
                         })
                         .collect()
                 },
@@ -1435,8 +1469,8 @@ impl RegistryDoc {
     }
 
     pub fn read_devices(&self) -> Result<Vec<Device>, DocError> {
-        let mut devices: Vec<Device> = self
-            .read_cached::<crate::workspace::RawDevice, Device>(KIND_DEVICES, Device::from);
+        let mut devices: Vec<Device> =
+            self.read_cached::<crate::workspace::RawDevice, Device>(KIND_DEVICES, Device::from);
         devices.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(devices)
     }
@@ -1464,6 +1498,9 @@ impl RegistryDoc {
             // re-asserts them, so a bot with nothing attached keeps nothing.
             ("skills", serde_json::to_value(&bot.skills)?),
             ("mcpServers", serde_json::to_value(&bot.mcp_servers)?),
+            // The thread limits are a whole setting too (issue #406): an upsert
+            // re-asserts them, so a bot with nothing overridden keeps nothing.
+            ("threadLimits", serde_json::to_value(bot.thread_limits)?),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -1480,7 +1517,8 @@ impl RegistryDoc {
     }
 
     pub fn read_bots(&self) -> Result<Vec<Bot>, DocError> {
-        let mut bots: Vec<Bot> = self.read_cached::<crate::workspace::RawBot, Bot>(KIND_BOTS, Bot::from);
+        let mut bots: Vec<Bot> =
+            self.read_cached::<crate::workspace::RawBot, Bot>(KIND_BOTS, Bot::from);
         bots.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(bots)
     }
@@ -1587,6 +1625,29 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// This bot's own thread limits, written whole (issue #406): one write sets
+    /// all three, so two devices editing at once end on one of their choices
+    /// rather than on a merge neither made. `false` when no such row.
+    pub fn set_bot_thread_limits(
+        &mut self,
+        id: &str,
+        limits: &zeron_proto::BotThreadLimits,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("threadLimits", serde_json::to_value(limits)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
     /// The MCP servers a bot may use, written whole (one list, LWW). `false`
     /// when no such row.
     pub fn set_bot_mcp_servers(&mut self, id: &str, servers: &[String]) -> Result<bool, DocError> {
@@ -1687,8 +1748,8 @@ impl RegistryDoc {
     }
 
     pub fn read_subbots(&self) -> Result<Vec<zeron_proto::Subbot>, DocError> {
-        let mut subbots: Vec<zeron_proto::Subbot> =
-            self.read_cached::<crate::workspace::RawSubbot, zeron_proto::Subbot>(
+        let mut subbots: Vec<zeron_proto::Subbot> = self
+            .read_cached::<crate::workspace::RawSubbot, zeron_proto::Subbot>(
                 KIND_SUBBOTS,
                 zeron_proto::Subbot::from,
             );
@@ -1857,7 +1918,10 @@ impl RegistryDoc {
             ("checkoutId", opt_str(space.checkout_id.as_deref())),
             ("repositoryId", opt_str(space.repository_id.as_deref())),
             ("githubRepo", opt_str(space.github_repo.as_deref())),
-            ("createdByChatId", opt_str(space.created_by_chat_id.as_deref())),
+            (
+                "createdByChatId",
+                opt_str(space.created_by_chat_id.as_deref()),
+            ),
             ("createdAt", json!(space.created_at.timestamp_millis())),
         ]);
         // (Its icon only when it has one: an upsert never clears a picture
@@ -1891,7 +1955,11 @@ impl RegistryDoc {
     /// LWW picture set from any device, for every copy of its repository, whole
     /// (emoji, image and hue in one field); `None` clears back to the default
     /// tile. `false` when no row.
-    pub fn set_space_icon(&mut self, space_id: &str, icon: Option<&zeron_proto::SpaceIcon>) -> Result<bool, DocError> {
+    pub fn set_space_icon(
+        &mut self,
+        space_id: &str,
+        icon: Option<&zeron_proto::SpaceIcon>,
+    ) -> Result<bool, DocError> {
         let value = icon.map_or(Value::Null, |icon| json!(icon));
         Ok(self.write_look_field(space_id, "icon", value))
     }
@@ -1998,7 +2066,10 @@ impl RegistryDoc {
                 chat.room_gen.map(|g| json!(g)).unwrap_or(Value::Null),
             ),
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-            ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+            (
+                "childKind",
+                opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str)),
+            ),
             ("botId", opt_str(chat.bot_id.as_deref())),
             (
                 "botChatKind",
@@ -2216,8 +2287,8 @@ impl RegistryDoc {
     }
 
     pub fn read_chats(&self) -> Result<Vec<Chat>, DocError> {
-        let mut chats: Vec<Chat> = self
-            .read_cached::<crate::workspace::RawChat, Chat>(KIND_CHATS, Chat::from);
+        let mut chats: Vec<Chat> =
+            self.read_cached::<crate::workspace::RawChat, Chat>(KIND_CHATS, Chat::from);
         chats.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(chats)
     }
@@ -2411,7 +2482,12 @@ impl RegistryDoc {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);
         }
-        self.update_changed(KIND_CHATS, chat_id, fields([("cwd", json!(cwd))]), same_value);
+        self.update_changed(
+            KIND_CHATS,
+            chat_id,
+            fields([("cwd", json!(cwd))]),
+            same_value,
+        );
         Ok(true)
     }
 
@@ -2537,8 +2613,8 @@ impl RegistryDoc {
     }
 
     pub fn read_sessions(&self) -> Result<Vec<Session>, DocError> {
-        let mut sessions: Vec<Session> = self
-            .read_cached::<crate::workspace::RawSession, Session>(KIND_SESSIONS, Session::from);
+        let mut sessions: Vec<Session> =
+            self.read_cached::<crate::workspace::RawSession, Session>(KIND_SESSIONS, Session::from);
         sessions.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
         Ok(sessions)
     }
@@ -2709,7 +2785,10 @@ impl RegistryDoc {
                     ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                     ("lastSeenAt", opt_ms(chat.last_seen_at)),
                     ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-                    ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+                    (
+                        "childKind",
+                        opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str)),
+                    ),
                     ("botId", opt_str(chat.bot_id.as_deref())),
                     (
                         "botChatKind",

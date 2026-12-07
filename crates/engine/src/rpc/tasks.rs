@@ -47,10 +47,7 @@ impl EngineRpc {
     /// than cutting a fresh one (issue #357). It is verified against the
     /// repository's own worktree list by [`super::bot_threads`], the same gate
     /// `SpawnBotThread` uses.
-    pub(super) async fn start_task(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<RpcReply, RpcError> {
+    pub(super) async fn start_task(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -78,7 +75,10 @@ impl EngineRpc {
             parent_chat_id: Option<String>,
         }
         let mut p: Params = super::parse_params(params)?;
-        if p.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+        if p.model
+            .as_deref()
+            .is_some_and(|model| !model.trim().is_empty())
+        {
             return Err(RpcError::BadParams(
                 "a task's thread no longer names a model: it runs the subbot it is started as, \
                  so set that subbot's model (ConfigureSubbot) and name the subbot"
@@ -120,35 +120,44 @@ impl EngineRpc {
         let templates =
             crate::workflows::TemplateLibrary::for_bot_home(&self.bot_store().home(&bot.id));
         let prepared = tasks::prepare(&new, &templates).map_err(RpcError::Failed)?;
-        // Who does the work (ADR 0046 §5, issues #241 and #310): the subbot this
-        // bot binds to the entry stage's role (`implementer` for the bundled
-        // workflow) in this workflow — its own binding first, then the bot-wide
-        // fallback — else the bot itself. A plain task names no workflow and so
+        // Who does the work (ADR 0046 §5, issues #241, #310 and #365): the
+        // subbot the account binds to the entry stage's role (`implementer` for
+        // the bundled workflow) — one binding per role, whichever workflow asks
+        // — else the bot's own `worker`. A plain task names no workflow and so
         // no role, and runs exactly as it did.
         let entry_role = prepared
             .template
             .as_ref()
             .and_then(|template| template.role_of(&template.entry))
             .map(str::to_string);
+        // Resolved through the one chain (issue #387): this bot's override →
+        // the account's default → the bot's thread model, with the acting
+        // subbot resolved on its own axis first. The resolved model travels to
+        // the thread's row, and the thread runs as the subbot that chain named.
+        let mut implements_model: Option<zeron_proto::BotBinding> = None;
+        let mut implements_note: Option<String> = None;
         let implements = match entry_role.as_deref() {
-            Some(role) => crate::subbots::role(
-                &self
+            Some(role) => {
+                let rows = self
                     .workspace
                     .read_subbots()
-                    .map_err(|error| RpcError::Failed(error.to_string()))?,
-                &self
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let bindings = self
                     .workspace
                     .read_role_bindings()
-                    .map_err(|error| RpcError::Failed(error.to_string()))?,
-                &bot,
-                role,
-            )
-            .map_err(|error| RpcError::Failed(error.to_string()))?,
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let default = self.bot_default_binding();
+                let resolved = crate::subbots::resolve_role(&rows, &bindings, &bot, role, default.as_ref())
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                implements_note = Some(resolved.explanation(role));
+                implements_model = Some(resolved.binding);
+                Some(resolved.subbot)
+            }
             None => None,
         };
         // The work: an ordinary thread, written down durably, sent by its
         // supervisor. The task adopts it below.
-        let thread = self
+        let mut thread = self
             .start_thread(
                 &bot,
                 &parent,
@@ -167,6 +176,25 @@ impl EngineRpc {
                 p.worktree,
             )
             .await?;
+        // The thread runs on the model the role resolved to — this bot's
+        // override, the account's default, or its thread model — so its row
+        // says what the run uses rather than what a subbot would have chosen
+        // (issue #387). The resolution is kept as the thread's own line.
+        if let Some(binding) = implements_model.as_ref()
+            && let Some(threads) = self.doc_host.bot_threads()
+        {
+            threads.update_thread(&thread.thread_id, |row| {
+                row.harness = binding.harness;
+                row.model = binding.model.clone();
+                row.reasoning = binding.reasoning;
+            });
+            if let Some(row) = threads.of_child(&thread.child_chat_id) {
+                thread = row;
+            }
+        }
+        if let Some(note) = implements_note {
+            tracing::info!(task = %task_id, %note, "the task's entry role resolved");
+        }
         // The machine layer, when the task walks a workflow: one run, whose task
         // id is this task's.
         let run = match prepared.workflow {
@@ -246,8 +274,12 @@ impl EngineRpc {
             added_at: Utc::now(),
         }];
         new.workflow_run_id = run.as_ref().map(|run| run.id.clone());
+        // The per-task cap as this bot resolves it (issue #406): its own
+        // override, else this device's, else the constant — and the refusal
+        // names that number.
+        let limits = self.resolved_thread_limits(&bot);
         let task = store
-            .create(new, &templates, Utc::now())
+            .create(new, &templates, limits.max_per_task as usize, Utc::now())
             .map_err(RpcError::Failed)?;
         tracing::info!(task = %task.task_id, bot = %task.bot_id, thread = %thread.thread_id,
             workflow = task.workflow.as_deref().unwrap_or("none"),
