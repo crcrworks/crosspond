@@ -1503,6 +1503,21 @@ impl EngineRpc {
             ));
         }
         prompt.push_str(
+            "\nWhat a review is here: an attempt to break the change, and only proof counts. \
+             Hold the report's intent up against the change: the question is not whether it is \
+             tidy, it is whether it does the task and where it breaks. Look for the case the \
+             criteria imply that the report never exercised, the boundary the change moved, the \
+             state it assumed cannot happen, and any claim in the report the tree contradicts. \
+             A finding is a finding only when a run proves it: the command, what it printed, and \
+             what the criteria require instead. Rerun the verification the report says it ran — a \
+             sentence saying it passed is not the pass. Drop what you could not reproduce (a \
+             repro you could not run belongs in `reason` as a question, not as a scored failure); \
+             `no verified findings` is a legitimate `advance`, and an inconclusive check is not \
+             a pass. Judge the diff as well as the behaviour: the smallest change that meets the \
+             criteria is the standard, so a line no criterion needs is a finding, while style, \
+             naming and structure that would need a future change to matter are not this round's.\n",
+        );
+        prompt.push_str(
             "\nWhen you have read them, call `workflow_verdict` once:\n\
              - `verdict`: `advance` (the stage is complete), `loopBack` (it needs another round) \
              or `escalate` (it cannot be judged here, or the person has to decide);\n\

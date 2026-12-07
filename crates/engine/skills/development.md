@@ -50,6 +50,47 @@ conversation, walked by the thread that task starts). Say that to the person and
 let their bot start the task; do not do the stages here as if a run recorded
 them, and do not `start` one — that chat is handed no tool to move it.
 
+## The norms every stage keeps
+
+The stages below are the machine's; these four are the work's, and they hold at
+every stage rather than in one. They are pstack's norms in this procedure's
+words.
+
+**Ground before you build.** Before the first line of code, say in your own words
+what the task is for and what change it asks for, from the request, the frozen
+criteria, and the record of how this code got this way — the issue, the commits
+and pull requests, `git log` and `git blame` on the lines you are about to
+touch. An assumption the record can settle is not a question for the person. Name
+the premise the change rests on in one sentence, so the review can test it rather
+than orbit it; and when the record contradicts the criteria, that is a question
+for the person, not a criterion to reinterpret.
+
+**The smallest diff that meets the criteria.** Subtract before you add. No
+speculative guard, abstraction, flag, retry or fallback the criteria do not
+demand, and no second way to do what the repository already does one way. Every
+added line is traceable to a criterion or to a proof a criterion needs, and every
+removed line to a reason it was dead. A diff that grew because the approach was
+wrong is a reason to rethink the approach, not to keep writing. A change that is
+several independent steps is several units that each end in a check, and each one
+is verified before the next begins; a choice an experiment can settle is settled
+by running it, not by asking.
+
+**Proof, not prose.** A claim that something works is worth exactly its evidence:
+the command, what it printed, and the real artifact it ran against — never "it
+compiles", a summary of a run, or a self-report. A check that came out
+inconclusive is not a pass, and difficulty is not proof. A correction that
+recurs becomes a check, a lint or a script that runs again: the thing a reviewer
+can rerun is worth more than the paragraph that says it passed.
+
+**A judgement names its principle.** When a choice could have gone another way,
+say in plain words which principle decided it and what it changed ("no fallback
+here: the state it would catch should never exist, and catching it would hide
+what made it"), not as a tag or a slogan. Preferences and taste are the person's;
+a choice an experiment can settle is yours to settle.
+
+Where a stage section below narrows one of these, the narrower rule wins; these
+are what the procedure falls back on.
+
 ## 0. Intake — a repository URL becomes a project and a thread
 
 A person says "implement X" and hands you a repository URL. Nothing is cloned
@@ -157,6 +198,10 @@ the project has no worktree to work in.
    is a new task and a new run — not a rewrite of this one.
 4. Read the frozen criteria before every judgement below. They are the only
    standard of done you have.
+5. Ground the work: the intent in your own words, the record you read to find
+   it, and the premise in one sentence (the norms above). A criterion you cannot
+   restate without guessing is a criterion to ask about before the work, not
+   after it.
 
 ## 2. `implement` — and hand over `implementation-report`
 
@@ -189,14 +234,17 @@ When every criterion is met and you have run the checks the repository asks for,
 record the deliverable with `workflow_artifact`:
 
 - `name: "implementation-report"`;
-- `content`: what changed and where (the files, the branch, the commits), why
-  this approach, what you ran and what it printed, what you left undone and
-  why — and **unrelated / pre-existing failures**: every check that stayed red
-  for reasons your change did not cause, named with the base-side run that
-  showed it (or `unconfirmed`, when no clean baseline existed). That line is
-  what lets the reviewer stop where you stopped instead of re-chasing the
-  base's reds. Link the diff and the test output instead of pasting them; a
-  report nobody can check is not a report;
+- `content`: the intent and the record you read to ground it, the premise the
+  change rests on, what changed and where (the files, the branch, the commits),
+  why this approach and the smallest change that meets the criteria — including
+  what you deliberately did not add — what you ran and what it printed, what you
+  left undone and why. A choice a principle decided is named in plain words, with
+  the choice it changed. End with **unrelated / pre-existing failures**: every
+  check that stayed red for reasons your change did not cause, named with the
+  base-side run that showed it (or `unconfirmed`, when no clean baseline
+  existed). That line is what lets the reviewer stop where you stopped instead
+  of re-chasing the base's reds. Link the diff and the test output instead of
+  pasting them; a report nobody can check is not a report;
 - `summary`: one line.
 
 Recording it is the handover: the engine moves the run to `review` on the
@@ -245,7 +293,23 @@ the ledger claiming a URL whose head it does not know.
 reviewer's thread for it and briefs it with the frozen criteria and the
 artifacts above — never your transcript — and the verdict moves the run: an
 `advance` to `merge-proposal`, a `loopBack` to `fix`. Your part is to read what
-came back and do the next stage's work:
+came back and do the next stage's work.
+
+**What a review is here: an attempt to break the change, and only proof counts.**
+The reviewer's brief restates this, and the two must not drift. Read the report's
+intent first and hold the change up against it: the question is not "is this
+tidy", it is "does this change do the task, and where does it break". Then go
+looking — the case the criteria imply that the report never exercised, the
+boundary the change moved, the state it assumed cannot happen, the claim in the
+report the tree contradicts. A finding is a finding only when a run proves it:
+the command, what it printed, and what the criteria require instead. Rerun the
+verification the report says it ran; a sentence saying it passed is not the pass.
+Drop what you could not reproduce — a repro you could not run belongs in `reason`
+as a question, not as a scored failure — and "no verified findings" is a
+legitimate `advance`. An inconclusive check is not a pass. Judge the diff as well
+as the behaviour: the smallest change that meets the criteria is the standard, so
+a line no criterion needs is a finding, while style, naming and structure that
+would need a future change to matter are not this round's.
 
 - The reviewer thread is the reviewer subbot's own chat of this task, read-only,
   a child of this one. The thread persists across this task's review rounds, so
@@ -336,10 +400,21 @@ chat's checkout, so two writers without one are a race, not a fan-out.
 
 ## 4. `fix` — and hand over `fix-report`
 
-Change exactly what the findings name, and nothing that they do not. Re-run what
-the repository asks for — §2's scope still holds, so a red the findings did not
-name is confirmed on the base at most once, in a second tree, and reported —
-then record the deliverable with `workflow_artifact`:
+Change exactly what the findings name, and nothing that they do not. Each
+finding's repro is also the fix's check: run the command it printed and put the
+new output beside the old, for every finding. A finding you will not fix is
+refuted by a run — what the repro actually shows — not by an argument. Fix the
+cause the repro names, not the place the symptom surfaced: if what triggered it
+is a legitimate state, handle it where the code broke; if it should never exist,
+find what produced it rather than adding a guard that hides it. When two rounds
+have failed on the same premise, write that premise down and test it before the
+third fix assumes it again — and do not ask for a fourth round on an untested
+premise. The minimal-diff rule still holds: a fix that reworks more than the
+finding named is a second change in a fix's clothes.
+
+Re-run what the repository asks for — §2's scope still holds, so a red the
+findings did not name is confirmed on the base at most once, in a second tree,
+and reported — then record the deliverable with `workflow_artifact`:
 
 - `name: "fix-report"`;
 - `content`: for each finding, what you changed and where — or why it is not a
@@ -357,13 +432,20 @@ that reports progress it did not make.
 
 ## 5. `merge-proposal` — hand over `merge-proposal`, then it is judged
 
-Write the proposal the person will actually decide on: what changed, why, what
-was verified (commands and their result), what remains uncertain, and the links
-(a pull request, a branch, a commit). Record it with `workflow_artifact`:
+Write the proposal the person will actually decide on: the intent it serves,
+what changed, why, what was verified (the commands and their output), what the
+review refuted, what remains uncertain or unproven, and the links (a pull
+request, a branch, a commit). Record it with `workflow_artifact`:
 
 - `name: "merge-proposal"`;
 - `content`: the proposal itself;
 - `summary`: one line.
+
+The proposal is the decision the person is asked to make, so it carries what
+proves the change and not what argues for it: for each criterion, the check that
+showed it; the diff; and, named plainly, what is verified, what was refuted and
+what is still open. "Verified" means a run a reader can point at, not a judgement
+you formed after reading — and nothing is presented as agreed before they say so.
 
 Do not merge anything yourself unless the person asked you to, and do not
 describe the proposal as already agreed. `merge-proposal` is judged too:

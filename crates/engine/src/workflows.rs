@@ -3703,6 +3703,16 @@ mod tests {
         // without a test saying so.
         assert!(skill.contains("workflow_artifact"));
         assert!(skill.contains("workflow_verdict"));
+        // Issue #414: the procedure carries pstack's norms, and a rewrite that
+        // drops one of them fails here rather than quietly narrowing the method.
+        for norm in [
+            "Ground before you build",
+            "smallest diff that meets the criteria",
+            "A finding is a finding only when a run proves it",
+            "A judgement names its principle",
+        ] {
+            assert!(skill.contains(norm), "the skill never states `{norm}`");
+        }
         // Issue #301: the procedure no longer asks the bot to open the review —
         // the engine does, when the stage's deliverables are in.
         assert!(
