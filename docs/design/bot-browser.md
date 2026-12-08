@@ -27,7 +27,7 @@ browser { action: "fill",   ref: "e9", text: "cats" }
 | --- | --- |
 | `crates/proto/src/browser.rs` | the wire: `BrowserCall`, `Snapshot`, `TabInfo`, `BrowserError` |
 | `crates/browser` | the registry (tabs by chat, refs by generation, one queue per tab), the two page scripts, the door (`door.rs`) |
-| `apps/zgx/src/browser.rs` | the host: the app's `ui.web` pages behind the registry, with a bot's tab showing in the panel |
+| `apps/zgx/src/browser.rs` | the host: the app's `ui.web` pages behind the registry |
 | `apps/zgx/src/browser_host.rs` | the door's thread and the pump that runs a call on the window's thread |
 | `apps/zgx/ui/screens/panel/browser_bot.luau` | the scripts' half: makes a tab's page, runs the host's scripts, answers |
 | `crates/engine/src/rpc/browser.rs` | `Browser`: the owner from the calling chat, the door in the data dir |
@@ -65,8 +65,9 @@ indent, then `ref role "name" [states]`, with a sensitive node marked "(the
 person's)". The lines are what it reads; the refs are what it acts on.
 
 `list` is the chat's own tabs (`id`, address, title, whether a person took it
-over, whether it shows in the panel). A tab a bot opens is a tab of the panel:
-the person can watch it, and closing it there drops it.
+over). A bot's tab is one of the app's pages (the panel's page factory makes it),
+made when the bot first acts and reached by its id: a page its snapshot reads
+while the panel is on another tab.
 
 `screenshot` is the window's own frame of the page's node — a native page is the
 platform's to draw, so a picture is of the box it occupies — and it is for when
@@ -74,6 +75,8 @@ the look itself is the question.
 
 ## Not in this slice
 
+- Showing a bot's tab in the panel's strip (it is one of the app's pages, but
+  the strip lists the person's tabs).
 - A bot driving a tab on another of the person's devices: the door is this
   device's.
 - Downloads, a page's files, and cookies a script may read.

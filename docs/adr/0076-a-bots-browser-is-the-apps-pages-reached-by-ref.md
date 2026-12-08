@@ -80,9 +80,11 @@ nodes are what its next call names.
 - The app must be running for a bot to reach a page. That is deliberate: the
   pages are the person's, and a closed window is not a silent second browser.
   A bot is told so in words (`browser-host.json` missing, or its pid gone).
-- A bot's tab is a tab of the app's panel like any other (its id is
-  `bot-<owner>-<n>`), so a person can watch it, and the panel's own closing
-  drops it.
+- A bot's tab is one of the app's own `ui.web` pages (its id is
+  `bot-<owner>-<n>`, made by the panel's page factory), so its snapshot keeps
+  working while the panel is on another tab. Showing it in the panel's strip,
+  so a person can watch it, is the next step: today a person opens a page of
+  their own, and the bot's tab is the app's page when they go to it.
 - A screenshot is the window's own frame of the page's node: native pages
   (`ui.webview`) are the platform's to draw, so a picture of one is what the
   host already had under it, which the tool's words say.
