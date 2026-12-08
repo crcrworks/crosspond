@@ -1,0 +1,258 @@
+//! The browser's wire: what a caller asks a host's tabs, and what comes back
+//! (issue #472).
+//!
+//! One shape for both ends of the local boundary: the engine (Crosspond MCP's
+//! `browser` tool, [`zeron_rpc::methods::BROWSER`]) speaks [`BrowserCall`] and
+//! the zgx host — the process that owns the `ui.web` controllers
+//! (`apps/zgx/src/browser.rs`) — answers with [`BrowserReply`] or a
+//! [`BrowserError`]. Nothing here names a controller, a platform page or a CDP
+//! port: a caller acts on refs the host handed it, never on coordinates or
+//! JavaScript.
+//!
+//! Two rules the types carry rather than the words around them:
+//!
+//! - **A snapshot is bounded.** [`Snapshot`] holds at most
+//!   [`MAX_NODES`](crate::MAX_NODES) nodes, each with a short ref, role, name
+//!   and a few states, and the host says when it cut the tree
+//!   ([`Snapshot::truncated`]). A page of a thousand links is a page of a
+//!   thousand lines only if the host was asked for them.
+//! - **A ref is a snapshot's, not a selector's.** Frames, roles and names were
+//!   read in the page the snapshot came from, and the host drops them all when
+//!   that page changes ([`crate::Registry::on_page_changed`]): a stale ref is
+//!   refused in words that say it went stale, never quietly acted on.
+
+use serde::{Deserialize, Serialize};
+
+/// The most nodes one snapshot carries, however large the page.
+pub const MAX_NODES: usize = 400;
+/// The deepest a snapshot walks the page (the body is 0).
+pub const MAX_DEPTH: u32 = 24;
+/// The longest name, label or description a node carries (in characters).
+pub const MAX_TEXT: usize = 200;
+/// The default a `wait` waits, in milliseconds, and its longest.
+pub const DEFAULT_WAIT_MS: u64 = 1_000;
+pub const MAX_WAIT_MS: u64 = 10_000;
+
+/// One request, as a caller states it. Every field but the verb is optional so
+/// one shape carries them all (the tool's `action` says which are read).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BrowserCall {
+    /// The verb: one of [`ACTIONS`].
+    pub action: String,
+    /// The tab acted on. Absent: the caller's tab showing at the time, else
+    /// the one it opened or reached last (see [`crate::Registry`]).
+    pub tab: Option<String>,
+    /// `open`: where to go first (an `http(s)` address).
+    pub url: Option<String>,
+    /// `open`: shown to the person as the tab's purpose (a short phrase).
+    pub title: Option<String>,
+    /// A snapshot's ref (`click`, `fill`, `press`'s focus, `scroll`'s box).
+    pub ref_id: Option<String>,
+    /// `fill`: the text typed into the field. A sensitive field refuses it
+    /// (its value is the person's, never the model's).
+    pub text: Option<String>,
+    /// `fill`: clear the field before typing (default: true).
+    pub clear: Option<bool>,
+    /// `press`: `Enter`, `Tab`, `Escape`, `ArrowDown`, … (`Mod+…` for chords).
+    pub key: Option<String>,
+    /// `scroll`: `up`, `down`, `left`, `right` (default `down`).
+    pub direction: Option<String>,
+    /// `scroll`: how many `amount`s (default 3).
+    pub times: Option<u32>,
+    /// `scroll`: the distance one step moves, in CSS pixels (default 400).
+    pub amount: Option<u32>,
+    /// `wait`: how long to wait, in milliseconds (default
+    /// [`DEFAULT_WAIT_MS`], at most [`MAX_WAIT_MS`]).
+    pub timeout_ms: Option<u64>,
+    /// `wait`: the text to wait for; with `ref_id`, the node to appear.
+    /// Neither waits for the page to settle instead.
+    pub text_as: Option<String>,
+    /// `screenshot`: the longest side of the picture, in pixels.
+    pub max_side: Option<u32>,
+}
+
+impl BrowserCall {
+    /// The verb, trimmed and lowercased.
+    pub fn verb(&self) -> String {
+        self.action.trim().to_ascii_lowercase()
+    }
+
+    /// The ref, trimmed (`None` for none or empty).
+    pub fn reference(&self) -> Option<&str> {
+        self.ref_id.as_deref().map(str::trim).filter(|r| !r.is_empty())
+    }
+
+    /// The wait, bounded.
+    pub fn wait_ms(&self) -> u64 {
+        self.timeout_ms.unwrap_or(DEFAULT_WAIT_MS).min(MAX_WAIT_MS)
+    }
+}
+
+/// Where a tab's page is, and whose it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabInfo {
+    /// The host's id for it (`tab-3`), which every call names.
+    pub id: String,
+    /// The caller (a chat) it belongs to.
+    pub owner: String,
+    /// What it was opened for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Its address now.
+    pub url: String,
+    /// The page's title, as the page says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_title: Option<String>,
+    /// Whether the page is still loading.
+    pub loading: bool,
+    /// Whether a person has taken it over: calls that act on the page are
+    /// then refused, and only the person's own hands reach it.
+    pub taken_over: bool,
+    /// Whether the tab shows in the app's panel (a person can watch it).
+    pub visible: bool,
+}
+
+/// One node of a snapshot: what it is, what it says, and the ref that acts on
+/// it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    /// The ref (`e12`), valid until the page changes.
+    pub reference: String,
+    /// The ARIA role (`button`, `textbox`, `link`), else the element's name.
+    pub role: String,
+    /// What a person reads (its name, label, text or placeholder).
+    pub name: String,
+    /// `checked`, `expanded`, `disabled`, `selected`, `required`, `password`:
+    /// the states the semantics carry.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
+    /// An input's kind (`email`, `search`, `password`), else nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Whether acting on it needs the person (it asks for or carries a
+    /// password, a payment, a one-time code or a confirmation).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
+    /// Its depth from the page body (the body's children are 1).
+    pub depth: u32,
+}
+
+/// A bounded reading of a page, and what the host cut.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// The tab it was taken from.
+    pub tab: String,
+    /// The page it came from: every ref in it is this generation's.
+    pub generation: u64,
+    /// Its address and title at the moment it was read.
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The nodes, depth first, in the page's order.
+    pub nodes: Vec<Node>,
+    /// Whether nodes were left out (`MAX_NODES` or `MAX_DEPTH`).
+    pub truncated: bool,
+}
+
+/// One host action's answer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserReply {
+    /// The verb answered.
+    pub action: String,
+    /// The tabs the caller owns, for `list` and as context for every answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<TabInfo>,
+    /// The tab the answer is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<TabInfo>,
+    /// A snapshot's nodes (`snapshot`, and after an action that changed the
+    /// page enough that refs went stale).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Snapshot>,
+    /// What happened, in one line ("clicked e12", "waited 400 ms").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// A screenshot's PNG, base64 (`screenshot`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub png: Option<String>,
+    /// Its size, for the words around it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// Why a call was refused: the words a caller reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BrowserError {
+    /// No tab of that name belongs to the caller.
+    #[serde(rename_all = "camelCase")]
+    NoSuchTab { tab: String },
+    /// A ref from a snapshot the page has since replaced.
+    #[serde(rename_all = "camelCase")]
+    StaleRef { reference: String },
+    /// A ref no snapshot ever handed out.
+    #[serde(rename_all = "camelCase")]
+    UnknownRef { reference: String },
+    /// A node a person must touch: a password, a payment, a confirmation.
+    #[serde(rename_all = "camelCase")]
+    Sensitive { reference: String, why: String },
+    /// A person took the tab over: their hands are on it.
+    #[serde(rename_all = "camelCase")]
+    TakenOver { tab: String },
+    /// The tab's page is not there (never loaded, or closed by the person).
+    #[serde(rename_all = "camelCase")]
+    NoPage { tab: String },
+    /// The host refuses the whole call: why, in its own words.
+    #[serde(rename_all = "camelCase")]
+    Refused { why: String },
+}
+
+impl std::fmt::Display for BrowserError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSuchTab { tab } => {
+                write!(f, "no tab `{tab}` of this chat: list the tabs, or open one")
+            }
+            Self::StaleRef { reference } => write!(
+                f,
+                "ref `{reference}` is stale: the page changed or navigated since that snapshot — take a new one"
+            ),
+            Self::UnknownRef { reference } => {
+                write!(f, "ref `{reference}` is not one this tab's snapshot gave")
+            }
+            Self::Sensitive { reference, why } => write!(
+                f,
+                "`{reference}` is a person's to do ({why}): ask the person in the chat, and do not read its value"
+            ),
+            Self::TakenOver { tab } => write!(
+                f,
+                "tab `{tab}` is taken over by the person: they are using it, and this call would fight them"
+            ),
+            Self::NoPage { tab } => write!(
+                f,
+                "tab `{tab}` has no page showing: open or navigate it first"
+            ),
+            Self::Refused { why } => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for BrowserError {}
+
+/// The verb names, in the order a caller reads them.
+pub const ACTIONS: &[&str] = &[
+    "list", "open", "close", "navigate", "snapshot", "click", "fill", "press", "scroll",
+    "wait", "back", "forward", "reload", "screenshot", "status",
+];
+
+/// Whether `action` names a verb [`ACTIONS`] holds.
+pub fn is_action(action: &str) -> bool {
+    ACTIONS.contains(&action)
+}

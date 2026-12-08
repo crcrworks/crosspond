@@ -11,6 +11,7 @@ pub mod automation;
 pub mod bot_mention;
 pub mod bot_thread;
 pub mod bot_turn;
+pub mod browser;
 pub mod change_request_assessment;
 pub mod chat_mentions;
 pub mod cloud;
