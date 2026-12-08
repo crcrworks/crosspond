@@ -795,7 +795,7 @@ local SendMode = ui.component(function(props: { bot: string }): Node
 					if mine ~= nil then
 						return locale.s("panel.bot_info.send_mode.its_own")
 					end
-					return locale.s("panel.bot_info.send_mode.from_device", { mode = word(send_mode.now:get().settings) })
+					return locale.s("panel.bot_info.send_mode.from_device", { mode = word(send_mode.now:get().resolved) })
 				end,
 				grow = 1,
 				min_w = 0,

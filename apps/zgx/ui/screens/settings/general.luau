@@ -130,13 +130,13 @@ local function send_mode_row(): Node
 	return ui.component(function(): Node
 		-- (What the person chose here: nil is the built-in default, and the
 		-- track shows the mode that will actually bite.)
-		local choice = ui.use_state(send_mode.now:get().settings or "queue")
+		local choice = ui.use_state(send_mode.now:get().settings or send_mode.DEFAULT)
 		local seen = ui.use_state("")
 		-- (The last value this row wrote, so only a person's pick writes: a
 		-- value the engine sent never turns into a second write.)
-		local wrote = ui.use_state(send_mode.now:get().settings or "queue")
+		local wrote = ui.use_state(send_mode.now:get().settings or send_mode.DEFAULT)
 		ui.effect(function()
-			local held = send_mode.now:get().settings or "queue"
+			local held = send_mode.now:get().settings or send_mode.DEFAULT
 			if held == seen:peek() then
 				return
 			end
@@ -156,7 +156,7 @@ local function send_mode_row(): Node
 					body = says(err.message):get(),
 					tone = "danger",
 				}
-				local held = send_mode.now:peek().settings or "queue"
+				local held = send_mode.now:peek().settings or send_mode.DEFAULT
 				wrote:set(held)
 				choice:set(held)
 				send_mode.load()
@@ -325,7 +325,7 @@ function M.view(): Node
 				row("send_mode", {
 					label = ui.t("settings.general.send_mode.label"),
 					description = function()
-						return if send_mode.now:get().settings == "steer"
+						return if send_mode.now:get().resolved == "steer"
 							then ui.t("settings.general.send_mode.steer_description"):get()
 							else ui.t("settings.general.send_mode.queue_description"):get()
 					end,

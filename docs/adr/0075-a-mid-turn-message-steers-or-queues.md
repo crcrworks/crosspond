@@ -31,11 +31,13 @@ and says where the decision is made.
 
 ## Decision
 
-1. **A mode is a name, in two tiers.** `SendMode` is `Queue` (the default, and
-   what every send did before) or `Steer`. It resolves **bot's own row → this
-   device's setting → the built-in default**. A field absent at both tiers is
-   the default, so a row written before the setting existed — or by a peer that
-   does not know it — behaves exactly as it did.
+1. **A mode is a name, in two tiers.** `SendMode` is `Queue` or `Steer`, and
+   the built-in default is `Steer` (amended below, issue #291; it was `Queue`
+   when this record was written, which is what every send did before the
+   setting existed). It resolves **bot's own row → this device's setting → the
+   built-in default**. A field absent at both tiers is the default, so a bot
+   that never chose anything steers the running turn, and choosing `Queue`
+   anywhere keeps the old behaviour.
 
 2. **The device's default is a file, the bot's is a row.** `send-mode.json`
    beside `bot-thread-limits.json`, written atomically, read and written through
@@ -78,3 +80,28 @@ and says where the decision is made.
   where it is written, so a remote host is covered too.
 - Settings → General's row and the bot pane's row say which tier answered, with
   a reset on the bot's, so the tier is never a number (or mode) nobody can undo.
+
+## Amendment (2026-12-08): the built-in default is Steer (issue #291)
+
+A person typing while the agent works is usually correcting or adding to the
+turn in flight; queueing that message makes the agent finish work the person
+already knows is off-track, and the correction lands a turn late. So the tier
+that answers when nobody chose — the built-in default — is now `Steer`, in
+`crates/proto/src/send_mode.rs` (`SendMode::default`), and every tier under it
+resolves the same way:
+
+- **Nothing chosen**: a mid-turn send steers. `GetSendMode` answers
+  `resolved: "steer"` with `settings: null`, and ZGX's `chat.send`, the plugin
+  `zeron.send_message` (`mode` unset) and Settings → General's track all read
+  that one default.
+- **Choosing Queue still works, unchanged.** A bot's own row, or this device's
+  setting, wins over the default exactly as before; `Queue` is what somebody
+  asks for rather than what they get by saying nothing.
+- **A row written by an older peer still reads as unset**, so it too follows
+  the new default; nothing migrates, because absence never meant `Queue` at the
+  storage layer — it meant "nobody chose here", and that reading is what
+  changed.
+
+Candidates the decision above already applies are untouched: files, a pick
+that reconfigures the run, and a turn-boundary agent still queue, because a
+steer there would not mean "now".

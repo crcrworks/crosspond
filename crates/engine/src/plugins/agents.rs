@@ -1094,7 +1094,7 @@ impl Agents {
 
     /// `zeron.send_message { chat, text, attachments?, mode? }`: as the
     /// composer sends, by the chat's status wherever it runs. Running, it's
-    /// queued for the turn's end (`mode = "queue"`, the default) or steers
+    /// queued for the turn's end (`mode = "queue"`) or steers
     /// it (`"steer"`); not running, it's a turn of its own.
     fn send_message(&self, by: &By, args: &Json) -> Result<Json, Refused> {
         let text = args.get("text").and_then(Json::as_str).unwrap_or_default().trim().to_owned();
@@ -1116,7 +1116,7 @@ impl Agents {
         let host = self.host()?;
         let status = host.status(&chat.id);
         let running = matches!(status, Some(SessionStatus::Working | SessionStatus::AwaitingInput));
-        let how = match args.get("mode").and_then(Json::as_str).unwrap_or("queue") {
+        let how = match args.get("mode").and_then(Json::as_str).unwrap_or("steer") {
             _ if !running => Delivery::Run,
             "queue" | "" => Delivery::Queue,
             "steer" if status == Some(SessionStatus::Working) => Delivery::Steer,

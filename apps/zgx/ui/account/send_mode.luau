@@ -2,7 +2,7 @@
 -- or go into the live turn as a steer.
 --
 -- Two tiers, resolved by the sender in one order — the bot's own choice, then
--- this device's setting, then the built-in default (queue). Nothing here
+-- this device's setting, then the built-in default (steer). Nothing here
 -- decides a mode; this store only carries what the engine holds, so Settings →
 -- General and each bot's pane show one answer.
 --
@@ -38,7 +38,7 @@ local host = require("@app/screens/settings/host")
 local M = {}
 
 -- The built-in default: what every bot and device did before the setting.
-M.DEFAULT = "queue"
+M.DEFAULT = "steer"
 
 export type Now = { state: string, settings: string?, resolved: string }
 

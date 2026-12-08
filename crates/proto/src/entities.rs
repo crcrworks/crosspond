@@ -522,7 +522,7 @@ pub struct Bot {
     /// What a message sent while one of this bot's turns runs does (issue
     /// #428): queue it, or steer it into the live turn. Absent is *not
     /// chosen here* — this device's setting (`GetSendMode`/`SetSendMode`)
-    /// holds instead, and the built-in default (queue) under that. A row
+    /// holds instead, and the built-in default (steer) under that. A row
     /// written before the setting existed, or by a peer that does not know
     /// it, resolves exactly as it behaved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
