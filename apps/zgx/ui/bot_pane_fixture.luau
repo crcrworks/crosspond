@@ -965,6 +965,16 @@ ui.command {
 		pane_w:set(nil)
 	end,
 }
+-- A tab of the conversation's panel that needs no host (an archive of its
+-- threads): the last one closed, the pane's own pinned tab is what it falls
+-- back to (issue #439).
+ui.command {
+	id = "test.bot_pane_open_tab",
+	title = "Open a tab in the conversation's panel",
+	run = function()
+		require("@app/screens/panel/state").open(`chat:{which:peek()}`, "bot_threads")
+	end,
+}
 
 return ui.column {
 	w_full = true,
