@@ -2690,12 +2690,18 @@ mod tests {
     /// the authority. A run's own token pins the connection to the chat the
     /// engine minted it for.
     ///
-    /// This is the hole issue #433 found: the shared token plus a forged
-    /// `x-zeron-chat` reached another chat's tasks, threads, memory and
+    /// This is half of the hole issue #433 found: the shared token plus a
+    /// forged `x-zeron-chat` reached another chat's tasks, threads, memory and
     /// transcript, and `PublishVisual` into another live turn. Here the
     /// engine's own pinned-method rule (`CALLING_CHAT_METHODS`) is what a
     /// forged header meets: the connection names no chat at all, so the call
     /// is refused, and the run token's chat is the only one a call acts on.
+    ///
+    /// The other half is the engine's own: the argument-addressed methods
+    /// (`WatchDocMessages` and the queue, which are not calling-chat methods)
+    /// used to trust the `chatId` they were handed. That is tested against a
+    /// real `EngineRpc` in `crates/engine/tests/agent_scope_ws.rs`, because a
+    /// stub like this one cannot see it.
     #[tokio::test]
     async fn a_forged_chat_header_on_the_shared_agent_token_names_no_chat() {
         let tokens = ipc_auth::IpcTokens::generate().unwrap();

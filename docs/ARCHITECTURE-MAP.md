@@ -83,8 +83,9 @@ Implementation: `crates/rpc` (server `server.rs`, client `client.rs`, framing
   1. any handshake carrying an `Origin` header is refused — browsers always send
      one and cannot forge its absence, so this keeps web pages out;
   2. an `Authorization: Bearer <token>` is required, compared in constant time.
-- **Three bearers** (`crates/rpc/src/ipc_auth.rs`), minted on every engine start
-  and written atomically owner-only (run tokens are not written to any file):
+- **Three bearers** (`crates/rpc/src/ipc_auth.rs`), minted on every engine start.
+  The two engine tokens are written atomically owner-only; a run token is held in
+  memory and, for the stdio path only, published as a per-run file (see below):
   - `{data_dir}/ipc-token` — the full token (app, CLI), served as `Caller::Local`;
   - `{data_dir}/ipc-token-agent` — the **shared** agent-scoped token. It reaches
     only the methods in `zeron_rpc::agent_allowed` and **names no chat**:
@@ -92,7 +93,11 @@ Implementation: `crates/rpc` (server `server.rs`, client `client.rs`, framing
     that needs a calling chat refuses a connection that presented only this;
   - a **run token** (`ipc_auth::RunTokens`, one per run, in memory) that names
     exactly one chat. The server pins the connection to it, so the calling
-    chat is the engine's own answer however the client sets the header.
+    chat is the engine's own answer however the client sets the header. A run
+    the engine launches over stdio also gets this token as a file
+    (`{data_dir}/ipc-token-run-<id>`, owner-only, removed when the run's token
+    drops), because `zeron mcp` reads its bearer from `$ZERON_IPC_TOKEN_FILE`
+    and some harnesses put that on a command line.
   Client resolution: `$ZERON_IPC_TOKEN_FILE` alone when set (what the engine
   hands each injected `zeron mcp`: that run's token file), else
   `$ZERON_IPC_TOKEN`, else `{data_dir}/ipc-token`.

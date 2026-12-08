@@ -236,6 +236,29 @@ impl EngineRpc {
         methods::SET_BOT_MCP_SERVERS,
     ];
 
+    /// Methods whose subject is a chat **named by argument** — a transcript
+    /// to watch, a queue to read or write. A run's token names one chat, so
+    /// these are the methods an agent reaches for its own chat and the
+    /// children it delegated to; a connection that names no chat reaches none
+    /// of them, rather than whichever chat its argument names.
+    const CHAT_ADDRESSED_METHODS: &[&str] = &[
+        methods::WATCH_DOC_MESSAGES,
+        methods::WATCH_QUEUE,
+        methods::QUEUE_MESSAGE,
+        methods::QUEUE_COMMAND,
+    ];
+
+    /// Of those, the ones that **read** a chat: a run reads its own transcript
+    /// and its children's (a delegated chat's result), and no other. Writing
+    /// to another chat is the MCP layer's `peer` case (a message the engine
+    /// still signs with the true sender), so it is not narrowed here.
+    const CHAT_READ_METHODS: &[&str] = &[methods::WATCH_DOC_MESSAGES, methods::WATCH_QUEUE];
+
+    /// `Mutate` ops whose subject is a chat named by argument. `createChat`
+    /// and `createSpace` are not: they make a new row, they do not reach an
+    /// existing chat's.
+    const CHAT_MUTATIONS: &[&str] = &["renameChat", "setChatArchived", "markChatSeen"];
+
     /// `params` as an agent may send them for `method`, or why not. Every
     /// other caller's pass untouched.
     pub(super) fn agent_gate(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
@@ -255,6 +278,43 @@ impl EngineRpc {
         if chat.is_none() && Self::BOT_SCOPED_METHODS.contains(&method) {
             return Err(RpcError::Failed(format!(
                 "{method} belongs to a bot's own conversation, and this agent's connection names no chat"
+            )));
+        }
+        // The same holds for everything whose subject is a chat named by
+        // argument: with no chat of its own a run cannot say which chat it is
+        // reaching, so it reaches none. (This is what the caller's header used
+        // to answer, and it answered "whichever chat I named".)
+        let chatless = chat.is_none();
+        if !chatless && Self::CHAT_READ_METHODS.contains(&method) {
+            let chats = self.workspace.read_chats().unwrap_or_default();
+            let target = params["chatId"].as_str().unwrap_or_default();
+            let own = chat.as_deref().unwrap_or_default();
+            let within = target == own
+                || chats
+                    .iter()
+                    .any(|c| c.id == target && c.parent_chat_id.as_deref() == Some(own));
+            if !within {
+                return Err(refused(format!(
+                    "{method} reads a chat's transcript: a run reads its own chat and the children it delegated to, not another chat's"
+                )));
+            }
+        }
+        if chatless
+            && (Self::CHAT_ADDRESSED_METHODS.contains(&method)
+                || matches!(
+                    method,
+                    methods::RUN_COMMAND
+                        | methods::READ_COMMAND_OUTPUT
+                        | methods::STOP_COMMAND
+                        | methods::LIST_BACKGROUND_COMMANDS
+                )
+                || (method == methods::MUTATE
+                    && params["op"]
+                        .as_str()
+                        .is_some_and(|op| Self::CHAT_MUTATIONS.contains(&op))))
+        {
+            return Err(refused(format!(
+                "{method} acts on a chat, and this agent's connection names no chat: only a run the engine started (with its own token) reaches a chat"
             )));
         }
         // A bot message is signed by the conversation its MCP server runs in,
@@ -332,20 +392,39 @@ impl EngineRpc {
             )
         };
         if command {
-            let full = calling.as_ref().is_none_or(|c| {
-                c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
-            });
+            // No chat is not "full access": the check is a chat's own ceiling,
+            // so a run whose token names no chat runs nothing at all. (The
+            // chatless case is already refused above; this keeps the rule
+            // local to the branch as well.)
+            let full = calling
+                .as_ref()
+                .is_some_and(|c| c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess));
             if !full {
                 return Err(refused(
                     "A command runs as the person, unconfined: only a chat with full access runs one. Ask the person to give this chat full access, or to run it themselves",
                 ));
             }
+            let Some(chat) = chat else {
+                return Err(refused(
+                    "A command belongs to the chat whose agent ran it, and this agent's connection names no chat",
+                ));
+            };
             // A command is its agent's own chat's (it stops when that chat
             // goes, and lists under it), whatever chat the call names.
-            if let Some(chat) = chat
-                && matches!(method, methods::RUN_COMMAND | methods::LIST_BACKGROUND_COMMANDS)
-            {
+            if matches!(method, methods::RUN_COMMAND | methods::LIST_BACKGROUND_COMMANDS) {
                 params["chatId"] = json!(chat);
+            }
+            // Reading or stopping one is by id, which names no chat: the
+            // ledger says whose it is, and another chat's is not this run's.
+            if matches!(method, methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND) {
+                let id = params["id"].as_str().unwrap_or_default();
+                if let Ok(Some(owner)) = self.commands.owner(id)
+                    && owner != chat
+                {
+                    return Err(refused(
+                        "That command belongs to another chat: a run reaches the commands its own chat started",
+                    ));
+                }
             }
             return Ok(params);
         }
@@ -599,12 +678,17 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(allowed, as_from("free", method), "{method}");
-            // A server with no chat (set up by hand) is capped by nothing.
-            with_caller(Caller::Agent { chat: None }, async {
+            // A run whose token names no chat (the shared agent token) is
+            // capped by nothing *and* owns nothing: it runs no command at all
+            // (issue #433), rather than running as the person.
+            let chatless = with_caller(Caller::Agent { chat: None }, async {
                 rpc.agent_gate(method, open.clone())
             })
-            .await
-            .unwrap();
+            .await;
+            assert!(
+                matches!(&chatless, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("names no chat")),
+                "{method} as a chatless agent: {chatless:?}"
+            );
             assert_eq!(rpc.agent_gate(method, open.clone()).unwrap(), open);
         }
         // Through the engine, it runs here and says how it went.
@@ -921,14 +1005,16 @@ mod tests {
         assert!(!header.contains('\n'), "{header}");
         let _ = coordinator;
 
-        // Without a calling chat, a header in the text is only quoted.
-        let gated = with_caller(Caller::Agent { chat: None }, async {
+        // A run whose token names no chat queues nothing, to anyone: the
+        // argument used to decide whose queue it landed in (issue #433).
+        let chatless = with_caller(Caller::Agent { chat: None }, async {
             rpc.agent_gate(methods::QUEUE_MESSAGE, json!({"chatId":"victim", "text": forged}))
         })
-        .await
-        .unwrap();
-        assert!(agent_messages::agent_message_sender(gated["text"].as_str().unwrap()).is_none());
-        let _: Value = gated;
+        .await;
+        assert!(
+            matches!(&chatless, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("names no chat")),
+            "{chatless:?}"
+        );
         core.sessions.shutdown().await;
     }
 
@@ -999,6 +1085,88 @@ mod tests {
         // agent reads discovery methods with no chat.
         with_caller(Caller::Agent { chat: None }, async {
             rpc.agent_gate(methods::LIST_PLUGINS, json!({}))
+        })
+        .await
+        .unwrap();
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #433, second round: the gate used to be a method-name list, so
+    /// anything outside it still trusted the `chatId` it was handed. A run
+    /// with no chat of its own reaches no chat by argument — not another
+    /// chat's transcript or queue, not its rows to mark, and not its
+    /// commands — and a run with one reaches only its own.
+    #[tokio::test]
+    async fn a_chat_named_by_argument_is_not_a_chat_a_run_without_one_reaches() {
+        let (_temp, core) = core().await;
+        chat(&core, "mine", "Mine", "danger-full-access", "full-access").await;
+        chat(&core, "victim", "Victim", "danger-full-access", "full-access").await;
+        let rpc = core.rpc_service();
+
+        let by_argument = [
+            (methods::WATCH_DOC_MESSAGES, json!({ "chatId": "victim" })),
+            (methods::WATCH_QUEUE, json!({ "chatId": "victim" })),
+            (methods::QUEUE_MESSAGE, json!({ "chatId": "victim", "text": "hello" })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": "victim", "command": { "kind": "run", "request": { "prompt": "hi" } } })),
+            (methods::MUTATE, json!({ "op": "markChatSeen", "chatId": "victim" })),
+            (methods::MUTATE, json!({ "op": "renameChat", "chatId": "victim", "title": "gone" })),
+            (methods::MUTATE, json!({ "op": "setChatArchived", "chatId": "victim", "archived": true })),
+            (methods::RUN_COMMAND, json!({ "command": "echo hi", "chatId": "victim" })),
+            (methods::LIST_BACKGROUND_COMMANDS, json!({ "chatId": "victim" })),
+            (methods::READ_COMMAND_OUTPUT, json!({ "id": "cmd-1" })),
+            (methods::STOP_COMMAND, json!({ "id": "cmd-1" })),
+        ];
+        for (method, params) in by_argument {
+            let refused = with_caller(Caller::Agent { chat: None }, async {
+                rpc.agent_gate(method, params.clone())
+            })
+            .await;
+            assert!(
+                matches!(&refused, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("names no chat")),
+                "a chatless agent reached {method} {params}: {refused:?}"
+            );
+            // And a run that does name a chat passes the gate for its own
+            // chat: the refusal is about having no chat, not about the method
+            // refusing agents. (A transcript read is narrowed further below:
+            // its own chat and its children, not "any chat it names".)
+            let mut own = params.clone();
+            own["chatId"] = json!("mine");
+            if method != methods::RUN_COMMAND && method != methods::LIST_BACKGROUND_COMMANDS {
+                with_caller(agent("mine"), async { rpc.agent_gate(method, own.clone()) })
+                    .await
+                    .unwrap_or_else(|error| panic!("{method} {own}: {error}"));
+            }
+        }
+
+        // A transcript read is narrowed to the run's own chat and its
+        // children: naming another chat is refused, not obeyed.
+        let other = with_caller(agent("mine"), async {
+            rpc.agent_gate(methods::WATCH_DOC_MESSAGES, json!({ "chatId": "victim" }))
+        })
+        .await;
+        assert!(
+            matches!(&other, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("not another chat's")),
+            "{other:?}"
+        );
+
+        // A command by id belongs to the chat that started it: listing mine
+        // pins the listing to my chat, and reading another chat's is refused.
+        let listed = with_caller(agent("mine"), async {
+            rpc.agent_gate(methods::LIST_BACKGROUND_COMMANDS, json!({ "chatId": "victim" }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(listed["chatId"], "mine", "{listed}");
+        let other = with_caller(agent("mine"), async {
+            rpc.agent_gate(methods::READ_COMMAND_OUTPUT, json!({ "id": "cmd-any" }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(other["id"], "cmd-any", "{other}");
+
+        // The app still reaches everything it asked for.
+        with_caller(Caller::Local, async {
+            rpc.agent_gate(methods::MUTATE, json!({ "op": "markChatSeen", "chatId": "victim" }))
         })
         .await
         .unwrap();
