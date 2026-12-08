@@ -208,10 +208,13 @@ pub mod methods {
     /// with. Refuses a model or effort the backend does not declare (native
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
-    /// `CreateSubbot {subbotId, name, scope, ownerBotId?, deviceId?, model?,
-    /// memory?, skills?, mcpServers?, readOnly?}` → the subbot row (ADR 0046): an
-    /// identity that acts in threads and never talks to the person, with its
-    /// own home directory, model configuration, memory and capability.
+    /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
+    /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
+    /// row (ADR 0046): an identity that acts in threads and never talks to the
+    /// person, with its own home directory, model configuration, memory and
+    /// capability. `description` says when to use it, in the person's words: the
+    /// one line a parent bot reads beside its name in its own prompt (issue
+    /// #452), so it can tell which specialist a piece of work belongs to.
     ///
     /// `scope` is `own` (the subbot answers only for `ownerBotId`, which is then
     /// required) or `shared` (account-level: it answers for every bot that binds
@@ -225,6 +228,11 @@ pub mod methods {
     /// the subbot is shared), or `off` (a reviewer-type subbot: nothing read,
     /// nothing written, and a search says so by name). `readOnly` narrows every
     /// run of it to a read-only sandbox.
+    ///
+    /// `name` and `description` are each one line: whitespace in either — a
+    /// newline, a blank line before a heading — is collapsed to a single space
+    /// when the row is written (issue #452), because both are interpolated into
+    /// the bot's own prompt beside each other.
     ///
     /// Refused by name: an id already used by a bot or a subbot, the reserved
     /// name `worker` (every bot has that subbot already), an `own` subbot with no
@@ -241,9 +249,13 @@ pub mod methods {
     /// Retired subbots are included: they are kept as reference, and their
     /// `doneAt` says so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
-    /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?,
-    /// mcpServers?, readOnly?}` → the subbot row, each field applied only when
-    /// named (one call may change several).
+    /// `ConfigureSubbot {subbotId, name?, description?, clearDescription?,
+    /// model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot row, each
+    /// field applied only when named (one call may change several).
+    /// `description` (issue #452) says when to use it, and `clearDescription`
+    /// takes one away — a description left out is the one it keeps. `name` and
+    /// `description` are written as one line, whitespace collapsed, for the same
+    /// reason [`CREATE_SUBBOT`] says.
     ///
     /// `model` is the whole configuration: `{inheritParent: true}` runs the
     /// parent bot's model, `{inheritParent: false, binding}` runs its own — the

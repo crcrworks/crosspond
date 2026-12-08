@@ -68,7 +68,8 @@ pub use send_mode::{SendMode, SendModeStatus};
 pub use sidebar_pins::*;
 pub use skill::{MAX_SHARED_SKILL_ID, SharedSkill, valid_shared_skill_id};
 pub use subbot::{
-    MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel, SubbotScope,
+    MAX_DESCRIPTION_BYTES, MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel,
+    SubbotScope,
     WORKER_ID_SEPARATOR, WORKER_NAME,
 };
 pub use task::{Task, TaskStatus, TaskThread};

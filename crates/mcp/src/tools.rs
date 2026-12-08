@@ -424,7 +424,8 @@ fn subbot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "What the person will call it: one or two words (`Reviewer`, `Test Runner`)." },
+                    "name": { "type": "string", "description": "What the person will call it: one or two words (`Reviewer`, `Test Runner`). One line — line breaks are collapsed to spaces." },
+                    "description": { "type": "string", "description": "When to use it, in the person's words — one sentence, one line (`Reviews a diff, never the author`). A parent bot reads it beside the name to decide where work belongs, so say what it is for, not that it exists; line breaks are collapsed to spaces." },
                     "scope": { "type": "string", "description": "`own` (default) for one bot's subbot — it answers only for that bot; `shared` for one every bot may bind, with one identity and one memory." },
                     "owner": { "type": "string", "description": "The bot an `own` subbot answers for: its id or exact name. Required for `own`." },
                     "harness": { "type": "string", "description": "The agent it runs on, when it should not run the bot's own (see list_models). Names no harness means it inherits the bot's binding." },
@@ -446,7 +447,9 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "properties": {
                     "subbot": { "type": "string", "description": "The subbot to change: its id, its unique name, `<botId>:worker`, or `worker` with `bot` naming whose." },
                     "bot": { "type": "string", "description": "For a bare `worker`: the bot whose worker it is, by id or exact name." },
-                    "name": { "type": "string", "description": "A new display name." },
+                    "name": { "type": "string", "description": "A new display name: one line, line breaks collapsed to spaces." },
+                    "description": { "type": "string", "description": "When to use it, one sentence and one line (line breaks are collapsed to spaces). Omit to keep the one it has." },
+                    "clearDescription": { "type": "boolean", "description": "Take the description away, without touching anything else." },
                     "harness": { "type": "string", "description": "Give it a model of its own: the agent it runs on (see list_models). Omit harness, model and reasoning together to keep the one it has." },
                     "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
@@ -1355,14 +1358,16 @@ name back first. The settings bot itself cannot be deleted.";
 const CREATE_SUBBOT_DESCRIPTION: &str = "\
 Create a subbot: an identity a bot's threads may run as, one of the roles a workflow fills \
 (implementer, reviewer, …). `own` (the default) answers only for the bot named in `owner`; `shared` \
-may be bound by any bot. It runs the bot's own model unless a harness is named, and its skills and \
+may be bound by any bot. Say in `description` when to use it, in the person's words: it is the line \
+the bot reads beside the name when it decides which specialist a piece of work belongs to. It runs the bot's own model unless a harness is named, and its skills and \
 MCP servers are clamped to the bot's at run time — `readOnly` narrows further, which is what a \
 reviewer wants. Binding it to a role is `set_role_binding`; confirm the name and what it is for with the \
 person before making it, and never make a second subbot to correct the first.";
 
 const CONFIGURE_SUBBOT_DESCRIPTION: &str = "\
-Change a subbot: its name, a model of its own (harness, model, effort), its memory policy, its \
-shared skills and MCP servers (whole lists), or readOnly. Only what you name changes; `inheritModel` \
+Change a subbot: its name, its description (when to use it — `clearDescription` takes it away), a \
+model of its own (harness, model, effort), its memory policy, its shared skills and MCP servers \
+(whole lists), or readOnly. Only what you name changes; `inheritModel` \
 is the one that needs asking for, since a model left out is the model it keeps. A running \
 thread keeps the identity it started with, and the next one runs this. Its skills and servers stay \
 clamped to the bot's at run time. The bot's own `worker` keeps its name and the bot's memory — \
@@ -1378,8 +1383,9 @@ role with no subbot runs the acting bot's `worker`. `clearSubbot` / `clearModel`
 away and leave the other. This is the step that makes \"a bot that develops\" actually work.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
-Subbots a bot may use (id, name, scope, owner, device, model, memory, skills, MCP servers, \
-readOnly, retired), `worker` first. Omitted `bot`: the caller's list, or Settings' profile.";
+Subbots a bot may use (id, name, description, scope, owner, device, model, memory, skills, \
+MCP servers, readOnly, retired), `worker` first. Omitted `bot`: the caller's list, or Settings' \
+profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
@@ -4377,6 +4383,7 @@ mod tests {
                     self.reads.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "subbots": [
                     { "id": "sub-reviewer", "name": "Tester", "scope": "own",
+                      "description": "Reviews a diff, never the author.",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
                     { "id": "ada:worker", "name": "Worker", "scope": "own",
@@ -4392,6 +4399,7 @@ mod tests {
                     match method {
                         methods::CREATE_SUBBOT => RpcReply::Value(json!({
                             "id": params["subbotId"], "name": params["name"],
+                            "description": params["description"],
                             "scope": params["scope"], "ownerBotId": params["ownerBotId"],
                             "model": params["model"], "skills": params["skills"],
                             "readOnly": params["readOnly"],
@@ -5972,7 +5980,13 @@ mod tests {
         let made = tools
             .call(
                 CREATE_SUBBOT,
-                json!({ "name": "Reviewer", "owner": "Ada", "readOnly": true, "skills": ["review"] }),
+                json!({
+                    "name": "Reviewer",
+                    "owner": "Ada",
+                    "description": "Reviews a diff, never the author.",
+                    "readOnly": true,
+                    "skills": ["review"],
+                }),
             )
             .await
             .expect("create_subbot");
@@ -5990,6 +6004,11 @@ mod tests {
             );
             assert_eq!(params["scope"], json!("own"));
             assert_eq!(params["readOnly"], json!(true));
+            assert_eq!(
+                params["description"],
+                json!("Reviews a diff, never the author."),
+                "the description reaches the engine (issue #452)"
+            );
         }
         // An own subbot names its owner; a model of its own names its harness.
         let error = tools

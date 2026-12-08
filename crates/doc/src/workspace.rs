@@ -952,6 +952,10 @@ pub(crate) struct RawSubbot {
     id: String,
     #[serde(default)]
     name: Option<String>,
+    /// When to use it (issue #452). Absent on every row written before the
+    /// field existed, which reads as "not described".
+    #[serde(default)]
+    description: Option<String>,
     #[serde(default, deserialize_with = "lenient_subbot_scope")]
     scope: Option<zeron_proto::SubbotScope>,
     #[serde(default)]
@@ -983,6 +987,7 @@ impl From<RawSubbot> for zeron_proto::Subbot {
         Self {
             id: raw.id,
             name: raw.name.unwrap_or_default(),
+            description: raw.description.filter(|text| !text.trim().is_empty()),
             scope: raw.scope.unwrap_or(zeron_proto::SubbotScope::Shared),
             owner_bot_id: raw.owner_bot_id,
             device_id: raw.device_id.unwrap_or_default(),

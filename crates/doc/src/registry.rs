@@ -1747,6 +1747,7 @@ impl RegistryDoc {
         let set = fields([
             ("id", json!(subbot.id)),
             ("name", json!(subbot.name)),
+            ("description", opt_str(subbot.description.as_deref())),
             ("scope", json!(subbot.scope.as_str())),
             ("ownerBotId", opt_str(subbot.owner_bot_id.as_deref())),
             ("deviceId", json!(subbot.device_id)),
@@ -1793,6 +1794,29 @@ impl RegistryDoc {
             id,
             OpKind::Update,
             fields([("name", json!(name)), ("updatedAt", json!(Self::now_ms()))]),
+        );
+        Ok(true)
+    }
+
+    /// What the subbot is for, in the person's words — the line a parent bot
+    /// reads beside its name (issue #452). `None` takes the description away.
+    /// `false` when no such row.
+    pub fn set_subbot_description(
+        &mut self,
+        id: &str,
+        description: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_SUBBOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_SUBBOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("description", opt_str(description)),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
         );
         Ok(true)
     }
