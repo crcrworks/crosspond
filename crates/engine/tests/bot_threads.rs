@@ -206,6 +206,9 @@ struct Rig {
     gates: Arc<Gates>,
     /// A parked run lets go of its turn (the joined-turn test).
     release: Option<Arc<tokio::sync::Semaphore>>,
+    /// The run holds its turn until the test ends it, so the session parks
+    /// warm between turns as it does for a real steerable harness.
+    turns: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// A run that parks mid-turn until the test lets it end, so a message can join
@@ -274,6 +277,100 @@ impl Harness for ParkedRecorder {
     }
 }
 
+/// A turn that waits to be ended: its session parks warm after it, as a real
+/// steerable harness's does, so the next message joins a live run.
+struct HeldRecorder {
+    prompts: Arc<Mutex<Vec<String>>>,
+    turns: Arc<tokio::sync::Semaphore>,
+}
+
+#[async_trait]
+impl Harness for HeldRecorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Held recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        let turns = self.turns.clone();
+        let prompts = self.prompts.clone();
+        let session_id = "held-recorder".to_string();
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    Some(steer) = controls.steering.recv() => {
+                        prompts.lock().unwrap().push(steer.prompt.clone());
+                        let _ = tx
+                            .send(Ok(AgentEvent::Steered {
+                                assistant_message_id: None,
+                                next_assistant_message_id: None,
+                            }))
+                            .await;
+                        // The boundary opens a segment; its own words are what
+                        // an after-boundary entry is written from.
+                        let _ = tx
+                            .send(Ok(AgentEvent::TextDelta {
+                                text: "done: the steer's answer".into(),
+                            }))
+                            .await;
+                    }
+                    // One permit ends one turn; the stream stays open, as a
+                    // persistent session's does, so the run parks warm.
+                    _ = turns.acquire() => {
+                        let _ = tx
+                            .send(Ok(AgentEvent::TextDelta {
+                                text: "done: the held turn".into(),
+                            }))
+                            .await;
+                        let _ = tx
+                            .send(Ok(AgentEvent::Done {
+                                status: DoneStatus::Completed,
+                                result: None,
+                                error: None,
+                                session_id: Some(session_id.clone()),
+                            }))
+                            .await;
+                    }
+                }
+            }
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
+    }
+}
+
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
         let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -308,6 +405,33 @@ impl Rig {
         (Self { release: Some(release), ..rig }, started)
     }
 
+    /// A rig whose every turn holds until the test lets it end: a steerable
+    /// harness whose session parks warm between turns.
+    fn held(dir: &std::path::Path) -> Self {
+        let turns = Arc::new(tokio::sync::Semaphore::new(0));
+        let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let rig = Self::with_recorder(
+            dir,
+            Arc::new(HeldRecorder {
+                prompts: prompts.clone(),
+                turns: turns.clone(),
+            }),
+            prompts,
+            Arc::default(),
+        );
+        Self {
+            turns: Some(turns),
+            ..rig
+        }
+    }
+
+    /// Let the held turn of `chat` finish (one permit ends one turn).
+    fn end_turn(&self) {
+        if let Some(turns) = &self.turns {
+            turns.add_permits(1);
+        }
+    }
+
     /// Assemble around a harness and keep the prompts it is asked to run.
     fn with_recorder(
         dir: &std::path::Path,
@@ -339,6 +463,7 @@ impl Rig {
             prompts,
             gates,
             release: None,
+            turns: None,
         }
     }
 
@@ -500,6 +625,33 @@ impl Rig {
                     "timed out waiting: {what}\nsessions: {rows:?}\nthreads: {threads:?}\nprompts: {:?}",
                     self.ran()
                 );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Whether some assistant entry in `chat` answers message `id` — with a
+    /// bounded wait for the boundary's segment to be written.
+    async fn wait_for_answered_entry(&self, chat: &str, id: &str) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = self
+                .core
+                .doc_host
+                .open(chat)
+                .ok()
+                .and_then(|handle| handle.doc().read_entries().ok())
+                .is_some_and(|entries| {
+                    entries.iter().any(|entry| {
+                        entry.role == zeron_doc::MessageRole::Assistant
+                            && entry.answers.as_deref() == Some(id)
+                    })
+                });
+            if found {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -752,44 +904,220 @@ async fn a_thread_written_before_a_restart_runs_on_the_next_boot() {
     rig.core.shutdown().await;
 }
 
-/// Two limits, refused by name: a turn's fan-out, and how many of one bot's
-/// threads run at once. Neither is silently trimmed.
+/// The per-turn cap is gone (issue #453): a bot may start as many threads in one
+/// turn as it has room for open, so stopping a thread and restarting it, or a
+/// `start_task` after a `create_thread`, is not refused for the turn it is in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_is_told_when_it_has_started_enough_threads() {
+async fn a_bot_starts_as_many_threads_in_a_turn_as_its_open_cap_allows() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat_id = rig.bot("ada").await;
-    // Nothing runs, so the threads stay open: the per-turn limit is what bites.
+    // Nothing runs, so the threads stay open: the open cap is what bounds this.
     rig.core.doc_host.hold_work();
-    for n in 0..zeron_proto::bot_thread::FANOUT_PER_TURN {
+    rig.rpc(
+        methods::SET_THREAD_LIMITS,
+        json!({ "settings": { "openPerBot": 5 } }),
+    )
+    .await
+    .expect("setThreadLimits");
+    // Five in one turn, in the same cohort: what a per-turn cap of 3 refused.
+    let first = rig.spawn("ada", "task 0").await;
+    for n in 1..5 {
         rig.spawn("ada", &format!("task {n}")).await;
     }
+    let threads = rig.threads(&chat_id).await;
+    assert_eq!(threads.len(), 5, "{threads:?}");
+    assert!(
+        threads
+            .iter()
+            .all(|thread| thread["parentTurnId"] == first["parentTurnId"]),
+        "the five are one turn's cohort: {threads:?}"
+    );
+    // The open cap still refuses the sixth, by name and with its number.
     let refused = rig
         .rpc(
             methods::SPAWN_BOT_THREAD,
             json!({ "botId": "ada", "brief": "one more" }),
         )
         .await
-        .expect_err("the fan-out limit refuses a fourth");
-    assert!(refused.contains("limit is"), "{refused}");
-
-    // A new turn of the bot's conversation starts its own cohort: the bot's
-    // own turn (a wake, here) is what the cohort is counted against.
+        .expect_err("the open cap refuses a sixth");
+    assert!(refused.contains("already has 5 threads running"), "{refused}");
+    assert!(refused.contains("limit is 5"), "{refused}");
+    // A settled thread gives its slot back, so a bot that reads its results is
+    // never blocked by what it already finished.
     rig.core.doc_host.lift_quiesce();
-    rig.rpc(
-        methods::WAKE_BOT,
-        json!({ "botId": "ada", "text": "carry on" }),
-    )
-    .await
-    .expect("wakeBot");
-    rig.wait_for("the bot's own turn started", |rig| {
-        rig.ran().iter().any(|prompt| prompt.ends_with("carry on"))
+    rig.wait_for("a thread settled", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .map(|threads| threads.open_of_bot("ada"))
+            == Some(0)
     })
     .await;
-    // A thread started inside that turn is the next cohort's.
-    let next = rig.spawn("ada", "the fourth").await;
-    assert_eq!(rig.threads(&chat_id).await.len(), 4, "{next:?}");
-    assert_ne!(next["parentTurnId"], "start");
+    rig.core.doc_host.hold_work();
+    rig.spawn("ada", "the sixth, after one settled").await;
+    assert_eq!(rig.threads(&chat_id).await.len(), 6);
+    rig.core.shutdown().await;
+}
+
+/// Each new user message is a turn of its own, so the cohort it may delegate
+/// to is its own too (issue #454). A steerable harness keeps its session warm
+/// between turns, so the run that takes the next message is the same live run
+/// — and the turn is the message that opened it, not the prompt it answered
+/// last turn. Reading the run's answered prompt instead charged the new turn
+/// the one before it, refusing its first thread at the fan-out limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::held(dir.path());
+    let chat_id = rig.bot("ada").await;
+
+    // The bot's first turn, held open by its harness.
+    let first = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "opening", Vec::new())
+        .expect("the person's opening message");
+    rig.wait_for("the first turn started", |rig| {
+        rig.ran().iter().any(|prompt| prompt.ends_with("opening"))
+    })
+    .await;
+    // Its whole cohort: what one turn may start, all of it.
+    rig.core.doc_host.hold_work();
+    for n in 0..zeron_proto::bot_thread::FANOUT_PER_TURN {
+        let spawned = rig.spawn("ada", &format!("task {n}")).await;
+        assert_eq!(spawned["parentTurnId"], first.as_str(), "{spawned}");
+    }
+
+    // The turn ends, and its session parks warm: the run stays live.
+    rig.core.doc_host.lift_quiesce();
+    rig.end_turn();
+    rig.wait_for("the first turn ended", |rig| {
+        rig.core
+            .sessions
+            .session_status(&chat_id)
+            .is_some_and(|row| row.status == zeron_proto::SessionStatus::Idle)
+            && rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&first)
+    })
+    .await;
+    assert!(
+        rig.core.sessions.has_run(&chat_id),
+        "the session parked warm"
+    );
+
+    // The person's next message joins that warm run. Its turn is this message,
+    // so it starts a cohort of its own: the fourth thread is admitted.
+    let second = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "one more thing", Vec::new())
+        .expect("the person's next message");
+    // Bounded, and it says what is stuck rather than only that time ran out:
+    // before the fix the run kept answering the opening prompt for ever.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&second) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "after the person's next message the run still answers {:?}, not the new turn {second:?} \
+             (the run's `user_message_id`, which `delegation::current_turn` reads, did not move)",
+            rig.core.sessions.answered_message(&chat_id),
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.ends_with("one more thing"))
+    );
+    let spawned = rig.spawn("ada", "the next turn's work").await;
+    assert_eq!(
+        spawned["parentTurnId"],
+        second.as_str(),
+        "the new turn, not the one before it: {spawned}"
+    );
+    assert_eq!(
+        rig.threads(&chat_id).await.len(),
+        zeron_proto::bot_thread::FANOUT_PER_TURN + 1
+    );
+    rig.core.shutdown().await;
+}
+
+/// The mechanism itself, with no wait to hide behind: the entries written after
+/// a steer boundary answer **that** message, and the run's live turn moves with
+/// them (issue #454). Before the fix every entry of the session answered the
+/// opening prompt, which is why a later turn's threads were counted against it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_entries_after_a_boundary_answer_the_message_that_opened_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::held(dir.path());
+    let chat_id = rig.bot("ada").await;
+
+    let first = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "opening", Vec::new())
+        .expect("the person's opening message");
+    rig.wait_for("the first turn started", |rig| {
+        rig.ran().iter().any(|prompt| prompt.ends_with("opening"))
+    })
+    .await;
+    rig.core.doc_host.lift_quiesce();
+    rig.end_turn();
+    rig.wait_for("the first turn ended", |rig| {
+        rig.core
+            .sessions
+            .session_status(&chat_id)
+            .is_some_and(|row| row.status == zeron_proto::SessionStatus::Idle)
+    })
+    .await;
+
+    // The next message joins the warm run and its boundary confirms it.
+    let second = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "one more thing", Vec::new())
+        .expect("the person's next message");
+    rig.wait_for("the second message was read", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.ends_with("one more thing"))
+    })
+    .await;
+    // Its turn is the second message: the id every later entry answers.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&second) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the confirmed message did not become the run's turn: {:?}",
+            rig.core.sessions.answered_message(&chat_id),
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Give the boundary's own segment a moment to land, then read the
+    // transcript: an entry answering the second message is the record.
+    rig.end_turn();
+    let answered = rig.wait_for_answered_entry(&chat_id, &second).await;
+    assert!(
+        answered,
+        "no assistant entry answers the second message: {:?}",
+        rig.core
+            .doc_host
+            .open(&chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.id, entry.role, entry.answers))
+            .collect::<Vec<_>>()
+    );
+    assert_ne!(first, second);
     rig.core.shutdown().await;
 }
 
@@ -803,17 +1131,22 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
     rig.bot("ada").await;
     rig.core.doc_host.hold_work();
 
-    // The device default names five per turn; a bot that names none is held to
-    // it, and the refusal says five — not the built-in three.
+    // The device default names five open; a bot that names none is held to it,
+    // and the refusal says five — not the built-in six.
     let saved = rig
         .rpc(
             methods::SET_THREAD_LIMITS,
-            json!({ "settings": { "perTurn": 5 } }),
+            json!({ "settings": { "openPerBot": 5 } }),
         )
         .await
         .expect("setThreadLimits");
-    assert_eq!(saved["resolved"]["perTurn"], 5);
-    assert_eq!(saved["settings"]["perTurn"], 5);
+    assert_eq!(saved["resolved"]["openPerBot"], 5);
+    assert_eq!(saved["settings"]["openPerBot"], 5);
+    assert_eq!(
+        saved["resolved"].get("perTurn"),
+        None,
+        "there is no per-turn cap to resolve: {saved}"
+    );
     for n in 0..5 {
         rig.spawn("ada", &format!("task {n}")).await;
     }
@@ -831,50 +1164,30 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
     let row = rig
         .rpc(
             methods::SET_BOT_THREAD_LIMITS,
-            json!({ "botId": "ada", "perTurn": 2, "openPerBot": 7 }),
+            json!({ "botId": "ada", "openPerBot": 2, "maxPerTask": 30 }),
         )
         .await
         .expect("setBotThreadLimits");
-    assert_eq!(row["threadLimits"]["perTurn"], 2);
+    assert_eq!(row["threadLimits"]["openPerBot"], 2);
     assert_eq!(
         row["threadLimits"].get("maxPerTask"),
-        None,
-        "a field the caller left out is not overridden: {row}"
+        Some(&json!(30)),
+        "the field the caller named is stored: {row}"
     );
-    // The device's per-turn is five and the bot's is two: a fresh cohort is
-    // refused after the second thread, by the resolved two.
-    rig.core.doc_host.lift_quiesce();
-    rig.rpc(
-        methods::WAKE_BOT,
-        json!({ "botId": "ada", "text": "carry on" }),
-    )
-    .await
-    .expect("wakeBot");
-    rig.wait_for("the bot's own turn started", |rig| {
-        rig.ran().iter().any(|prompt| prompt.ends_with("carry on"))
-    })
-    .await;
-    rig.core.doc_host.hold_work();
-    rig.spawn("ada", "next one").await;
-    rig.spawn("ada", "next two").await;
-    let refused = rig
-        .rpc(
-            methods::SPAWN_BOT_THREAD,
-            json!({ "botId": "ada", "brief": "next three" }),
-        )
-        .await
-        .expect_err("the bot's own limit refuses the third");
-    assert!(refused.contains("limit is 2"), "{refused}");
-
+    assert_eq!(
+        row["threadLimits"].get("perTurn"),
+        None,
+        "a per-turn cap is not a field a bot has: {row}"
+    );
     // Out of range is refused, at both tiers, and changes nothing.
     for (method, params) in [
         (
             methods::SET_BOT_THREAD_LIMITS,
-            json!({ "botId": "ada", "perTurn": 9 }),
+            json!({ "botId": "ada", "openPerBot": 25 }),
         ),
         (
             methods::SET_THREAD_LIMITS,
-            json!({ "settings": { "perTurn": 0 } }),
+            json!({ "settings": { "openPerBot": 0 } }),
         ),
         (
             methods::SET_BOT_THREAD_LIMITS,
@@ -889,15 +1202,26 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
         .await
         .expect("getThreadLimits");
     assert_eq!(
-        status["settings"]["perTurn"], 5,
+        status["settings"]["openPerBot"], 5,
         "the refused write changed nothing"
     );
+    // A per-turn setting a caller still sends is not a cap this engine has: it
+    // is not read, and the rest of the write lands.
+    let saved = rig
+        .rpc(
+            methods::SET_THREAD_LIMITS,
+            json!({ "settings": { "perTurn": 2, "maxPerTask": 20 } }),
+        )
+        .await
+        .expect("setThreadLimits ignores the retired field");
+    assert_eq!(saved["settings"].get("perTurn"), None, "{saved}");
+    assert_eq!(saved["settings"]["maxPerTask"], 20, "{saved}");
     rig.core.shutdown().await;
 }
 
 /// The open-per-bot cap (issue #406): threads that stay open are counted
 /// across turns, and a spawn that would exceed the resolved cap is refused by
-/// name with that number — not with the per-turn one, which is not what bit.
+/// name with that number.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_is_refused_at_the_resolved_open_thread_cap() {
     let dir = tempfile::tempdir().unwrap();
@@ -905,11 +1229,11 @@ async fn a_bot_is_refused_at_the_resolved_open_thread_cap() {
     rig.bot("ada").await;
     rig.core.doc_host.hold_work();
 
-    // Per turn allows more than open does, so the open cap is what refuses —
-    // and it is named from the device's setting, not the built-in 6.
+    // A device that names two open refuses the third, and it is named from the
+    // setting, not the built-in 6.
     rig.rpc(
         methods::SET_THREAD_LIMITS,
-        json!({ "settings": { "perTurn": 8, "openPerBot": 2 } }),
+        json!({ "settings": { "openPerBot": 2 } }),
     )
     .await
     .expect("setThreadLimits");

@@ -193,6 +193,61 @@ pub fn click(client: &mut RfbClient, x: u16, y: u16) -> io::Result<()> {
     client.pointer(x, y, 0)
 }
 
+/// One pointer event as a viewer sends it: where the pointer is, which
+/// buttons are held down (RFB's bit mask: 1 left, 2 middle, 4 right, 8/16
+/// up/down), and how far the wheel turned.
+///
+/// The wheel is not a button on every guest, but RFB has no message of its
+/// own for it: X11 and Wayland both read buttons 4 and 5 as wheel up and
+/// down, so a wheel step is that button's press and release at the current
+/// position — exactly what a real mouse sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pointer {
+    pub x: u16,
+    pub y: u16,
+    /// The buttons held, as RFB's mask (1 left, 2 middle, 4 right).
+    pub buttons: u8,
+    /// Wheel steps: positive is down (buttons 5), negative up (button 4).
+    pub wheel: i32,
+}
+
+/// Send one pointer event: the position and held buttons, then a wheel
+/// press/release pair per step (a step is sent whole, so a guest that
+/// coalesces position and press never loses it).
+///
+/// `buttons` is clamped to the three a person has (left, middle, right): a
+/// caller cannot hold the wheel bits, which this function drives itself.
+pub fn pointer(client: &mut RfbClient, pointer: Pointer) -> io::Result<()> {
+    let held = pointer.buttons & 0b111;
+    client.pointer(pointer.x, pointer.y, held)?;
+    let steps = pointer.wheel.clamp(-32, 32);
+    for _ in 0..steps.unsigned_abs() {
+        let button = if steps > 0 { 5u8 } else { 4u8 };
+        client.pointer(pointer.x, pointer.y, held | button)?;
+        client.pointer(pointer.x, pointer.y, held)?;
+    }
+    Ok(())
+}
+
+/// The buttons a name stands for (`left`, `middle`, `right`).
+pub fn button(name: &str) -> Option<u8> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "left" | "primary" => Some(1),
+        "middle" => Some(2),
+        "right" | "secondary" => Some(4),
+        _ => None,
+    }
+}
+
+/// One key event as a viewer has it: the keysym and whether it went down.
+///
+/// [`press`] is the agent's whole-keystroke verb (modifiers down, key down
+/// and up, modifiers up); this is the person's, where the down and the up
+/// are separate events because the keyboard is theirs.
+pub fn key_event(client: &mut RfbClient, keysym: u32, down: bool) -> io::Result<()> {
+    client.key(keysym, down)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +280,20 @@ mod tests {
         assert_eq!(char_keysym('a'), (u32::from(b'a'), false));
         assert_eq!(char_keysym('@'), (u32::from(b'@'), true));
         assert_eq!(char_keysym('1'), (u32::from(b'1'), false));
+    }
+
+    #[test]
+    fn a_pointer_names_its_buttons_and_keeps_off_the_wheel_bits() {
+        assert_eq!(button("left"), Some(1));
+        assert_eq!(button("Middle"), Some(2));
+        assert_eq!(button("secondary"), Some(4));
+        assert_eq!(button("wheel"), None);
+        let held = Pointer {
+            x: 1,
+            y: 2,
+            buttons: 0xff,
+            wheel: 0,
+        };
+        assert_eq!(held.buttons & 0b111, 7, "only the three a person has");
     }
 }

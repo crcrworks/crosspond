@@ -2399,3 +2399,232 @@ async fn a_dashboard_watch_sends_the_script_and_then_its_rewrite() {
     assert_eq!(gone["dashboard"]["state"], json!("missing"));
     rig.core.shutdown().await;
 }
+
+/// Issue #455: a bot opens a top-level conversation of its own, through the
+/// engine's agent-facing `NewBotConversation`. The chat is the bot's, a
+/// user-facing one (`BotChatKind::Chat`), runs the bot's binding, and records
+/// which of the bot's chats opened it — engine-stamped provenance, never the
+/// caller's word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_opens_a_top_level_conversation_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+    // A second chat the person made, so the bot has more than its main one to
+    // open from.
+    let second = rig.new_chat("ada").await;
+
+    let opened = rig
+        .as_agent(
+            &second,
+            methods::NEW_BOT_CONVERSATION,
+            json!({ "title": "Invoice triage" }),
+        )
+        .await
+        .expect("a bot's own conversation opens one");
+    let chat_id = opened["chatId"]
+        .as_str()
+        .expect("the new chat's id")
+        .to_string();
+    assert_eq!(opened["created"], json!(true));
+
+    let row = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        row.bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Chat),
+        "a bot-opened conversation is user-facing, not a thread"
+    );
+    assert_eq!(row.parent_chat_id, None, "it is top-level, not nested");
+    assert_eq!(row.title.as_deref(), Some("Invoice triage"));
+    assert_eq!(
+        row.created_by_chat_id.as_deref(),
+        Some(second.as_str()),
+        "the chat that opened it is recorded, engine-stamped"
+    );
+    let home = zeron_engine::bots::BotStore::home_cwd("ada");
+    assert_eq!(row.cwd.as_deref(), Some(home.as_str()));
+    assert_eq!(
+        row.config.as_ref().and_then(|c| c.model.as_deref()),
+        Some("mock-1"),
+        "it runs the bot's binding"
+    );
+    // The bot's main conversation did not move, and the new chat is one of the
+    // bot's user-facing chats.
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert_eq!(bot.conversation_chat_id.as_deref(), Some(main.as_str()));
+    assert!(row.is_bot_user_chat_of(&bot));
+
+    // A retry naming the chat it made returns that chat, not a second one, and
+    // reports it was not created again.
+    let again = rig
+        .as_agent(
+            &second,
+            methods::NEW_BOT_CONVERSATION,
+            json!({ "chatId": chat_id }),
+        )
+        .await
+        .expect("a retry");
+    assert_eq!(again["chatId"], json!(chat_id));
+    assert_eq!(again["created"], json!(false));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #455: only a bot's own conversation opens one for it. A thread it
+/// started carries the bot's id but is not where the person talks to the bot,
+/// and a plain chat is nobody's conversation — both are refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_or_a_plain_chat_opens_no_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+
+    // A thread of the bot: a child chat, refused as the caller's own
+    // conversation.
+    let thread = rig
+        .as_agent(
+            &main,
+            methods::SPAWN_BOT_THREAD,
+            json!({ "brief": "sweep the pond" }),
+        )
+        .await
+        .expect("spawnBotThread");
+    let child = thread["childChatId"].as_str().expect("a child chat").to_string();
+    let refused = rig
+        .as_agent(
+            &child,
+            methods::NEW_BOT_CONVERSATION,
+            json!({ "title": "another" }),
+        )
+        .await
+        .expect_err("a thread is not the bot's own conversation");
+    assert!(
+        refused.contains("not ada's conversation") || refused.contains("not a bot's"),
+        "{refused}"
+    );
+
+    // The person's own chat: no bot at all.
+    let mine = rig.core.device_id.clone();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "mine",
+            "deviceId": mine,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    let refused = rig
+        .as_agent("mine", methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("a person's chat opens none");
+    assert!(refused.contains("isn't a bot's conversation"), "{refused}");
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #455, with #425's constraint: a bot cannot fill the sidebar. The
+/// count cap is on the chats a bot may *hold* — the person's own chats count
+/// toward it, so a bot filling an already-busy bot's row is refused, and it is
+/// refused by name with the number that is enforced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_cannot_hold_more_conversations_than_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+
+    // Fill the bot's row to one below the cap with the person's own chats (the
+    // main conversation is the first). A person may open these freely; what
+    // the cap then guards is the bot adding to them unattended.
+    loop {
+        let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+        let held = rig
+            .core
+            .workspace
+            .read_chats()
+            .unwrap()
+            .iter()
+            .filter(|c| c.is_bot_user_chat_of(&bot))
+            .count();
+        if held >= zeron_proto::MAX_BOT_CHATS - 1 {
+            break;
+        }
+        rig.new_chat("ada").await;
+    }
+
+    // One more is still admitted: the row is one below the cap.
+    let opened = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect("one below the cap is admitted");
+    assert_eq!(opened["created"], json!(true));
+
+    // Now the count bites, and the refusal names the number.
+    let refused = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("a bot at its cap is refused");
+    assert!(
+        refused.contains(&format!("the limit is {}", zeron_proto::MAX_BOT_CHATS)),
+        "{refused}"
+    );
+    assert!(refused.contains("already has"), "{refused}");
+
+    // The person can still open one: the bound is on what a bot does, not on
+    // their own deliberate press.
+    let over = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&over).unwrap().unwrap();
+    assert_eq!(row.created_by_chat_id, None, "a person's chat records no opener");
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert!(row.is_bot_user_chat_of(&bot));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #455: the rate limit is on what a bot opens *for itself* in a rolling
+/// day, which is the unattended case #425 is about. A bot at its daily limit is
+/// refused by name; a chat the person opened for the same bot on the same day
+/// does not count against it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daily_rate_counts_only_what_the_bot_opened_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+    // Room under the count cap so the rate is what bites: `CHATS_PER_DAY` is
+    // smaller than `MAX_BOT_CHATS - 1`, so the daily rate is reached first.
+
+    // The person opens a chat: it records no opener and never counts.
+    let _persons = rig.new_chat("ada").await;
+
+    for n in 0..zeron_proto::CHATS_PER_DAY {
+        rig.as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+            .await
+            .unwrap_or_else(|error| panic!("open {n} of the day: {error}"));
+    }
+    let refused = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("past the daily rate a bot is refused");
+    assert!(
+        refused.contains(&format!("the limit is {}", zeron_proto::CHATS_PER_DAY)),
+        "{refused}"
+    );
+    assert!(refused.contains("hours"), "{refused}");
+
+    // The person can still open one — and it does not reset or consume the
+    // bot's own budget, which is spent against the bot's opens alone.
+    rig.new_chat("ada").await;
+    let refused_again = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("the person's chat did not spend the bot's budget");
+    assert!(
+        refused_again.contains(&format!("the limit is {}", zeron_proto::CHATS_PER_DAY)),
+        "{refused_again}"
+    );
+
+    rig.core.shutdown().await;
+}

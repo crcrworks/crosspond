@@ -1,8 +1,13 @@
--- The thread limits for bots (issue #406): how many threads one turn may start,
--- how many of one bot may be open at once, and how many one task may hold.
+-- The thread limits for bots (issue #406, revised by #453): how many of one bot
+-- may be open at once, and how many one task may hold.
+--
+-- There is no per-turn cap. It used to be 3, and it refused ordinary work — a
+-- thread stopped and restarted as another subbot, a `start_task` after a
+-- `create_thread` — while the open cap already bounds a runaway loop and gives
+-- its slot back when a thread settles.
 --
 -- Two tiers, resolved by the engine in one order — the bot's own overrides,
--- then this device's defaults, then the built-in ones (3, 6, 12). Nothing here
+-- then this device's defaults, then the built-in ones (6, 12). Nothing here
 -- decides a number; this store only carries what the engine holds, so the
 -- settings pages and the bot's pane show one answer.
 --
@@ -13,17 +18,17 @@
 --                          no override is actually held to
 --   limits.load()          read them (the page's first look, and after a write)
 --   limits.set(settings)   a promise of the status now; the engine checks the
---                          ranges (1..=8, 1..=24, 1..=48) and refuses the rest
---                          by name, so this store holds no rule of its own
+--                          ranges (1..=24, 1..=48) and refuses the rest by
+--                          name, so this store holds no rule of its own
 --   limits.of(bot)         a bot's own overrides (`sessions.Bot.threadLimits`),
 --                          nil for one that overrides nothing
---   limits.write(bot, limits)  a promise of the bot's row: the three caps, a
---                          field nil to follow the device's
+--   limits.write(bot, limits)  a promise of the bot's row: the caps, a field
+--                          nil to follow the device's
 --   limits.resolved(bot)   what `bot` is held to: its own value, then this
 --                          device's, then the built-in default — the same
 --                          fall-through the engine's admission check makes,
 --                          for a pane that has to say which number will bite
---   limits.range           the three ranges, as the constants declare them
+--   limits.range           the ranges, as the constants declare them
 --
 -- The device's defaults are the engine's file on this device
 -- (`thread-limits.json`), written through `SetThreadLimits`; a
@@ -34,15 +39,16 @@ local sessions = require("@account/sessions")
 
 local M = {}
 
-export type Limits = { perTurn: number?, openPerBot: number?, maxPerTask: number? }
-export type Resolved = { perTurn: number, openPerBot: number, maxPerTask: number }
+-- The two caps, in the order every surface reads them: the one every bot thread
+-- counts against, then the one a task's container counts.
+export type Limits = { openPerBot: number?, maxPerTask: number? }
+export type Resolved = { openPerBot: number, maxPerTask: number }
 export type Now = { state: string, settings: Limits, resolved: Resolved }
 
 -- The built-in defaults and the inclusive bounds, as `crates/proto`'s
 -- `bot_thread.rs` declares them: the stepper's own limits, and what a pane says
 -- when it has to explain the range.
 M.range = {
-	perTurn = { default = 3, min = 1, max = 8 },
 	openPerBot = { default = 6, min = 1, max = 24 },
 	maxPerTask = { default = 12, min = 1, max = 48 },
 }
@@ -55,9 +61,14 @@ local function resolved_of(row: any): Resolved
 		end
 		return (M.range :: any)[key].default
 	end
-	return { perTurn = pick("perTurn"), openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
+	return { openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
 end
 
+-- This device's answer wraps what was chosen in `settings` (`GetThreadLimits`
+-- answers `{ state, settings, resolved }`), so a page reads it one field down.
+-- A bot's row is not that shape — `sessions.Bot.threadLimits` is the flat
+-- `{openPerBot?, maxPerTask?}` — and `overrides_of` reads it as it is:
+-- handing it to this parser would find no `settings` and call every cap unset.
 local function settings_of(row: any): Limits
 	local source = if type(row) == "table" and type(row.settings) == "table" then row.settings else {}
 	local function pick(key: string): number?
@@ -66,13 +77,26 @@ local function settings_of(row: any): Limits
 		end
 		return nil
 	end
-	return { perTurn = pick("perTurn"), openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
+	return { openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
+end
+
+-- A bot's own overrides: the same fields, but on the flat row itself
+-- (`sessions.Bot.threadLimits`), which has no `settings` wrapper around them.
+local function overrides_of(row: any): Limits
+	local source = if type(row) == "table" then row else {}
+	local function pick(key: string): number?
+		if type(source[key]) == "number" then
+			return source[key]
+		end
+		return nil
+	end
+	return { openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
 end
 
 M.now = ui.shared("bot_thread_limits", {
 	state = "looking",
 	settings = {},
-	resolved = { perTurn = 3, openPerBot = 6, maxPerTask = 12 },
+	resolved = { openPerBot = 6, maxPerTask = 12 },
 } :: Now)
 
 function M.load()
@@ -93,9 +117,9 @@ function M.load()
 	end)
 end
 
--- Write this device's defaults: `{ perTurn?, openPerBot?, maxPerTask? }`, a
--- field nil for "the built-in default". The promise rejects with the engine's
--- words when a value is out of range.
+-- Write this device's defaults: `{ openPerBot?, maxPerTask? }`, a field nil for
+-- "the built-in default". The promise rejects with the engine's words when a
+-- value is out of range.
 function M.set(settings: Limits): any
 	local promise = ui.call("settings.engine", {
 		method = "SetThreadLimits",
@@ -107,9 +131,10 @@ function M.set(settings: Limits): any
 	return promise
 end
 
--- A bot's own overrides, from its row (`sessions.Bot.threadLimits`).
+-- A bot's own overrides, from its flat row (`sessions.Bot.threadLimits`):
+-- `{openPerBot?, maxPerTask?}`, a field nil for "follow the device".
 function M.of(bot: sessions.Bot): Limits
-	return settings_of(bot.threadLimits)
+	return overrides_of(bot.threadLimits)
 end
 
 -- Write one bot's overrides. The bot's row comes back through `WatchBots`, as
@@ -117,7 +142,6 @@ end
 function M.write(bot: string, limits: Limits): any
 	return ui.call("sessions.set_bot_thread_limits", {
 		bot = bot,
-		perTurn = limits.perTurn,
 		openPerBot = limits.openPerBot,
 		maxPerTask = limits.maxPerTask,
 	})
@@ -137,7 +161,7 @@ function M.resolved(bot: sessions.Bot): Resolved
 		end
 		return range.default
 	end
-	return { perTurn = pick("perTurn"), openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
+	return { openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
 end
 
 return M

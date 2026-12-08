@@ -174,8 +174,10 @@ export type Message = {
 	-- never the person's bubble. Issue #55.
 	mail: string?,
 	-- Behind a backstage row, kept for the reader who opens it: what the bot
-	-- was given to read, and whether it wants the person (a failed thread, a
-	-- child's question, a message that didn't land). Issue #57.
+	-- was given to read, and whether it wants the person (a message that
+	-- didn't land, a child's question). A thread's row keeps it for nothing to
+	-- draw: what Crosspond hands a bot about its child is its own prompt, and
+	-- the thread is opened instead (issue #434). Issue #57.
 	detail: string?,
 	attention: boolean?,
 	-- A run of one producer's events (an automation firing again, a bot writing

@@ -328,6 +328,83 @@ async fn a_screenshot_reads_the_display_through_a_ticket() {
 }
 
 #[tokio::test]
+async fn a_ticket_is_spent_once_and_an_expired_one_is_refused() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let (ticket, _) = supervisor.ticket("task-a").await.unwrap();
+    assert!(
+        supervisor.redeem(&ticket).await.is_some(),
+        "the first use opens it"
+    );
+    assert!(
+        supervisor.redeem(&ticket).await.is_none(),
+        "the same string is refused the second time"
+    );
+    // A second ticket, expired: refused, and refused again.
+    let (short, _) = supervisor.ticket("task-a").await.unwrap();
+    supervisor.advance_clock(zeron_desktop::TICKET_TTL + Duration::from_secs(1));
+    assert!(supervisor.redeem(&short).await.is_none());
+    assert!(supervisor.redeem(&short).await.is_none());
+}
+
+#[tokio::test]
+async fn looking_at_a_ticket_does_not_spend_it_and_stopping_takes_the_takeover_with_it() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let (ticket, port) = supervisor.ticket("task-a").await.unwrap();
+    assert_eq!(supervisor.look(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, Some(port), "still open");
+    assert_eq!(supervisor.redeem(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, None, "spent, so gone");
+
+    // The person's takeover: on, seen, and off again.
+    assert!(!supervisor.taken_over("task-a").await);
+    assert!(supervisor.take_over("task-a", true).await);
+    assert!(supervisor.taken_over("task-a").await);
+    assert!(
+        !supervisor.take_over("task-a", true).await,
+        "already theirs"
+    );
+    assert!(supervisor.take_over("task-a", false).await);
+    assert!(!supervisor.taken_over("task-a").await);
+    // A machine that stops holds no takeover either.
+    supervisor.take_over("task-a", true).await;
+    supervisor.stop("task-a", "done").await.unwrap();
+    assert!(!supervisor.taken_over("task-a").await);
+}
+
+#[tokio::test]
+async fn an_agents_input_is_refused_while_the_person_has_the_machine() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    supervisor.take_over("task-a", true).await;
+    let said = supervisor
+        .input(
+            "task-a",
+            &serde_json::json!({ "action": "key", "key": "Return" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("the person is operating"), "{said}");
+    // Let go: the refusal is not about the ticket, the display is next (and
+    // nothing listens on the fake's port).
+    supervisor.take_over("task-a", false).await;
+    let said = supervisor
+        .input(
+            "task-a",
+            &serde_json::json!({ "action": "key", "key": "Return" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!said.contains("the person is operating"), "{said}");
+}
+
+#[tokio::test]
 async fn a_folder_named_before_the_first_start_is_mounted_on_it() {
     let fake = Fake::new();
     let supervisor = supervisor(&fake).await;
@@ -382,12 +459,249 @@ async fn a_ticket_expires() {
     let supervisor = supervisor(&fake).await;
     supervisor.ensure("task-a", true).await.unwrap();
     let (ticket, port) = supervisor.ticket("task-a").await.unwrap();
-    assert_eq!(supervisor.redeem(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, Some(port));
     supervisor.advance_clock(zeron_desktop::TICKET_TTL + Duration::from_secs(1));
-    assert_eq!(supervisor.redeem(&ticket).await, None);
+    assert_eq!(
+        supervisor.redeem(&ticket).await,
+        None,
+        "an expired ticket opens nothing"
+    );
 }
 
 #[allow(dead_code)]
 fn exists(path: &Path) -> bool {
     path.exists()
+}
+
+/// A display server that speaks just enough RFB for the host's client: the
+/// handshake, one framebuffer whose size the test picks, one frame, then
+/// silence (a guest that draws nothing more). It keeps every pointer message
+/// the client sent and whether the client's socket is still open — the two
+/// things the input and the stream-lifetime tests read.
+struct FakeDisplay {
+    port: u16,
+    messages: std::sync::Arc<std::sync::Mutex<Vec<[u8; 6]>>>,
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakeDisplay {
+    /// A display on `port` (the machine's own, so the supervisor's port
+    /// picker — which skips a port someone holds — lands there).
+    fn new(port: u16, width: u16, height: u16) -> Self {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let messages: std::sync::Arc<std::sync::Mutex<Vec<[u8; 6]>>> = Default::default();
+        let open = std::sync::Arc::new(AtomicBool::new(false));
+        let (kept, live) = (messages.clone(), open.clone());
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            live.store(true, Ordering::Relaxed);
+            let _ = stream.write_all(b"RFB 003.008\n");
+            let mut version = [0u8; 12];
+            if stream.read_exact(&mut version).is_err() {
+                return;
+            }
+            let _ = stream.write_all(&[1, 1]);
+            let mut chosen = [0u8; 1];
+            if stream.read_exact(&mut chosen).is_err() {
+                return;
+            }
+            let _ = stream.write_all(&[0, 0, 0, 0]);
+            let mut shared = [0u8; 1];
+            if stream.read_exact(&mut shared).is_err() {
+                return;
+            }
+            let mut init = Vec::new();
+            init.extend_from_slice(&width.to_be_bytes());
+            init.extend_from_slice(&height.to_be_bytes());
+            init.extend_from_slice(&[0u8; 16]);
+            init.extend_from_slice(&0u32.to_be_bytes());
+            let _ = stream.write_all(&init);
+            let mut format = [0u8; 20];
+            if stream.read_exact(&mut format).is_err() {
+                return;
+            }
+            let mut header = [0u8; 4];
+            if stream.read_exact(&mut header).is_err() {
+                return;
+            }
+            let mut encodings =
+                vec![0u8; usize::from(u16::from_be_bytes([header[2], header[3]])) * 4];
+            if stream.read_exact(&mut encodings).is_err() {
+                return;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+            let mut answered = false;
+            let mut head = [0u8; 1];
+            loop {
+                match stream.read(&mut head) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+                match head[0] {
+                    // FramebufferUpdateRequest: one frame the first time (so
+                    // a viewer is connected), then nothing at all — a guest
+                    // that went quiet.
+                    3 => {
+                        let mut rest = [0u8; 9];
+                        if stream.read_exact(&mut rest).is_err() {
+                            break;
+                        }
+                        if !answered {
+                            answered = true;
+                            let mut update = Vec::new();
+                            update.push(0);
+                            update.push(0);
+                            update.extend_from_slice(&1u16.to_be_bytes());
+                            update.extend_from_slice(&0u16.to_be_bytes());
+                            update.extend_from_slice(&0u16.to_be_bytes());
+                            update.extend_from_slice(&1u16.to_be_bytes());
+                            update.extend_from_slice(&1u16.to_be_bytes());
+                            update.extend_from_slice(&0i32.to_be_bytes());
+                            update.extend_from_slice(&[7u8, 8, 9, 255]);
+                            let _ = stream.write_all(&update);
+                        }
+                    }
+                    // PointerEvent: kept whole (`[5, buttons, x, y]`).
+                    5 => {
+                        let mut rest = [0u8; 5];
+                        if stream.read_exact(&mut rest).is_err() {
+                            break;
+                        }
+                        kept.lock()
+                            .unwrap()
+                            .push([head[0], rest[0], rest[1], rest[2], rest[3], rest[4]]);
+                    }
+                    // KeyEvent (8 bytes): read and dropped.
+                    4 => {
+                        let mut rest = [0u8; 7];
+                        if stream.read_exact(&mut rest).is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            live.store(false, Ordering::Relaxed);
+        });
+        Self {
+            port,
+            messages,
+            open,
+        }
+    }
+
+    fn messages(&self) -> Vec<[u8; 6]> {
+        self.messages.lock().unwrap().clone()
+    }
+
+    fn open(&self) -> bool {
+        self.open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A supervisor with one running machine on `port`, and a display server
+/// listening there once the machine exists (so the supervisor's port picker —
+/// which skips a port someone holds — picks the one the test will serve).
+async fn supervisor_and_display(
+    width: u16,
+    height: u16,
+) -> (std::sync::Arc<Supervisor>, FakeDisplay) {
+    // A free port, reserved for the machine: the listener that found it is
+    // dropped so the picker sees it free, then the display takes it back.
+    let port = {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        held.local_addr().unwrap().port()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    std::mem::forget(dir);
+    let supervisor = Supervisor::open(&root, "engine-1");
+    std::fs::create_dir_all(root.join("desktop/helper")).unwrap();
+    std::fs::write(root.join("desktop/helper/zeron-atspi-helper"), b"helper").unwrap();
+    // A fake `smolvm` that boots nothing: the machine row is what the display
+    // tests reach.
+    let script = root.join("smolvm");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    supervisor
+        .set_settings(zeron_desktop::DesktopSettings {
+            smolvm: script.display().to_string(),
+            vnc_base_port: port,
+            max_running: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    supervisor.without_display_probe();
+    let machine = supervisor.ensure("task-a", true).await.unwrap();
+    assert_eq!(machine.vnc_port, port);
+    let display = FakeDisplay::new(port, width, height);
+    (supervisor, display)
+}
+
+#[tokio::test]
+async fn a_wheel_step_reaches_the_guest_as_button_four_and_five_presses() {
+    let (supervisor, display) = supervisor_and_display(64, 48).await;
+    // Exactly what the viewer's pane sends for a wheel over a point: the step
+    // and where the pointer is (the pane maps its box's point first).
+    supervisor
+        .person_input(
+            "task-a",
+            &serde_json::json!({ "action": "wheel", "wheel": 1, "x": 10, "y": 20 }),
+        )
+        .await
+        .unwrap();
+    // The move (no button), then button 5 down and up. (The display's own
+    // thread reads them asynchronously: waited for, not assumed.)
+    let mut messages = display.messages();
+    for _ in 0..50 {
+        if messages.len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        messages = display.messages();
+    }
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!(messages[0], [5, 0, 0, 10, 0, 20]);
+    assert_eq!(messages[1], [5, 5, 0, 10, 0, 20], "button 5 pressed");
+    assert_eq!(messages[2], [5, 0, 0, 10, 0, 20], "and released");
+}
+
+#[tokio::test]
+async fn a_closed_viewer_closes_its_display_connection_even_when_the_guest_is_quiet() {
+    let (supervisor, display) = supervisor_and_display(64, 48).await;
+    let (ticket, _) = supervisor.ticket("task-a").await.unwrap();
+    let mut session = supervisor.live("task-a", &ticket).await.unwrap();
+    // The first frame arrives, so the connection is up…
+    let frame = tokio::time::timeout(Duration::from_secs(5), session.recv())
+        .await
+        .expect("a first frame")
+        .expect("a frame");
+    assert_eq!((frame.w, frame.h), (1, 1));
+    assert!(display.open(), "the display connection is up");
+    // …and the viewer going away closes it, with no further frame needed.
+    drop(session);
+    let mut closed = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !display.open() {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "the display connection outlived the viewer");
 }
